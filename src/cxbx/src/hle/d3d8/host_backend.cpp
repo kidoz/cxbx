@@ -21,7 +21,6 @@ namespace d3d8
 
 namespace
 {
-HostBackendFlavor g_ActiveFlavor = HostBackendFlavor::D3D8;
 bool g_PresenterReady = false;
 
 bool EnvironmentFlagEnabled(const char* name)
@@ -176,38 +175,17 @@ void ReplayRecordedOps(const std::vector<RecordedStateOp>& ops)
 }
 } // namespace
 
-HostBackendFlavor HostBackendFlavorFromEnvironment()
-{
-    char value[16] = {};
-    const DWORD length =
-        GetEnvironmentVariableA("CXBX_HOST_BACKEND", value, sizeof(value));
-    if(length >= sizeof(value))
-    {
-        // Overlong values are unrecognized by definition: default (Vulkan).
-        return HostBackendFlavor::Vulkan;
-    }
-    return HostBackendParseFlavor(length == 0 ? nullptr : value);
-}
-
 void HostBackendInitialize(const void* nativeWindow)
 {
-    const HostBackendFlavor flavor = HostBackendFlavorFromEnvironment();
-    g_ActiveFlavor = flavor;
-
-    if(flavor != HostBackendFlavor::Vulkan)
-    {
-        return;
-    }
-
     const bool validate = EnvironmentFlagEnabled("CXBX_VULKAN_VALIDATE");
     const bool debugUtils = EnvironmentFlagEnabled("CXBX_D3D_PERF_MARKERS");
-    printf("VULKAN| backend (default or CXBX_HOST_BACKEND=vulkan): presenter "
-           "bring-up (validation=%d debug-utils=%d)\n",
+    printf("VULKAN| backend: presenter bring-up (validation=%d debug-utils=%d)\n",
            validate ? 1 : 0, debugUtils ? 1 : 0);
     if(!vulkan::Initialize(nativeWindow, validate, debugUtils))
     {
         g_PresenterReady = false;
-        printf("VULKAN| presenter bring-up failed; d3d8 remains the presenter\n");
+        printf("VULKAN| presenter bring-up failed; nothing will be rendered or "
+               "presented\n");
         return;
     }
     g_PresenterReady = true;
@@ -215,7 +193,7 @@ void HostBackendInitialize(const void* nativeWindow)
 
 bool HostBackendPresents()
 {
-    return g_ActiveFlavor == HostBackendFlavor::Vulkan && g_PresenterReady;
+    return g_PresenterReady;
 }
 
 bool HostBackendRenders()
@@ -750,6 +728,16 @@ bool HostBackendReadTargetPixels(void* key, void* dst, unsigned int pitch,
     return vulkan::RendererReadTargetPixels(key, dst, pitch, width, height);
 }
 
+bool HostBackendWriteTargetPixels(void* key, const void* source, unsigned int pitch,
+                                  unsigned int width, unsigned int height)
+{
+    if(!HostBackendRenders())
+    {
+        return false;
+    }
+    return vulkan::RendererWriteTargetPixels(key, source, pitch, width, height);
+}
+
 bool HostBackendSetCubeTexture(unsigned int stage, void* key,
                                const void* pixels, unsigned int pitch,
                                unsigned int size, unsigned int hostFormat)
@@ -784,7 +772,7 @@ bool HostBackendPresentFrame(const void* pixels, unsigned int width,
     }
     const bool presented = vulkan::PresentFrame(pixels, width, height, pitch);
     // Follow the backend's latched validity: a hard failure inside the
-    // presenter hands ownership back to the d3d8 host Present.
+    // presenter latches it off, and later presents become no-ops.
     g_PresenterReady = vulkan::PresenterValid();
     return presented;
 }
@@ -809,11 +797,6 @@ void HostBackendShutdown()
         vulkan::Shutdown();
         g_PresenterReady = false;
     }
-}
-
-HostBackendFlavor HostBackendActive()
-{
-    return g_ActiveFlavor;
 }
 
 } // namespace d3d8

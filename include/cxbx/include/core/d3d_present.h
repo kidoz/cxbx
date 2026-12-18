@@ -8,9 +8,7 @@ namespace cxbx::d3d
 enum class PresentSceneStep
 {
     EndScene,
-    CaptureMirror,
     Present,
-    BlitMirror,
     BeginScene,
 };
 
@@ -70,13 +68,11 @@ inline constexpr bool ProjectCpuFallbackTextureCoordinates(float (&coordinates)[
     return true;
 }
 
-inline constexpr std::array<PresentSceneStep, 5> PresentSceneSteps() noexcept
+inline constexpr std::array<PresentSceneStep, 3> PresentSceneSteps() noexcept
 {
     return {
         PresentSceneStep::EndScene,
-        PresentSceneStep::CaptureMirror,
         PresentSceneStep::Present,
-        PresentSceneStep::BlitMirror,
         PresentSceneStep::BeginScene,
     };
 }
@@ -97,17 +93,6 @@ inline constexpr long long NextPresentDeadline(long long now, long long deadline
         return deadline + ((now - deadline) / interval + 1) * interval;
     }
     return deadline;
-}
-
-inline bool MirrorWindowEnabled(const char* environmentValue) noexcept
-{
-    return environmentValue == nullptr || environmentValue[0] != '0' || environmentValue[1] != '\0';
-}
-
-inline bool ControlProbeEnabled(const char* environmentValue) noexcept
-{
-    return environmentValue != nullptr && environmentValue[0] == '1' &&
-           environmentValue[1] == '\0';
 }
 
 } // namespace cxbx::d3d

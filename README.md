@@ -37,6 +37,7 @@ end-user release.
 - Primary target: 32-bit Windows (`i686-pc-windows-msvc`) with clang/lld tooling.
 - Emulation model: HLE loader/API bridge; guest x86 code runs directly on the host CPU.
 - Graphics: Direct3D HLE plus a partial register-level NV2A model for MMIO/RAMIN/PFIFO/PGRAPH-method paths. This is not full NV2A rasterization.
+  Guest rendering and presentation use a native [Vulkan backend](docs/explanation/vulkan-backend.md); the emulator loads no Direct3D 8 or 9 runtime.
 - Debugging: structured `Emu`, `KTRACE|`, `NV2A|`, and conformance trace paths.
 - Conformance: the in-tree probe suite currently tracks CPU, memory, file I/O, kernel, graphics, and NV2A behavior.
 
@@ -63,7 +64,7 @@ state.
 
 ### Prerequisites
 
-- **clang/LLVM** (clang, lld, llvm-lib, llvm-dlltool) — the primary toolchain.
+- **clang/LLVM** (clang, lld, llvm-lib) — the primary toolchain.
   On Windows, install via `scoop install llvm` or download from llvm.org.
 - **Meson ≥ 1.11** and **Ninja** — `pip install meson ninja` or
   `scoop install meson ninja`.
@@ -114,6 +115,9 @@ meson devenv -C build-min cxbx --run "path/to/default.xbe" --log "session-output
 
 Use an absolute `--log` path — the runtime child process resolves it relative
 to `%TEMP%`.
+
+Rendering needs a Vulkan 1.3 driver. Without one the emulator still runs the
+title, reports `VULKAN| presenter bring-up failed`, and presents nothing.
 
 ## Development Workflow
 
@@ -174,6 +178,7 @@ Important trace channels:
 - `EmuFS (0x<tid>): ...` for FS-segment swaps.
 - `KTRACE| ...` for kernel-thunk diagnostics.
 - `NV2A| ...` for GPU MMIO/PFIFO/PGRAPH/RAMIN traces.
+- `VULKAN| ...` for the Vulkan backend's bring-up, presentation, and failures.
 - `XT| ...` for structured conformance-probe output.
 
 The debug workflow is built around identifying whether a failure is an OOVPA
@@ -260,7 +265,7 @@ src/cxbx/                    Emulator launcher, core, and HLE runtime
 src/open-xdk/src/            Bundled open-xdk support libraries
 src/xiso/                    xiso disc-image host tool
 tests/                       Test assets and XBE probes
-third_party/                 Vendored host-side dependencies (dxvk, volk, Vulkan headers)
+third_party/                 Vendored host-side dependencies (volk, VMA, Vulkan headers)
 tools/oovpa/                 OOVPA signature generator
 tools/xtest/                 Conformance-suite runner
 ```

@@ -4,7 +4,7 @@ if not build_host_asan
     'launcher_session.cpp',
     dependencies : [cxbx_launcher_service_dep, cxbx_core_dep,
       cxbx_platform_win32_dep.partial_dependency(includes : true)],
-    link_with : [cxbx_runtime, d3d8_import_lib],
+    link_with : [cxbx_runtime],
   )
   launcher_test_env = environment()
   launcher_test_env.prepend('PATH', meson.project_build_root() / 'src/cxbx')
@@ -522,18 +522,19 @@ if not build_host_asan
   test('host-fs-content-swap-policy', host_fs_content_swap_policy_test)
 endif
 
-# Host-backend selection contract (native-Vulkan migration P0). The parser
-# lives header-inline in the d3d8 HLE so this test compiles the header
-# directly without linking any backend code.
-host_backend_test = executable(
-  'host_backend_test',
-  'host_backend.cpp',
-  include_directories : [cxbx_public_inc,
+# The D3D8 HLE's host-runtime-free device and resources: pure host code
+# with no guest runtime, no render backend and no d3d8.dll behind it.
+host_native_device_test = executable(
+  'host_native_device_test',
+  ['native_device.cpp',
+   '../../src/cxbx/src/hle/d3d8/native_resource.cpp',
+   '../../src/cxbx/src/hle/d3d8/native_device.cpp'],
+  include_directories : [cxbx_dxsdk_inc,
                          include_directories('../../src/cxbx/src/hle/d3d8')],
   install : false,
 )
 
-test('host-host-backend', host_backend_test)
+test('host-d3d-native-device', host_native_device_test)
 
 if not build_host_asan
   # Production GPU integration, opt-in through CXBX_TEST_VULKAN=1. No guest
@@ -544,7 +545,7 @@ if not build_host_asan
     include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
     dependencies : [cxbx_hle_d3d8_vulkan_dep, meson.get_compiler('cpp').find_library('user32')],
   )
-  foreach scenario : ['vertex', 'index', 'target', 'combiner', 'combiner_logic', 'bump', 'fog', 'depth', 'cube', 'shadow', 'volume', 'sampling', 'descriptors', 'raster', 'state_block', 'lifetime', 'present', 'overlay']
+  foreach scenario : ['vertex', 'index', 'target', 'target_write', 'combiner', 'combiner_logic', 'bump', 'fog', 'depth', 'cube', 'shadow', 'volume', 'sampling', 'descriptors', 'raster', 'state_block', 'lifetime', 'present', 'overlay', 'cpu_fallback']
     test('host-vulkan-' + scenario, host_vulkan_renderer_test,
       args : [scenario], suite : 'vulkan-gpu', timeout : 30, is_parallel : false)
   endforeach

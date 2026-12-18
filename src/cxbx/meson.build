@@ -486,14 +486,6 @@ if get_option('build_xusb')
   cxbx_link_libs += [libxusb]
 endif
 
-dlltool = find_program('llvm-dlltool')
-d3d8_import_lib = custom_target(
-  'd3d8_import_lib',
-  input : 'd3d8.def',
-  output : 'd3d8.lib',
-  command : [dlltool, '-m', 'i386', '-k', '-d', '@INPUT@', '-l', '@OUTPUT@'],
-)
-
 cxbx_vsh_runtime = static_library(
   'cxbx_vsh_runtime',
   files(
@@ -531,6 +523,8 @@ cxbx_hle_d3d8 = static_library(
   'src/hle/d3d8/d3d8_emulation.cpp',
   'src/hle/d3d8/d3d8_conversion.cpp',
   'src/hle/d3d8/host_backend.cpp',
+  'src/hle/d3d8/native_resource.cpp',
+  'src/hle/d3d8/native_device.cpp',
   include_directories : cxbx_d3d8_public_inc + [cxbx_vsh_private_inc, openxdk_inc],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -575,7 +569,6 @@ cxbx_hle_d3d8_vulkan_dep = declare_dependency(
 
 cxbx_hle_d3d8_dep = declare_dependency(
   link_whole : cxbx_hle_d3d8,
-  link_with : d3d8_import_lib,
   dependencies : [
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_input_dep.partial_dependency(link_args : true, links : true),
@@ -712,29 +705,6 @@ cxbx_launcher = executable(
   cpp_args : ['-DXBOXKRNL_NO_EXTERN_C', '-Wno-c++11-narrowing'],
   link_with : [
     cxbx_runtime,
-    d3d8_import_lib,
   ],
   win_subsystem : 'windows',
-)
-
-# Host d3d8 override (DXVK; see third_party/dxvk/3.1/README.md). The
-# launcher stages these next to the %TEMP% guest exe before spawn, so the
-# emulated Direct3D renders through Vulkan instead of the system d3d8 (the
-# 2026-08-12 Windows update d3d8 rasterizes nothing for the HLE). Kept in a
-# host-d3d8 subdirectory so the launcher process itself does not import it.
-python = import('python').find_installation()
-host_d3d8_dlls = custom_target(
-  'host_d3d8_stage',
-  input : files(
-    '../../third_party/dxvk/3.1/x86/d3d8.dll',
-    '../../third_party/dxvk/3.1/x86/d3d9.dll',
-  ),
-  output : 'host-d3d8.stamp',
-  command : [
-    python,
-    files('stage_host_d3d8.py'),
-    '@OUTDIR@',
-    '@INPUT@',
-  ],
-  build_by_default : true,
 )

@@ -6,6 +6,9 @@ Understand the reasoning behind the emulator's structure and subsystem boundarie
 
 - [Development and OpenXDK](development.md): build and source-layout background.
 - [Launcher architecture](launcher.md): GUI, runtime, and rendering ownership.
+- [Vulkan host backend](vulkan-backend.md): how Direct3D HLE calls become
+  presented frames, what the emulator-owned device and the backend each
+  own, and the current rendering limits.
 - [Direct3D resources](direct3d.md): historical HLE resource-pointer strategies.
 - [Input](input.md): shared configuration and controller connection lifetimes.
 - [LTCG D3D8](ltcg-d3d8.md): historical findings about the limits of API interception.

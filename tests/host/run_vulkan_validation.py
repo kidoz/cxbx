@@ -15,6 +15,7 @@ SCENARIOS = (
     "vertex",
     "index",
     "target",
+    "target_write",
     "combiner",
     "combiner_logic",
     "bump",

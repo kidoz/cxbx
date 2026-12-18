@@ -611,8 +611,7 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     }
 
     g_Presenter.valid = true;
-    printf("VULKAN| presenter ready; CXBX_HOST_BACKEND=vulkan owns the "
-           "window surface\n");
+    printf("VULKAN| presenter ready; the backend owns the window surface\n");
     return true;
 }
 
@@ -625,10 +624,10 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
-    // P2 render path: the renderer owns the frame content; the caller's
-    // pixels (a d3d8 backbuffer read) are ignored and the render target is
-    // the present source. A raw-NV2A title never feeds that renderer, so its
-    // scanout snapshot is presented as an external frame instead.
+    // Render path: the renderer owns the frame content; the caller's
+    // pixels are ignored and the render target is the present source. A
+    // raw-NV2A title never feeds that renderer, so its scanout snapshot is
+    // presented as an external frame instead.
     const bool renderPath = !forceExternalFrame && RendererValid();
     if(!renderPath && (pixels == nullptr || width == 0 || height == 0 ||
                        pitch == 0))
@@ -853,8 +852,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
 
     // P1 keeps the frame graph trivially synchronous: one upload+copy per
     // present, fully drained before the next frame is recorded. The queue
-    // work per frame is a single host-side copy, so this costs nothing next
-    // to the d3d8 backbuffer readback that feeds it.
+    // work per frame is a single host-side copy, negligible next to the
+    // scanout read that feeds it.
     vkQueueWaitIdle(g_Presenter.queue);
 
     if(!g_Presenter.presenting)

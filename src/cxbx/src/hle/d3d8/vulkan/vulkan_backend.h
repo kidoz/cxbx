@@ -19,18 +19,18 @@ namespace vulkan
 // device, Win32 surface and swapchain on nativeWindow (a borrowed native
 // window handle), plus the upload staging and per-frame sync objects.
 // debugUtils enables VK_EXT_debug_utils (labels/object names) for
-// external captures, mirroring the d3d8 flavor's CXBX_D3D_PERF_MARKERS.
-// Everything is logged under the "VULKAN|" prefix. Returns true when the
-// presenter is ready to take Present frames; on false the caller stays with
-// the d3d8 presenter. Until Shutdown, the presenter owns no guest state.
+// external captures, mirroring the CXBX_D3D_PERF_MARKERS events. Everything
+// is logged under the "VULKAN|" prefix. Returns true when the presenter is
+// ready to take Present frames; on false nothing is presented. Until
+// Shutdown, the presenter owns no guest state.
 bool Initialize(const void* nativeWindow, bool validationLayers,
                 bool debugUtils);
 
 // Uploads one full BGRA frame (top-left origin, pitch in bytes) into the
 // staging buffer, copies it into the acquired swapchain image, and queues a
 // FIFO present. Handles out-of-date swapchains by recreating it. Returns
-// false when presentation is impossible this frame (the caller then falls
-// back to the d3d8 presenter); a hard failure latches the presenter off.
+// false when presentation is impossible this frame; a hard failure latches
+// the presenter off.
 bool PresentFrame(const void* pixels, unsigned int width, unsigned int height,
                   unsigned int pitch);
 
@@ -41,8 +41,8 @@ bool PresentExternalFrame(const void* pixels, unsigned int width,
                           unsigned int height, unsigned int pitch);
 
 // Whether the presenter is still operational. A hard failure inside
-// PresentFrame latches this off, permanently handing the window back to the
-// d3d8 presenter for the rest of the session.
+// PresentFrame latches this off for the rest of the session; nothing is
+// rendered or presented afterwards.
 bool PresenterValid();
 
 // Validation errors observed since Initialize, including resource teardown.

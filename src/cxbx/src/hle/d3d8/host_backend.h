@@ -1,11 +1,9 @@
-// Host render backend selection for the D3D8 HLE.
+// The Vulkan render backend seam for the D3D8 HLE.
 //
 // The contract is intentionally owner-neutral: no Vulkan, Direct3D, or Win32
-// types appear here. The HLE entry points keep calling the host d3d8 device;
-// the Vulkan bootstrap module (vulkan/) is the only place that may touch
-// Vulkan APIs and the native window handle. See the native-Vulkan-backend
-// migration plan for the phase gates (P0 selects and bootstraps; presentation
-// moves in P1 and later).
+// types appear here. The HLE routes rendering, clears and presentation
+// through this seam; the Vulkan bootstrap module (vulkan/) is the only place
+// that may touch Vulkan APIs and the native window handle.
 
 #ifndef CXBX_HLE_D3D8_HOST_BACKEND_H
 #define CXBX_HLE_D3D8_HOST_BACKEND_H
@@ -18,51 +16,22 @@ namespace cxbx
 namespace d3d8
 {
 
-enum class HostBackendFlavor
-{
-    D3D8,
-    Vulkan,
-};
-
-// Pure mapping of a CXBX_HOST_BACKEND value to a backend flavor. P8 cutover:
-// the native Vulkan backend is the default, so null, empty, unrecognized,
-// and "vulkan" (case-insensitive) all select Vulkan; the explicit string
-// "d3d8" opts back into the legacy host-d3d8 presenter. Header-inline so the
-// contract test can compile this file without linking the backend.
-inline HostBackendFlavor HostBackendParseFlavor(const char* value)
-{
-    if(value != nullptr && value[0] != '\0' && _stricmp(value, "d3d8") == 0)
-    {
-        return HostBackendFlavor::D3D8;
-    }
-    return HostBackendFlavor::Vulkan;
-}
-
-// Reads CXBX_HOST_BACKEND through the Win32 environment API (launcher-provided
-// state is not always visible through a CRT environment view) and reports the
-// selection.
-HostBackendFlavor HostBackendFlavorFromEnvironment();
-
-// P0/P1 backend bring-up: when CXBX_HOST_BACKEND=vulkan, creates the
-// persistent Vulkan presenter (instance, Vulkan 1.3 device, Win32 surface,
-// swapchain, and per-frame upload staging) on the render window and logs the
-// outcome under the "VULKAN|" prefix. Rendering keeps flowing through d3d8;
-// from P1 the swapchain owns the window flip. nativeWindow is a borrowed
-// native window handle, mirroring the emulation-window capability contract
-// (consumers do not destroy or retain it).
+// Backend bring-up: creates the persistent Vulkan presenter (instance,
+// Vulkan 1.3 device, Win32 surface, swapchain, and per-frame upload staging)
+// on the render window and logs the outcome under the "VULKAN|" prefix.
+// nativeWindow is a borrowed native window handle, mirroring the
+// emulation-window capability contract (consumers do not destroy or retain
+// it).
 void HostBackendInitialize(const void* nativeWindow);
 
-// P1 presentation handoff: when CXBX_HOST_BACKEND=vulkan and the presenter
-// initialized successfully, the Vulkan swapchain owns the window surface and
-// the d3d8 host device must not Present to the same window. Rendering keeps
-// flowing through d3d8; only the final flip moved.
+// True once the Vulkan swapchain owns the window surface. A hard presenter
+// failure latches it off.
 bool HostBackendPresents();
 
-// Presents one full BGRA frame (top-left origin, pitch in bytes; the d3d8
-// backbuffer as returned by LockRect) through the Vulkan swapchain. Returns
-// false when the presenter cannot take the frame — the caller then falls
-// back to the d3d8 host Present for that frame. A hard presenter failure
-// latches off, and HostBackendPresents() starts returning false.
+// Presents one full BGRA frame (top-left origin, pitch in bytes) through
+// the Vulkan swapchain. Returns false when the presenter cannot take the
+// frame; a hard presenter failure latches off, and HostBackendPresents()
+// starts returning false.
 bool HostBackendPresentFrame(const void* pixels, unsigned int width,
                              unsigned int height, unsigned int pitch);
 
@@ -72,12 +41,10 @@ bool HostBackendPresentFrame(const void* pixels, unsigned int width,
 bool HostBackendPresentExternalFrame(const void* pixels, unsigned int width,
                                      unsigned int height, unsigned int pitch);
 
-// P2 fixed-function rendering: when HostBackendRenders() is true, the HLE
-// routes full-surface clears and pretransformed CPU-vertex draws into the
-// backend's own color target (presented through the P1 present hook), and
-// backbuffer reads are served from that target. d3d8 state that the render
-// path does not consume yet (transforms, most render states) keeps flowing
-// to the host d3d8 device as a shadow, which preserves Get semantics.
+// True when the backend renders: full-surface clears and draws go into the
+// backend's own color target (presented through the swapchain), and
+// backbuffer reads are served from that target. When it is false (the
+// Vulkan device could not be created) every seam call is a no-op.
 bool HostBackendRenders();
 
 // Composite a converted BGRA movie frame over the main backbuffer, scaled to
@@ -127,7 +94,7 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
 bool HostBackendTargetSize(unsigned int* width, unsigned int* height);
 
 // Binds (or unbinds, hostTexture == nullptr) the stage texture for the
-// render path. The caller resolves the host d3d8 texture to pixels
+// render path. The caller resolves the device texture to pixels
 // (LockRect) and passes the level-0 bytes with hostFormat = the host
 // D3DFORMAT value; the renderer uploads, caches by hostTexture identity,
 // and maps the format.
@@ -183,13 +150,12 @@ void HostBackendSetDepthState(unsigned int type, unsigned int value);
 // culling), after Xbox-to-host enumeration conversion.
 void HostBackendSetRasterState(unsigned int state, unsigned int value);
 
-// P8 part 2, phase A: a backend-side mirror of the pure device state the
-// HLE used to consult on the host d3d8 shadow. The Set* forwards, the
-// dedicated record entry points below, and the state-block replay populate
-// it; the Get accessors report the mirrored value and false when the state
-// was never recorded (the caller then falls back to the host d3d8 shadow,
-// which still exists in both flavors today). Keys are the host render-state
-// enumeration and the host transform-state indices the callers already use.
+// A backend-side mirror of the pure device state the HLE reads back. The
+// Set* forwards, the dedicated record entry points below, and the
+// state-block replay populate it; the Get accessors report the mirrored
+// value and false when the state was never recorded (the caller then falls
+// back to the native device's state store). Keys are the D3D8 render-state
+// enumeration and the transform-state indices the callers already use.
 void HostBackendRecordRenderState(unsigned int state, unsigned int value);
 bool HostBackendGetRenderState(unsigned int state, unsigned long* value);
 void HostBackendRecordTransform(unsigned int state, const float* matrix);
@@ -204,7 +170,7 @@ void HostBackendRecordTextureStageState(unsigned int stage, unsigned int type,
 bool HostBackendGetTextureStageState(unsigned int stage, unsigned int type,
                                      unsigned long* value);
 
-// P6 state blocks: backend-side mirrors of the host d3d8 state-block tokens.
+// P6 state blocks: backend-side mirrors of the device's state-block tokens.
 // Begin/end record the backend-relevant state forwards made between them
 // (d3d8 recording semantics; the forwards still apply live), capture stores
 // the live backend state, apply replays a recorded block or restores a
@@ -234,7 +200,7 @@ bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key);
 bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey);
 void HostBackendSetShadowFunc(unsigned int func);
 
-// P6 resource lifetime: the host d3d8 texture/surface was released, so its
+// P6 resource lifetime: the host texture/surface was released, so its
 // pointer can be recycled by a new resource at any time. The backend drops
 // cached uploads and registry entries keyed by that pointer. No-ops when
 // the render path is inactive; unknown keys are ignored.
@@ -259,6 +225,12 @@ bool HostBackendReadMainTarget(void* dst, unsigned int pitch);
 bool HostBackendReadTargetPixels(void* key, void* dst, unsigned int pitch,
                                  unsigned int width, unsigned int height);
 
+// Uploads BGRA8 rows into a keyed registry target (the main target for a
+// null key). Returns false when the render path is not active, the key has
+// no registered target, or the extent exceeds it.
+bool HostBackendWriteTargetPixels(void* key, const void* source, unsigned int pitch,
+                                  unsigned int width, unsigned int height);
+
 // Binds a cube map on the stage (six square faces, face-major, D3D8 face
 // order). False when the render path is inactive or the bind was refused.
 bool HostBackendSetCubeTexture(unsigned int stage, void* key,
@@ -272,12 +244,9 @@ bool HostBackendSetVolumeTexture(unsigned int stage, void* key,
                                  unsigned int width, unsigned int height,
                                  unsigned int depth, unsigned int hostFormat);
 
-// Releases everything the selected backend owns (the Vulkan presenter's
-// device, swapchain, and instance).
+// Releases everything the backend owns (the Vulkan presenter's device,
+// swapchain, and instance).
 void HostBackendShutdown();
-
-// The flavor selected at initialization (D3D8 before the first call).
-HostBackendFlavor HostBackendActive();
 
 } // namespace d3d8
 } // namespace cxbx

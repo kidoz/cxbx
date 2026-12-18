@@ -20,7 +20,8 @@ For a graphics regression, [capture an NV2A frame](how-to/capture-nv2a.md),
 [inspect offline state and pixels](how-to/inspect-nv2a-capture.md).
 The [capture reference](reference/nv2a-capture.md) defines the format and replay
 contracts; [title-debugging design](explanation/title-debugging.md) explains
-why the evidence is collected.
+why the evidence is collected. The [Vulkan host backend](explanation/vulkan-backend.md)
+explains how Direct3D HLE calls become presented frames.
 
 ## Project records and assets
 

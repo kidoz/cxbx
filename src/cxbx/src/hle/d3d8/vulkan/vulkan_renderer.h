@@ -25,7 +25,7 @@ namespace vulkan
 // width/height follow the emulated device's backbuffer dimensions. The
 // device/queue/image handles are opaque Vulkan handles passed through
 // void* so this internal header needs no Vulkan declarations. debugUtils
-// mirrors the d3d8 flavor's CXBX_D3D_PERF_MARKERS: VK_EXT_debug_utils
+// mirrors the CXBX_D3D_PERF_MARKERS events: VK_EXT_debug_utils
 // frame/draw labels and object names make external captures
 // (RenderDoc/apitrace) self-describing; it requires the instance to have
 // the debug_utils extension enabled.
@@ -198,6 +198,12 @@ bool RendererReadMainTarget(void* dst, unsigned int pitch);
 bool RendererReadTargetPixels(void* key, void* dst, unsigned int pitch,
                               unsigned int width, unsigned int height);
 
+// Submits the pending batch, then uploads BGRA8 rows (top-left origin) into
+// a keyed registry target; a null key is the main target. Returns false when
+// no target is registered under the key or the extent exceeds the target.
+bool RendererWriteTargetPixels(void* key, const void* source, unsigned int pitch,
+                               unsigned int width, unsigned int height);
+
 // Opaque, full-backbuffer BGRA video overlay, independent of guest render
 // state and the currently bound render target. Copies the supplied pixels
 // before returning; subsequent draws retain all of their previous state.
@@ -215,7 +221,7 @@ bool RendererCopyToSwapchain(std::uint64_t swapchainImage,
                              std::uint64_t acquireSemaphore);
 
 // P6 state blocks: capture/restore the guest-visible renderer state under a
-// caller-chosen token (the host d3d8 state-block token; 0 is rejected).
+// caller-chosen token (the device's state-block token; 0 is rejected).
 // Capture stores a full snapshot (raster/depth/alpha, texture-stage state
 // and bindings, combiner definition and constants, viewport); apply restores
 // it. Texture bindings restore by cache key: a binding whose upload was
@@ -233,7 +239,7 @@ void RendererStateBlockDelete(unsigned int token);
 bool RendererRebindStageTexture(unsigned int stage, void* key);
 
 // P6 resource lifetime: drops backend state for a released host resource.
-// The host d3d8 object is gone, so its pointer can be recycled by a new
+// The host object is gone, so its pointer can be recycled by a new
 // texture/surface at any time; cached uploads or registry entries keyed by
 // it must not survive. Unknown keys are ignored. Pending GPU work is
 // submitted before destruction, and stage bindings referencing the dropped

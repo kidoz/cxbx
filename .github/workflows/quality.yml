@@ -45,7 +45,6 @@ jobs:
               'clang-format',
               'clang-tidy',
               'git-clang-format',
-              'llvm-dlltool',
               'llvm-lib',
               'llvm-rc',
               'ninja'

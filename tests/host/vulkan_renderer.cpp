@@ -125,6 +125,60 @@ bool Run(const char* scenario)
         vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
         return Pixel(16, 16, Red) && Pixel(100, 100, Blue);
     }
+    if(std::strcmp(scenario, "target_write") == 0)
+    {
+        // CPU rows uploaded into a keyed target, read back, then drawn over;
+        // refused for an unknown key or an oversized extent; and the same
+        // for the main target.
+        int key = 0;
+        vk::RendererSetRenderTarget(&key, 64, 32, nullptr, &key);
+        std::vector<std::uint32_t> rows(64 * 32);
+        for(unsigned int y = 0; y < 32; ++y)
+        {
+            for(unsigned int x = 0; x < 64; ++x)
+            {
+                rows[y * 64 + x] = x < 32 ? Red : Green;
+            }
+        }
+        if(!vk::RendererWriteTargetPixels(&key, rows.data(), 64 * 4, 64, 32))
+        {
+            return false;
+        }
+        std::vector<std::uint32_t> read(64 * 32, 0);
+        if(!vk::RendererReadTargetPixels(&key, read.data(), 64 * 4, 64, 32) ||
+           read != rows)
+        {
+            std::fprintf(stderr, "keyed target upload did not read back\n");
+            return false;
+        }
+        if(!Draw(0, 0, Blue))
+        {
+            return false;
+        }
+        if(!vk::RendererReadTargetPixels(&key, read.data(), 64 * 4, 64, 32) ||
+           read[0] != Blue || (read[20 * 64 + 20] & 0xFFFFFF) != (Red & 0xFFFFFF) ||
+           (read[31 * 64 + 63] & 0xFFFFFF) != (Green & 0xFFFFFF))
+        {
+            std::fprintf(stderr, "a draw over an uploaded target lost the upload\n");
+            return false;
+        }
+        int missing = 0;
+        if(vk::RendererWriteTargetPixels(&missing, rows.data(), 64 * 4, 64, 32) ||
+           vk::RendererWriteTargetPixels(&key, rows.data(), 64 * 4, 64, 33))
+        {
+            std::fprintf(stderr, "an unreachable or oversized target write succeeded\n");
+            return false;
+        }
+        vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
+        std::vector<std::uint32_t> frame(Width * Height, Red);
+        if(!vk::RendererWriteTargetPixels(nullptr, frame.data(), Width * 4, Width, Height) ||
+           !Pixel(600, 400, Red))
+        {
+            std::fprintf(stderr, "main target upload did not read back\n");
+            return false;
+        }
+        return Draw(8, 8, Green) && Pixel(16, 16, Green) && Pixel(400, 400, Red);
+    }
     if(std::strcmp(scenario, "combiner") == 0)
     {
         // One combiner: r0 = C0 * diffuse; C0 maps to runtime constant 7.
@@ -811,14 +865,16 @@ bool Run(const char* scenario)
         vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
         return vk::RendererClear(1, Blue, 1, 0) && Pixel(100, 100, Blue);
     }
-    if(std::strcmp(scenario, "turok144") == 0)
+    if(std::strcmp(scenario, "cpu_fallback") == 0)
     {
-        // Temporary bring-up probe: the Turok Evolution frontend draw shape.
-        // EmuVshCpuVertex layout (144 bytes) with the draw's diffuse @20,
-        // texCoords[0] @28 (vec4), fogValue @140; translated one-combiner
-        // shader ("output = t0"); depth on (LEQUAL, write), texture unbound
-        // (samples the white dummy).
-        struct Vertex144
+        // The CPU vertex-fallback layout (EmuVshCpuVertex) that
+        // EmuVshDrawPrimitiveUp submits whenever a title's vertex program
+        // cannot be translated: Turok Evolution draws its whole frontend and
+        // world this way. Position, diffuse, four vec4 texcoord sets and the
+        // o[FOG] float are spread over 144 bytes, and the vertices carry a
+        // small rhw with z just under 1.0 -- unlike the compact layouts
+        // above.
+        struct CpuVertex
         {
             float x, y, z, rhw;
             float pointSize;
@@ -830,147 +886,120 @@ bool Run(const char* scenario)
             float specularComponents[4];
             float fogValue;
         };
-        std::uint32_t def60[60] = {};
-        def60[0] = 0x00000000;
-        def60[8] = 0x200C0300;
-        def60[9] = 0x00001180;
-        def60[34] = 0xC8200000;
-        def60[45] = 0x000000C0;
-        def60[53] = 0x00011101;
-        def60[54] = 0x00000001;
-        def60[57] = 0xFFFFFFFF;
-        def60[58] = 0xFFFFFFFF;
-        vk::RendererSetPixelShader(def60);
-        vk::RendererSetDepthState(0, 1);
-        vk::RendererSetDepthState(1, 1);
-        vk::RendererSetDepthState(2, 4);
-        vk::RendererSetRasterState(22, 2);
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
+        static_assert(sizeof(CpuVertex) == 144 && offsetof(CpuVertex, diffuse) == 20 &&
+                          offsetof(CpuVertex, texCoords) == 28 &&
+                          offsetof(CpuVertex, fogValue) == 140,
+                      "the draw must submit the production layout at its "
+                      "production offsets");
 
-        auto make = [](float x, float y, float z, std::uint32_t diffuse,
-                       float rhw, bool flip)
-        {
-            Vertex144 vertex{};
-            vertex.x = flip ? (x < 40.0f ? x + 64.0f : x - 64.0f) : x;
-            vertex.y = y;
-            vertex.z = z;
-            vertex.rhw = rhw;
-            vertex.pointSize = 1.0f;
-            vertex.diffuse = diffuse;
-            vertex.specular = 0xFF000000u;
-            vertex.texCoords[0][0] = 0.25f;
-            vertex.texCoords[0][1] = 0.5f;
-            vertex.texCoords[0][2] = 0.0f;
-            vertex.texCoords[0][3] = 1.0f;
-            vertex.texCoords[1][3] = 1.0f;
-            vertex.texCoords[2][3] = 1.0f;
-            vertex.texCoords[3][3] = 1.0f;
-            vertex.clipPosition[3] = rhw != 0.0f ? 1.0f / rhw : 1.0f;
-            vertex.fogValue = 1.0f;
-            return vertex;
-        };
-        const std::array<Vertex144, 6> quad = {
-            make(8.0f, 8.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false),
-            make(72.0f, 8.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false),
-            make(8.0f, 72.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false),
-            make(72.0f, 8.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false),
-            make(72.0f, 72.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false),
-            make(8.0f, 72.0f, 0.9998686f, 0xFF795B3Fu, 0.0016238f, false)
-        };
-        const std::array<Vertex144, 6> quadFlipped = {
-            make(8.0f, 8.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true),
-            make(72.0f, 8.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true),
-            make(8.0f, 72.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true),
-            make(72.0f, 8.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true),
-            make(72.0f, 72.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true),
-            make(8.0f, 72.0f, 0.9998686f, 0xFF00FF00u, 0.0016238f, true)
-        };
+        // Turok Evolution's one-combiner material, r0.rgb = t0.rgb.
+        std::array<std::uint32_t, 60> shader = {};
+        shader[8] = 0x200C0300;
+        shader[9] = 0x00001180;
+        shader[34] = 0xC8200000;
+        shader[45] = 0x000000C0;
+        shader[53] = 0x00011101;
+        shader[54] = 0x00000001;
+        shader[57] = shader[58] = 0xFFFFFFFFu;
+        vk::RendererSetPixelShader(shader.data());
 
-        // Run every sub-probe regardless; report each.
-        bool allPassed = true;
-        auto check = [&](const char* label, bool drawn, unsigned x, unsigned y,
-                         std::uint32_t expected)
+        // One texel of this 2x2 texture per screen quadrant.
+        const std::array<std::uint32_t, 4> texels = { Red, Green, Blue, 0xFFFFFFFFu };
+        int textureKey = 0;
+        if(!vk::RendererSetTexture(0, &textureKey, texels.data(), 8, 2, 2, 21))
         {
-            std::vector<std::uint32_t> pixels(Width * Height);
-            const bool read =
-                vk::RendererReadMainTarget(pixels.data(), Width * 4);
-            const std::uint32_t actual =
-                read ? pixels[y * Width + x] & 0xFFFFFFu : 0u;
-            const bool ok = drawn && read && actual == expected;
-            std::printf("PROBE %s: %s (got %06X want %06X)\n", label,
-                        ok ? "PASS" : "FAIL", actual, expected);
-            return ok;
-        };
-
-        std::printf("PROBE A1: 144/sets4/fog140, z=0.99987 rhw=0.0016\n");
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A1", vk::RendererDrawUP(4, 2, quad.data(), 144,
-                                                    20, 28, 4, 140),
-                           40, 40, 0x795B3Fu);
-        std::printf("PROBE A1F: flipped winding\n");
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A1F", vk::RendererDrawUP(4, 2, quadFlipped.data(),
-                                                     144, 20, 28, 4, 140),
-                           40, 40, 0x00FF00u);
-        std::printf("PROBE A2: same, z=0.5 rhw=1\n");
-        {
-            auto flat = quad;
-            for(auto& vertex : flat)
-            {
-                vertex.z = 0.5f;
-                vertex.rhw = 1.0f;
-                vertex.clipPosition[3] = 1.0f;
-            }
-            auto flatFlipped = quadFlipped;
-            for(auto& vertex : flatFlipped)
-            {
-                vertex.z = 0.5f;
-                vertex.rhw = 1.0f;
-                vertex.clipPosition[3] = 1.0f;
-            }
-            vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-            allPassed &= check("A2", vk::RendererDrawUP(4, 2, flat.data(), 144,
-                                                        20, 28, 4, 140),
-                               40, 40, 0x795B3Fu);
-            vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-            allPassed &= check("A2F", vk::RendererDrawUP(
-                                          4, 2, flatFlipped.data(), 144, 20,
-                                          28, 4, 140),
-                               40, 40, 0x00FF00u);
+            return false;
         }
-        std::printf("PROBE A3: 144/sets0/fog140\n");
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A3", vk::RendererDrawUP(4, 2, quad.data(), 144,
-                                                    20, 28, 0, 140),
-                           40, 40, 0x795B3Fu);
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A3F", vk::RendererDrawUP(4, 2, quadFlipped.data(),
-                                                     144, 20, 28, 0, 140),
-                           40, 40, 0x00FF00u);
-        std::printf("PROBE A4: 144/sets4/nofog\n");
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A4", vk::RendererDrawUP(4, 2, quad.data(), 144,
-                                                    20, 28, 4,
-                                                    0xFFFFFFFFu),
-                           40, 40, 0x795B3Fu);
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        allPassed &= check("A4F", vk::RendererDrawUP(4, 2, quadFlipped.data(),
-                                                     144, 20, 28, 4,
-                                                     0xFFFFFFFFu),
-                           40, 40, 0x00FF00u);
-        std::printf("PROBE A5: depth disabled\n");
-        vk::RendererSetDepthState(0, 0);
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        const bool drawnA5 =
-            vk::RendererDrawUP(4, 2, quad.data(), 144, 20, 28, 4, 140);
-        vk::RendererClear(7, 0xFF000000, 1.0f, 0);
-        const bool drawnA5F =
-            vk::RendererDrawUP(4, 2, quadFlipped.data(), 144, 20, 28, 4, 140);
-        vk::RendererSetDepthState(0, 1);
-        allPassed &= check("A5", drawnA5, 40, 40, 0x795B3Fu);
-        allPassed &= check("A5F", drawnA5F, 40, 40, 0x00FF00u);
-        std::printf("allPassed=%d\n", allPassed ? 1 : 0);
-        return allPassed;
+
+        vk::RendererSetDepthState(0, 1);   // ZENABLE
+        vk::RendererSetDepthState(1, 1);   // ZWRITEENABLE
+        vk::RendererSetDepthState(2, 4);   // LEQUAL
+        vk::RendererSetRasterState(22, 2); // D3DCULL_CW
+        if(!vk::RendererClear(3, Blue, 1.0f, 0))
+        {
+            return false;
+        }
+
+        // A 128x128 quad at (ox, oy). Corners run top-left, top-right,
+        // bottom-left, bottom-right; uv[corner] is texcoord set 0.
+        const auto quad = [&](float ox, float oy, float z,
+                              const float (&uv)[4][4], float fog, bool clockwise)
+        {
+            static constexpr int order[2][6] = {
+                { 0, 2, 1, 2, 3, 1 }, // counterclockwise
+                { 0, 1, 2, 1, 3, 2 }, // clockwise
+            };
+            std::array<CpuVertex, 6> verts{};
+            for(std::size_t i = 0; i < verts.size(); ++i)
+            {
+                const int corner = order[clockwise ? 1 : 0][i];
+                CpuVertex& v = verts[i];
+                v.x = ox + ((corner & 1) != 0 ? 128.0f : 0.0f);
+                v.y = oy + ((corner & 2) != 0 ? 128.0f : 0.0f);
+                v.z = z;
+                v.rhw = 0.0016238f;
+                v.pointSize = 1.0f;
+                v.diffuse = 0xFF000000u; // r0 = t0 never reads it
+                v.specular = 0xFF000000u;
+                for(std::uint32_t set = 0; set < 4; ++set)
+                {
+                    // Only set 0 is sampled; the rest must stay inert even
+                    // when they name another texel.
+                    v.texCoords[set][0] = set == 0 ? uv[corner][0] : 0.75f;
+                    v.texCoords[set][1] = set == 0 ? uv[corner][1] : 0.75f;
+                    v.texCoords[set][2] = 0.0f;
+                    v.texCoords[set][3] = 1.0f;
+                }
+                v.clipPosition[0] = v.clipPosition[1] = 7.0f;
+                v.clipPosition[2] = v.clipPosition[3] = 7.0f;
+                v.diffuseComponents[0] = v.diffuseComponents[1] = 2.0f;
+                v.diffuseComponents[2] = v.diffuseComponents[3] = 2.0f;
+                v.specularComponents[0] = v.specularComponents[1] = 3.0f;
+                v.specularComponents[2] = v.specularComponents[3] = 3.0f;
+                v.fogValue = fog;
+            }
+            return vk::RendererDrawUP(4, 2, verts.data(), sizeof(CpuVertex),
+                                      offsetof(CpuVertex, diffuse),
+                                      offsetof(CpuVertex, texCoords), 4,
+                                      offsetof(CpuVertex, fogValue));
+        };
+        const float quadrant[4][4] = { { 0, 0, 0, 1 }, { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 1, 1, 0, 1 } };
+        const float whiteTexel[4][4] = { { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 } };
+
+        // z = 0.9998686 at rhw = 0.0016238 must pass LEQUAL against the
+        // cleared far plane, land at the submitted screen position and read
+        // texcoord set 0.
+        if(!quad(16, 16, 0.9998686f, quadrant, 1.0f, false) ||
+           !Pixel(48, 48, Red) || !Pixel(112, 48, Green) ||
+           !Pixel(48, 112, Blue) || !Pixel(112, 112, 0xFFFFFFu))
+        {
+            return false;
+        }
+        // A farther draw over it fails the depth test; a nearer one replaces it.
+        if(!quad(16, 16, 0.99999f, whiteTexel, 1.0f, false) || !Pixel(48, 48, Red) ||
+           !quad(16, 16, 0.5f, whiteTexel, 1.0f, false) || !Pixel(48, 48, 0xFFFFFFu))
+        {
+            return false;
+        }
+        // The o[FOG] float at offset 140: mode NONE passes it through.
+        vk::RendererSetFogColor(Green);
+        vk::RendererSetFogState(1, 0, 0x3F800000u, 0x3F800000u, 0x3F800000u);
+        if(!quad(176, 16, 0.9998686f, quadrant, 0.0f, false) ||
+           !Pixel(208, 48, Green) ||
+           !quad(336, 16, 0.9998686f, quadrant, 1.0f, false) ||
+           !Pixel(368, 48, Red))
+        {
+            return false;
+        }
+        vk::RendererSetFogState(0, 0, 0u, 0x3F800000u, 0x3F800000u);
+        // D3DCULL_CW rejects the clockwise winding; D3DCULL_NONE draws it.
+        if(!quad(16, 176, 0.9998686f, quadrant, 1.0f, true) || !Pixel(48, 208, Blue))
+        {
+            return false;
+        }
+        vk::RendererSetRasterState(22, 1); // D3DCULL_NONE
+        return quad(16, 176, 0.9998686f, quadrant, 1.0f, true) &&
+               Pixel(48, 208, Red);
     }
     return false;
 }

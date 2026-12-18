@@ -189,12 +189,11 @@ int main()
 
     constexpr auto steps = cxbx::d3d::PresentSceneSteps();
     if(steps[0] != cxbx::d3d::PresentSceneStep::EndScene ||
-       steps[1] != cxbx::d3d::PresentSceneStep::CaptureMirror ||
-       steps[2] != cxbx::d3d::PresentSceneStep::Present ||
-       steps[3] != cxbx::d3d::PresentSceneStep::BlitMirror ||
-       steps[4] != cxbx::d3d::PresentSceneStep::BeginScene)
+       steps[1] != cxbx::d3d::PresentSceneStep::Present ||
+       steps[2] != cxbx::d3d::PresentSceneStep::BeginScene)
     {
-        std::fputs("D3D8 presentation must capture before Present and blit afterward\n", stderr);
+        std::fputs("D3D8 presentation must end the scene, present, and begin the next\n",
+                   stderr);
         return 1;
     }
     if(cxbx::d3d::NextPresentDeadline(100, 0, 16) != 116 ||
@@ -204,29 +203,6 @@ int main()
        cxbx::d3d::NextPresentDeadline(149, 116, 0) != 116)
     {
         std::fputs("present pacing must advance past elapsed display periods\n", stderr);
-        return 1;
-    }
-    if(!cxbx::d3d::MirrorWindowEnabled(nullptr))
-    {
-        std::fputs("unset mirror setting must enable visible HLE frames\n", stderr);
-        return 1;
-    }
-    if(cxbx::d3d::MirrorWindowEnabled("0"))
-    {
-        std::fputs("CXBX_D3D_WINDOW=0 must disable the mirror\n", stderr);
-        return 1;
-    }
-    if(!cxbx::d3d::MirrorWindowEnabled("1"))
-    {
-        std::fputs("CXBX_D3D_WINDOW=1 must enable the mirror\n", stderr);
-        return 1;
-    }
-    if(cxbx::d3d::ControlProbeEnabled(nullptr) ||
-       cxbx::d3d::ControlProbeEnabled("0") ||
-       !cxbx::d3d::ControlProbeEnabled("1") ||
-       cxbx::d3d::ControlProbeEnabled("10"))
-    {
-        std::fputs("CXBX_D3D_CONTROL_PROBE must accept only the exact value 1\n", stderr);
         return 1;
     }
 

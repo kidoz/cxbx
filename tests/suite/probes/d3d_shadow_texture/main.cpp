@@ -1,17 +1,13 @@
 // d3d_shadow_texture -- pixel-exact verification of NV2A shadow-map
 // sampling under the native Vulkan backend. Historically depth textures
-// sampled white (the depth content lives in the backend target's depth
-// image; locking a host depth texture faults inside the Vulkan ICD).
+// sampled white: the depth content lives in the backend target's depth
+// image, not in the texture's CPU storage.
 //
 // The probe renders into a 64x64 render-target pair (colour + depth
 // texture, exactly as d3d_render_to_texture creates them), clears depth to
 // 0.5, then binds the DEPTH texture on stage 0 with
 // D3DRS_SHADOWFUNC=LESSEQUAL and draws two quads whose 4-float texcoords
 // carry the reference r: r=0.7 lights (0.5 <= 0.7) and r=0.3 stays dark.
-//
-// Vulkan-only: host D3D8 cannot sample a depth-stencil texture the Xbox
-// way, so the pixel checks are pinned with CXBX_HOST_BACKEND=vulkan in
-// probe.toml.
 //
 // Readback discipline (see d3d_clear_present): all rendering first, one
 // LockRect readback at the end, no Present afterward.

@@ -54,6 +54,7 @@ namespace xboxkrnl
 #include "host_input_lifecycle.h"
 #include "shared_video_config.h"
 #include "host_backend.h"
+#include "native_bridge.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
 #include "core/d3d_pixel_shader_translate.h"
@@ -115,6 +116,9 @@ static bool EmuD3DIsReadableRange(const void* base, DWORD bytes);
 static void EmuCommitTextureContainerLocks();
 static void EmuForgetTextureContainerState(XTL::IDirect3DBaseTexture8* pHostTexture);
 static void EmuInvalidateTextureContainerForSurface(XTL::IDirect3DSurface8* pLevelHostSurface);
+static void EmuMirrorCopiedRectsToTrackedLinear(
+    XTL::IDirect3DSurface8* pHostSource, XTL::IDirect3DSurface8* pHostDestination,
+    CONST RECT* pSourceRectsArray, UINT cRects, CONST POINT* pDestPointsArray);
 static bool EmuCopyRectsFromTargetNative(XTL::X_D3DSurface* pSourceSurface,
                                          XTL::X_D3DSurface* pDestinationSurface,
                                          CONST RECT* pSourceRectsArray,
@@ -124,10 +128,12 @@ static bool EmuCopyRectsFromTargetNative(XTL::X_D3DSurface* pSourceSurface,
 // ******************************************************************
 // * Static Variable(s)
 // ******************************************************************
-static XTL::LPDIRECT3D8 g_pD3D8 = NULL;             // Direct3D8
 static XTL::LPDIRECT3DDEVICE8 g_pD3DDevice8 = NULL; // Direct3D8 Device
+// g_pD3DDevice8 is the HLE-owned device (native_bridge.h); no host
+// Direct3D8 runtime is involved. The device is owned through this pointer:
+// its Release() never reaches zero, so the device proxy destroys it.
+static cxbx::d3d8::native::Device* g_pNativeDevice = NULL;
 static BOOL g_bSupportsYUY2 = FALSE;                // Does device support YUY2 overlays?
-static BOOL g_bYuvEnable = FALSE;                   // D3DRS_YUVENABLE: sample bound textures as YUY2 and convert to RGB
 static BOOL g_bStage0ConvertedYuv = FALSE;
 static XTL::LPDIRECTDRAW7 g_pDD7 = NULL;                // DirectDraw7
 static XTL::LPDIRECTDRAWSURFACE7 g_pDDSPrimary = NULL;  // DirectDraw7 Primary Surface
@@ -135,12 +141,9 @@ static XTL::LPDIRECTDRAWSURFACE7 g_pDDSOverlay7 = NULL; // DirectDraw7 Overlay S
 static DWORD g_dwOverlayW = 640;                        // Cached Overlay Width
 static DWORD g_dwOverlayH = 480;                        // Cached Overlay Height
 
-// Converted RGB copy of the latest UpdateOverlay frame (owned by the YUY2
-// conversion cache, do not Release); composited over the backbuffer at Swap
-// while the title keeps the overlay enabled. Under the native flavor the
-// frame stays a CPU BGRA block (the shared YUY2 conversion cache) and the
-// backend composites it directly.
-static XTL::IDirect3DTexture8* g_pOverlayFrameTexture = NULL;
+// Converted copy of the latest UpdateOverlay frame (a CPU BGRA block owned
+// by the shared YUY2 conversion cache); composited over the backbuffer at
+// Swap while the title keeps the overlay enabled.
 static const BYTE* g_pOverlayFrameBgra = nullptr;
 static DWORD g_dwOverlayFrameW = 0, g_dwOverlayFrameH = 0;
 static std::atomic<std::uint32_t> g_OverlayFrameGeneration{ 0 };
@@ -176,8 +179,8 @@ static INT g_D3DPerfEventDepth = 0;
 
 // Last D3D wrapper entered -- a lightweight (single store) entry trace so the
 // vectored-exception dump can name the HLE wrapper that was on the call path
-// when host d3d8 throws (e.g. the 0xE06D7363/D3DERR_NOTAVAILABLE storm on the
-// Turok Evolution render path). Printed by the vectored handler in
+// when the guest faults (originally the 0xE06D7363/D3DERR_NOTAVAILABLE storm
+// on the Turok Evolution render path). Printed by the vectored handler in
 // emulation_runtime.cpp via
 // EmuGetLastD3DCall(). The store is now unconditional (it earned its keep on
 // every Turok crash triage); CXBX_D3D_CALL_STATS additionally counts the
@@ -319,37 +322,6 @@ static void EmuFrameProfileFrame(void)
     g_FrameProfile.frames = 0;
 }
 
-// Host-forward cache: the HLE re-forwards large volumes of unchanged state on
-// every push-buffer decode (Turok Evolution: ~4,000 Set* calls per frame, most
-// byte-identical). Each mirrored entry holds the last value actually sent to
-// the host device; a wrapper skips its host call when the new value matches.
-// The cache expires wholesale wherever host state changes outside the wrappers
-// (state-block applies, direct helper calls), so a stale skip is impossible.
-static DWORD g_EmuForwardedConstants[96 * 4];
-static bool g_EmuForwardedConstantValid[96];
-static DWORD g_EmuForwardedTransforms[256][16];
-static bool g_EmuForwardedTransformValid[256];
-static const void* g_EmuForwardedStreamResource[16];
-static DWORD g_EmuForwardedStreamStride[16];
-static bool g_EmuForwardedStreamValid[16];
-static bool g_EmuForwardCacheExpired = true;
-
-static void EmuForwardCacheFlush(void)
-{
-    g_EmuForwardCacheExpired = true;
-}
-
-static void EmuForwardCacheExpire(void)
-{
-    if(g_EmuForwardCacheExpired)
-    {
-        ZeroMemory(g_EmuForwardedConstantValid, sizeof(g_EmuForwardedConstantValid));
-        ZeroMemory(g_EmuForwardedTransformValid, sizeof(g_EmuForwardedTransformValid));
-        ZeroMemory(g_EmuForwardedStreamValid, sizeof(g_EmuForwardedStreamValid));
-        g_EmuForwardCacheExpired = false;
-    }
-}
-
 static void EmuD3DDumpCallStats(void)
 {
     printf("D3DSTAT| ---- calls since last dump ----\n");
@@ -395,105 +367,38 @@ static HRESULT EmuHostEndScene()
     }
 }
 
-// Native-Vulkan migration P1: with the backend presenting, the composed d3d8
-// backbuffer is uploaded to the swapchain and the host device must not flip
-// its own swapchain on the same window. The frame is copied 1:1 (the Xbox
-// Present rect parameters stay d3d8-side until the render path migrates).
+/// Presents the backend render target through the Vulkan swapchain. The Xbox
+// Present rectangle parameters stay unused: the backend presents its whole
+// target.
 static bool EmuPresentViaVulkan()
 {
-    // P2 render path: the frame content lives in the backend render target;
-    // present it directly instead of reading the d3d8 backbuffer.
-    if(cxbx::d3d8::HostBackendRenders())
-    {
-        return cxbx::d3d8::HostBackendPresentFrame(nullptr, 0, 0, 0);
-    }
-    XTL::IDirect3DSurface8* backBuffer = nullptr;
-    bool presented = false;
-    __try
-    {
-        if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
-               0, XTL::D3DBACKBUFFER_TYPE_MONO, &backBuffer)) &&
-           backBuffer != nullptr)
-        {
-            XTL::D3DSURFACE_DESC description = {
-                XTL::D3DFMT_UNKNOWN, XTL::D3DRTYPE_SURFACE, 0, XTL::D3DPOOL_DEFAULT,
-                0, XTL::D3DMULTISAMPLE_NONE, 0, 0
-            };
-            if(SUCCEEDED(backBuffer->GetDesc(&description)) &&
-               ((int)description.Format == 21 /*D3DFMT_A8R8G8B8*/ ||
-                (int)description.Format == 22 /*D3DFMT_X8R8G8B8*/))
-            {
-                XTL::D3DLOCKED_RECT locked{};
-                if(SUCCEEDED(backBuffer->LockRect(&locked, nullptr, D3DLOCK_READONLY)))
-                {
-                    presented = cxbx::d3d8::HostBackendPresentFrame(
-                        locked.pBits, description.Width, description.Height,
-                        (unsigned)locked.Pitch);
-                    backBuffer->UnlockRect();
-                }
-            }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        presented = false;
-    }
-    if(backBuffer != nullptr)
-    {
-        backBuffer->Release();
-    }
-    return presented;
+    return cxbx::d3d8::HostBackendPresentFrame(nullptr, 0, 0, 0);
 }
 
-// Whether the host presents in exclusive fullscreen. The Vulkan backend
-// presents windowed only: its swapchain owns the emulator window and the
-// host d3d8 device is parked on a hidden dummy window that must never own
-// an exclusive mode (a fullscreen host Present would flip the dummy window
-// and show nothing). Decided from the CXBX_HOST_BACKEND selection rather
-// than HostBackendPresents(): the render window is created before the
-// presenter exists, and window style, device mode, and Present routing
-// must agree.
+// The Vulkan backend presents windowed only: its swapchain owns the emulator
+// window, so the fullscreen video setting is ignored.
 static bool EmuHostFullscreen()
 {
     if(!g_XBVideo.GetFullscreen())
     {
         return false;
     }
-    if(cxbx::d3d8::HostBackendFlavorFromEnvironment() !=
-       cxbx::d3d8::HostBackendFlavor::Vulkan)
-    {
-        return true;
-    }
     static bool s_Reported = false;
     if(!s_Reported)
     {
         s_Reported = true;
-        printf("VULKAN| fullscreen video setting ignored: CXBX_HOST_BACKEND="
-               "vulkan presents windowed\n");
+        printf("VULKAN| fullscreen video setting ignored: the Vulkan backend "
+               "presents windowed\n");
     }
     return false;
 }
 
-static HRESULT EmuHostPresent(const RECT* sourceRect, const RECT* destinationRect,
-                              HWND destinationWindow, const RGNDATA* dirtyRegion)
+static HRESULT EmuHostPresent(const RECT*, const RECT*, HWND, const RGNDATA*)
 {
-    if(cxbx::d3d8::HostBackendPresents())
-    {
-        if(EmuPresentViaVulkan())
-        {
-            return D3D_OK;
-        }
-        // The presenter cannot take this frame; d3d8 keeps the window alive.
-    }
-    __try
-    {
-        return g_pD3DDevice8->Present(sourceRect, destinationRect, destinationWindow,
-                                      dirtyRegion);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+    // Without a renderer there is nothing to present: the window keeps its
+    // last frame and the guest keeps running.
+    EmuPresentViaVulkan();
+    return D3D_OK;
 }
 
 static HRESULT EmuHostBeginScene()
@@ -587,188 +492,6 @@ static bool EmuVulkanSyncBackbufferShadow()
     return true;
 }
 
-static bool EmuReadHostBackbufferPixel(UINT x, UINT y, DWORD& pixel)
-{
-    if(cxbx::d3d8::HostBackendRenders())
-    {
-        if(!EmuVulkanSyncBackbufferShadow() || x >= g_EmuVulkanShadowWidth ||
-           y >= g_EmuVulkanShadowHeight)
-        {
-            return false;
-        }
-        const BYTE* row = g_EmuVulkanShadow +
-                          static_cast<std::size_t>(y) * g_EmuVulkanShadowPitch;
-        std::memcpy(&pixel, row + static_cast<std::size_t>(x) * sizeof(pixel),
-                    sizeof(pixel));
-        return true;
-    }
-
-    XTL::IDirect3DSurface8* backBuffer = nullptr;
-    bool read = false;
-    __try
-    {
-        if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
-               0, XTL::D3DBACKBUFFER_TYPE_MONO, &backBuffer)) &&
-           backBuffer != nullptr)
-        {
-            XTL::D3DSURFACE_DESC description = {
-                XTL::D3DFMT_UNKNOWN, XTL::D3DRTYPE_SURFACE, 0, XTL::D3DPOOL_DEFAULT,
-                0, XTL::D3DMULTISAMPLE_NONE, 0, 0
-            };
-            XTL::D3DLOCKED_RECT locked{};
-            if(SUCCEEDED(backBuffer->GetDesc(&description)) && x < description.Width &&
-               y < description.Height &&
-               SUCCEEDED(backBuffer->LockRect(&locked, nullptr, D3DLOCK_READONLY)))
-            {
-                const BYTE* row = static_cast<const BYTE*>(locked.pBits) +
-                                  static_cast<std::size_t>(y) * locked.Pitch;
-                std::memcpy(&pixel, row + static_cast<std::size_t>(x) * sizeof(pixel),
-                            sizeof(pixel));
-                backBuffer->UnlockRect();
-                read = true;
-            }
-            backBuffer->Release();
-            backBuffer = nullptr;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        if(backBuffer != nullptr)
-        {
-            backBuffer->Release();
-        }
-        read = false;
-    }
-    return read;
-}
-
-static void EmuDrawHostControlTriangles(HRESULT& simpleResult, HRESULT& complexResult)
-{
-    struct ControlVertex
-    {
-        float x;
-        float y;
-        float z;
-        float rhw;
-        DWORD diffuse;
-    };
-    struct ComplexControlVertex
-    {
-        float x;
-        float y;
-        float z;
-        float rhw;
-        float pointSize;
-        DWORD diffuse;
-        DWORD specular;
-        float texCoords[4][2];
-    };
-    const ControlVertex vertices[3] = {
-        { 16.0f, 16.0f, 0.0f, 1.0f, 0xFFFF00FFu },
-        { 96.0f, 16.0f, 0.0f, 1.0f, 0xFFFF00FFu },
-        { 16.0f, 96.0f, 0.0f, 1.0f, 0xFFFF00FFu },
-    };
-    const ComplexControlVertex complexVertices[3] = {
-        { 128.0f, 16.0f, 0.0f, 1.0f, 1.0f, 0xFF00FFFFu, 0, {} },
-        { 208.0f, 16.0f, 0.0f, 1.0f, 1.0f, 0xFF00FFFFu, 0, {} },
-        { 128.0f, 96.0f, 0.0f, 1.0f, 1.0f, 0xFF00FFFFu, 0, {} },
-    };
-    DWORD savedState = 0;
-    simpleResult = D3DERR_INVALIDCALL;
-    complexResult = D3DERR_INVALIDCALL;
-    __try
-    {
-        const HRESULT stateResult =
-            g_pD3DDevice8->CreateStateBlock(XTL::D3DSBT_ALL, &savedState);
-        if(SUCCEEDED(stateResult))
-        {
-            g_pD3DDevice8->SetPixelShader(0);
-            g_pD3DDevice8->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_ZENABLE, FALSE);
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_CULLMODE, XTL::D3DCULL_NONE);
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_ALPHABLENDENABLE, FALSE);
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_ALPHATESTENABLE, FALSE);
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_COLORWRITEENABLE, 0xFu);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLOROP,
-                                                XTL::D3DTOP_SELECTARG1);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLORARG1,
-                                                D3DTA_DIFFUSE);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_COLOROP,
-                                                XTL::D3DTOP_DISABLE);
-            simpleResult = g_pD3DDevice8->DrawPrimitiveUP(
-                XTL::D3DPT_TRIANGLELIST, 1, vertices, sizeof(ControlVertex));
-            g_pD3DDevice8->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE |
-                                           D3DFVF_SPECULAR | D3DFVF_PSIZE |
-                                           D3DFVF_TEX4);
-            complexResult = g_pD3DDevice8->DrawPrimitiveUP(
-                XTL::D3DPT_TRIANGLELIST, 1, complexVertices,
-                sizeof(ComplexControlVertex));
-            g_pD3DDevice8->ApplyStateBlock(savedState);
-            cxbx::d3d8::HostBackendStateBlockApply(savedState);
-            EmuForwardCacheFlush();
-            g_pD3DDevice8->DeleteStateBlock(savedState);
-            savedState = 0;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        simpleResult = D3DERR_INVALIDCALL;
-        complexResult = D3DERR_INVALIDCALL;
-    }
-}
-
-static void EmuRunHostControlProbe()
-{
-    static bool attempted = false;
-    if(attempted ||
-       !cxbx::d3d::ControlProbeEnabled(getenv("CXBX_D3D_CONTROL_PROBE")))
-    {
-        return;
-    }
-    // The probe draws through the HOST device by design (a host-d3d8
-    // liveness diagnostic); under the native backend its host draws never
-    // reach the present source, so it only measures the parked shadow.
-    if(cxbx::d3d8::HostBackendRenders())
-    {
-        return;
-    }
-    attempted = true;
-
-    DWORD beforePixel = 0;
-    DWORD afterPixel = 0;
-    DWORD beforeComplexPixel = 0;
-    DWORD afterComplexPixel = 0;
-    const bool beforeRead = EmuReadHostBackbufferPixel(32, 32, beforePixel);
-    const bool beforeComplexRead =
-        EmuReadHostBackbufferPixel(144, 32, beforeComplexPixel);
-    const HRESULT beginResult = EmuHostBeginScene();
-    HRESULT simpleDrawResult = D3DERR_INVALIDCALL;
-    HRESULT complexDrawResult = D3DERR_INVALIDCALL;
-    HRESULT endResult = D3DERR_INVALIDCALL;
-    if(SUCCEEDED(beginResult))
-    {
-        EmuDrawHostControlTriangles(simpleDrawResult, complexDrawResult);
-        endResult = EmuHostEndScene();
-    }
-    const bool afterRead = EmuReadHostBackbufferPixel(32, 32, afterPixel);
-    const bool afterComplexRead =
-        EmuReadHostBackbufferPixel(144, 32, afterComplexPixel);
-    printf("D3DPROBE| control_triangle begin=%08lX simple_draw=%08lX "
-           "complex_draw=%08lX end=%08lX simple_before=%08lX simple_after=%08lX "
-           "simple_changed=%u complex_before=%08lX complex_after=%08lX complex_changed=%u\n",
-           beginResult, simpleDrawResult, complexDrawResult, endResult,
-           beforeRead ? beforePixel : 0u, afterRead ? afterPixel : 0u,
-           beforeRead && afterRead && beforePixel != afterPixel ? 1u : 0u,
-           beforeComplexRead ? beforeComplexPixel : 0u,
-           afterComplexRead ? afterComplexPixel : 0u,
-           beforeComplexRead && afterComplexRead && beforeComplexPixel != afterComplexPixel
-               ? 1u
-               : 0u);
-    fflush(stdout);
-}
-
-static void EmuCapturePresentMirror();
-static void EmuBlitPresentMirror();
 extern "C" void EmuNv2aBlitResolvedFrame();
 
 // Raw-NV2A present hook for emulation_runtime.cpp. A title that never drives
@@ -786,8 +509,7 @@ extern "C" bool EmuHostBackendPresentRawFrame(const void* pixels,
 }
 
 static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinationRect,
-                                    HWND destinationWindow, const RGNDATA* dirtyRegion,
-                                    bool runControlProbe)
+                                    HWND destinationWindow, const RGNDATA* dirtyRegion)
 {
     HRESULT endSceneResult = D3D_OK;
     HRESULT presentResult = D3D_OK;
@@ -798,24 +520,10 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
         {
             case cxbx::d3d::PresentSceneStep::EndScene:
                 endSceneResult = EmuHostEndScene();
-                if(SUCCEEDED(endSceneResult) && runControlProbe)
-                {
-                    EmuRunHostControlProbe();
-                }
-                break;
-            case cxbx::d3d::PresentSceneStep::CaptureMirror:
-                if(SUCCEEDED(endSceneResult))
-                {
-                    EmuCapturePresentMirror();
-                }
                 break;
             case cxbx::d3d::PresentSceneStep::Present:
                 presentResult = EmuHostPresent(sourceRect, destinationRect, destinationWindow,
                                                dirtyRegion);
-                break;
-            case cxbx::d3d::PresentSceneStep::BlitMirror:
-                EmuBlitPresentMirror();
-                EmuNv2aBlitResolvedFrame();
                 break;
             case cxbx::d3d::PresentSceneStep::BeginScene:
                 beginSceneResult = EmuHostBeginScene();
@@ -985,7 +693,7 @@ struct EmuTiledSurfaceLock
     XTL::X_D3DResource* pResource;
     XTL::IDirect3DSurface8* pSurface8;
     // Set when the host surface refused a direct lock (render targets are
-    // not lockable in host d3d8, while every Xbox surface is): the guest
+    // not lockable on the device, while every Xbox surface is): the guest
     // edits a system-memory image instead, and the commit copies it back
     // with CopyRects.
     XTL::IDirect3DSurface8* pStagingSurface8;
@@ -999,7 +707,7 @@ struct EmuTiledSurfaceLock
 static EmuTiledSurfaceLock g_TiledSurfaceLocks[8] = {};
 
 // P8 C3-surface: the native byte container for surfaces, the exact analogue
-// of the texture container. Under the Vulkan flavor, writable full-surface
+// of the texture container. Under the Vulkan backend, writable full-surface
 // guest locks are served from container memory (the guest's edits land in
 // native bytes immediately) and commits push the rows back into the host
 // surface at the same flush points the tiled-lock machinery uses (Clear,
@@ -1397,10 +1105,6 @@ static void EmuCommitSurfaceContainerLock(XTL::X_D3DResource* pResource)
 
 static void EmuCommitSurfaceContainerLocks()
 {
-    if(!cxbx::d3d8::HostBackendRenders())
-    {
-        return;
-    }
     EmuSurfaceContainerLock* pending[sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0])];
     unsigned count = 0;
     {
@@ -1982,7 +1686,6 @@ static HRESULT EmuLockYuy2Texture(EmuYuy2TextureInfo* pInfo,
 static XTL::X_D3DSurface* g_pCachedRenderTarget = NULL;
 static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
-static DWORD g_dwVertexShaderUsage = 0;
 static constexpr DWORD EmuXboxTextureStageCount = 4;
 // Host state blocks retain COM objects, but Xbox push buffers retain guest
 // resource identities whose host backing can change before replay.
@@ -2318,6 +2021,19 @@ static void EmuRecordPushBufferDraw(XTL::D3DPRIMITIVETYPE primitiveType, UINT pr
     }
 }
 
+// A draw reached a path that needs the Vulkan renderer while none is
+// available (the presenter never came up, or the device was lost). Nothing
+// can be drawn then; say so once and let the guest carry on, as it would
+// after a draw the hardware accepted.
+static void EmuD3DReportNoRenderer(const char* what)
+{
+    static LONG s_Reported = 0;
+    if(InterlockedIncrement(&s_Reported) == 1)
+    {
+        EmuWarning("%s skipped: the Vulkan renderer is not available", what);
+    }
+}
+
 static bool EmuReplayRecordedDraws(const EmuRecordedPushBuffer& recording)
 {
     if(recording.draws.empty())
@@ -2325,11 +2041,9 @@ static bool EmuReplayRecordedDraws(const EmuRecordedPushBuffer& recording)
         return true;
     }
 
-    // Under the native backend the replay draws into the Vulkan target
-    // (the host shadow never reaches the present source); state blocks
-    // resolve through the backend mirror. The recorded vertices carry the
-    // CPU-fallback layout (EmuVshCpuVertex: diffuse at 20, texcoords at
-    // 28, four sets).
+    // The replay draws into the Vulkan target; state blocks resolve through
+    // the backend mirror. The recorded vertices carry the CPU-fallback
+    // layout (EmuVshCpuVertex: diffuse at 20, texcoords at 28, four sets).
     if(cxbx::d3d8::HostBackendRenders())
     {
         for(const EmuRecordedPushBufferDraw& draw : recording.draws)
@@ -2347,31 +2061,8 @@ static bool EmuReplayRecordedDraws(const EmuRecordedPushBuffer& recording)
         return true;
     }
 
-    HRESULT result = D3D_OK;
-    __try
-    {
-        for(const EmuRecordedPushBufferDraw& draw : recording.draws)
-        {
-            if(FAILED(result))
-            {
-                break;
-            }
-            if(draw.stateBlock != 0)
-            {
-                result = g_pD3DDevice8->ApplyStateBlock(draw.stateBlock);
-            }
-            if(SUCCEEDED(result))
-            {
-                result = g_pD3DDevice8->DrawPrimitiveUP(
-                    draw.primitiveType, draw.primitiveCount, draw.vertices.data(), draw.stride);
-            }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        result = D3DERR_INVALIDCALL;
-    }
-    return SUCCEEDED(result);
+    EmuD3DReportNoRenderer("RunPushBuffer recorded draws");
+    return true;
 }
 
 static bool EmuReplayRecordedPushBuffer(XTL::X_D3DPushBuffer* pushBuffer)
@@ -2400,10 +2091,6 @@ DWORD* XTL::EmuD3DDeferredTextureState;
 // ******************************************************************
 struct EmuD3D8CreateDeviceProxyData
 {
-    UINT Adapter;
-    XTL::D3DDEVTYPE DeviceType;
-    HWND hFocusWindow;
-    DWORD BehaviorFlags;
     XTL::X_D3DPRESENT_PARAMETERS* pPresentationParameters;
     XTL::IDirect3DDevice8** ppReturnedDeviceInterface;
     volatile bool bReady;
@@ -2460,20 +2147,20 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
     }
 
     // ******************************************************************
-    // * create Direct3D8 and retrieve caps
+    // * retrieve caps
     // ******************************************************************
     {
         using namespace XTL;
 
-        // xbox Direct3DCreate8 returns "1" always, so we need our own ptr
-        g_pD3D8 = Direct3DCreate8(D3D_SDK_VERSION);
-
-        if(g_pD3D8 == NULL)
-            EmuCleanup("Could not initialize Direct3D8!");
-
-        D3DDEVTYPE DevType = (g_XBVideo.GetDirect3DDevice() == 0) ? D3DDEVTYPE_HAL : D3DDEVTYPE_REF;
-
-        g_pD3D8->GetDeviceCaps(g_XBVideo.GetDisplayAdapter(), DevType, &g_D3DCaps);
+        // No host Direct3D8 runtime is involved: the caps are the constants
+        // the native device reports.
+        const cxbx::d3d8::native::DeviceCaps reported =
+            cxbx::d3d8::native::ReportedCaps();
+        ZeroMemory(&g_D3DCaps, sizeof(g_D3DCaps));
+        g_D3DCaps.DeviceType = static_cast<D3DDEVTYPE>(reported.deviceType);
+        g_D3DCaps.PresentationIntervals = reported.presentationIntervals;
+        g_D3DCaps.DevCaps = reported.devCaps;
+        g_D3DCaps.MaxPointSize = reported.maxPointSize;
     }
 
     // ******************************************************************
@@ -2622,9 +2309,8 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
     ShowWindow(XTL::g_hEmuWindow, SW_SHOWDEFAULT);
     UpdateWindow(XTL::g_hEmuWindow);
 
-    // Native-Vulkan migration P0: honor CXBX_HOST_BACKEND and, when vulkan,
-    // smoke-bootstrap a Vulkan device/swapchain on the render window.
-    // Rendering still goes through the d3d8 backend in this phase.
+    // Bring up the Vulkan presenter on the render window; rendering starts
+    // once the guest creates its device.
     cxbx::d3d8::HostBackendInitialize(XTL::g_hEmuWindow);
 
     // ******************************************************************
@@ -2742,6 +2428,79 @@ static DWORD WINAPI EmuUpdateTickCount(LPVOID)
 }
 
 // ******************************************************************
+// * func: EmuNativeDeviceLog
+// ******************************************************************
+// Log hook of the native device. Its messages are literals, so each one is
+// reported once however often the device reaches it.
+static void EmuNativeDeviceLog(const char* message)
+{
+    static std::atomic<const char*> s_Reported[32] = {};
+    static std::atomic<unsigned int> s_NextSlot(0);
+
+    for(const std::atomic<const char*>& slot : s_Reported)
+    {
+        if(slot.load(std::memory_order_relaxed) == message)
+        {
+            return;
+        }
+    }
+    s_Reported[s_NextSlot.fetch_add(1, std::memory_order_relaxed) % 32].store(
+        message, std::memory_order_relaxed);
+    EmuWarning("Native D3D8 device: %s", message);
+}
+
+// ******************************************************************
+// * func: EmuNativeReadTarget
+// ******************************************************************
+// Read hook of the native device: a keyed render target through the seam.
+// The main target is addressed by a null key, which the keyed read refuses,
+// and is only readable as a whole: its size must be the one asked for.
+static bool EmuNativeReadTarget(void* key, void* dst, unsigned int pitch,
+                                unsigned int width, unsigned int height)
+{
+    if(key == nullptr)
+    {
+        unsigned int targetWidth = 0;
+        unsigned int targetHeight = 0;
+        if(!cxbx::d3d8::HostBackendTargetSize(&targetWidth, &targetHeight) ||
+           targetWidth != width || targetHeight != height)
+        {
+            return false;
+        }
+        return cxbx::d3d8::HostBackendReadMainTarget(dst, pitch);
+    }
+    return cxbx::d3d8::HostBackendReadTargetPixels(key, dst, pitch, width, height);
+}
+
+// ******************************************************************
+// * func: EmuCreateNativeDevice
+// ******************************************************************
+// Native-Vulkan migration slice C: the Vulkan backend's device, in place of
+// IDirect3D8::CreateDevice. The backend holds the render targets' content;
+// the device reaches it through the hooks. Runs on the proxy thread.
+static HRESULT EmuCreateNativeDevice(const XTL::X_D3DPRESENT_PARAMETERS* presentationParameters,
+                                     XTL::IDirect3DDevice8** returnedDeviceInterface)
+{
+    cxbx::d3d8::native::BackendHooks hooks = {};
+    hooks.readTarget = EmuNativeReadTarget;
+    hooks.writeTarget = cxbx::d3d8::HostBackendWriteTargetPixels;
+    hooks.clear = cxbx::d3d8::HostBackendClear;
+    hooks.log = EmuNativeDeviceLog;
+
+    long result = E_FAIL;
+    g_pNativeDevice = cxbx::d3d8::native::CreateInitializedDevice(
+        hooks, presentationParameters->BackBufferWidth,
+        presentationParameters->BackBufferHeight, presentationParameters->BackBufferFormat,
+        presentationParameters->EnableAutoDepthStencil
+            ? presentationParameters->AutoDepthStencilFormat
+            : 0,
+        &result);
+    *returnedDeviceInterface = static_cast<XTL::IDirect3DDevice8*>(
+        cxbx::d3d8::native::DeviceInterface(g_pNativeDevice));
+    return static_cast<HRESULT>(result);
+}
+
+// ******************************************************************
 // * func: EmuCreateDeviceProxy
 // ******************************************************************
 static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
@@ -2755,90 +2514,46 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
         {
             printf("EmuD3D8 (0x%X): CreateDevice proxy thread recieved request.\n", GetCurrentThreadId());
 
-            // only one device should be created at once
-            // TODO: ensure all surfaces are somehow cleaned up?
-            if(g_pD3DDevice8 != 0)
+            XTL::X_D3DPRESENT_PARAMETERS* pPresentationParameters =
+                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters;
+
+            // The native device is owned, not reference-counted: its
+            // Release() never reaches zero. Destroying it detaches the
+            // resources that outlive it.
+            if(g_pNativeDevice != NULL)
             {
                 printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", GetCurrentThreadId());
 
-                g_pD3DDevice8->EndScene();
-
-                while(g_pD3DDevice8->Release() != 0)
-                    ;
-
+                cxbx::d3d8::native::DestroyDevice(g_pNativeDevice);
+                g_pNativeDevice = NULL;
                 g_pD3DDevice8 = 0;
             }
 
             // ******************************************************************
             // * verify no ugly circumstances
             // ******************************************************************
-            if(g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BufferSurfaces[0] != NULL || g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->DepthStencilSurface != NULL)
+            if(pPresentationParameters->BufferSurfaces[0] != NULL || pPresentationParameters->DepthStencilSurface != NULL)
                 EmuWarning("DepthStencilSurface != NULL and/or BufferSurfaces[0] != NULL");
 
             // ******************************************************************
-            // * make adjustments to parameters to make sense with windows d3d
+            // * make adjustments to the parameters: the device takes the
+            // * request as the Xbox made it, with the backbuffer sized from
+            // * the configured video resolution
             // ******************************************************************
             {
-                g_EmuD3D8CreateDeviceProxyData.DeviceType = (g_XBVideo.GetDirect3DDevice() == 0) ? XTL::D3DDEVTYPE_HAL : XTL::D3DDEVTYPE_REF;
-                g_EmuD3D8CreateDeviceProxyData.Adapter = g_XBVideo.GetDisplayAdapter();
+                pPresentationParameters->Windowed = !EmuHostFullscreen();
 
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->Windowed = !EmuHostFullscreen();
+                sscanf(g_XBVideo.GetVideoResolution(), "%d x %d", &pPresentationParameters->BackBufferWidth, &pPresentationParameters->BackBufferHeight);
 
-                if(g_XBVideo.GetVSync())
-                    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->SwapEffect = XTL::D3DSWAPEFFECT_COPY_VSYNC;
-
-                // Under the Vulkan render path the backend swapchain owns
-                // the emulator window's flip (P1); the host d3d8 device must
-                // not bind its own swapchain to the same window — two
-                // presenters on one HWND crash the NVIDIA user-mode driver
-                // (Turok Evolution's attract transition). Park the host
-                // device on a hidden dummy window instead; its Present is
-                // never reached (EmuHostPresent routes to the backend).
-                HWND hostDeviceWindow = XTL::g_hEmuWindow;
-                if(cxbx::d3d8::HostBackendPresents())
-                {
-                    static HWND s_HostDummyWindow = NULL;
-                    if(s_HostDummyWindow == NULL)
-                    {
-                        s_HostDummyWindow = CreateWindowExA(
-                            WS_EX_TOOLWINDOW, "STATIC", "CxbxHostDevice",
-                            WS_POPUP, 0, 0, 8, 8, NULL, NULL,
-                            GetModuleHandleA(NULL), NULL);
-                        if(s_HostDummyWindow == NULL)
-                        {
-                            EmuWarning("Host dummy device window creation "
-                                       "failed (0x%.08X)",
-                                       static_cast<unsigned>(GetLastError()));
-                        }
-                    }
-                    if(s_HostDummyWindow != NULL)
-                    {
-                        hostDeviceWindow = s_HostDummyWindow;
-                    }
-                }
-                g_EmuD3D8CreateDeviceProxyData.hFocusWindow = hostDeviceWindow;
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters
-                    ->hDeviceWindow = hostDeviceWindow;
-
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = XTL::EmuXB2PC_D3DFormat(g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat);
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->AutoDepthStencilFormat = XTL::EmuXB2PC_D3DFormat(g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->AutoDepthStencilFormat);
-
-                if(!g_XBVideo.GetVSync() && (g_D3DCaps.PresentationIntervals & D3DPRESENT_INTERVAL_IMMEDIATE) && EmuHostFullscreen())
-                    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-                else
-                {
-                    if(g_D3DCaps.PresentationIntervals & D3DPRESENT_INTERVAL_ONE && EmuHostFullscreen())
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_ONE;
-                    else
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT;
-                }
+                pPresentationParameters->BackBufferFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->BackBufferFormat);
+                pPresentationParameters->AutoDepthStencilFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->AutoDepthStencilFormat);
 
                 // TODO: Support Xbox extensions if possible
-                if(g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->MultiSampleType != 0)
+                if(pPresentationParameters->MultiSampleType != 0)
                 {
-                    EmuWarning("MultiSampleType 0x%.08X is not supported!", g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->MultiSampleType);
+                    EmuWarning("MultiSampleType 0x%.08X is not supported!", pPresentationParameters->MultiSampleType);
 
-                    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->MultiSampleType = XTL::D3DMULTISAMPLE_NONE;
+                    pPresentationParameters->MultiSampleType = XTL::D3DMULTISAMPLE_NONE;
 
                     // TODO: Check card for multisampling abilities
                     //            if(pPresentationParameters->MultiSampleType == 0x00001121)
@@ -2846,103 +2561,37 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
                     //            else
                     //                EmuCleanup("Unknown MultiSampleType (0x%.08X)", pPresentationParameters->MultiSampleType);
                 }
-
-                // The Xbox Flags field carries Xbox-only bits (field/interlace
-                // scanout hints, e.g. 0x20 from z26x) that the PC runtime
-                // rejects as an invalid call; LOCKABLE_BACKBUFFER (0x1) is the
-                // only flag DX8 defines, so replace rather than OR.
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->Flags = D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
-
-                // ******************************************************************
-                // * Retrieve Resolution from Configuration
-                // ******************************************************************
-                if(g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->Windowed)
-                {
-                    sscanf(g_XBVideo.GetVideoResolution(), "%d x %d", &g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferWidth, &g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferHeight);
-
-                    XTL::D3DDISPLAYMODE D3DDisplayMode;
-
-                    g_pD3D8->GetAdapterDisplayMode(g_XBVideo.GetDisplayAdapter(), &D3DDisplayMode);
-
-                    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = D3DDisplayMode.Format;
-                    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->FullScreen_RefreshRateInHz = 0;
-                }
-                else
-                {
-                    char szBackBufferFormat[16];
-
-                    sscanf(g_XBVideo.GetVideoResolution(), "%d x %d %*dbit %s (%d hz)",
-                           &g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferWidth,
-                           &g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferHeight,
-                           szBackBufferFormat,
-                           &g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->FullScreen_RefreshRateInHz);
-
-                    if(strcmp(szBackBufferFormat, "x1r5g5b5") == 0)
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = XTL::D3DFMT_X1R5G5B5;
-                    else if(strcmp(szBackBufferFormat, "r5g6r5") == 0)
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = XTL::D3DFMT_R5G6B5;
-                    else if(strcmp(szBackBufferFormat, "x8r8g8b8") == 0)
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = XTL::D3DFMT_X8R8G8B8;
-                    else if(strcmp(szBackBufferFormat, "a8r8g8b8") == 0)
-                        g_EmuD3D8CreateDeviceProxyData.pPresentationParameters->BackBufferFormat = XTL::D3DFMT_A8R8G8B8;
-                }
             }
 
             // ******************************************************************
-            // * Detect vertex processing capabilities
+            // * create the device
             // ******************************************************************
-            if((g_D3DCaps.DevCaps & D3DDEVCAPS_HWTRANSFORMANDLIGHT) && g_EmuD3D8CreateDeviceProxyData.DeviceType == XTL::D3DDEVTYPE_HAL)
-            {
-#ifdef _DEBUG_TRACE
-                printf("EmuD3D8 (0x%X): Using hardware vertex processing\n", GetCurrentThreadId());
-#endif
-                g_EmuD3D8CreateDeviceProxyData.BehaviorFlags = D3DCREATE_HARDWARE_VERTEXPROCESSING;
-                g_dwVertexShaderUsage = 0;
-            }
-            else
-            {
-#ifdef _DEBUG_TRACE
-                printf("EmuD3D8 (0x%X): Using software vertex processing\n", GetCurrentThreadId());
-#endif
-                g_EmuD3D8CreateDeviceProxyData.BehaviorFlags = D3DCREATE_SOFTWARE_VERTEXPROCESSING;
-                g_dwVertexShaderUsage = D3DUSAGE_SOFTWAREPROCESSING;
-            }
-
-            // ******************************************************************
-            // * redirect to windows d3d
-            // ******************************************************************
-            g_EmuD3D8CreateDeviceProxyData.hRet = g_pD3D8->CreateDevice(
-                g_EmuD3D8CreateDeviceProxyData.Adapter,
-                g_EmuD3D8CreateDeviceProxyData.DeviceType,
-                g_EmuD3D8CreateDeviceProxyData.hFocusWindow,
-                g_EmuD3D8CreateDeviceProxyData.BehaviorFlags,
-                (XTL::D3DPRESENT_PARAMETERS*)g_EmuD3D8CreateDeviceProxyData.pPresentationParameters,
+            const HRESULT hRet = EmuCreateNativeDevice(
+                pPresentationParameters,
                 g_EmuD3D8CreateDeviceProxyData.ppReturnedDeviceInterface);
+            g_EmuD3D8CreateDeviceProxyData.hRet = hRet;
 
             // ******************************************************************
             // * report error
             // ******************************************************************
-            if(FAILED(g_EmuD3D8CreateDeviceProxyData.hRet))
+            if(FAILED(hRet))
             {
-                XTL::X_D3DPRESENT_PARAMETERS* pp = g_EmuD3D8CreateDeviceProxyData.pPresentationParameters;
                 printf("EmuD3D8 (0x%X): CreateDevice params: %ux%u fmt=%u count=%u swap=%u windowed=%u "
-                       "zenable=%u zfmt=%u flags=0x%X msaa=0x%X hz=%u interval=0x%X\n",
-                       GetCurrentThreadId(), pp->BackBufferWidth, pp->BackBufferHeight,
-                       (UINT)pp->BackBufferFormat, pp->BackBufferCount, (UINT)pp->SwapEffect,
-                       pp->Windowed, pp->EnableAutoDepthStencil, (UINT)pp->AutoDepthStencilFormat,
-                       pp->Flags, (UINT)pp->MultiSampleType, pp->FullScreen_RefreshRateInHz,
-                       pp->FullScreen_PresentationInterval);
+                       "zenable=%u zfmt=%u flags=0x%X msaa=0x%X\n",
+                       GetCurrentThreadId(), pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight,
+                       (UINT)pPresentationParameters->BackBufferFormat, pPresentationParameters->BackBufferCount, (UINT)pPresentationParameters->SwapEffect,
+                       pPresentationParameters->Windowed, pPresentationParameters->EnableAutoDepthStencil, (UINT)pPresentationParameters->AutoDepthStencilFormat,
+                       pPresentationParameters->Flags, (UINT)pPresentationParameters->MultiSampleType);
                 fflush(stdout);
 
-                if(g_EmuD3D8CreateDeviceProxyData.hRet == D3DERR_INVALIDCALL)
+                if(hRet == D3DERR_INVALIDCALL)
                     EmuCleanup("IDirect3D8::CreateDevice failed (Invalid Call)");
-                else if(g_EmuD3D8CreateDeviceProxyData.hRet == D3DERR_NOTAVAILABLE)
+                else if(hRet == D3DERR_NOTAVAILABLE)
                     EmuCleanup("IDirect3D8::CreateDevice failed (Not Available)");
-                else if(g_EmuD3D8CreateDeviceProxyData.hRet == D3DERR_OUTOFVIDEOMEMORY)
+                else if(hRet == D3DERR_OUTOFVIDEOMEMORY)
                     EmuCleanup("IDirect3D8::CreateDevice failed (Out of Video Memory)");
 
-                EmuCleanup("IDirect3D8::CreateDevice failed (Unknown 0x%.08X)",
-                           g_EmuD3D8CreateDeviceProxyData.hRet);
+                EmuCleanup("IDirect3D8::CreateDevice failed (Unknown 0x%.08X)", hRet);
             }
 
             // ******************************************************************
@@ -2953,21 +2602,31 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             // Native-Vulkan migration P2: size the backend render target to
             // the emulated device's backbuffer.
             cxbx::d3d8::HostBackendSetTargetSize(
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters
-                    ->BackBufferWidth,
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters
-                    ->BackBufferHeight);
+                pPresentationParameters->BackBufferWidth,
+                pPresentationParameters->BackBufferHeight);
+
+            // The backbuffer is the backend's main target: the device serves
+            // the backbuffer's copies and clears through it.
+            {
+                XTL::IDirect3DSurface8* pBackBuffer = NULL;
+                if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
+                       0, XTL::D3DBACKBUFFER_TYPE_MONO, &pBackBuffer)) &&
+                   pBackBuffer != NULL)
+                {
+                    cxbx::d3d8::native::SetSurfaceBackendTarget(pBackBuffer, NULL);
+                    pBackBuffer->Release();
+                }
+            }
 
             // Xbox D3D starts fixed-function lighting disabled, unlike host
             // Direct3D 8. Titles may rely on this default before their first
             // render-state write.
             g_pD3DDevice8->SetRenderState(XTL::D3DRS_LIGHTING, FALSE);
 
-            // D3D8 YUY2 texture sampling support does not imply that the
-            // separate DirectDraw hardware-overlay path is available or can
-            // target this window. Modern drivers can report the texture format
-            // while presenting the DirectDraw overlay as a black surface. Keep
-            // XMV presentation on the deterministic software conversion path.
+            // YUY2 texture sampling support does not imply that the separate
+            // DirectDraw hardware-overlay path is available or can target
+            // this window. Keep XMV presentation on the deterministic
+            // software conversion path.
             g_bSupportsYUY2 = FALSE;
 
             // ******************************************************************
@@ -2992,7 +2651,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             // * Initially, show a black screen
             // ******************************************************************
             g_pD3DDevice8->Clear(0, 0, D3DCLEAR_TARGET, 0, 0, 0);
-            EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr, false);
+            EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
 
             // signal completion
             g_EmuD3D8CreateDeviceProxyData.bReady = false;
@@ -3415,8 +3074,8 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
     HRESULT hRet = pSurface8->LockRect(pLockedRect, pRect, NewFlags);
     if(FAILED(hRet))
     {
-        // Host render targets (and other non-lockable host surfaces) refuse
-        // LockRect, while every Xbox surface is lockable. Stage the lock
+        // Render targets (and other non-lockable surfaces) refuse LockRect,
+        // while every Xbox surface is lockable. Stage the lock
         // through a system-memory image: the guest edits the image, and the
         // commit copies it back with CopyRects.
         XTL::D3DSURFACE_DESC Desc = {};
@@ -3450,10 +3109,10 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
         }
         if(FAILED(StagingResult) || pStaging == NULL)
         {
-            // Image surfaces refuse depth-stencil formats, and host d3d8
-            // offers no depth readback at all. Hand the guest a zero-filled
-            // raw buffer instead of failing the lock (a failed Xbox lock is
-            // followed by a write through the returned pointer).
+            // Image surfaces refuse depth-stencil formats, and neither the
+            // device nor the backend offers depth readback. Hand the guest a
+            // zero-filled raw buffer instead of failing the lock (a failed
+            // Xbox lock is followed by a write through the returned pointer).
             const int HostFormat = (int)Desc.Format;
             const bool DepthFormat =
                 HostFormat == 75 /*D3DFMT_D24S8*/ || HostFormat == 80 /*D3DFMT_D16*/ ||
@@ -3559,10 +3218,9 @@ HRESULT WINAPI XTL::EmuIDirect3D8_CreateDevice(
     }
 #endif
 
-    // Cache parameters
-    g_EmuD3D8CreateDeviceProxyData.Adapter = Adapter;
-    g_EmuD3D8CreateDeviceProxyData.DeviceType = DeviceType;
-    g_EmuD3D8CreateDeviceProxyData.hFocusWindow = hFocusWindow;
+    // Cache parameters. The adapter, device type, focus window and behavior
+    // flags were host Direct3D8's: the native device takes the presentation
+    // parameters only.
     g_EmuD3D8CreateDeviceProxyData.pPresentationParameters = pPresentationParameters;
     g_EmuD3D8CreateDeviceProxyData.ppReturnedDeviceInterface = ppReturnedDeviceInterface;
 
@@ -3603,9 +3261,11 @@ UINT WINAPI XTL::EmuIDirect3D8_GetAdapterModeCount(
     // Xbox. This could even be configurable, if desirable.
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * the adapter is the native device's Xbox mode table
     // ******************************************************************
-    UINT ret = g_pD3D8->GetAdapterModeCount(g_XBVideo.GetDisplayAdapter());
+    std::size_t modeCount = 0;
+    cxbx::d3d8::native::AdapterModes(&modeCount);
+    const UINT ret = static_cast<UINT>(modeCount);
 
     EmuSwapFS(); // XBox FS
 
@@ -3640,17 +3300,18 @@ HRESULT WINAPI XTL::EmuIDirect3D8_GetAdapterDisplayMode(
     // This value. We can initialize the cache with the default Xbox mode data.
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * the adapter's current mode is the native device's first Xbox mode
     // ******************************************************************
-    HRESULT hRet = g_pD3D8->GetAdapterDisplayMode(
-        g_XBVideo.GetDisplayAdapter(),
-        (D3DDISPLAYMODE*)pMode);
-
-    // ******************************************************************
-    // * make adjustments to parameters to make sense with windows d3d
-    // ******************************************************************
+    HRESULT hRet = D3D_OK;
     {
         D3DDISPLAYMODE* pPCMode = (D3DDISPLAYMODE*)pMode;
+        std::size_t modeCount = 0;
+        const cxbx::d3d8::native::DisplayMode* modes =
+            cxbx::d3d8::native::AdapterModes(&modeCount);
+        pPCMode->Width = modes[0].width;
+        pPCMode->Height = modes[0].height;
+        pPCMode->RefreshRate = modes[0].refreshRate;
+        pPCMode->Format = static_cast<D3DFORMAT>(modes[0].format);
 
         // Convert Format (PC->Xbox)
         pMode->Format = EmuPC2XB_D3DFormat(pPCMode->Format);
@@ -3695,22 +3356,40 @@ HRESULT WINAPI XTL::EmuIDirect3D8_EnumAdapterModes(
     // this should be coordinated with GetAdapterModeCount, etc.
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * the native device's Xbox mode table is the enumeration
     // ******************************************************************
-    HRESULT hRet = g_pD3D8->EnumAdapterModes(g_XBVideo.GetDisplayAdapter(), Mode, (D3DDISPLAYMODE*)pMode);
-
-    // ******************************************************************
-    // * make adjustments to parameters to make sense with windows d3d
-    // ******************************************************************
+    HRESULT hRet;
     {
         D3DDISPLAYMODE* pPCMode = (D3DDISPLAYMODE*)pMode;
+        std::size_t modeCount = 0;
+        const cxbx::d3d8::native::DisplayMode* modes =
+            cxbx::d3d8::native::AdapterModes(&modeCount);
+        if(Mode >= modeCount)
+        {
+            hRet = D3DERR_INVALIDCALL;
+        }
+        else
+        {
+            pPCMode->Width = modes[Mode].width;
+            pPCMode->Height = modes[Mode].height;
+            pPCMode->RefreshRate = modes[Mode].refreshRate;
+            pPCMode->Format = static_cast<D3DFORMAT>(modes[Mode].format);
+            hRet = D3D_OK;
+        }
 
-        // Convert Format (PC->Xbox)
-        pMode->Format = EmuPC2XB_D3DFormat(pPCMode->Format);
+        if(SUCCEEDED(hRet))
+        {
+            // ******************************************************************
+            // * adjust the parameters between the Xbox and PC D3D8 conventions
+            // ******************************************************************
 
-        // TODO: Make this configurable in the future?
-        // D3DPRESENTFLAG_FIELD | D3DPRESENTFLAG_INTERLACED | D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
-        pMode->Flags = 0x000000A1;
+            // Convert Format (PC->Xbox)
+            pMode->Format = EmuPC2XB_D3DFormat(pPCMode->Format);
+
+            // TODO: Make this configurable in the future?
+            // D3DPRESENTFLAG_FIELD | D3DPRESENTFLAG_INTERLACED | D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
+            pMode->Flags = 0x000000A1;
+        }
     }
 
     EmuSwapFS(); // XBox FS
@@ -3855,7 +3534,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_ApplyStateBlock(DWORD Token)
     {
         cxbx::d3d8::HostBackendStateBlockApply(Token);
     }
-    EmuForwardCacheFlush();
 
     EmuSwapFS(); // XBox FS
 
@@ -3930,7 +3608,7 @@ static bool EmuLockSurfaceForRead(XTL::IDirect3DSurface8* pHostSurface,
 // outstanding. Guest-only destinations (created by the unpatched guest
 // library, no host surface) receive the rows in their guest-RAM Data
 // allocation, which is the memory the title's own locks read. Returns false
-// when the copy does not apply and the host forward should run instead.
+// when the copy does not apply and the device copy should run instead.
 static bool EmuCopyRectsFromTargetNative(
     XTL::X_D3DSurface* pSourceSurface, XTL::X_D3DSurface* pDestinationSurface,
     CONST RECT* pSourceRectsArray, UINT cRects, CONST POINT* pDestPointsArray)
@@ -3962,41 +3640,6 @@ static bool EmuCopyRectsFromTargetNative(
     bool readOk = cxbx::d3d8::HostBackendReadTargetPixels(
         pSourceSurface, pixels.data(), rowBytes, SrcDesc.Width,
         SrcDesc.Height);
-    if(!readOk && !cxbx::d3d8::HostBackendRenders())
-    {
-        // d3d8 flavor: the host surface is authoritative (the host binding
-        // exists and rendering landed there) but refuses LockRect as a
-        // render target -- stage through a system-memory image, exactly like
-        // the render-target dump path.
-        XTL::IDirect3DSurface8* pScratch = NULL;
-        if(SUCCEEDED(g_pD3DDevice8->CreateImageSurface(
-               SrcDesc.Width, SrcDesc.Height, SrcDesc.Format, &pScratch)) &&
-           pScratch != NULL &&
-           SUCCEEDED(g_pD3DDevice8->CopyRects(pSourceSurface->EmuSurface8,
-                                              NULL, 0, pScratch, NULL)))
-        {
-            XTL::D3DLOCKED_RECT srcLocked = {};
-            if(EmuLockSurfaceForRead(pScratch, &srcLocked))
-            {
-                const UINT srcRowBytes =
-                    min(rowBytes, static_cast<UINT>(srcLocked.Pitch));
-                for(UINT y = 0; y < SrcDesc.Height; ++y)
-                {
-                    memcpy(pixels.data() +
-                               static_cast<std::size_t>(y) * rowBytes,
-                           static_cast<const BYTE*>(srcLocked.pBits) +
-                               static_cast<std::size_t>(y) * srcLocked.Pitch,
-                           srcRowBytes);
-                }
-                EmuSafeHostSurfaceUnlock(pScratch);
-                readOk = true;
-            }
-        }
-        if(pScratch != NULL)
-        {
-            pScratch->Release();
-        }
-    }
     if(EmuSurfaceContainerTraceEnabled())
     {
         printf("SURF| rt-copy readback ok=%d\n", readOk ? 1 : 0);
@@ -4121,6 +3764,12 @@ static bool EmuCopyRectsFromTargetNative(
         return false;
     }
 
+    // The rows are about to land behind a texture container's back: lay the
+    // captured bytes into the host texture and drop the capture BEFORE the
+    // write. The bake locks this very level, and baking afterwards would lay
+    // the stale snapshot over the copied region.
+    EmuInvalidateTextureContainerForSurface(pDestinationSurface->EmuSurface8);
+
     XTL::D3DLOCKED_RECT locked = {};
     if(!EmuLockSurfaceForWrite(pDestinationSurface->EmuSurface8, &locked))
     {
@@ -4171,10 +3820,6 @@ static bool EmuCopyRectsFromTargetNative(
             }
         }
     }
-
-    // The destination host surface gained content behind a texture
-    // container's back: same rule as the host copy.
-    EmuInvalidateTextureContainerForSurface(pDestinationSurface->EmuSurface8);
     return true;
 }
 
@@ -4224,7 +3869,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
     }
     // Container-served surface locks commit at the shared flush points; a
     // copy between a guest lock and the next flush must see the guest's
-    // bytes, so retire outstanding locks first (no-op on the d3d8 flavor).
+    // bytes, so retire outstanding locks first.
     EmuCommitSurfaceContainerLocks();
     EmuCommitTextureContainerLocks();
 
@@ -4232,7 +3877,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
     // target registry -- the host surface holds stale bytes. For like-format
     // copies (whole surface or validated rect lists), read the registry
     // target back and write the destination directly; unlike formats keep
-    // the host forward (stale for RT sources -- a documented gap). The
+    // the device copy (stale for RT sources -- a documented gap). The
     // details live in a helper: this wrapper carries __try, which forbids
     // unwinding locals in its frame.
     bool NativeCopied = false;
@@ -4254,6 +3899,19 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
     HRESULT hRet = D3D_OK;
     if(!NativeCopied)
     {
+        // A copy into a texture's level surface updates the host texture
+        // behind the container's back. Lay the captured bytes into the host
+        // texture and drop the capture BEFORE the copy lands, so the bind
+        // pull falls back to a host texture holding both the registered
+        // texels and the copy (unless a served lock is outstanding, in
+        // which case the container stays authoritative). A failed copy then
+        // leaves the texture showing exactly the captured bytes.
+        if(cxbx::d3d8::HostBackendRenders() &&
+           pDestinationSurface != NULL && pDestinationSurface->EmuSurface8 != NULL)
+        {
+            EmuInvalidateTextureContainerForSurface(pDestinationSurface->EmuSurface8);
+        }
+
         __try
         {
             hRet = g_pD3DDevice8->CopyRects(
@@ -4267,16 +3925,18 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
         {
             hRet = D3DERR_INVALIDCALL;
         }
+    }
 
-        // A copy into a texture's level surface updates the host texture behind
-        // the container's back: invalidate the capture so the bind pull falls
-        // back to the authoritative host texture (unless a served lock is
-        // outstanding, in which case the container stays authoritative).
-        if(SUCCEEDED(hRet) && cxbx::d3d8::HostBackendRenders() &&
-           pDestinationSurface != NULL && pDestinationSurface->EmuSurface8 != NULL)
-        {
-            EmuInvalidateTextureContainerForSurface(pDestinationSurface->EmuSurface8);
-        }
+    // The copy reached the host level of a registered linear texture only.
+    // Mirror the copied texels into the guest block the next bind rebuilds
+    // the texture from.
+    if((NativeCopied || SUCCEEDED(hRet)) && pSourceSurface != NULL &&
+       pSourceSurface->EmuSurface8 != NULL && pDestinationSurface != NULL &&
+       pDestinationSurface->EmuSurface8 != NULL)
+    {
+        EmuMirrorCopiedRectsToTrackedLinear(
+            pSourceSurface->EmuSurface8, pDestinationSurface->EmuSurface8,
+            pSourceRectsArray, cRects, pDestPointsArray);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -4451,30 +4111,23 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetViewport(
 
     // On Xbox the NV2A imposes no relationship between the viewport and the
     // render target: a viewport may extend past the framebuffer (it just
-    // clips), and MinZ/MaxZ may lie outside [0,1]. Host d3d8 validates
-    // SetViewport strictly -- X+Width and Y+Height must fit the bound render
-    // target and the depth range must be within [0,1] -- and rejects a
-    // violation by throwing the HRESULT internally (a bare C++ `throw`), which
-    // does not unwind across our FS content-swap: the process dies
-    // 0xE06D7363/D3DERR_NOTAVAILABLE. Turok Evolution's render-to-texture path
-    // sets a 512x512 viewport against a 640x480 backbuffer and hits this on
-    // every frame. Clamp the viewport into the host-valid range and forward
-    // the clamped copy; report success, as real hardware would have accepted
-    // the call. (Same guard discipline as SetRenderTarget / Clear.)
-    D3DVIEWPORT8 vp = *pViewport;
+    // clips), and MinZ/MaxZ may lie outside [0,1]. The backend clips by
+    // itself, so the viewport is taken exactly as the title set it (Turok
+    // Evolution's render-to-texture path sets a 512x512 viewport against a
+    // 640x480 backbuffer).
 
     // Record the full viewport into the backend mirror (the CPU-fallback
     // projection and the fixed-function draw path read it back).
     {
         const float recorded[6] = {
-            static_cast<float>(vp.X), static_cast<float>(vp.Y),
-            static_cast<float>(vp.Width), static_cast<float>(vp.Height),
-            vp.MinZ, vp.MaxZ
+            static_cast<float>(pViewport->X), static_cast<float>(pViewport->Y),
+            static_cast<float>(pViewport->Width), static_cast<float>(pViewport->Height),
+            pViewport->MinZ, pViewport->MaxZ
         };
         cxbx::d3d8::HostBackendRecordViewport(recorded);
     }
 
-    // P5: pretransformed draws map through the viewport inside the backend
+    // Pretransformed draws map through the viewport inside the backend
     // shader, so the render path needs the live viewport.
     if(cxbx::d3d8::HostBackendRenders())
     {
@@ -4500,84 +4153,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetViewport(
     EmuNv2aSetTransformConstant(58, XboxViewportScale);
     EmuNv2aSetTransformConstant(59, XboxViewportOffset);
 
-    bool Clamped = false;
-
-    // Depth range: host requires MinZ/MaxZ within [0,1].
-    if(vp.MinZ < 0.0f)
-    {
-        vp.MinZ = 0.0f;
-        Clamped = true;
-    }
-    if(vp.MinZ > 1.0f)
-    {
-        vp.MinZ = 1.0f;
-        Clamped = true;
-    }
-    if(vp.MaxZ < 0.0f)
-    {
-        vp.MaxZ = 0.0f;
-        Clamped = true;
-    }
-    if(vp.MaxZ > 1.0f)
-    {
-        vp.MaxZ = 1.0f;
-        Clamped = true;
-    }
-
-    // Extents: host requires X+Width <= RT width and Y+Height <= RT height.
-    IDirect3DSurface8* pRT = NULL;
-    if(SUCCEEDED(g_pD3DDevice8->GetRenderTarget(&pRT)) && pRT != NULL)
-    {
-        D3DSURFACE_DESC RTDesc;
-        if(SUCCEEDED(pRT->GetDesc(&RTDesc)))
-        {
-            if((DWORD)vp.X > RTDesc.Width)
-            {
-                vp.X = RTDesc.Width;
-                Clamped = true;
-            }
-            if((DWORD)vp.Y > RTDesc.Height)
-            {
-                vp.Y = RTDesc.Height;
-                Clamped = true;
-            }
-            DWORD MaxW = RTDesc.Width - vp.X;
-            DWORD MaxH = RTDesc.Height - vp.Y;
-            if(vp.Width > MaxW)
-            {
-                vp.Width = MaxW;
-                Clamped = true;
-            }
-            if(vp.Height > MaxH)
-            {
-                vp.Height = MaxH;
-                Clamped = true;
-            }
-        }
-        pRT->Release();
-    }
-
-    if(Clamped)
-    {
-        static LONG WarnCount = 0;
-        if(InterlockedIncrement(&WarnCount) <= 5)
-            EmuWarning("SetViewport clamped to host bounds: in{x=%lu y=%lu w=%lu h=%lu minz=%g maxz=%g} -> out{x=%lu y=%lu w=%lu h=%lu minz=%g maxz=%g}",
-                       pViewport->X, pViewport->Y, pViewport->Width, pViewport->Height, pViewport->MinZ, pViewport->MaxZ,
-                       vp.X, vp.Y, vp.Width, vp.Height, vp.MinZ, vp.MaxZ);
-    }
-
-    HRESULT hRet = D3D_OK;
-    if(!cxbx::d3d8::HostBackendRenders())
-        hRet = g_pD3DDevice8->SetViewport(&vp);
-
     EmuSwapFS(); // Xbox FS
 
-    // The title's call would have succeeded on hardware; do not feed it an
-    // error path it never takes there.
-    if(FAILED(hRet))
-        hRet = D3D_OK;
-
-    return hRet;
+    return D3D_OK;
 }
 
 // ******************************************************************
@@ -4838,19 +4416,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTileNoWait(
     return D3D_OK;
 }
 
-static HRESULT EmuVshCreateHostShader(const DWORD* declaration, const DWORD* function,
-                                      DWORD* handle, DWORD usage)
-{
-    __try
-    {
-        return g_pD3DDevice8->CreateVertexShader(declaration, function, handle, usage);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
-}
-
 static void EmuVshDumpRejectedShader(
     XTL::VshDiagnostics::ShaderWordView xboxFunction,
     XTL::VshDiagnostics::ShaderWordView d3dFunction,
@@ -4958,18 +4523,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
             pDeclaration != nullptr,
             EmuWarning,
         });
-    std::vector<DWORD> hostTranslatedFunction(creationPlan.translatedFunction.size());
+    std::vector<DWORD> translatedFunction(creationPlan.translatedFunction.size());
     std::transform(creationPlan.translatedFunction.begin(),
-                   creationPlan.translatedFunction.end(), hostTranslatedFunction.begin(),
+                   creationPlan.translatedFunction.end(), translatedFunction.begin(),
                    [](std::uint32_t word)
                    { return static_cast<DWORD>(word); });
-    std::array<DWORD, 128> hostTranslatedDeclaration{};
-    for(std::size_t tokenIndex = 0;
-        tokenIndex < creationPlan.declarationTokenCount; ++tokenIndex)
-    {
-        hostTranslatedDeclaration[tokenIndex] =
-            static_cast<DWORD>(creationPlan.translatedDeclaration[tokenIndex]);
-    }
     const XTL::VshDiagnostics::ShaderWordView translatedDeclaration =
         creationPlan.translatedDeclarationAvailable
             ? XTL::VshDiagnostics::ShaderWordView{
@@ -4994,24 +4552,16 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     const bool cpuFallback =
         creationPlan.disposition == XTL::VshShaderCreation::Disposition::ExecuteOnCpu;
     const bool wasRecompiled = !creationPlan.translatedFunction.empty();
-    const DWORD* pHostFunction =
-        cpuFallback
-            ? nullptr
-            : (hostTranslatedFunction.empty() ? pFunction
-                                              : hostTranslatedFunction.data());
-    const DWORD* pHostDeclaration =
-        pDeclaration != nullptr && !cpuFallback ? hostTranslatedDeclaration.data()
-                                                : pDeclaration;
-
-    // The host vs.1.1 validator requires texture coordinate outputs to start
-    // at oT0 and stay contiguous, while an Xbox shader may write only oT2 and
-    // oT3 (Arx Fatalis' intro-video shader). Compact the written oT set and
-    // keep the game-stage -> host-stage mapping so texture binds follow.
+    // The vs.1.1 translation requires texture coordinate outputs to start
+    // at oT0 and stay contiguous, while an Xbox shader may write only oT2
+    // and oT3 (Arx Fatalis' intro-video shader). Compact the written oT set
+    // and keep the game-stage -> translated-stage mapping so texture binds
+    // follow.
     std::uint8_t texcoordRemapFrom[4] = {};
     std::uint8_t texcoordRemapTo[4] = {};
     std::uint32_t texcoordRemapCount = 0;
-    if(!cpuFallback && !hostTranslatedFunction.empty() &&
-       pDeclaration != nullptr && hostTranslatedFunction.back() == 0x0000FFFFu)
+    if(!cpuFallback && !translatedFunction.empty() &&
+       pDeclaration != nullptr && translatedFunction.back() == 0x0000FFFFu)
     {
         auto D3dTokensFor = [](DWORD opcode) -> int
         {
@@ -5042,15 +4592,15 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
         bool written[4] = {};
         std::size_t index = 1;
         bool walkedFully = true;
-        while(index + 1 < hostTranslatedFunction.size())
+        while(index + 1 < translatedFunction.size())
         {
-            const int tokens = D3dTokensFor(hostTranslatedFunction[index]);
+            const int tokens = D3dTokensFor(translatedFunction[index]);
             if(tokens < 0)
             {
                 walkedFully = false;
                 break;
             }
-            const DWORD dest = hostTranslatedFunction[index + 1];
+            const DWORD dest = translatedFunction[index + 1];
             if(((dest >> 28) & 7u) == 6u)
             {
                 const DWORD reg = dest & 0xFu;
@@ -5058,7 +4608,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
             }
             index += static_cast<std::size_t>(tokens);
         }
-        if(walkedFully && index + 1 == hostTranslatedFunction.size())
+        if(walkedFully && index + 1 == translatedFunction.size())
         {
             std::uint32_t newReg = 0;
             for(DWORD reg = 0; reg < 4; ++reg)
@@ -5078,10 +4628,10 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
                 for(std::uint32_t entry = 0; entry < texcoordRemapCount; ++entry)
                     remapped[texcoordRemapFrom[entry]] = texcoordRemapTo[entry];
                 for(std::size_t tokenIndex = 1;
-                    tokenIndex + 1 < hostTranslatedFunction.size();)
+                    tokenIndex + 1 < translatedFunction.size();)
                 {
-                    const int tokens = D3dTokensFor(hostTranslatedFunction[tokenIndex]);
-                    DWORD& dest = hostTranslatedFunction[tokenIndex + 1];
+                    const int tokens = D3dTokensFor(translatedFunction[tokenIndex]);
+                    DWORD& dest = translatedFunction[tokenIndex + 1];
                     if(((dest >> 28) & 7u) == 6u && (dest & 0xFu) < 4)
                         dest = (dest & 0xFFFFF800u) | remapped[dest & 0xFu];
                     tokenIndex += static_cast<std::size_t>(tokens);
@@ -5094,28 +4644,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
         }
     }
 
-    // ******************************************************************
-    // * redirect to windows d3d
-    // ******************************************************************
-    HRESULT hRet = D3D_OK;
-    bool hostCallAttempted = false;
-    if(!cpuFallback)
-    {
-        hostCallAttempted = true;
-        hRet = EmuVshCreateHostShader(pHostDeclaration, pHostFunction,
-                                      &pD3DVertexShader->Handle, g_dwVertexShaderUsage);
-    }
-
-    if(FAILED(hRet) && !creationPlan.translatedFunction.empty())
-    {
-        const char* diagnosticReason = creationPlan.reason.empty()
-                                           ? "host_create_failed"
-                                           : creationPlan.reason.c_str();
-        EmuVshDumpRejectedShader(fixedFunction, creationPlan.translatedFunction,
-                                 fixedDeclaration, translatedDeclaration,
-                                 diagnosticReason);
-    }
-
     const XTL::VshDiagnostics::ShaderWordView ownedDeclaration =
         fixedDeclaration.empty()
             ? XTL::VshDiagnostics::ShaderWordView{}
@@ -5124,10 +4652,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     if(!XTL::VshShaderRegistry::Register(pD3DVertexShader, cpuFallback, fixedFunction,
                                          ownedDeclaration))
     {
-        if(pD3DVertexShader->Handle != 0)
-        {
-            g_pD3DDevice8->DeleteVertexShader(pD3DVertexShader->Handle);
-        }
         delete pD3DVertexShader;
         EmuSwapFS(); // XBox FS
         return E_OUTOFMEMORY;
@@ -5148,16 +4672,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
 
     *pHandle = (DWORD)pD3DVertexShader;
 
-    if(FAILED(hRet))
-    {
-        printf("EmuD3D8 (0x%X): CreateVertexShader FAILED %s (hr=0x%.08X)%s.\n",
-               GetCurrentThreadId(), hostCallAttempted ? "on the host" : "during translation validation", hRet,
-               wasRecompiled ? " for a recompiled Xbox shader" : "");
-        fflush(stdout);
-
-        hRet = D3D_OK;
-    }
-    else if(cpuFallback)
+    if(cpuFallback)
     {
         printf("VSH| fallback hash=%08X mode=cpu reason=%s\n",
                static_cast<unsigned int>(XTL::VshDiagnostics::HashXboxFunction(fixedFunction)),
@@ -5166,14 +4681,14 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     }
     else if(wasRecompiled)
     {
-        printf("EmuD3D8 (0x%X): CreateVertexShader OK, host handle 0x%.08X (recompiled Xbox shader).\n",
-               GetCurrentThreadId(), pD3DVertexShader->Handle);
+        printf("EmuD3D8 (0x%X): CreateVertexShader OK (recompiled Xbox shader).\n",
+               GetCurrentThreadId());
         fflush(stdout);
     }
 
     EmuSwapFS(); // XBox FS
 
-    return hRet;
+    return D3D_OK;
 }
 
 // ******************************************************************
@@ -5202,18 +4717,10 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
     }
 #endif
 
-    // ******************************************************************
-    // * redirect to windows d3d
-    // ******************************************************************
-    // On Xbox the vertex-program constant file is larger than the host
-    // vs.1.1 constant limit (96), and titles set constants at indices the
-    // host rejects by throwing the HRESULT internally (a bare C++ `throw`),
-    // which does not unwind across our FS content-swap -- the process dies
-    // 0xE06D7363/E_FAIL (Turok Evolution's render path, immediately before
-    // its 512x512 render-to-texture viewport). Clamp the register range into
-    // the host-valid [0, 95] window and forward only what fits; report
-    // success, as real hardware would have accepted the call. (Same guard
-    // discipline as SetRenderTarget / Clear / SetViewport.)
+    // Mirror the program constants into the CPU-fallback constant file and
+    // the NV2A transform constants (Xbox registers sit at 96..191 there).
+    // The whole Xbox range fits, so every constant is taken as given; a
+    // title's call succeeds on hardware and must succeed here too.
     if(pConstantData != nullptr && ConstantCount != 0)
     {
         __try
@@ -5238,79 +4745,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
         }
     }
 
-    HRESULT hRet = D3D_OK;
-    if(g_pD3DDevice8 != 0)
-    {
-        const INT HostMaxConstants = 96; // D3DVS_CONSTREG_MAX (vs.1.1)
-        INT Reg = Register;
-        DWORD Count = ConstantCount;
-        CONST BYTE* pData = (CONST BYTE*)pConstantData;
-
-        if(Reg < 0)
-        {
-            DWORD Skip = (DWORD)(-Reg);
-            if(Count <= Skip)
-                Count = 0;
-            else
-            {
-                Count -= Skip;
-                Reg = 0;
-                pData += Skip * 16;
-            }
-        }
-        if(Reg >= HostMaxConstants)
-            Count = 0;
-        else if(Reg + (INT)Count > HostMaxConstants)
-            Count = (DWORD)(HostMaxConstants - Reg);
-
-        if(Count > 0)
-        {
-            EmuForwardCacheExpire();
-            const DWORD* forwarded = (const DWORD*)pData;
-            bool identical = true;
-            for(DWORD constant = 0; constant < Count && identical; ++constant)
-            {
-                const DWORD hostRegister = (DWORD)Reg + constant;
-                identical = g_EmuForwardedConstantValid[hostRegister] &&
-                            memcmp(&g_EmuForwardedConstants[hostRegister * 4],
-                                   forwarded + constant * 4, 16) == 0;
-            }
-            if(!identical)
-            {
-                // Slice C1: the Vulkan flavor's CPU fallback reads the
-                // HLE-side constant records; the host device copy is not
-                // consulted, so keep only the forward cache fresh.
-                const bool forwardToHost = !cxbx::d3d8::HostBackendRenders();
-                if(forwardToHost)
-                    hRet = g_pD3DDevice8->SetVertexShaderConstant(Reg, pData, Count);
-                else
-                    hRet = D3D_OK;
-                if(SUCCEEDED(hRet))
-                {
-                    for(DWORD constant = 0; constant < Count; ++constant)
-                    {
-                        const DWORD hostRegister = (DWORD)Reg + constant;
-                        memcpy(&g_EmuForwardedConstants[hostRegister * 4],
-                               forwarded + constant * 4, 16);
-                        g_EmuForwardedConstantValid[hostRegister] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    if(FAILED(hRet))
-    {
-        static LONG WarnCount = 0;
-        if(InterlockedIncrement(&WarnCount) <= 5)
-            EmuWarning("SetVertexShaderConstant failed (Register = %d, Count = %d) hr=0x%.08X", Register, ConstantCount, (DWORD)hRet);
-
-        hRet = D3D_OK;
-    }
-
     EmuSwapFS(); // XBox FS
 
-    return hRet;
+    return D3D_OK;
 }
 
 // ******************************************************************
@@ -5397,15 +4834,12 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetVertexShaderConstant4(
 // ******************************************************************
 // * Pixel-shader fixed-function fallback
 // ******************************************************************
-// Untranslated Xbox register-combiner pixel shaders are emulated by driving the
-// PC fixed-function texture stages: modulate the stage-0 texture by the vertex-
-// lit diffuse colour (and modulate-in a second bound texture, e.g. a projected
-// caustic map), which approximates the common "texture * lighting [* detail]"
-// combiners well enough to show a lit, textured surface instead of black.
+// Combiner programs the translator cannot express exactly get a marker
+// handle: they own no translated program, and the backend interprets their
+// raw combiner definition.
 #define X_PIXELSHADER_FALLBACK_MARKER 0xF5000000u
 #define X_PIXELSHADER_FALLBACK_MASK   0xFF000000u
 
-static bool g_bUsePixelShaderFallback = false;
 static DWORD g_EmuCurrentPixelShaderHandle = 0;
 // texbem consumes four BUMPENVMAT values. Do not bind a translated texbem
 // program until the title has supplied all of them for the affected stage.
@@ -5445,79 +4879,6 @@ static cxbx::d3d::PixelShaderFallback EmuCurrentPixelShaderFallback()
     return definition != nullptr
                ? cxbx::d3d::ClassifyPixelShaderFallback(*definition)
                : cxbx::d3d::PixelShaderFallback::TextureModulate;
-}
-
-static void EmuApplyPixelShaderFallback(cxbx::d3d::PixelShaderFallback fallback,
-                                        bool allowStage3Remap)
-{
-    using namespace XTL;
-
-    if(g_pD3DDevice8 == 0)
-    {
-        return;
-    }
-
-    g_pD3DDevice8->SetPixelShader(0); // fixed-function
-
-    DWORD stage0ColorOperation = D3DTOP_MODULATE;
-    if(fallback == cxbx::d3d::PixelShaderFallback::Texture)
-    {
-        stage0ColorOperation = D3DTOP_SELECTARG1;
-    }
-    else if(fallback == cxbx::d3d::PixelShaderFallback::TextureModulate2X ||
-            fallback == cxbx::d3d::PixelShaderFallback::TextureModulate2XStage3)
-    {
-        stage0ColorOperation = D3DTOP_MODULATE2X;
-    }
-
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLOROP, stage0ColorOperation);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-    g_pD3DDevice8->SetTextureStageState(
-        0, D3DTSS_ALPHAOP,
-        fallback == cxbx::d3d::PixelShaderFallback::Texture ? D3DTOP_SELECTARG1
-                                                            : D3DTOP_MODULATE);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
-
-    if(fallback == cxbx::d3d::PixelShaderFallback::DualTextureModulate2X)
-    {
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE2X);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_CURRENT);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-    }
-    else if(fallback == cxbx::d3d::PixelShaderFallback::TextureModulate2XStage3 &&
-            allowStage3Remap)
-    {
-        IDirect3DBaseTexture8* stage3Texture = nullptr;
-        if(SUCCEEDED(g_pD3DDevice8->GetTexture(3, &stage3Texture)) &&
-           stage3Texture != nullptr)
-        {
-            g_pD3DDevice8->SetTexture(1, stage3Texture);
-            stage3Texture->Release();
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_CURRENT);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 3);
-        }
-        else
-        {
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-        }
-    }
-    else
-    {
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-        g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-    }
-    g_pD3DDevice8->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
-    g_pD3DDevice8->SetTextureStageState(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 }
 
 // ******************************************************************
@@ -5803,10 +5164,10 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
     return ok;
 }
 
-// Under the Vulkan render path the host d3d8 backbuffer and render targets
-// are never drawn into (the legacy dumps came out solid-color), so the
-// ground-truth dumps read the backend's own targets: mainTarget selects the
-// present-source target, otherwise the target draws currently land in.
+// The backbuffer and render targets are the backend's own (nothing else is
+// ever drawn into them), so the ground-truth dumps read them back directly:
+// mainTarget selects the present-source target, otherwise the target draws
+// currently land in.
 static bool EmuVulkanDumpTarget(const char* path, bool mainTarget)
 {
     unsigned width = 0;
@@ -5931,11 +5292,10 @@ static bool EmuD3DDumpCurrentRenderTarget(const char* path)
     return dumped;
 }
 
-// D3DPERF (PIX-style) event bridge. The host device is d3d8, which has no
-// event API of its own; the D3DPERF_* exports live in d3d9.dll and are
-// process-wide, so capture tools that honor them (apitrace, DXVK's d3d9
-// under a DXVK d3d8 drop-in, PIX-era tools) pick the labels up regardless.
-// Without such a tool they are cheap no-ops.
+// D3DPERF (PIX-style) event bridge. The D3DPERF_* exports live in d3d9.dll
+// and are process-wide, so capture tools that honor them (apitrace,
+// PIX-era tools) pick the labels up regardless. Without such a tool they
+// are cheap no-ops.
 typedef int(WINAPI* EmuD3DPerfBeginEventProc)(DWORD color, LPCWSTR name);
 typedef int(WINAPI* EmuD3DPerfEndEventProc)(void);
 typedef void(WINAPI* EmuD3DPerfSetMarkerProc)(DWORD color, LPCWSTR name);
@@ -6002,7 +5362,7 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
     static int s_TraceEnabled = -1;
 
     // Xbox texture locks expose unified memory and do not require a matching
-    // UnlockRect call. Host D3D8 does, so commit every bound texture before
+    // UnlockRect call. The device does, so commit every bound texture before
     // the guest submits a draw, even when it bound the texture only once.
     EmuFlushBoundHostTextureLocks();
     EmuTraceBoundTextureAtDraw();
@@ -6147,8 +5507,9 @@ static void EmuD3DDrawPost(void)
         printf("DRAW| dumped RT %s\n", rtPath);
 }
 
-// Combiner programs the ps.1.1 translator compiled to real host shaders,
-// keyed by host handle; their constants are applied at SetPixelShader.
+// Combiner programs the ps.1.1 translator could express exactly, keyed by
+// the handle the device minted; the definition is mirrored into the backend
+// at SetPixelShader.
 struct EmuTranslatedPixelShader
 {
     DWORD handle;
@@ -6158,7 +5519,9 @@ struct EmuTranslatedPixelShader
 
 static std::vector<EmuTranslatedPixelShader> g_EmuTranslatedPixelShaders;
 
-static HRESULT EmuHostCreatePixelShader(const DWORD* pTokens, DWORD* pHandle)
+// A translated combiner program is keyed by a handle the device minted;
+// the program itself stays in g_EmuTranslatedPixelShaders.
+static HRESULT EmuMintPixelShaderHandle(const DWORD* pTokens, DWORD* pHandle)
 {
     __try
     {
@@ -6167,18 +5530,6 @@ static HRESULT EmuHostCreatePixelShader(const DWORD* pTokens, DWORD* pHandle)
     __except(EXCEPTION_EXECUTE_HANDLER)
     {
         return D3DERR_INVALIDCALL;
-    }
-}
-
-static void EmuApplyTranslatedPixelShaderConstants(DWORD Handle)
-{
-    for(const auto& shader : g_EmuTranslatedPixelShaders)
-    {
-        if(shader.handle != Handle)
-            continue;
-        for(const auto& constant : shader.constants)
-            g_pD3DDevice8->SetPixelShaderConstant(constant.index, constant.value, 1);
-        return;
     }
 }
 
@@ -6213,7 +5564,7 @@ static HRESULT EmuSetTranslatedPixelShaderConstants(DWORD Handle, DWORD Register
         return result;
     }
 
-    // Fallback shaders run through fixed function and have no host constants.
+    // Fallback marker handles carry no constant mapping.
     return D3D_OK;
 }
 
@@ -6228,20 +5579,6 @@ static const cxbx::d3d::XboxPixelShaderDefinition* EmuFindTranslatedPixelShader(
         }
     }
     return nullptr;
-}
-
-static bool EmuTranslatedPixelShaderHasUnconfiguredBump(
-    const cxbx::d3d::XboxPixelShaderDefinition& definition)
-{
-    for(unsigned int stage = 1; stage < 4; ++stage)
-    {
-        if(cxbx::d3d::PixelShaderTextureMode(definition, stage) == 6 &&
-           g_EmuBumpEnvMatrixWrites[stage] != 0x0Fu)
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 // ******************************************************************
@@ -6273,10 +5610,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePixelShader(
     // ******************************************************************
     // pFunction is an Xbox X_D3DPIXELSHADERDEF (NV2A register-combiner state),
     // not PC ps.1.x bytecode. Combiner programs the conservative translator
-    // can express exactly become real host ps.1.1 shaders; everything else
-    // gets a fallback marker handle, which SetPixelShader routes to the
-    // fixed-function modulate approximation of the bound texture(s) with the
-    // vertex-lit diffuse.
+    // can express exactly get a device-minted handle; everything else gets
+    // a fallback marker handle. SetPixelShader mirrors the definition of
+    // either kind into the backend's combiner interpreter.
     static DWORD s_PixelShaderFallbackCounter = 0;
 
     cxbx::d3d::XboxPixelShaderDefinition definition{};
@@ -6302,7 +5638,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePixelShader(
             cxbx::d3d::TranslatePixelShader(definition);
         if(translation.ok())
         {
-            if(SUCCEEDED(EmuHostCreatePixelShader(
+            if(SUCCEEDED(EmuMintPixelShaderHandle(
                    reinterpret_cast<const DWORD*>(translation.bytecode.data()),
                    pHandle)))
             {
@@ -6410,18 +5746,14 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShader(
 #endif
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * apply to the backend
     // ******************************************************************
-    // A fallback-marker handle (or any handle the host rejects) is an untranslated
-    // Xbox register-combiner shader: drive the fixed-function pipeline instead so
-    // the bound textures are sampled and lit. Record it so the draw path keeps the
-    // modulate stages asserted even if the title later touches texture state.
+    // Mirror the active combiner program into the backend: nullptr for
+    // handle 0 and for handles with no stored definition, which fall back
+    // to the fixed cascade. The combiner interpreter runs every translated
+    // definition; there is no fixed-function approximation to select.
     g_EmuCurrentPixelShaderHandle = Handle;
-    if(cxbx::d3d8::HostBackendRenders())
     {
-        // P4: mirror the active combiner program into the backend (nullptr
-        // for handle 0 and for handles with no stored definition, which
-        // fall back to the fixed cascade).
         const auto* definition = EmuFindPixelShaderFallback(Handle);
         if(definition == nullptr)
         {
@@ -6430,49 +5762,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShader(
         cxbx::d3d8::HostBackendSetPixelShader(definition != nullptr
                                                   ? definition->data()
                                                   : nullptr);
-    }
-    const auto* translatedDefinition = EmuFindTranslatedPixelShader(Handle);
-    const bool useFixedFunctionBump = translatedDefinition != nullptr &&
-                                      EmuTranslatedPixelShaderHasUnconfiguredBump(*translatedDefinition);
-    if(Handle == 0)
-    {
-        g_bUsePixelShaderFallback = false;
-        if(!cxbx::d3d8::HostBackendRenders())
-            g_pD3DDevice8->SetPixelShader(0);
-    }
-    else if(cxbx::d3d8::HostBackendRenders())
-    {
-        // Slice C1: the combiner interpreter handles every translated
-        // definition; the host fixed-function fallback never runs.
-        g_bUsePixelShaderFallback = false;
-    }
-    else if((Handle & X_PIXELSHADER_FALLBACK_MASK) == X_PIXELSHADER_FALLBACK_MARKER ||
-            useFixedFunctionBump ||
-            FAILED(g_pD3DDevice8->SetPixelShader(Handle)))
-    {
-        g_bUsePixelShaderFallback = true;
-
-        // Once per handle: this shader is now driving the fixed-function
-        // approximation (either a fallback marker, or a host-created shader
-        // the host device refused to bind).
-        static std::vector<DWORD> s_LoggedFallbackHandles;
-        if(std::find(s_LoggedFallbackHandles.begin(), s_LoggedFallbackHandles.end(),
-                     Handle) == s_LoggedFallbackHandles.end())
-        {
-            s_LoggedFallbackHandles.push_back(Handle);
-            printf("PSH| fallback_active handle=0x%08lX class=%s%s\n",
-                   static_cast<unsigned long>(Handle),
-                   cxbx::d3d::PixelShaderFallbackName(EmuCurrentPixelShaderFallback()),
-                   useFixedFunctionBump ? " reason=unconfigured_bump_matrix" : "");
-        }
-
-        EmuApplyPixelShaderFallback(EmuCurrentPixelShaderFallback(), false);
-    }
-    else
-    {
-        g_bUsePixelShaderFallback = false;
-        // Translated combiner programs carry their baked stage constants.
-        EmuApplyTranslatedPixelShaderConstants(Handle);
     }
 
     EmuSwapFS(); // XBox FS
@@ -6573,8 +5862,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTextureState_BorderColor(
     D3D_TRACE("SetTextureState_BorderColor");
 
 HRESULT Result = D3D_OK;
-    if(!cxbx::d3d8::HostBackendRenders())
-        Result = g_pD3DDevice8->SetTextureStageState(Stage, D3DTSS_BORDERCOLOR, Value);
 
     EmuSwapFS(); // Xbox FS
 
@@ -6733,8 +6020,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetVisibilityTestResult(
 // ******************************************************************
 VOID WINAPI XTL::EmuIDirect3DDevice8_DeletePixelShader(DWORD Handle)
 {
-    if(Handle != 0 && Handle == g_EmuCurrentPixelShaderHandle &&
-       cxbx::d3d8::HostBackendRenders())
+    if(Handle != 0 && Handle == g_EmuCurrentPixelShaderHandle)
     {
         // P4: the active combiner program went away; fall back to the fixed
         // cascade for subsequent draws.
@@ -6973,13 +6259,11 @@ static void EmuDiscardLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture)
     }
 }
 
-// Guest-direct lock serving: returns the tracked live guest memory (level
-// 0) of a registered linear texture, with its pitch. On real hardware a
-// linear-texture LockRect returns this same UMA memory -- serving it keeps
-// the title's writes and the container's live refresh consistent without
-// touching the host texture.
-static const BYTE* EmuLinearTrackedGuestData(
-    XTL::IDirect3DBaseTexture8* pHostTexture, LONG* outPitch)
+// The tracking entry of a registered linear texture whose guest block is
+// readable, else nullptr. (Device-created linear textures are tracked with a
+// null block, for texel-space coordinate normalization only.)
+static const EmuLinearTextureRefresh* EmuLinearTrackedEntry(
+    XTL::IDirect3DBaseTexture8* pHostTexture)
 {
     for(const auto& entry : g_EmuLinearTextureRefreshes)
     {
@@ -6988,14 +6272,52 @@ static const BYTE* EmuLinearTrackedGuestData(
                entry.pGuestData,
                static_cast<std::size_t>(entry.dwPitch) * entry.dwHeight))
         {
-            if(outPitch != nullptr)
-            {
-                *outPitch = static_cast<LONG>(entry.dwPitch);
-            }
-            return entry.pGuestData;
+            return &entry;
         }
     }
     return nullptr;
+}
+
+// Whether a level-0 lock of a registered linear texture is served from its
+// guest block. The bind rebuilds that texture from the block whichever
+// backend renders, so the host path would take the title's writes to a copy
+// the next bind discards. CXBX_NO_GUEST_DIRECT_REG restores the host path.
+static bool EmuLinearLockServesGuest()
+{
+    return !EmuD3DEnvironmentEnabled("CXBX_NO_GUEST_DIRECT_REG");
+}
+
+// Serves a level-0 lock of a registered linear texture from its guest block:
+// a full lock maps the block, a sub-rect one maps the block at the rect's
+// first texel, both with the block's pitch -- the memory an Xbox LockRect
+// returns. The title's writes therefore land where the bind's live refresh
+// reads. Returns false when the texture is not tracked or the rect lies
+// outside it; the caller then keeps the host path.
+static bool EmuServeLinearTrackedLock(
+    XTL::IDirect3DBaseTexture8* pHostTexture, CONST RECT* pRect,
+    XTL::D3DLOCKED_RECT* pLockedRect)
+{
+    const EmuLinearTextureRefresh* entry = EmuLinearTrackedEntry(pHostTexture);
+    if(entry == nullptr)
+    {
+        return false;
+    }
+    const BYTE* bits = entry->pGuestData;
+    if(pRect != nullptr)
+    {
+        if(pRect->left < 0 || pRect->top < 0 ||
+           pRect->right <= pRect->left || pRect->bottom <= pRect->top ||
+           pRect->right > (LONG)entry->dwWidth ||
+           pRect->bottom > (LONG)entry->dwHeight)
+        {
+            return false;
+        }
+        bits += static_cast<std::size_t>(pRect->top) * entry->dwPitch +
+                static_cast<std::size_t>(pRect->left) * entry->dwBPP;
+    }
+    pLockedRect->pBits = const_cast<BYTE*>(bits);
+    pLockedRect->Pitch = static_cast<LONG>(entry->dwPitch);
+    return true;
 }
 
 static void EmuCopyLinearTexture(XTL::IDirect3DTexture8* pTexture,
@@ -7024,7 +6346,7 @@ static void EmuCopyLinearTexture(XTL::IDirect3DTexture8* pTexture,
     }
 }
 
-// P8 part 2 slice A: the native pixel container. Under the Vulkan flavor
+// P8 part 2 slice A: the native pixel container. Under the Vulkan backend
 // the container is the authoritative level-0 store: the mirror binds from
 // it without a host LockRect, title locks write it in place, the linear
 // refresh copies guest rows into it, and the swizzled commit unswizzles
@@ -7059,8 +6381,7 @@ static EmuNativeTexture* EmuNativeTextureFind(
     return nullptr;
 }
 
-// Bind-time lookup: prefer the guest identity, fall back to the host
-// pointer for entries that never learned it.
+// CXBX_VK_DRAW_TRACE=1 gates the texture-container lifecycle traces.
 static bool EmuVkBindTraceEnabled()
 {
     static int enabled = -1;
@@ -7074,6 +6395,8 @@ static bool EmuVkBindTraceEnabled()
     return enabled != 0;
 }
 
+// Bind-time lookup: prefer the guest identity, fall back to the host
+// pointer for entries that never learned it.
 static EmuNativeTexture* EmuNativeTextureFindForBind(
     XTL::IDirect3DBaseTexture8* pHostTexture, XTL::X_D3DResource* pGuestResource)
 {
@@ -7558,10 +6881,6 @@ static void EmuCommitTextureContainerLock(XTL::X_D3DResource* pResource)
 // snapshot below hands out stable slot addresses).
 static void EmuCommitTextureContainerLocks()
 {
-    if(!cxbx::d3d8::HostBackendRenders())
-    {
-        return;
-    }
     EmuTextureContainerLock* pending[sizeof(g_EmuTextureContainerLocks) / sizeof(g_EmuTextureContainerLocks[0])];
     unsigned count = 0;
     {
@@ -7591,6 +6910,9 @@ static void EmuCommitTextureContainerLocks()
 // surfaces right after Register, so the menu/3D background came out black).
 // Bake the captured bytes into the host shell before the drop: the fallback
 // then reads exactly what the container held.
+// Callers bake before the write lands -- the level-surface lock bakes before
+// taking the lock, CopyRects bakes before the copy -- because baking after
+// the write would lay the stale snapshot over the new texels.
 // SEH-carrying half: lock host level 0 and copy the snapshotted rows.
 // Separate from the caller so a C++ try (vector snapshot) and SEH __try
 // never coexist in one function.
@@ -7731,8 +7053,7 @@ static bool EmuServeTextureContainerFromLock(
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
     // A serve is already outstanding: the guest keeps editing the same
     // container view; discard the fresh host bits.
-    if(EmuTextureContainerLock* pOpen =
-           EmuFindTextureContainerLockLocked(pResource))
+    if(EmuFindTextureContainerLockLocked(pResource) != nullptr)
     {
         EmuNativeTexture* pServed = EmuNativeTextureFind(pTexture8);
         if(pServed != nullptr)
@@ -7890,7 +7211,7 @@ static void EmuRefreshTextureContainerFromLock(
 }
 
 // P8 part 2 slice B: the native byte container for vertex/index buffers,
-// the exact analogue of the texture container. Under the Vulkan flavor the
+// the exact analogue of the texture container. Under the Vulkan backend the
 // CPU-fallback draw paths read the container instead of host Lock(READONLY),
 // and title vertex-buffer locks write it in place. Keyed by the host buffer
 // pointer (vertex and index buffers share the registry); slice C re-keys on
@@ -8101,9 +7422,9 @@ static void EmuRefreshLinearTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
            !IsBadReadPtr(entry.pGuestData,
                          (size_t)entry.dwPitch * entry.dwHeight))
         {
-// Slice A: under the Vulkan flavor the refreshed rows land in the
-            // container (the mirror's source); the fallback copies into
-            // the host texture as today.
+            // With the renderer the refreshed rows land in the container, the
+            // backend mirror's source; without it they are copied into the
+            // device texture as before.
             if(cxbx::d3d8::HostBackendRenders())
             {
                 std::lock_guard<std::mutex> lock(
@@ -8173,7 +7494,6 @@ static void EmuConfigureLinearTextureCoordinates(
         linearStages[stage] = false;
     }
 
-    EmuForwardCacheFlush();
     g_pD3DDevice8->SetTransform(
         static_cast<XTL::D3DTRANSFORMSTATETYPE>(16 + stage), &transform);
     g_pD3DDevice8->SetTextureStageState(
@@ -8231,9 +7551,12 @@ static const EmuSwizzledSurfaceLink* EmuFindSwizzledSurfaceLink(
 }
 
 // CopyRects (or any host blit) into a texture's level surface updates the
-// host texture behind the container's back. Invalidate the capture so the
-// bind pull falls back to the authoritative host texture -- unless a served
-// lock is outstanding, in which case the container stays authoritative.
+// host texture behind the container's back. Bake the capture into the host
+// texture and drop it so the bind pull falls back to the authoritative host
+// texture -- unless a served lock is outstanding, in which case the container
+// stays authoritative. Callers run this BEFORE the copy writes the level:
+// the bake locks that very level, and baking afterwards would lay the stale
+// snapshot over the copied region.
 static void EmuInvalidateTextureContainerForSurface(
     XTL::IDirect3DSurface8* pLevelHostSurface)
 {
@@ -8249,6 +7572,121 @@ static void EmuInvalidateTextureContainerForSurface(
     }
     EmuBakeHostTextureFromContainer(pLink->pHostTexture);
     EmuForgetTextureContainerState(pLink->pHostTexture);
+}
+
+// Texel width of the host formats a registered linear texture can take.
+static DWORD EmuHostFormatTexelBytes(XTL::D3DFORMAT format)
+{
+    switch(format)
+    {
+        case XTL::D3DFMT_A8R8G8B8:
+        case XTL::D3DFMT_X8R8G8B8:
+            return 4;
+        case XTL::D3DFMT_R5G6B5:
+        case XTL::D3DFMT_A1R5G5B5:
+        case XTL::D3DFMT_A4R4G4B4:
+        case XTL::D3DFMT_A8L8:
+        case XTL::D3DFMT_V8U8:
+            return 2;
+        case XTL::D3DFMT_P8:
+        case XTL::D3DFMT_L8:
+        case XTL::D3DFMT_A8:
+            return 1;
+        default:
+            return 0; // not a plain linear texel format
+    }
+}
+
+// CopyRects reached the host level 0 of a registered linear texture. The
+// bind rebuilds that texture from the guest block (its live source), so the
+// copied texels must reach the block as well or the next bind discards them.
+// Only the copied rects are mirrored: texels the title streamed straight
+// into the block since the last bind stay untouched. Locks serve the block
+// directly (EmuServeLinearTrackedLock); a copy has no memory to hand out,
+// so it writes the host level and this follows behind.
+static void EmuMirrorCopiedRectsToTrackedLinear(
+    XTL::IDirect3DSurface8* pHostSource, XTL::IDirect3DSurface8* pHostDestination,
+    CONST RECT* pSourceRectsArray, UINT cRects, CONST POINT* pDestPointsArray)
+{
+    if(pHostSource == NULL || pHostDestination == NULL ||
+       (cRects != 0 && (pSourceRectsArray == NULL || pDestPointsArray == NULL)))
+    {
+        return;
+    }
+    const EmuSwizzledSurfaceLink* pLink =
+        EmuFindSwizzledSurfaceLink(pHostDestination);
+    if(pLink == nullptr || pLink->dwLevel != 0)
+    {
+        return;
+    }
+    const EmuLinearTextureRefresh* entry =
+        EmuLinearTrackedEntry(pLink->pHostTexture);
+    if(entry == nullptr)
+    {
+        return;
+    }
+
+    // Only POD locals below: nothing may unwind through the __try.
+    XTL::D3DSURFACE_DESC source = {};
+    XTL::D3DSURFACE_DESC destination = {};
+    XTL::D3DLOCKED_RECT locked = {};
+    __try
+    {
+        if(pLink->pHostTexture->GetType() != XTL::D3DRTYPE_TEXTURE ||
+           FAILED(pHostSource->GetDesc(&source)) ||
+           FAILED(pHostDestination->GetDesc(&destination)) ||
+           EmuHostFormatTexelBytes(destination.Format) != entry->dwBPP)
+        {
+            return;
+        }
+        if(!EmuLockSurfaceForRead(pHostDestination, &locked) ||
+           locked.pBits == NULL)
+        {
+            return;
+        }
+        // NULL rects mean one whole-surface copy to (0, 0).
+        const UINT count = cRects == 0 ? 1 : cRects;
+        for(UINT i = 0; i < count; ++i)
+        {
+            RECT rect = { 0, 0, (LONG)source.Width, (LONG)source.Height };
+            POINT point = { 0, 0 };
+            if(cRects != 0)
+            {
+                rect = pSourceRectsArray[i];
+                point = pDestPointsArray[i];
+            }
+            if(rect.left < 0 || rect.top < 0 || point.x < 0 || point.y < 0)
+            {
+                continue;
+            }
+            // Stay inside both the host level and the guest block.
+            const LONG width = min(min(rect.right - rect.left,
+                                       (LONG)entry->dwWidth - point.x),
+                                   (LONG)destination.Width - point.x);
+            const LONG rows = min(min(rect.bottom - rect.top,
+                                      (LONG)entry->dwHeight - point.y),
+                                  (LONG)destination.Height - point.y);
+            if(width <= 0 || rows <= 0)
+            {
+                continue;
+            }
+            for(LONG y = 0; y < rows; ++y)
+            {
+                memcpy(const_cast<BYTE*>(entry->pGuestData) +
+                           (static_cast<std::size_t>(point.y) + y) *
+                               entry->dwPitch +
+                           static_cast<std::size_t>(point.x) * entry->dwBPP,
+                       static_cast<const BYTE*>(locked.pBits) +
+                           (static_cast<std::size_t>(point.y) + y) * locked.Pitch +
+                           static_cast<std::size_t>(point.x) * entry->dwBPP,
+                       static_cast<std::size_t>(width) * entry->dwBPP);
+            }
+        }
+        EmuSafeHostSurfaceUnlock(pHostDestination);
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
 }
 
 // Unswizzle every dirty level in place, while the host lock that received the
@@ -8522,7 +7960,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
                                                  : D3DPOOL_MANAGED;
 
         // ******************************************************************
-        // * redirect to windows d3d
+        // * apply to the native device
         // ******************************************************************
         __try
         {
@@ -8722,7 +8160,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
         EmuRememberOwnedGuestResource(*ppVolumeTexture);
 
         // ******************************************************************
-        // * redirect to windows d3d
+        // * apply to the native device
         // ******************************************************************
         hRet = g_pD3DDevice8->CreateVolumeTexture(
             Width, Height, Depth, Levels,
@@ -8813,7 +8251,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
     EmuRememberOwnedGuestResource(*ppCubeTexture);
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * apply to the native device
     // ******************************************************************
     HRESULT hRet = g_pD3DDevice8->CreateCubeTexture(
         EdgeLength, Levels,
@@ -8874,7 +8312,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateIndexBuffer(
     }
 
     // ******************************************************************
-    // * redirect to windows d3d
+    // * apply to the native device
     // ******************************************************************
     HRESULT hRet = g_pD3DDevice8->CreateIndexBuffer(
         Length, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &((*ppIndexBuffer)->EmuIndexBuffer8));
@@ -8997,132 +8435,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetIndices(
     EmuSwapFS(); // XBox FS
 
     return hRet;
-}
-
-// A title's YUV video (NestopiaX's skin/NES output) is created as a D3DFMT_YUY2
-// texture. With no hardware YUY2 overlay on a modern host, CreateTexture hands
-// back a "fake" texture -- a raw YUY2 memory block with the high pointer bit set
-// -- which SetTexture cannot bind, so the video showed as garbage. Convert that
-// YUY2 block to a real RGB texture on the host and bind that instead, doing the
-// YUV->RGB the Xbox YuvEnable render state would have done in hardware.
-static XTL::IDirect3DTexture8* g_pYuvConvertTexture = NULL;
-static DWORD g_dwYuvConvertW = 0, g_dwYuvConvertH = 0;
-static const EmuYuy2TextureInfo* g_pYuvConvertedSource = NULL;
-
-static XTL::IDirect3DTexture8* EmuConvertYuy2Texture(EmuYuy2TextureInfo* pInfo)
-{
-    if(pInfo == NULL)
-        return NULL;
-
-    DWORD w = pInfo->Width & ~1u, h = pInfo->Height; // YUY2 packs two pixels per unit
-    if(w == 0 || h == 0)
-        return NULL;
-
-    if(g_pYuvConvertTexture == NULL || g_dwYuvConvertW != w || g_dwYuvConvertH != h)
-    {
-        if(g_pYuvConvertTexture != NULL)
-            g_pYuvConvertTexture->Release();
-        g_pYuvConvertTexture = NULL;
-        if(FAILED(g_pD3DDevice8->CreateTexture(w, h, 1, 0, XTL::D3DFMT_A8R8G8B8,
-                                               XTL::D3DPOOL_MANAGED, &g_pYuvConvertTexture)))
-            return NULL;
-        g_dwYuvConvertW = w;
-        g_dwYuvConvertH = h;
-        g_pYuvConvertedSource = NULL;
-    }
-
-    DWORD hash = 2166136261u;
-    for(DWORD offset = 0; offset < pInfo->DataSize; ++offset)
-    {
-        const BYTE value = pInfo->pPixels[offset];
-        hash = (hash ^ value) * 16777619u;
-    }
-
-    if(pInfo->HashValid && pInfo->ContentHash == hash && g_pYuvConvertedSource == pInfo)
-        return g_pYuvConvertTexture;
-
-    XTL::D3DLOCKED_RECT lr;
-    if(FAILED(g_pYuvConvertTexture->LockRect(0, &lr, NULL, 0)))
-        return NULL;
-
-    const bool converted = CxbxVideo::ConvertYuy2ToBgra(
-        pInfo->pPixels, pInfo->Pitch, static_cast<uint08*>(lr.pBits),
-        static_cast<size_t>(lr.Pitch), w, h);
-
-    static int s_YuvTraceEnabled = -1;
-    static DWORD s_YuvTraceSequence = 0;
-    if(s_YuvTraceEnabled < 0)
-    {
-        s_YuvTraceEnabled = getenv("CXBX_YUV_TRACE") != NULL ? 1 : 0;
-    }
-    if(s_YuvTraceEnabled == 1)
-    {
-        BYTE minimum = 0xFF;
-        BYTE maximum = 0;
-        for(DWORD offset = 0; offset < pInfo->DataSize; ++offset)
-        {
-            minimum = (std::min)(minimum, pInfo->pPixels[offset]);
-            maximum = (std::max)(maximum, pInfo->pPixels[offset]);
-        }
-
-        const DWORD sequence = ++s_YuvTraceSequence;
-        if(sequence <= 8 || sequence % 60 == 0)
-        {
-            printf("YUV| convert seq=%lu handle=0x%.08lX size=%lux%lu pitch=%lu "
-                   "range=%u-%u hash=0x%.08lX converted=%u\n",
-                   static_cast<unsigned long>(sequence),
-                   reinterpret_cast<unsigned long>(pInfo->pHandle),
-                   static_cast<unsigned long>(pInfo->Width),
-                   static_cast<unsigned long>(pInfo->Height),
-                   static_cast<unsigned long>(pInfo->Pitch),
-                   static_cast<unsigned>(minimum),
-                   static_cast<unsigned>(maximum),
-                   static_cast<unsigned long>(hash),
-                   converted ? 1u : 0u);
-        }
-    }
-
-    // Opt-in (CXBX_YUV_DUMP=N): dump the first N converted frames (BMP) plus
-    // their raw YUY2 source blocks to %TEMP% so video corruption can be
-    // attributed to decode (bad source) vs conversion/draw (bad output).
-    static int s_YuvDumpRemaining = -1;
-    static DWORD s_YuvDumpIndex = 0;
-    if(s_YuvDumpRemaining < 0)
-    {
-        const char* v = getenv("CXBX_YUV_DUMP");
-        s_YuvDumpRemaining = (v == NULL) ? 0 : max(1, atoi(v));
-    }
-    if(converted && s_YuvDumpRemaining > 0)
-    {
-        s_YuvDumpRemaining--;
-        const DWORD index = ++s_YuvDumpIndex;
-        char tempDir[MAX_PATH];
-        char path[MAX_PATH];
-        if(GetTempPathA(MAX_PATH, tempDir) != 0)
-        {
-            sprintf(path, "%scxbx_yuv_%03lu.bmp", tempDir, (unsigned long)index);
-            EmuD3DWriteBmp(path, w, h, lr.Pitch, lr.pBits, XTL::D3DFMT_A8R8G8B8);
-
-            sprintf(path, "%scxbx_yuv_%03lu.yuy2", tempDir, (unsigned long)index);
-            HANDLE rawFile = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                                         FILE_ATTRIBUTE_NORMAL, NULL);
-            if(rawFile != INVALID_HANDLE_VALUE)
-            {
-                DWORD rawWritten = 0;
-                WriteFile(rawFile, pInfo->pPixels, pInfo->DataSize, &rawWritten, NULL);
-                CloseHandle(rawFile);
-            }
-        }
-    }
-
-    g_pYuvConvertTexture->UnlockRect(0);
-    if(converted)
-    {
-        pInfo->ContentHash = hash;
-        pInfo->HashValid = true;
-        g_pYuvConvertedSource = pInfo;
-    }
-    return converted ? g_pYuvConvertTexture : NULL;
 }
 
 static void EmuFlushHostTextureLocks(XTL::IDirect3DBaseTexture8* baseTexture)
@@ -9481,18 +8793,16 @@ static void EmuTraceBoundTextureAtDraw()
 }
 
 // Native-Vulkan migration P3: mirror the bound texture into the backend.
-// The HLE has already converted formats and expanded palettes into the host
-// d3d8 texture, so the backend receives host bytes and host formats only.
-// Data is re-pulled on every real bind; redundant binds are suppressed by
-// the host-forward cache upstream.
+// The HLE has already converted formats and expanded palettes into the device
+// texture, so the backend receives host bytes and host formats only. Data
+// is re-pulled on every real bind.
 // Slice C: the renderer cache is keyed by the GUEST resource pointer
 // (pGuestKey), not the host texture pointer -- guest identity is stable for
 // the resource's lifetime, so a host pointer recycled by a new texture can
 // never alias a live cache entry, and state-block replays rebind the same
 // key the bind recorded.
 // P8 YUY2: converts a movie frame into a shared hash-cached BGRA buffer
-// (no host texture, no host lock -- the d3d8 flavor keeps the host-texture
-// conversion in EmuConvertYuy2Texture). The frame hash suppresses
+// (no host texture, no host lock). The frame hash suppresses
 // reconversion of unchanged frames. The buffer is shared by all consumers
 // (stage binds, the overlay compositor): each consumer copies out
 // synchronously, so no outstanding references survive the next conversion.
@@ -9562,10 +8872,6 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                         XTL::IDirect3DBaseTexture8* pBaseTexture8,
                                         void* pGuestKey)
 {
-    if(!cxbx::d3d8::HostBackendRenders())
-    {
-        return;
-    }
     // P8 YUY2: the guest key identifies the movie frame (fake high-bit
     // handle or registered guest resource); convert straight into the
     // backend upload without a host texture.
@@ -9791,9 +9097,9 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     // Depth surfaces bound as textures are NV2A shadow-buffer sampling
     // (Turok Evolution arms SetRenderState_ShadowFunc right before the
     // bind): the depth content lives in the backend target's depth image,
-    // registered under this texture's pointer at SetRenderTarget time.
-    // Locking one through the host d3d8 stack faults inside the Vulkan
-    // ICD, so the depth never flows through a host texture.
+    // registered under this texture's pointer at SetRenderTarget time. It
+    // is sampled from there directly and never flows through a device
+    // texture.
     {
         const XTL::D3DFORMAT format = description.Format;
         const bool depthFormat =
@@ -9825,9 +9131,9 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     }
 
     // P5: a texture whose level-0 surface is a registered render target
-    // samples that target directly (the host d3d8 copy never sees the
-    // Vulkan-rendered content). Slice C: the override resolves by the
-    // texture's own guest key -- no host GetSurfaceLevel query per bind.
+    // samples that target directly (a CPU copy never sees the rendered
+    // content). The override resolves by the texture's own guest key --
+    // no surface query per bind.
     if(pGuestKey != nullptr &&
        cxbx::d3d8::HostBackendSetStageRenderTargetTexture(Stage, pGuestKey))
     {
@@ -9835,12 +9141,11 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     }
     XTL::D3DLOCKED_RECT locked = {};
 
-    // P8 C3-texture: a captured container serves the bind without touching
-    // the host texture (the last per-bind host-d3d8 read under the Vulkan
-    // flavor). Freshness is guaranteed by the capture paths: Register-time
+    // A captured container serves the bind without touching the device
+    // texture. Freshness is guaranteed by the capture paths: Register-time
     // population, the linear refresh, the swizzled commits, and served
     // level-0 locks write the container; CopyRects into levels and level-
-    // surface locks invalidate it and fall back to the host pull below.
+    // surface locks invalidate it and fall back to the texture pull below.
     if(cxbx::d3d8::HostBackendRenders())
     {
         // The container pointer must stay valid through the synchronous
@@ -9961,10 +9266,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
             g_dwOverlayW = pInfo->Width;
             g_dwOverlayH = pInfo->Height;
             bConvertedYuv = TRUE;
-            if(!cxbx::d3d8::HostBackendRenders())
-            {
-                pBaseTexture8 = EmuConvertYuy2Texture(pInfo);
-            }
         }
         else if((uint32)pTexture & 0x80000000)
         {
@@ -9990,42 +9291,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
     EmuRefreshLinearTexture(pBaseTexture8);
     EmuConfigureLinearTextureCoordinates(Stage, pBaseTexture8);
 
-    HRESULT hRet = D3D_OK;
-    __try
-    {
-        // Follow the active shader's output-texcoord compaction: the game
-        // binds to the stage its (uncompacted) shader writes, which is now a
-        // different host stage. Clear binds (NULL) pass through untouched:
-        // forwarding them would wipe a compacted host stage that still holds
-        // the texture the game bound on another stage.
-        DWORD HostStage = Stage;
-        if(pBaseTexture8 != NULL)
-        {
-            if(const XTL::VshShaderRegistry::CpuFallbackMetadata* currentMetadata =
-                   XTL::VshShaderRegistry::Current())
-            {
-                for(std::uint32_t entry = 0;
-                    entry < currentMetadata->texcoordRemapCount; ++entry)
-                {
-                    if(Stage == currentMetadata->texcoordRemapFrom[entry])
-                    {
-                        HostStage = currentMetadata->texcoordRemapTo[entry];
-                        break;
-                    }
-                }
-            }
-        }
-        // Slice C3-pre: the host shadow bind is d3d8-flavor-only; the
-        // container upload below serves the Vulkan flavor.
-        if(cxbx::d3d8::HostBackendRenders())
-            hRet = D3D_OK;
-        else
-            hRet = g_pD3DDevice8->SetTexture(HostStage, pBaseTexture8);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        hRet = D3D_OK;
-    }
+    const HRESULT hRet = D3D_OK;
 
     if(Stage < EmuXboxTextureStageCount)
     {
@@ -10125,7 +9391,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetDisplayMode(
     HRESULT hRet;
 
     // ******************************************************************
-    // * make adjustments to parameters to make sense with windows d3d
+    // * adjust the parameters between the Xbox and PC D3D8 conventions
     // ******************************************************************
     {
         D3DDISPLAYMODE* pPCMode = (D3DDISPLAYMODE*)pMode;
@@ -10248,7 +9514,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
 #endif
 
     // ******************************************************************
-    // * make adjustments to parameters to make sense with windows d3d
+    // * adjust the parameters between the Xbox and PC D3D8 conventions
     // ******************************************************************
     {
         // TODO: D3DCLEAR_TARGET_A, *R, *G, *B don't exist on windows
@@ -10263,12 +9529,10 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
         if(Flags & 0x00000002)
             newFlags |= D3DCLEAR_STENCIL;
 
-        // On Xbox a Clear never fails; host d3d8 rejects depth/stencil flags
-        // that do not match the bound depth surface (it throws
-        // D3DERR_INVALIDCALL internally -- Turok Evolution's frame loop).
-        // Drop the flags the host cannot honor. Under the render path the
-        // host device is unbound (the backend owns targets), so the guest's
-        // cached depth surface answers the same question.
+        // On Xbox a Clear never fails. Drop the depth and stencil flags when
+        // the guest's cached depth surface cannot honor them; the device is
+        // left unbound (the backend owns targets), so the cache is the
+        // authority here.
         if(newFlags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))
         {
             IDirect3DSurface8* pDepth = NULL;
@@ -10277,10 +9541,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
             {
                 HasDepth = (g_pCachedZStencilSurface != NULL);
                 pDepth = HasDepth ? g_pCachedZStencilSurface->EmuSurface8 : NULL;
-            }
-            else
-            {
-                HasDepth = SUCCEEDED(g_pD3DDevice8->GetDepthStencilSurface(&pDepth));
             }
 
             if(!HasDepth || pDepth == NULL)
@@ -10294,8 +9554,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
                    Desc.Format != D3DFMT_D24S8 && Desc.Format != D3DFMT_D24X4S4 &&
                    Desc.Format != D3DFMT_D15S1)
                     newFlags &= ~D3DCLEAR_STENCIL;
-                if(!cxbx::d3d8::HostBackendRenders() && pDepth != NULL)
-                    pDepth->Release();
             }
         }
 
@@ -10303,7 +9561,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
     }
 
     HRESULT ret = D3D_OK;
-    if(cxbx::d3d8::HostBackendRenders())
     {
         // The backend render target replaces the host backbuffer; the
         // PC-flag subset carries the target/z/stencil bits with the
@@ -10311,8 +9568,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
         cxbx::d3d8::HostBackendClear(Flags, Color, Z, Stencil);
         ret = D3D_OK;
     }
-    else if(Flags != 0)
-        ret = g_pD3DDevice8->Clear(Count, pRects, Flags, Color, Z, Stencil);
 
     // Advance the recording pushbuffer offset to reflect the bytes this call
     // would have consumed in a real NV2A command stream.
@@ -10450,157 +9705,6 @@ INT WINAPI XTL::EmuD3DPERF_EndEvent()
     return EventLevel;
 }
 
-// Mirror the presented frame to the emulator's GDI window
-// (emulation_runtime.cpp).
-extern "C" void EmuHostBlitToWindow(const void* Pixels, unsigned Width, unsigned Height);
-
-struct EmuPresentMirrorFrame
-{
-    DWORD* pixels = nullptr;
-    std::size_t capacity = 0;
-    unsigned width = 0;
-    unsigned height = 0;
-    bool valid = false;
-};
-
-static EmuPresentMirrorFrame g_EmuPresentMirrorFrame;
-
-static bool EmuPresentMirrorEnabled()
-{
-    static int mirrorWindow = -1;
-    if(mirrorWindow < 0)
-    {
-        char mirrorEnvironment[8] = {};
-        const DWORD mirrorEnvironmentLength = GetEnvironmentVariableA(
-            "CXBX_D3D_WINDOW", mirrorEnvironment, sizeof(mirrorEnvironment));
-        const char* mirrorEnvironmentValue =
-            mirrorEnvironmentLength == 0 ? nullptr : mirrorEnvironment;
-        mirrorWindow = cxbx::d3d::MirrorWindowEnabled(mirrorEnvironmentValue) ? 1 : 0;
-    }
-    return mirrorWindow != 0;
-}
-
-// Capture before Present while the completed backbuffer is still lockable.
-// The pixels are blitted afterward so an unreliable windowed D3D8 Present
-// cannot overwrite the GDI fallback with a stale or partially composed frame.
-// Must run with the host (Win2k/XP) FS active.
-static void EmuCaptureHostBackbuffer()
-{
-    g_EmuPresentMirrorFrame.valid = false;
-
-    XTL::IDirect3DSurface8* pHostBack = NULL;
-    const HRESULT getBackBufferResult =
-        g_pD3DDevice8->GetBackBuffer(0, XTL::D3DBACKBUFFER_TYPE_MONO, &pHostBack);
-    if(FAILED(getBackBufferResult) || pHostBack == NULL)
-    {
-        static bool loggedGetBackBufferFailure = false;
-        if(!loggedGetBackBufferFailure)
-        {
-            printf("EmuD3D8: visible-frame mirror could not get the host back buffer (0x%.08lX).\n",
-                   getBackBufferResult);
-            loggedGetBackBufferFailure = true;
-        }
-        return;
-    }
-
-    XTL::D3DSURFACE_DESC sd;
-    XTL::D3DLOCKED_RECT lr;
-    // The guest's UnlockRect is not HLE-patched, so the host back buffer is left
-    // locked by the emulated LockRect the guest used to write the frame. Clear
-    // that stale lock before reading it, or our LockRect returns INVALIDCALL.
-    pHostBack->UnlockRect();
-    const HRESULT getDescResult = pHostBack->GetDesc(&sd);
-    const HRESULT lockResult = SUCCEEDED(getDescResult)
-                                   ? pHostBack->LockRect(&lr, NULL, D3DLOCK_READONLY)
-                                   : getDescResult;
-    if(SUCCEEDED(getDescResult) && SUCCEEDED(lockResult))
-    {
-        const std::size_t width = sd.Width;
-        const std::size_t height = sd.Height;
-        const bool validSize = width != 0 && height != 0 &&
-                               width <= (std::numeric_limits<std::size_t>::max)() / height;
-        const std::size_t requiredPixels = validSize ? width * height : 0;
-        if(requiredPixels > g_EmuPresentMirrorFrame.capacity &&
-           requiredPixels <= (std::numeric_limits<std::size_t>::max)() / sizeof(DWORD))
-        {
-            DWORD* replacement = static_cast<DWORD*>(
-                malloc(requiredPixels * sizeof(DWORD)));
-            if(replacement != nullptr)
-            {
-                free(g_EmuPresentMirrorFrame.pixels);
-                g_EmuPresentMirrorFrame.pixels = replacement;
-                g_EmuPresentMirrorFrame.capacity = requiredPixels;
-            }
-        }
-
-        if(requiredPixels != 0 &&
-           requiredPixels <= g_EmuPresentMirrorFrame.capacity)
-        {
-            for(DWORD y = 0; y < sd.Height; y++)
-            {
-                memcpy(g_EmuPresentMirrorFrame.pixels + y * sd.Width,
-                       (BYTE*)lr.pBits + y * lr.Pitch, sd.Width * sizeof(DWORD));
-            }
-            g_EmuPresentMirrorFrame.width = sd.Width;
-            g_EmuPresentMirrorFrame.height = sd.Height;
-            g_EmuPresentMirrorFrame.valid = true;
-        }
-
-        pHostBack->UnlockRect();
-    }
-    else
-    {
-        static bool loggedLockFailure = false;
-        if(!loggedLockFailure)
-        {
-            printf("EmuD3D8: visible-frame mirror could not read the host back buffer "
-                   "(desc=0x%.08lX lock=0x%.08lX).\n",
-                   getDescResult, lockResult);
-            loggedLockFailure = true;
-        }
-    }
-    pHostBack->Release();
-}
-
-static void EmuCapturePresentMirror()
-{
-    if(!EmuPresentMirrorEnabled() || g_pD3DDevice8 == NULL)
-    {
-        return;
-    }
-
-    // Titles that hand the emulator an incomplete/scratch device (e.g. the CDX
-    // D3D__pDevice hack) can fault inside GetBackBuffer/LockRect; the mirror is a
-    // display convenience and must never take the title down, so swallow it.
-    __try
-    {
-        EmuCaptureHostBackbuffer();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        g_EmuPresentMirrorFrame.valid = false;
-    }
-}
-
-static void EmuBlitPresentMirror()
-{
-    if(!g_EmuPresentMirrorFrame.valid)
-    {
-        return;
-    }
-
-    __try
-    {
-        EmuHostBlitToWindow(g_EmuPresentMirrorFrame.pixels,
-                            g_EmuPresentMirrorFrame.width,
-                            g_EmuPresentMirrorFrame.height);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-    g_EmuPresentMirrorFrame.valid = false;
-}
-
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_Present
 // ******************************************************************
@@ -10635,7 +9739,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Present(
 
     const HRESULT hRet = EmuPresentHostDevice(
         pSourceRect, pDestRect, static_cast<HWND>(pDummy1),
-        static_cast<const RGNDATA*>(pDummy2), true);
+        static_cast<const RGNDATA*>(pDummy2));
 
     g_D3DDebugMarker = 0;
 
@@ -10647,100 +9751,31 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Present(
 // ******************************************************************
 // * EmuComposeOverlay
 // ******************************************************************
-// Draw the latest converted overlay frame as a fullscreen quad right before
-// Present. The touched device state is saved and restored so the title's
+// Composite the latest converted overlay frame over the backbuffer right
+// before Present. The backend owns that composition, so the title's
 // HLE-managed state is unaffected.
 static void EmuComposeOverlay()
 {
-    using namespace XTL;
-
-    // The native renderer owns a separate backbuffer. The converted frame
-    // already lives in the shared CPU BGRA cache (no host texture).
-    if(cxbx::d3d8::HostBackendRenders())
-    {
-        if(g_pOverlayFrameBgra == nullptr || g_dwOverlayFrameW == 0 ||
-           g_dwOverlayFrameH == 0)
-        {
-            return;
-        }
-        static bool warned = false;
-        if(!cxbx::d3d8::HostBackendComposeOverlay(
-               g_pOverlayFrameBgra, g_dwOverlayFrameW, g_dwOverlayFrameH,
-               g_dwOverlayFrameW * 4) &&
-           !warned)
-        {
-            warned = true;
-            EmuWarning("Vulkan movie overlay composition failed");
-        }
-        return;
-    }
-
-    if(g_pOverlayFrameTexture == NULL)
+    // The converted frame lives in the shared CPU BGRA cache; the backend
+    // composites it from there (no device texture involved).
+    if(!cxbx::d3d8::HostBackendRenders())
     {
         return;
     }
-
-    IDirect3DSurface8* pBackBuffer = NULL;
-    if(FAILED(g_pD3DDevice8->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer)) || pBackBuffer == NULL)
-        return;
-
-    D3DSURFACE_DESC Desc;
-    pBackBuffer->GetDesc(&Desc);
-    pBackBuffer->Release();
-
-    struct
+    if(g_pOverlayFrameBgra == nullptr || g_dwOverlayFrameW == 0 ||
+       g_dwOverlayFrameH == 0)
     {
-        FLOAT x, y, z, rhw, u, v;
-    } Quad[4] = {
-        { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
-        { Desc.Width - 0.5f, -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
-        { Desc.Width - 0.5f, Desc.Height - 0.5f, 0.0f, 1.0f, 1.0f, 1.0f },
-        { -0.5f, Desc.Height - 0.5f, 0.0f, 1.0f, 0.0f, 1.0f },
-    };
-
-    // Save the state the quad needs.
-    DWORD OldVS = 0, OldPS = 0, OldZ = 0, OldBlend = 0, OldCull = 0;
-    DWORD OldColorOp = 0, OldColorArg1 = 0, OldMag = 0, OldMin = 0;
-    IDirect3DBaseTexture8* pOldTexture = NULL;
-
-    g_pD3DDevice8->GetVertexShader(&OldVS);
-    g_pD3DDevice8->GetPixelShader(&OldPS);
-    g_pD3DDevice8->GetRenderState(D3DRS_ZENABLE, &OldZ);
-    g_pD3DDevice8->GetRenderState(D3DRS_ALPHABLENDENABLE, &OldBlend);
-    g_pD3DDevice8->GetRenderState(D3DRS_CULLMODE, &OldCull);
-    g_pD3DDevice8->GetTextureStageState(0, D3DTSS_COLOROP, &OldColorOp);
-    g_pD3DDevice8->GetTextureStageState(0, D3DTSS_COLORARG1, &OldColorArg1);
-    g_pD3DDevice8->GetTextureStageState(0, D3DTSS_MAGFILTER, &OldMag);
-    g_pD3DDevice8->GetTextureStageState(0, D3DTSS_MINFILTER, &OldMin);
-    g_pD3DDevice8->GetTexture(0, &pOldTexture);
-
-    g_pD3DDevice8->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
-    g_pD3DDevice8->SetPixelShader(0);
-    g_pD3DDevice8->SetRenderState(D3DRS_ZENABLE, FALSE);
-    g_pD3DDevice8->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    g_pD3DDevice8->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
-    g_pD3DDevice8->SetTexture(0, g_pOverlayFrameTexture);
-
-    g_pD3DDevice8->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, Quad, sizeof(Quad[0]));
-
-    // Restore.
-    g_pD3DDevice8->SetVertexShader(OldVS);
-    g_pD3DDevice8->SetPixelShader(OldPS);
-    g_pD3DDevice8->SetRenderState(D3DRS_ZENABLE, OldZ);
-    g_pD3DDevice8->SetRenderState(D3DRS_ALPHABLENDENABLE, OldBlend);
-    g_pD3DDevice8->SetRenderState(D3DRS_CULLMODE, OldCull);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLOROP, OldColorOp);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_COLORARG1, OldColorArg1);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_MAGFILTER, OldMag);
-    g_pD3DDevice8->SetTextureStageState(0, D3DTSS_MINFILTER, OldMin);
-    g_pD3DDevice8->SetTexture(0, pOldTexture);
-
-    if(pOldTexture != NULL)
-        pOldTexture->Release();
+        return;
+    }
+    static bool warned = false;
+    if(!cxbx::d3d8::HostBackendComposeOverlay(
+           g_pOverlayFrameBgra, g_dwOverlayFrameW, g_dwOverlayFrameH,
+           g_dwOverlayFrameW * 4) &&
+       !warned)
+    {
+        warned = true;
+        EmuWarning("Vulkan movie overlay composition failed");
+    }
 }
 
 static void EmuPacePresent(
@@ -10836,9 +9871,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Swap(
     // adding another wait.
     EmuPacePresent(g_NextSwapPresent, 1, 60);
 
-    const HRESULT hRet = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr, true);
+    const HRESULT hRet = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
 
-    if((g_pOverlayFrameTexture != NULL || g_pOverlayFrameBgra != nullptr) &&
+    if(g_pOverlayFrameBgra != nullptr &&
        cxbx::trace::IsEnabled(cxbx::trace::Channel::Media))
     {
         cxbx::trace::RecordBinary(
@@ -11042,19 +10077,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
             {
                 __try
                 {
-                    if(cxbx::d3d8::HostBackendRenders() &&
-                       GetEnvironmentVariableA("CXBX_VULKAN_NO_QUAD",
-                                               nullptr, 0) == 0)
-                    {
-                        cxbx::d3d8::HostBackendDrawUP(
-                            D3DPT_TRIANGLELIST, n / 3, Tris,
-                            sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
-                            20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu);
-                    }
-                    else
-                    {
-                        g_pD3DDevice8->DrawPrimitiveUP(D3DPT_TRIANGLELIST, n / 3, Tris, sizeof(EmuImVertex));
-                    }
+                    cxbx::d3d8::HostBackendDrawUP(
+                        D3DPT_TRIANGLELIST, n / 3, Tris,
+                        sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
+                        20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu);
                 }
                 __except(EXCEPTION_EXECUTE_HANDLER)
                 {
@@ -11076,10 +10102,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
                             PCPrim, PrimCount, g_EmuImVerts,
                             sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
                             20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu);
-                    }
-                    else
-                    {
-                        g_pD3DDevice8->DrawPrimitiveUP(PCPrim, PrimCount, g_EmuImVerts, sizeof(EmuImVertex));
                     }
                 }
                 __except(EXCEPTION_EXECUTE_HANDLER)
@@ -11581,7 +10603,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     }
 
                     // Slice B: dual-write — the container mirrors the
-                    // registered bytes for the Vulkan flavor's reads.
+                    // registered bytes for the Vulkan backend's reads.
                     if(cxbx::d3d8::HostBackendRenders())
                     {
                         EmuNativeBufferAdopt(pResource->EmuVertexBuffer8,
@@ -11618,12 +10640,10 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     DWORD dwSize = EmuCheckAllocationSize(pBase);
 
                     // A zero / unknown allocation size (hand-built resource
-                    // headers) makes host CreateIndexBuffer fail -- DXVK
-                    // refuses zero-length buffers where the MS runtime
-                    // tolerated them. The registered resource's Data ends up
-                    // pointing at the host lock, so use a realistic buffer
-                    // size: an undersized one is overrun by the title's own
-                    // index reads and writes.
+                    // headers) leaves nothing behind the registered resource's
+                    // Data (it points at the buffer lock), so use a realistic
+                    // buffer size: an undersized one is overrun by the title's
+                    // own index reads and writes.
                     if(dwSize == 0)
                         dwSize = 0x10000;
 
@@ -11956,8 +10976,8 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     }
 
                     // Xbox DXT resources can encode redundant sub-4x4 mip levels.
-                    // Keep their complete source chain for copying, but never ask
-                    // the host D3D8 device for levels beyond its legal dimensions.
+                    // Keep their complete source chain for copying, but never
+                    // create levels beyond their legal dimensions.
                     const DWORD dwHostMipMapLevels = static_cast<DWORD>(
                         cxbx::d3d::HostTextureMipLevelCount(dwWidth, dwHeight,
                                                             dwMipMapLevels));
@@ -12022,7 +11042,6 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 const bool guestDirect =
                     dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
                     X_Format != 0x24 &&
-                    cxbx::d3d8::HostBackendRenders() &&
                     !EmuD3DEnvironmentEnabled("CXBX_NO_GUEST_DIRECT_REG");
 
                 // ******************************************************************
@@ -12261,7 +11280,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->EmuTexture8->UnlockRect(0);
                 }
 
-                // Compressed mip relay: under the native flavor the host
+                // Compressed mip relay: under the Vulkan backend the host
                 // texture is an empty shell and the renderer samples level
                 // 0 only, so the mips are skipped.
                 if(bCompressed && dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
@@ -12324,9 +11343,6 @@ HRESULT WINAPI XTL::EmuIDirect3DResource8_Register(
 {
     D3D_TRACE("Resource_Register");
     EmuSwapFS(); // Win2k/XP FS
-    // A (re-)registration can re-back a guest resource the forward cache
-    // keyed on; expire the cache rather than trusting old identities.
-    EmuForwardCacheFlush();
 
     // A partially-HLE title may pass a resource whose fields (Common, Data,
     // Lock) contain garbage from uninitialized guest memory, causing an
@@ -12346,10 +11362,10 @@ HRESULT WINAPI XTL::EmuIDirect3DResource8_Register(
     }
 
     // Slice C3: populate the native texture container at Register time so
-    // the Vulkan flavor's binds serve a deterministically populated store
+    // the Vulkan backend's binds serve a deterministically populated store
     // instead of adopting lazily at the first bind. RT/DS textures adopt
     // empty content (their samples come through stage-override views).
-    if(SUCCEEDED(hRet) && cxbx::d3d8::HostBackendRenders() &&
+    if(SUCCEEDED(hRet) &&
        (pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_TEXTURE &&
        pThis->EmuTexture8 != NULL)
     {
@@ -12480,10 +11496,6 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
                 delete[] pYuy2->pPixels;
             }
 
-            if(g_pYuvConvertedSource == pYuy2)
-            {
-                g_pYuvConvertedSource = NULL;
-            }
             memset(pYuy2, 0, sizeof(*pYuy2));
         }
 
@@ -12620,9 +11632,7 @@ BOOL WINAPI XTL::EmuIDirect3DResource8_IsBusy(
     }
 #endif
 
-    IDirect3DResource8* pResource8 = pThis->EmuResource8;
-
-    // I guess we arent doing anything, just return false..
+    // Nothing is pending for the device: the question is always "not busy".
 
     EmuSwapFS(); // XBox FS
 
@@ -12661,21 +11671,18 @@ VOID WINAPI XTL::EmuGet2DSurfaceDesc(
 
     ZeroMemory(&SurfaceDesc, sizeof(SurfaceDesc));
 
-    HRESULT hRet;
-
     if((pPixelContainer->Format & X_D3DFORMAT_CUBEMAP) != 0)
     {
         const DWORD cubeLevel = dwLevel == 0xFEFEFEFE ? 0 : dwLevel;
-        hRet = pPixelContainer->EmuCubeTexture8->GetLevelDesc(
-            cubeLevel, &SurfaceDesc);
+        pPixelContainer->EmuCubeTexture8->GetLevelDesc(cubeLevel, &SurfaceDesc);
     }
     else if(dwLevel == 0xFEFEFEFE)
     {
-        hRet = pPixelContainer->EmuSurface8->GetDesc(&SurfaceDesc);
+        pPixelContainer->EmuSurface8->GetDesc(&SurfaceDesc);
     }
     else
     {
-        hRet = pPixelContainer->EmuTexture8->GetLevelDesc(dwLevel, &SurfaceDesc);
+        pPixelContainer->EmuTexture8->GetLevelDesc(dwLevel, &SurfaceDesc);
     }
 
     // ******************************************************************
@@ -13115,6 +12122,25 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
         if(Flags & !(EMU_D3DLOCK_READONLY | EMU_D3DLOCK_TILED))
             EmuCleanup("EmuIDirect3DSurface8_LockRect: Unknown Flags! (0x%.08X)", Flags);
 
+        // The level surface of a registered linear texture serves its lock
+        // exactly as the texture does: from the tracked guest memory, so the
+        // title's writes reach the block the bind's live refresh reads
+        // instead of a host copy the next bind discards. Tiled locks keep
+        // the host path.
+        if((Flags & EMU_D3DLOCK_TILED) == 0 && EmuLinearLockServesGuest())
+        {
+            const EmuSwizzledSurfaceLink* pLinearLink =
+                EmuFindSwizzledSurfaceLink(pSurface8);
+            if(pLinearLink != nullptr && pLinearLink->dwLevel == 0 &&
+               pLinearLink->pHostTexture->GetType() == XTL::D3DRTYPE_TEXTURE &&
+               EmuServeLinearTrackedLock(pLinearLink->pHostTexture, pRect,
+                                         pLockedRect))
+            {
+                EmuSwapFS(); // XBox FS
+                return D3D_OK;
+            }
+        }
+
         if(Flags & EMU_D3DLOCK_TILED)
         {
             hRet = EmuLockTiledSurface(pThis, pLockedRect, pRect, Flags);
@@ -13129,9 +12155,8 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
         // P8 C3-surface: a partial writable lock bypasses the container (the
         // host path below writes the host surface directly); the container
         // would diverge, so drop it and let a later full lock re-seed.
-        // Read-only and d3d8-flavor locks keep the host path throughout.
-        if(cxbx::d3d8::HostBackendRenders() &&
-           (Flags & EMU_D3DLOCK_TILED) == 0 &&
+        // Read-only locks keep the host path throughout.
+        if((Flags & EMU_D3DLOCK_TILED) == 0 &&
            (NewFlags & D3DLOCK_READONLY) == 0 && pRect != NULL)
         {
             EmuNativeSurfaceForget(pThis);
@@ -13165,7 +12190,6 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                 // locked here afterwards.
                 if(pLink != nullptr && pLink->dwLevel == 0 && pRect == NULL &&
                    (NewFlags & D3DLOCK_READONLY) == 0 &&
-                   cxbx::d3d8::HostBackendRenders() &&
                    EmuFindTextureContainerLockByHost(pLink->pHostTexture) ==
                        nullptr)
                 {
@@ -13240,7 +12264,6 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                 // (unless a served lock is outstanding).
                 if(SUCCEEDED(hRet) && pLink != nullptr && pLink->dwLevel == 0 &&
                    pRect == NULL && (NewFlags & D3DLOCK_READONLY) == 0 &&
-                   cxbx::d3d8::HostBackendRenders() &&
                    EmuFindTextureContainerLockByHost(pLink->pHostTexture) ==
                        nullptr)
                 {
@@ -13256,7 +12279,6 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                 // above.
                 // CXBX_NO_SURFACE_CONTAINER=1 restores the pure host path.
                 if(SUCCEEDED(hRet) && pRect == NULL && pLink == nullptr &&
-                   cxbx::d3d8::HostBackendRenders() &&
                    (NewFlags & D3DLOCK_READONLY) == 0 &&
                    !EmuD3DEnvironmentEnabled("CXBX_NO_SURFACE_CONTAINER"))
                 {
@@ -13402,24 +12424,16 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     // Commit any pending Morton-order write before releasing its lock.
     EmuCommitSwizzledTexture(pTexture8);
 
-    // Stage 2 pilot: registered linear textures serve their level-0 locks
-    // from the tracked guest UMA memory (hardware-accurate: on Xbox the
-    // lock returns the same memory the title registered, and the bind's
-    // live refresh picks the writes up). Full locks only; sub-rects and
-    // deeper levels keep the host path. The kill switch matches Register's.
-    if(Level == 0 && pRect == NULL && pTexture8 != NULL &&
-       cxbx::d3d8::HostBackendRenders() &&
-       !EmuD3DEnvironmentEnabled("CXBX_NO_GUEST_DIRECT_REG"))
+    // A registered linear texture serves its level-0 locks from the tracked
+    // guest UMA memory (hardware-accurate: on Xbox the lock returns the same
+    // memory the title registered, and the bind's live refresh picks the
+    // writes up). Full locks and sub-rects alike; deeper levels keep the
+    // host path. The level-surface lock serves the same way.
+    if(Level == 0 && pTexture8 != NULL && EmuLinearLockServesGuest() &&
+       EmuServeLinearTrackedLock(pTexture8, pRect, pLockedRect))
     {
-        LONG guestPitch = 0;
-        if(const BYTE* pGuestBits =
-               EmuLinearTrackedGuestData(pTexture8, &guestPitch))
-        {
-            pLockedRect->pBits = const_cast<BYTE*>(pGuestBits);
-            pLockedRect->Pitch = guestPitch;
-            EmuSwapFS(); // XBox FS
-            return D3D_OK;
-        }
+        EmuSwapFS(); // XBox FS
+        return D3D_OK;
     }
 
     // Remove old lock(s)
@@ -13446,11 +12460,10 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     // container for plain (non-swizzled) textures -- the guest edits native
     // bytes and commits push the rows back at the shared flush points; the
     // bind pull reads the container. Swizzled textures keep their Morton
-    // machinery above; the d3d8 flavor and every other lock shape keep the
-    // host path. CXBX_NO_TEXTURE_CONTAINER=1 restores the pure host path.
+    // machinery above; every other lock shape locks the device surface
+    // directly. CXBX_NO_TEXTURE_CONTAINER=1 restores that path.
     if(SUCCEEDED(hRet) && Level == 0 && pRect == NULL &&
        (NewFlags & D3DLOCK_READONLY) == 0 && pTexture8 != NULL &&
-       cxbx::d3d8::HostBackendRenders() &&
        !EmuD3DEnvironmentEnabled("CXBX_NO_TEXTURE_CONTAINER") &&
        EmuFindSwizzledTexture(pTexture8) == NULL)
     {
@@ -13544,10 +12557,13 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel(
                        reinterpret_cast<unsigned long>((*ppSurfaceLevel)->EmuSurface8),
                        static_cast<unsigned long>((*ppSurfaceLevel)->Data));
         }
-        else if(SUCCEEDED(hRet) && cxbx::d3d8::HostBackendRenders())
+        else if(SUCCEEDED(hRet))
         {
             // Plain texture: still linked, so level-surface locks invalidate
-            // the texture capture instead of diverging from it.
+            // the texture capture instead of diverging from it. A
+            // registered linear texture needs the link in particular: its
+            // level-surface locks and CopyRects find its guest block through
+            // it.
             EmuLinkSwizzledSurface((*ppSurfaceLevel)->EmuSurface8, pTexture8,
                                    Level, pThis);
         }
@@ -13716,9 +12732,7 @@ XTL::X_D3DVertexBuffer* WINAPI XTL::EmuIDirect3DDevice8_CreateVertexBuffer2(
     X_D3DVertexBuffer* pD3DVertexBuffer = new X_D3DVertexBuffer();
     EmuRememberOwnedGuestResource(pD3DVertexBuffer);
 
-    IDirect3DVertexBuffer8* ppVertexBuffer = NULL;
-
-    HRESULT hRet = g_pD3DDevice8->CreateVertexBuffer(
+    g_pD3DDevice8->CreateVertexBuffer(
         Length,
         0,
         0,
@@ -13756,7 +12770,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EnableOverlay(
     // overlay off (end of a video).
     if(!Enable)
     {
-        g_pOverlayFrameTexture = NULL;
         g_pOverlayFrameBgra = nullptr;
         g_dwOverlayFrameW = 0;
         g_dwOverlayFrameH = 0;
@@ -13925,7 +12938,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
         DestRect.top += nTitleHeight + nBorderHeight;
         DestRect.bottom -= nBorderHeight;
 
-        HRESULT hRet = g_pDDSOverlay7->UpdateOverlay(&SourRect, g_pDDSPrimary, &DestRect, DDOVER_SHOW, 0);
+        g_pDDSOverlay7->UpdateOverlay(&SourRect, g_pDDSPrimary, &DestRect, DDOVER_SHOW, 0);
     }
     else
     {
@@ -13945,9 +12958,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
         EmuPacePresent(g_NextOverlayUpdate, 1001, 30000);
         if(cxbx::d3d8::HostBackendRenders())
         {
-            // P8: the frame converts into the shared CPU cache; the backend
-            // composites it at Swap (no host texture involved).
-            g_pOverlayFrameTexture = NULL;
+            // The frame converts into the shared CPU cache; the backend
+            // composites it at Swap.
             g_pOverlayFrameBgra = nullptr;
             g_dwOverlayFrameW = 0;
             g_dwOverlayFrameH = 0;
@@ -13957,11 +12969,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
                     pInfo, &g_dwOverlayFrameW, &g_dwOverlayFrameH);
             }
         }
-        else
-        {
-            g_pOverlayFrameTexture = EmuConvertYuy2Texture(pInfo);
-        }
-        if((g_pOverlayFrameTexture != NULL || g_pOverlayFrameBgra != nullptr) &&
+        if(g_pOverlayFrameBgra != nullptr &&
            cxbx::trace::IsEnabled(cxbx::trace::Channel::Media))
         {
             const std::uint32_t frame =
@@ -14081,8 +13089,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTextureState_TexCoordIndex(
 
     cxbx::d3d8::HostBackendRecordTextureStageState(
         Stage, D3DTSS_TEXCOORDINDEX, Value);
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetTextureStageState(Stage, D3DTSS_TEXCOORDINDEX, Value);
 
     EmuSwapFS(); // XBox FS
 
@@ -14111,8 +13117,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_NormalizeNormals(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_NORMALIZENORMALS, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14141,8 +13146,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_TextureFactor(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_TEXTUREFACTOR, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14171,8 +13175,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_ZBias(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_ZBIAS, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14233,8 +13236,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_FillMode(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_FILLMODE, EmuXB2PC_D3DFILLMODE(Value));
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14263,10 +13265,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_FogColor(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_FOGCOLOR, Value);
-    else
-        cxbx::d3d8::HostBackendSetFogColor(Value);
+    cxbx::d3d8::HostBackendSetFogColor(Value);
 
     EmuSwapFS(); // XBox FS
 
@@ -14399,10 +13398,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
                 break;
         };
 
-        // Slice C1: the Vulkan flavor's state reads are mirror-served; the
-        // host-device write is d3d8-flavor-only.
-        if(!cxbx::d3d8::HostBackendRenders())
-            g_pD3DDevice8->SetRenderState((D3DRENDERSTATETYPE)State, Value);
+        // State reads are mirror-served from the recording below.
 
         cxbx::d3d8::HostBackendSetRasterState(State, Value);
 
@@ -14449,20 +13445,12 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_VertexBlend(
     }
 #endif
 
-    // ******************************************************************
-    // * Convert from Xbox D3D to PC D3D enumeration
-    // ******************************************************************
-    if(Value <= 1)
-        Value = Value;
-    else if(Value == 3)
-        Value = 2;
-    else if(Value == 5)
-        Value = 3;
-    else
+    // The backend does not model fixed-function vertex blending; only
+    // the flag range is still checked (Xbox encodes 0, 1, 3, 5 weights).
+    if(Value > 1 && Value != 3 && Value != 5)
+    {
         EmuCleanup("Unsupported D3DVERTEXBLENDFLAGS (%d)", Value);
-
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_VERTEXBLEND, Value);
+    }
 
     EmuSwapFS(); // XBox FS
 
@@ -14492,8 +13480,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_CullMode(
 #endif
 
     // Deferred-state restore paths can pass the internal "not initialized"
-    // marker before the title has selected a cull mode. Preserve the current
-    // host state instead of interpreting the marker as an Xbox enumeration.
+    // marker before the title has selected a cull mode. Leave the current
+    // state alone instead of reading the marker as an Xbox enumeration.
     if(Value == X_D3DRS_UNK)
     {
         EmuSwapFS(); // XBox FS
@@ -14519,8 +13507,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_CullMode(
             EmuCleanup("EmuIDirect3DDevice8_SetRenderState_CullMode: Unknown Cullmode (%d)", Value);
     }
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_CULLMODE, Value);
     cxbx::d3d8::HostBackendSetRasterState(D3DRS_CULLMODE, Value);
 
     EmuSwapFS(); // XBox FS
@@ -14550,8 +13536,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_ZEnable(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_ZENABLE, Value);
     cxbx::d3d8::HostBackendSetDepthState(0, Value);
 
     EmuSwapFS(); // XBox FS
@@ -14581,8 +13565,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_StencilEnable(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_STENCILENABLE, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14608,8 +13591,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_StencilFail(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_STENCILFAIL, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 }
@@ -14636,8 +13618,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleAntiAlias(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14714,7 +13695,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_YuvEnable(
         printf("EmuD3D8: YuvEnable ON (YUY2 textures convert to RGB on bind)\n");
         bLoggedYuvEnable = TRUE;
     }
-    g_bYuvEnable = bEnable;
 
     EmuSwapFS(); // XBox FS
 
@@ -14913,7 +13893,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode(
 // * func: EmuIDirect3DDevice8_SetRenderState_MultiSampleMask
 // ******************************************************************
 // Unlike the other Xbox multisample states, MultiSampleMask has a direct PC
-// D3DRS equivalent, so forward the value to the host device.
+// D3DRS equivalent.
 VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMask(
     DWORD Value)
 {
@@ -14930,8 +13910,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMask(
     }
 #endif
 
-if(!cxbx::d3d8::HostBackendRenders())
-        g_pD3DDevice8->SetRenderState(D3DRS_MULTISAMPLEMASK, Value);
+    // Accepted and unused: the backend does not model this state.
 
     EmuSwapFS(); // XBox FS
 
@@ -14996,7 +13975,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_PSTextureModes(
 // direct-call sites unpatched. We patch the dispatcher to a no-op so that if
 // a title calls it directly (rather than the dedicated helper) it does not
 // touch raw NV2A deferred-state globals; the per-state helpers carry the
-// real (host-forwarding or no-op) behaviour.
+// real behaviour.
 VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderStateNotInline(
     DWORD State,
     DWORD Value)
@@ -15046,39 +14025,12 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTransform(
 
     State = EmuXB2PC_D3DTS(State);
 
-    bool forwardTransform = true;
-    if(pMatrix != NULL && State < 256)
+    // Record the transform into the backend mirror (PC transform indices;
+    // the fixed-function draw path reads it back).
+    if(pMatrix != NULL && State < 300)
     {
-        EmuForwardCacheExpire();
-        if(g_EmuForwardedTransformValid[State] &&
-           memcmp(g_EmuForwardedTransforms[State], pMatrix,
-                  sizeof(D3DMATRIX)) == 0)
-        {
-            forwardTransform = false;
-        }
-        else
-        {
-            memcpy(g_EmuForwardedTransforms[State], pMatrix, sizeof(D3DMATRIX));
-            g_EmuForwardedTransformValid[State] = true;
-        }
-    }
-    if(forwardTransform)
-    {
-        // Record the transformed state into the backend mirror (host
-        // transform indices; the fixed-function draw path reads it back).
-        if(pMatrix != NULL && State < 300)
-        {
-            cxbx::d3d8::HostBackendRecordTransform(
-                State, reinterpret_cast<const float*>(pMatrix));
-        }
-        if(!cxbx::d3d8::HostBackendRenders())
-            __try
-            {
-                g_pD3DDevice8->SetTransform(State, pMatrix);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+        cxbx::d3d8::HostBackendRecordTransform(
+            State, reinterpret_cast<const float*>(pMatrix));
     }
 
     EmuSwapFS(); // XBox FS
@@ -15108,8 +14060,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetGammaRamp(
 #endif
 
     // The Xbox implementation writes the console video DAC. Applying the
-    // ramp through host D3D would alter the entire desktop, so retain it as
-    // accepted emulated display state until per-window gamma is available.
+    // ramp to the display would alter the entire desktop, so it is accepted
+    // as emulated display state until per-window gamma is available.
     EmuSwapFS(); // XBox FS
 
     return;
@@ -15188,7 +14140,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
 
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
 
-    // Slice B: under the Vulkan flavor the title locks the container in
+    // Slice B: under the Vulkan backend the title locks the container in
     // place; the CPU-fallback reads read the same memory. The offset
     // semantics are preserved by returning base + OffsetToLock, and the
     // locked range must stay inside the container (a missing or oversized
@@ -15278,7 +14230,7 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
 
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
 
-    // Slice B: container write-in-place under the Vulkan flavor (the Lock
+    // Slice B: container write-in-place under the Vulkan backend (the Lock
     // wrapper above carries the birth logic).
     if(cxbx::d3d8::HostBackendRenders())
     {
@@ -15344,35 +14296,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetStreamSource(
     }
     XTL::VshCpuDeviceState::SetStream(StreamNumber, { pStreamData, Stride });
 
-    HRESULT hRet = D3D_OK;
-    __try
-    {
-        EmuForwardCacheExpire();
-        bool forwardStream = true;
-        if(StreamNumber < 16)
-        {
-            forwardStream = !(g_EmuForwardedStreamValid[StreamNumber] &&
-                              g_EmuForwardedStreamResource[StreamNumber] == pStreamData &&
-                              g_EmuForwardedStreamStride[StreamNumber] == Stride);
-            if(forwardStream)
-            {
-                g_EmuForwardedStreamResource[StreamNumber] = pStreamData;
-                g_EmuForwardedStreamStride[StreamNumber] = Stride;
-                g_EmuForwardedStreamValid[StreamNumber] = true;
-            }
-        }
-        // Slice C3-pre: the host stream bind is d3d8-flavor-only.
-        if(forwardStream && !cxbx::d3d8::HostBackendRenders())
-            hRet = g_pD3DDevice8->SetStreamSource(StreamNumber, pVertexBuffer8, Stride);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        hRet = D3D_OK;
-    }
-
     EmuSwapFS(); // XBox FS
 
-    return hRet;
+    return D3D_OK;
 }
 
 // ******************************************************************
@@ -15470,9 +14396,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
 #endif
 
     // A handle from EmuIDirect3DDevice8_CreateVertexShader is a pointer to our
-    // X_D3DVertexShader wrapper (heap, >= 0x10000); resolve it to the host
-    // shader handle it wraps. Raw FVF handles (small bit patterns) pass through.
-    DWORD HostHandle = Handle;
+    // X_D3DVertexShader wrapper (heap, >= 0x10000); raw FVF handles (small
+    // bit patterns) pass through.
     XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
         Handle >= 0x00010000
             ? XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle))
@@ -15481,30 +14406,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
     g_EmuCurrentFvf = metadata != nullptr ? 0 : Handle;
     XTL::VshShaderRegistry::SetCurrent(
         metadata != nullptr && metadata->enabled ? metadata : nullptr, "SetVertexShader");
-    if(metadata != nullptr)
-    {
-        HostHandle = reinterpret_cast<X_D3DVertexShader*>(Handle)->Handle;
-    }
-
-    HRESULT hRet = D3D_OK;
-    if(XTL::VshShaderRegistry::Current() == nullptr &&
-       !cxbx::d3d8::HostBackendRenders())
-    {
-        __try
-        {
-            hRet = g_pD3DDevice8->SetVertexShader(HostHandle);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-            hRet = D3D_OK;
-        }
-    }
     EmuApplyActiveTexcoordRemap(metadata);
-
-    if(FAILED(hRet))
-    {
-        EmuWarning("SetVertexShader failed (Handle = 0x%.08X, Host = 0x%.08X)", Handle, HostHandle);
-    }
 
     EmuSwapFS(); // XBox FS
 
@@ -15567,9 +14469,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
 #endif
 
     // A handle from EmuIDirect3DDevice8_CreateVertexShader is a pointer to our
-    // X_D3DVertexShader wrapper (heap, >= 0x10000); resolve it to the host
-    // shader handle it wraps. Raw FVF handles (small bit patterns) pass through.
-    DWORD HostHandle = Handle;
+    // X_D3DVertexShader wrapper (heap, >= 0x10000); raw FVF handles (small
+    // bit patterns) pass through.
     XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
         Handle >= 0x00010000
             ? XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle))
@@ -15578,30 +14479,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
     g_EmuCurrentFvf = metadata != nullptr ? 0 : Handle;
     XTL::VshShaderRegistry::SetCurrent(
         metadata != nullptr && metadata->enabled ? metadata : nullptr, "SelectVertexShader");
-    if(metadata != nullptr)
-    {
-        HostHandle = reinterpret_cast<X_D3DVertexShader*>(Handle)->Handle;
-    }
-
-    HRESULT hRet = D3D_OK;
-    if(XTL::VshShaderRegistry::Current() == nullptr &&
-       !cxbx::d3d8::HostBackendRenders())
-    {
-        __try
-        {
-            hRet = g_pD3DDevice8->SetVertexShader(HostHandle);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-            hRet = D3D_OK;
-        }
-    }
     EmuApplyActiveTexcoordRemap(metadata);
-
-    if(FAILED(hRet))
-    {
-        EmuWarning("SelectVertexShader failed (Handle = 0x%.08X, Host = 0x%.08X)", Handle, HostHandle);
-    }
 
     EmuSwapFS(); // XBox FS
 
@@ -15702,25 +14580,9 @@ static void EmuUpdateDeferredStates()
 {
     using namespace XTL;
 
-    // Re-assert the fixed-function fallback for an untranslated pixel shader on
-    // every draw: the bound textures (which it modulates) change per draw, and
-    // the title may touch texture-stage state between draws.
-    if(g_bUsePixelShaderFallback)
-    {
-        EmuApplyPixelShaderFallback(EmuCurrentPixelShaderFallback(), false);
-    }
-
     // Certain D3DRS values need to be checked on each Draw[Indexed]Vertices
     if(EmuD3DDeferredRenderState != 0)
     {
-        if(XTL::EmuD3DDeferredRenderState[0] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_FOGENABLE, XTL::EmuD3DDeferredRenderState[0]);
-
-        if(XTL::EmuD3DDeferredRenderState[1] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_FOGTABLEMODE, XTL::EmuD3DDeferredRenderState[1]);
-
         // The native backend consumes the deferred pixel-fog block (Xbox
         // render states 92..96: FOGENABLE, FOGTABLEMODE, FOGSTART, FOGEND,
         // FOGDENSITY) directly; words the title never wrote keep the
@@ -15748,69 +14610,11 @@ static void EmuUpdateDeferredStates()
                 fogWords[4]);
         }
 
-        if(XTL::EmuD3DDeferredRenderState[6] != X_D3DRS_UNK)
-        {
-            ::DWORD dwConv = 0;
-
-            dwConv |= (XTL::EmuD3DDeferredRenderState[6] & 0x00000010) ? D3DWRAP_U : 0;
-            dwConv |= (XTL::EmuD3DDeferredRenderState[6] & 0x00001000) ? D3DWRAP_V : 0;
-            dwConv |= (XTL::EmuD3DDeferredRenderState[6] & 0x00100000) ? D3DWRAP_W : 0;
-
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_WRAP0, dwConv);
-        }
-
     if(XTL::EmuD3DDeferredRenderState[10] != X_D3DRS_UNK)
     {
         cxbx::d3d8::HostBackendRecordRenderState(D3DRS_LIGHTING,
                                                  XTL::EmuD3DDeferredRenderState[10]);
-        if(!cxbx::d3d8::HostBackendRenders())
-            g_pD3DDevice8->SetRenderState(D3DRS_LIGHTING, XTL::EmuD3DDeferredRenderState[10]);
     }
-
-        if(XTL::EmuD3DDeferredRenderState[11] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_SPECULARENABLE, XTL::EmuD3DDeferredRenderState[11]);
-
-        if(XTL::EmuD3DDeferredRenderState[20] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_AMBIENTMATERIALSOURCE, XTL::EmuD3DDeferredRenderState[20]);
-
-        if(XTL::EmuD3DDeferredRenderState[23] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_AMBIENT, XTL::EmuD3DDeferredRenderState[23]);
-
-        if(XTL::EmuD3DDeferredRenderState[24] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSIZE, XTL::EmuD3DDeferredRenderState[24]);
-
-        if(XTL::EmuD3DDeferredRenderState[25] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSIZE_MIN, XTL::EmuD3DDeferredRenderState[25]);
-
-        if(XTL::EmuD3DDeferredRenderState[26] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSPRITEENABLE, XTL::EmuD3DDeferredRenderState[26]);
-
-        if(XTL::EmuD3DDeferredRenderState[27] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSCALEENABLE, XTL::EmuD3DDeferredRenderState[27]);
-
-        if(XTL::EmuD3DDeferredRenderState[28] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSCALE_A, XTL::EmuD3DDeferredRenderState[28]);
-
-        if(XTL::EmuD3DDeferredRenderState[29] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSCALE_B, XTL::EmuD3DDeferredRenderState[29]);
-
-        if(XTL::EmuD3DDeferredRenderState[30] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_POINTSCALE_C, XTL::EmuD3DDeferredRenderState[30]);
-
-        if(XTL::EmuD3DDeferredRenderState[33] != X_D3DRS_UNK)
-            if(!cxbx::d3d8::HostBackendRenders())
-                g_pD3DDevice8->SetRenderState(D3DRS_PATCHSEGMENTS, XTL::EmuD3DDeferredRenderState[33]);
 
         /** To check for unhandled RenderStates
         for(int v=0;v<117-82;v++)
@@ -15839,8 +14643,6 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("ClampToEdge is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSU, pCur[0]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ADDRESSU, pCur[0]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 0, pCur[0]);
             }
 
@@ -15850,8 +14652,6 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("ClampToEdge is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSV, pCur[1]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ADDRESSV, pCur[1]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 1, pCur[1]);
             }
 
@@ -15861,8 +14661,6 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("ClampToEdge is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSW, pCur[2]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ADDRESSW, pCur[2]);
             }
 
             if(pCur[3] != X_D3DTSS_UNK)
@@ -15871,8 +14669,6 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("QuinCunx is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAGFILTER, pCur[3]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MAGFILTER, pCur[3]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 2, pCur[3]);
             }
 
@@ -15882,8 +14678,6 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("QuinCunx is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MINFILTER, pCur[4]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MINFILTER, pCur[4]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 3, pCur[4]);
             }
 
@@ -15893,35 +14687,21 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("QuinCunx is unsupported (temporarily)");
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MIPFILTER, pCur[5]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MIPFILTER, pCur[5]);
             }
 
             if(pCur[6] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MIPMAPLODBIAS, pCur[6]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MIPMAPLODBIAS, pCur[6]);
-                }
             }
 
             if(pCur[7] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAXMIPLEVEL, pCur[7]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MAXMIPLEVEL, pCur[7]);
-                }
             }
 
             if(pCur[8] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAXANISOTROPY, pCur[8]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_MAXANISOTROPY, pCur[8]);
-                }
             }
 
             // TODO: Use a lookup table, this is not always a 1:1 map
@@ -15931,33 +14711,23 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("(Temporarily) Unsupported D3DTSS_ALPHAOP Value (%d)", pCur[12]);
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLOROP, pCur[12]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_COLOROP, pCur[12]);
                 cxbx::d3d8::HostBackendSetTextureOp(v, 0, pCur[12]);
             }
 
             if(pCur[13] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG0, pCur[13]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_COLORARG0, pCur[13]);
-                }
             }
 
             if(pCur[14] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG1, pCur[14]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_COLORARG1, pCur[14]);
                 cxbx::d3d8::HostBackendSetTextureOp(v, 1, pCur[14]);
             }
 
             if(pCur[15] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG2, pCur[15]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_COLORARG2, pCur[15]);
                 cxbx::d3d8::HostBackendSetTextureOp(v, 2, pCur[15]);
             }
 
@@ -15968,62 +14738,36 @@ static void EmuUpdateDeferredStates()
                     EmuCleanup("(Temporarily) Unsupported D3DTSS_ALPHAOP Value (%d)", pCur[16]);
 
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAOP, pCur[16]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ALPHAOP, pCur[16]);
             }
 
             if(pCur[17] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG0, pCur[17]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ALPHAARG0, pCur[17]);
-                }
             }
 
             if(pCur[18] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG1, pCur[18]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ALPHAARG1, pCur[18]);
-                }
             }
 
             if(pCur[19] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG2, pCur[19]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_ALPHAARG2, pCur[19]);
-                }
             }
 
             if(pCur[20] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_RESULTARG, pCur[20]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_RESULTARG, pCur[20]);
-                }
             }
 
             if(pCur[21] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_TEXTURETRANSFORMFLAGS, pCur[21]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_TEXTURETRANSFORMFLAGS, pCur[21]);
-                }
             }
 
             if(pCur[29] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_BORDERCOLOR, pCur[29]);
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    g_pD3DDevice8->SetTextureStageState(v, D3DTSS_BORDERCOLOR, pCur[29]);
-                }
             }
 
             /** To check for unhandled texture stage state changes
@@ -16078,170 +14822,10 @@ static void EmuUpdateDeferredStates()
                     ::DWORD dwValue;
 
                     g_pD3DDevice8->GetTextureStageState(3, (D3DTEXTURESTAGESTATETYPE)v, &dwValue);
-                    if(!cxbx::d3d8::HostBackendRenders())
-                        g_pD3DDevice8->SetTextureStageState(0, (D3DTEXTURESTAGESTATETYPE)v, dwValue);
                 }
             }
         }
     }
-}
-
-// ******************************************************************
-// * func: EmuQuadHackA
-// ******************************************************************
-uint32 EmuQuadHackA(uint32 PrimitiveCount, XTL::IDirect3DVertexBuffer8*& pOrigVertexBuffer8, XTL::IDirect3DVertexBuffer8*& pHackVertexBuffer8, UINT dwOffset, PVOID pVertexStreamZeroData, UINT VertexStreamZeroStride, PVOID* ppNewVertexStreamZeroData)
-{
-    UINT uiStride = 0;
-
-    // These are the sizes of our part in the vertex buffer
-    DWORD dwOriginalSize = 0;
-    DWORD dwNewSize = 0;
-
-    // These are the sizes with the rest of the buffer
-    DWORD dwOriginalSizeWR = 0; // the size of the original vertex buffer
-    DWORD dwNewSizeWR = 0;      // the size of the new buffer!!!
-
-    BYTE* pOrigVertexData = 0;
-    BYTE* pHackVertexData = 0;
-
-    if(ppNewVertexStreamZeroData != 0)
-        *ppNewVertexStreamZeroData = pVertexStreamZeroData;
-
-    if(pVertexStreamZeroData == 0)
-    {
-        g_pD3DDevice8->GetStreamSource(0, &pOrigVertexBuffer8, &uiStride);
-
-        // No usable bound stream source: a title can feed quads through the
-        // immediate-mode path (no vertex buffer), or a partial-HLE title can
-        // leave GetStreamSource returning an inconsistently-wrapped buffer.
-        // Reject a NULL / unreadable stream source and skip the expansion
-        // instead of dereferencing it and tearing down the render thread.
-        if(pOrigVertexBuffer8 == 0 || IsBadReadPtr(pOrigVertexBuffer8, 4) ||
-           IsBadCodePtr((FARPROC) * (void**)pOrigVertexBuffer8))
-        {
-            EmuWarning("EmuQuadHackA: no usable stream source (0x%.08X) -- skipping quad expansion",
-                       pOrigVertexBuffer8);
-            if(pOrigVertexBuffer8 != 0)
-                pOrigVertexBuffer8->Release();
-            pOrigVertexBuffer8 = 0;
-            return 0;
-        }
-
-        // This is a list of sqares/rectangles, so we convert it to a list of triangles
-        dwOriginalSize = PrimitiveCount * uiStride * 2;
-        dwNewSize = PrimitiveCount * uiStride * 3;
-
-        // Retrieve the original buffer size
-        {
-            XTL::D3DVERTEXBUFFER_DESC Desc;
-
-            if(FAILED(pOrigVertexBuffer8->GetDesc(&Desc)))
-                EmuCleanup("Could not retrieve buffer size");
-
-            // Here we save the full buffer size
-            dwOriginalSizeWR = Desc.Size;
-
-            // So we can now calculate the size of the rest (dwOriginalSizeWR - dwOriginalSize) and
-            // add it to our new calculated size of the patched buffer
-            dwNewSizeWR = dwNewSize + dwOriginalSizeWR - dwOriginalSize;
-        }
-
-        if(FAILED(g_pD3DDevice8->CreateVertexBuffer(dwNewSizeWR, 0, 0, XTL::D3DPOOL_MANAGED, &pHackVertexBuffer8)) ||
-           pHackVertexBuffer8 == 0)
-        {
-            EmuWarning("EmuQuadHackA: CreateVertexBuffer(%u) failed -- skipping quad expansion", dwNewSizeWR);
-            pOrigVertexBuffer8->Release();
-            pOrigVertexBuffer8 = 0;
-            pHackVertexBuffer8 = 0;
-            return 0;
-        }
-
-        pOrigVertexBuffer8->Lock(0, 0, &pOrigVertexData, 0);
-        pHackVertexBuffer8->Lock(0, 0, &pHackVertexData, 0);
-
-        if(pOrigVertexData == 0 || pHackVertexData == 0)
-        {
-            EmuWarning("EmuQuadHackA: buffer Lock returned NULL -- skipping quad expansion");
-            if(pOrigVertexData != 0) pOrigVertexBuffer8->Unlock();
-            if(pHackVertexData != 0) pHackVertexBuffer8->Unlock();
-            pOrigVertexBuffer8->Release();
-            pHackVertexBuffer8->Release();
-            pOrigVertexBuffer8 = 0;
-            pHackVertexBuffer8 = 0;
-            return 0;
-        }
-    }
-    else
-    {
-        uiStride = VertexStreamZeroStride;
-
-        // This is a list of sqares/rectangles, so we convert it to a list of triangles
-        dwOriginalSize = PrimitiveCount * uiStride * 2;
-        dwNewSize = PrimitiveCount * uiStride * 3;
-
-        dwOriginalSizeWR = dwOriginalSize;
-        dwNewSizeWR = dwNewSize;
-
-        pHackVertexData = (uint08*)malloc(dwNewSizeWR);
-        pOrigVertexData = (uint08*)pVertexStreamZeroData;
-
-        *ppNewVertexStreamZeroData = pHackVertexData;
-    }
-
-    DWORD dwVertexShader = NULL;
-
-    g_pD3DDevice8->GetVertexShader(&dwVertexShader);
-
-    // Copy the nonmodified data
-    memcpy(pHackVertexData, pOrigVertexData, dwOffset);
-    memcpy(&pHackVertexData[dwOffset + dwNewSize], &pOrigVertexData[dwOffset + dwOriginalSize], dwOriginalSizeWR - dwOffset - dwOriginalSize);
-
-    for(DWORD i = 0; i < (PrimitiveCount / 2); i++)
-    {
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 0 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 0 * uiStride], uiStride);
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 1 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 1 * uiStride], uiStride);
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 2 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 2 * uiStride], uiStride);
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 3 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 2 * uiStride], uiStride);
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 4 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 3 * uiStride], uiStride);
-        memcpy(&pHackVertexData[dwOffset + i * uiStride * 6 + 5 * uiStride], &pOrigVertexData[dwOffset + i * uiStride * 4 + 0 * uiStride], uiStride);
-
-        if(dwVertexShader & D3DFVF_XYZRHW)
-        {
-            for(int z = 0; z < 6; z++)
-            {
-                if(((FLOAT*)&pHackVertexData[dwOffset + i * uiStride * 6 + z * uiStride])[2] == 0.0f)
-                    ((FLOAT*)&pHackVertexData[dwOffset + i * uiStride * 6 + z * uiStride])[2] = 1.0f;
-                if(((FLOAT*)&pHackVertexData[dwOffset + i * uiStride * 6 + z * uiStride])[3] == 0.0f)
-                    ((FLOAT*)&pHackVertexData[dwOffset + i * uiStride * 6 + z * uiStride])[3] = 1.0f;
-            }
-        }
-    }
-
-    if(pVertexStreamZeroData == 0)
-    {
-        pOrigVertexBuffer8->Unlock();
-        pHackVertexBuffer8->Unlock();
-
-        EmuForwardCacheFlush();
-        g_pD3DDevice8->SetStreamSource(0, pHackVertexBuffer8, uiStride);
-    }
-
-    return uiStride;
-}
-
-// ******************************************************************
-// * func: EmuQuadHackB
-// ******************************************************************
-VOID EmuQuadHackB(uint32 nStride, XTL::IDirect3DVertexBuffer8*& pOrigVertexBuffer8, XTL::IDirect3DVertexBuffer8*& pHackVertexBuffer8)
-{
-    if(pOrigVertexBuffer8 != 0 && pHackVertexBuffer8 != 0)
-        g_pD3DDevice8->SetStreamSource(0, pOrigVertexBuffer8, nStride);
-
-    if(pOrigVertexBuffer8 != 0)
-        pOrigVertexBuffer8->Release();
-
-    if(pHackVertexBuffer8 != 0)
-        pHackVertexBuffer8->Release();
 }
 
 // ******************************************************************
@@ -16520,17 +15104,7 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
         XTL::IDirect3DBaseTexture8* hostTexture = nullptr;
         if(guestTexture != nullptr)
         {
-            if((reinterpret_cast<std::uintptr_t>(guestTexture) & 0x80000000u) != 0)
-            {
-                // Under the native flavor the pull converts YUY2 straight
-                // into the upload by the guest key; only the d3d8 flavor
-                // needs the host texture here.
-                if(!cxbx::d3d8::HostBackendRenders())
-                {
-                    hostTexture = EmuConvertYuy2Texture(EmuFindYuy2Texture(guestTexture));
-                }
-            }
-            else if(EmuD3DIsReadableRange(guestTexture, sizeof(*guestTexture)))
+            if(EmuD3DIsReadableRange(guestTexture, sizeof(*guestTexture)))
             {
                 const cxbx::d3d::RecordedTextureDescriptor currentDescriptor =
                     EmuCaptureRecordedTextureDescriptor(guestTexture);
@@ -16558,7 +15132,7 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
                     g_EmuBoundGuestTextureDescriptors[stage] =
                         draw.guestTextureDescriptors[stage];
                     // Slice C: the recorded draw replays through the backend
-                    // under the native flavor; re-resolve its stage binding
+                    // under the Vulkan backend; re-resolve its stage binding
                     // by the recorded GUEST key (YUY2 included).
                     if(cxbx::d3d8::HostBackendRenders())
                     {
@@ -16577,22 +15151,13 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
         EmuConfigureLinearTextureCoordinates(stage, hostTexture);
         if(cxbx::d3d8::HostBackendRenders())
         {
-            // The host bind is dead state under the native flavor; the
-            // backend bind resolves by the guest key (YUY2 frames convert
+            // The bind resolves by the guest key (YUY2 frames convert
             // straight into the upload).
             g_EmuBoundHostTextures[stage] = hostTexture;
             g_EmuBoundGuestTextures[stage] = guestTexture;
             g_EmuBoundGuestTextureDescriptors[stage] =
                 EmuCaptureRecordedTextureDescriptor(guestTexture);
             EmuVulkanStageTextureUpload(stage, hostTexture, guestTexture);
-        }
-        else
-        {
-            g_pD3DDevice8->SetTexture(stage, hostTexture);
-            g_EmuBoundHostTextures[stage] = hostTexture;
-            g_EmuBoundGuestTextures[stage] = guestTexture;
-            g_EmuBoundGuestTextureDescriptors[stage] =
-                EmuCaptureRecordedTextureDescriptor(guestTexture);
         }
     }
 }
@@ -16863,15 +15428,10 @@ struct EmuVshCpuVertex
     float clipPosition[4];
     float diffuseComponents[4];
     float specularComponents[4];
-    // The program's o[FOG] output (raw float; specular alpha keeps the
-    // host-d3d8 packed copy). The Vulkan draw reads it at this offset.
+    // The program's o[FOG] output (raw float; specular alpha keeps the packed
+    // copy). The backend draw reads it at this offset.
     float fogValue;
 };
-
-static constexpr DWORD EmuVshCpuVertexFvf =
-    D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_PSIZE | D3DFVF_TEX4 |
-    D3DFVF_TEXCOORDSIZE4(0) | D3DFVF_TEXCOORDSIZE4(1) |
-    D3DFVF_TEXCOORDSIZE4(2) | D3DFVF_TEXCOORDSIZE4(3);
 
 static_assert(offsetof(EmuVshCpuVertex, fogValue) ==
                   kEmuVshCpuVertexFogOffset,
@@ -17162,7 +15722,7 @@ struct EmuVshLockedStreamsGuard
 
 static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** data, UINT* byteSize)
 {
-    // Slice B: container-first under the Vulkan flavor (mirror of the
+    // Slice B: container-first under the Vulkan backend (mirror of the
     // vertex-buffer branch above).
     if(cxbx::d3d8::HostBackendRenders())
     {
@@ -17304,7 +15864,7 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             bool drawsToBackBuffer = false;
             __try
             {
-                // Backend mirror first; the host d3d8 shadow is the
+                // Backend mirror first; the device's state store is the
                 // fallback for a state nothing has recorded yet.
                 if(!cxbx::d3d8::HostBackendGetRenderState(XTL::D3DRS_ZENABLE, &zEnable))
                     g_pD3DDevice8->GetRenderState(XTL::D3DRS_ZENABLE, &zEnable);
@@ -17351,10 +15911,10 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             {
             }
             printf("VSH| cpu_raster_state hash=%08X z=%lu zfunc=%lu cull=%lu blend=%lu "
-                   "alpha_test=%lu color_write=%08lX pixel_fallback=%u rt=%ux%u backbuffer=%u\n",
+                   "alpha_test=%lu color_write=%08lX rt=%ux%u backbuffer=%u\n",
                    static_cast<unsigned int>(metadata->hash), zEnable,
                    zFunction, cullMode, alphaBlend, alphaTest, colorWrite,
-                   g_bUsePixelShaderFallback ? 1u : 0u, renderTargetWidth,
+                   renderTargetWidth,
                    renderTargetHeight, drawsToBackBuffer ? 1u : 0u);
             fflush(stdout);
             metadata->geometryLogged = true;
@@ -17381,7 +15941,6 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
     for(DWORD ttfStage = 0; ttfStage < 4; ++ttfStage)
         g_pD3DDevice8->GetTextureStageState(
             ttfStage, XTL::D3DTSS_TEXTURETRANSFORMFLAGS, &savedTss[10 + ttfStage]);
-    DWORD previousShader = 0;
     HRESULT result = D3DERR_INVALIDCALL;
     // POD staging (no destructor): this function contains __try scopes, and
     // C2712 bans destructor-bearing objects in them.
@@ -17472,9 +16031,9 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             stage0TextureBound, static_cast<unsigned int>(texCoordIndex),
             texCoordsFinite, texCoordsVary, stage0TextureHasData);
         const cxbx::d3d::CpuFallbackMaterial material =
-            cxbx::d3d::SelectCpuFallbackMaterial(
-                g_bUsePixelShaderFallback, g_EmuCurrentPixelShaderHandle != 0,
-                stage0TextureUsable);
+            cxbx::d3d::SelectCpuFallbackMaterial(false,
+                                                 g_EmuCurrentPixelShaderHandle != 0,
+                                                 stage0TextureUsable);
         XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
             XTL::VshShaderRegistry::Current();
         if(metadata != nullptr && !metadata->materialLogged)
@@ -17532,53 +16091,11 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                                 projectedVertices[vertex].texCoords[stage], textureMode);
                         }
                     }
-                    if(!cxbx::d3d8::HostBackendRenders())
-                        g_pD3DDevice8->SetTextureStageState(
-                            stage, XTL::D3DTSS_TEXTURETRANSFORMFLAGS,
-                            XTL::D3DTTFF_DISABLE);
                 }
                 drawVertices = projectedVertices;
             }
         }
-        else if(material == cxbx::d3d::CpuFallbackMaterial::TextureModulate)
-        {
-            // Preserve the common NV2A combiner shapes which the D3D8 fixed-function
-            // stages can express: texture-only, doubled vertex lighting, a second
-            // detail texture, and the stage-3 lookup used by several lit materials.
-            // Slice C2: the host application is d3d8-flavor-only.
-            if(!cxbx::d3d8::HostBackendRenders())
-                EmuApplyPixelShaderFallback(EmuCurrentPixelShaderFallback(), true);
-        }
-        else if(!cxbx::d3d8::HostBackendRenders())
-        {
-            g_pD3DDevice8->SetPixelShader(0);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLOROP,
-                                                XTL::D3DTOP_SELECTARG1);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLORARG1,
-                                                D3DTA_DIFFUSE);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_ALPHAOP,
-                                                XTL::D3DTOP_SELECTARG1);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_ALPHAARG1,
-                                                D3DTA_DIFFUSE);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_COLOROP,
-                                                XTL::D3DTOP_DISABLE);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_ALPHAOP,
-                                                XTL::D3DTOP_DISABLE);
-        }
-        if(cxbx::d3d8::HostBackendRenders())
-        {
-            // Slice C2: the host shader state is invisible; the seam draw
-            // needs no FVF bind.
-            result = D3D_OK;
-        }
-        else
-        {
-            result = g_pD3DDevice8->GetVertexShader(&previousShader);
-            if(SUCCEEDED(result))
-            {
-                result = g_pD3DDevice8->SetVertexShader(EmuVshCpuVertexFvf);
-            }
-        }
+        result = D3D_OK;
         if(SUCCEEDED(result))
         {
             if(cxbx::d3d8::HostBackendRenders())
@@ -17592,11 +16109,6 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                     sizeof(EmuVshCpuVertex), 20, 28 /*texCoords[0]*/, 4,
                     offsetof(EmuVshCpuVertex, fogValue));
                 result = D3D_OK;
-            }
-            else
-            {
-                result = g_pD3DDevice8->DrawPrimitiveUP(primitiveType, primitiveCount, drawVertices,
-                                                        sizeof(EmuVshCpuVertex));
             }
             if(SUCCEEDED(result))
             {
@@ -17648,24 +16160,6 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
     EmuFrameProfileAccumulate(g_FrameProfile.cpuDrawNs, fpStart);
     __try
     {
-        if(!cxbx::d3d8::HostBackendRenders())
-        {
-            g_pD3DDevice8->SetPixelShader(previousPixelShader);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLOROP, savedTss[0]);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLORARG1, savedTss[1]);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_COLORARG2, savedTss[2]);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_ALPHAOP, savedTss[3]);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_ALPHAARG1, savedTss[4]);
-            g_pD3DDevice8->SetTextureStageState(0, XTL::D3DTSS_ALPHAARG2, savedTss[5]);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_COLOROP, savedTss[6]);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_ALPHAOP, savedTss[7]);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_COLORARG1, savedTss[8]);
-            g_pD3DDevice8->SetTextureStageState(1, XTL::D3DTSS_ALPHAARG1, savedTss[9]);
-            for(DWORD ttfStage = 0; ttfStage < 4; ++ttfStage)
-                g_pD3DDevice8->SetTextureStageState(
-                    ttfStage, XTL::D3DTSS_TEXTURETRANSFORMFLAGS, savedTss[10 + ttfStage]);
-            g_pD3DDevice8->SetVertexShader(previousShader);
-        }
     }
     __except(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -17893,9 +16387,15 @@ static bool EmuVshExpandCpuQuadTopology(bool quadList, XTL::D3DPRIMITIVETYPE& pr
     return true;
 }
 
+// streamZeroData, when given, replaces the stream-0 device binding with the
+// caller's user-memory block (DrawIndexedVerticesUP); streams 1..15 keep
+// their bindings.
 static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
                                UINT primitiveCount, UINT firstVertex, UINT vertexCount,
-                               const std::uint32_t* indices)
+                               const std::uint32_t* indices,
+                               const void* streamZeroData = nullptr,
+                               std::size_t streamZeroBytes = 0,
+                               UINT streamZeroStride = 0)
 {
     std::vector<std::uint32_t> expandedIndices;
     if(!EmuVshExpandCpuQuadTopology(quadList, primitiveType, primitiveCount, vertexCount,
@@ -17909,6 +16409,11 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
     bool lockedAll = true;
     for(std::size_t stream = 0; stream < streams.size(); ++stream)
     {
+        if(stream == 0 && streamZeroData != nullptr)
+        {
+            streams[0] = { streamZeroData, streamZeroBytes, streamZeroStride };
+            continue;
+        }
         const XTL::VshCpuDeviceState::StreamBinding binding =
             XTL::VshCpuDeviceState::Stream(stream);
         XTL::X_D3DVertexBuffer* resource = binding.resource;
@@ -18061,6 +16566,59 @@ static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primiti
     }
 }
 
+// DrawIndexedVerticesUP under the CPU vertex-shader fallback: the indices
+// and stream 0 come from the caller's user memory instead of the bound
+// buffers. The Xbox call carries no vertex range, so the stream-0 span is
+// derived from the largest index drawn.
+static bool EmuVshTryDrawCpuIndexedUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
+                                      UINT primitiveCount, UINT indexCount,
+                                      const void* indexData, const void* data, UINT stride)
+{
+    if(indexData == nullptr || data == nullptr || stride == 0)
+    {
+        return false;
+    }
+    if(indexCount == 0)
+    {
+        return true;
+    }
+    const std::size_t indexBytes =
+        static_cast<std::size_t>(indexCount) * sizeof(WORD);
+    if(indexBytes > (std::numeric_limits<DWORD>::max)() ||
+       !EmuD3DIsReadableRange(indexData, static_cast<DWORD>(indexBytes)))
+    {
+        return false;
+    }
+    std::vector<std::uint32_t> indices(indexCount);
+    std::size_t maxIndex = 0;
+    for(UINT index = 0; index < indexCount; ++index)
+    {
+        WORD value = 0;
+        std::memcpy(&value, static_cast<const BYTE*>(indexData) + index * sizeof(WORD),
+                    sizeof(value));
+        indices[index] = value;
+        if(value > maxIndex)
+        {
+            maxIndex = value;
+        }
+    }
+    const std::size_t streamZeroBytes = (maxIndex + 1) * stride;
+    if(streamZeroBytes > (std::numeric_limits<DWORD>::max)() ||
+       !EmuD3DIsReadableRange(data, static_cast<DWORD>(streamZeroBytes)))
+    {
+        return false;
+    }
+    try
+    {
+        return EmuVshDrawCpuBound(quadList, primitiveType, primitiveCount, 0, indexCount,
+                                  indices.data(), data, streamZeroBytes, stride);
+    }
+    catch(...)
+    {
+        return false;
+    }
+}
+
 static bool EmuVshIsValidPrimitiveType(XTL::X_D3DPRIMITIVETYPE primitiveType)
 {
     return static_cast<DWORD>(primitiveType) < 11;
@@ -18141,12 +16699,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
 
     if(cxbx::d3d8::HostBackendRenders())
     {
-        // Non-indexed VB draws under the Vulkan render path: pull the
-        // stream-0 bytes (Register container first, host lock fallback) and
-        // hand the staging block to the backend (fixed-function XYZRHW FVF,
-        // mirroring DrawVerticesUP / DrawIndexedVertices). Without this
-        // branch the draw fell into the host QuadHack path and was lost --
-        // the host shadow's content never reaches the Vulkan present.
+        // Non-indexed VB draws: pull the stream-0 bytes (the Register
+        // container first, the buffer lock as fallback) and hand the block
+        // to the backend (fixed-function XYZRHW FVF, mirroring
+        // DrawVerticesUP / DrawIndexedVertices).
         if((g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
         {
             static LONG fvfWarned = 0;
@@ -18207,7 +16763,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
                              static_cast<std::size_t>(VertexCount) <=
                          vertexByteSize / streamBinding.stride;
         const BYTE* drawData = nullptr;
-        UINT drawVertexCount = VertexCount;
         D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
         UINT drawPrimitiveCount = PrimitiveCount;
         if(ready && (DWORD)PrimitiveType == 8) // Quad list: expand to tris
@@ -18243,7 +16798,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
                         }
                     }
                     drawData = s_VBQuadExpand;
-                    drawVertexCount = VertexCount / 4 * 6;
                     drawPrimitiveType = D3DPT_TRIANGLELIST;
                     drawPrimitiveCount = VertexCount / 2;
                 }
@@ -18302,63 +16856,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
         return;
     }
 
-    IDirect3DVertexBuffer8* pOrigVertexBuffer8 = 0;
-    IDirect3DVertexBuffer8* pHackVertexBuffer8 = 0;
-
-    uint32 nStride = 0;
-
-    if(PrimitiveType == 8) // Quad List
-    {
-        PrimitiveCount *= 2;
-        nStride = EmuQuadHackA(PrimitiveCount, pOrigVertexBuffer8, pHackVertexBuffer8, StartVertex, 0, 0, 0);
-    }
-
-    // Host d3d8 throws when bound state is invalid (e.g. null texture from an
-    // unresolved archive path, or an incompatible vertex format). Guard so the
-    // throw is caught locally rather than escaping the FS content-swap.
-    HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->DrawPrimitive(
-            PCPrimitiveType,
-            StartVertex,
-            PrimitiveCount);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        hRet = D3DERR_INVALIDCALL;
-        static LONG s_DrawGuardCount = 0;
-        if(InterlockedIncrement(&s_DrawGuardCount) <= 3)
-        {
-            EmuWarning("DrawVertices: host d3d8 threw during DrawPrimitive (caught)");
-        }
-    }
-
-    if(FAILED(hRet))
-    {
-        static LONG warningCount = 0;
-        if(InterlockedIncrement(&warningCount) <= 5)
-        {
-            printf("EmuD3D8: DrawVertices failed (0x%.08lX) prim=%lu "
-                   "start=%u primCount=%u.\n",
-                   static_cast<unsigned long>(hRet),
-                   static_cast<unsigned long>(PCPrimitiveType), StartVertex,
-                   PrimitiveCount);
-            EmuWarning("DrawVertices failed (0x%.08X)", hRet);
-        }
-    }
-    else
-    {
-        EmuD3DDrawPost();
-    }
-
-    // TODO: use original stride here (duh!)
-    if(PrimitiveType == 8) // Quad List
-        EmuQuadHackB(nStride, pOrigVertexBuffer8, pHackVertexBuffer8);
+    // Nothing can consume the draw without the renderer.
+    EmuD3DReportNoRenderer("DrawVertices");
 
     EmuSwapFS(); // XBox FS
-
-    return;
 }
 
 // ******************************************************************
@@ -18505,7 +17006,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
             XTL::D3DMATRIX projection = {};
             XTL::D3DVIEWPORT8 viewport = {};
             // Backend mirror first (the SetTransform/SetViewport forwards
-            // record); the host d3d8 shadow is the fallback.
+            // record); the device's state store is the fallback.
             if(!cxbx::d3d8::HostBackendGetTransform(
                    256, reinterpret_cast<float*>(&world)))
             {
@@ -18679,7 +17180,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
             }
             DrawPrimitiveCount = VertexCount / 2; // 6 verts per quad -> 2 tris
             DrawData = s_QuadExpand;
-            DrawStride = DrawStride;
         }
         unsigned int TexCoordOffset = 0xFFFFFFFFu;
         unsigned int TexCoordSets = 0;
@@ -18710,63 +17210,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
         return;
     }
 
-    IDirect3DVertexBuffer8* pOrigVertexBuffer8 = 0;
-    IDirect3DVertexBuffer8* pHackVertexBuffer8 = 0;
-
-    uint32 nStride = 0;
-
-    PVOID pNewVertexStreamZeroData = pVertexStreamZeroData;
-
-    if(PrimitiveType == 8) // Quad List
-    {
-        PrimitiveCount *= 2;
-        nStride = EmuQuadHackA(PrimitiveCount, pOrigVertexBuffer8, pHackVertexBuffer8, 0, pVertexStreamZeroData, VertexStreamZeroStride, &pNewVertexStreamZeroData);
-    }
-
-    HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->DrawPrimitiveUP(
-            PCPrimitiveType,
-            PrimitiveCount,
-            pNewVertexStreamZeroData,
-            VertexStreamZeroStride);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        hRet = D3DERR_INVALIDCALL;
-    }
-
-    if(FAILED(hRet))
-    {
-        static LONG WarnCount = 0;
-        if(InterlockedIncrement(&WarnCount) <= 5)
-        {
-            printf("EmuD3D8: DrawVerticesUP failed (0x%.08lX) prim=%lu primCount=%u stride=%u.\n",
-                   hRet, static_cast<unsigned long>(PCPrimitiveType), PrimitiveCount,
-                   VertexStreamZeroStride);
-            EmuWarning("DrawVerticesUP failed (0x%.08X) prim=%d primCount=%d stride=%d",
-                       hRet, PCPrimitiveType, PrimitiveCount, VertexStreamZeroStride);
-        }
-    }
-    else
-    {
-        EmuRecordPushBufferDraw(PCPrimitiveType, PrimitiveCount, pNewVertexStreamZeroData,
-                                VertexStreamZeroStride);
-        EmuD3DDrawPost();
-    }
-
-    if(PrimitiveType == 8) // Quad List
-    {
-        EmuQuadHackB(nStride, pOrigVertexBuffer8, pHackVertexBuffer8);
-
-        if(pNewVertexStreamZeroData != 0)
-            free(pNewVertexStreamZeroData);
-    }
+    // Nothing can consume the draw without the renderer.
+    EmuD3DReportNoRenderer("DrawVerticesUP");
 
     EmuSwapFS(); // XBox FS
-
-    return;
 }
 
 // ******************************************************************
@@ -18810,17 +17257,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
         return;
     }
 
-    if(PrimitiveType == 8) // Quad List: indexed quads need index rewriting
-    {
-        static LONG QuadWarnCount = 0;
-        if(InterlockedIncrement(&QuadWarnCount) <= 5)
-        {
-            EmuWarning("DrawIndexedVerticesUP: indexed QUADLIST not implemented, draw skipped");
-        }
-        EmuSwapFS(); // XBox FS
-        return;
-    }
-
     UINT PrimitiveCount = EmuD3DVertex2PrimitiveCount(PrimitiveType, VertexCount);
     D3DPRIMITIVETYPE PCPrimitiveType = EmuPrimitiveType(PrimitiveType);
 
@@ -18832,65 +17268,132 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
 
     if(XTL::VshShaderRegistry::Current() != nullptr)
     {
-        static LONG CpuWarnCount = 0;
-        if(InterlockedIncrement(&CpuWarnCount) <= 5)
+        // CPU vertex-shader fallback: stream 0 is the caller's block and the
+        // indices come from user memory rather than the bound index buffer.
+        const bool rendered = EmuVshTryDrawCpuIndexedUp(
+            PrimitiveType == 8, PCPrimitiveType, PrimitiveCount, VertexCount,
+            pIndexData, pVertexStreamZeroData, VertexStreamZeroStride);
+        if(!rendered)
         {
-            EmuWarning("DrawIndexedVerticesUP: CPU vertex-shader fallback not implemented, draw skipped");
+            static LONG warningCount = 0;
+            if(InterlockedIncrement(&warningCount) <= 5)
+            {
+                EmuWarning("VSH CPU fallback could not render DrawIndexedVerticesUP");
+            }
+        }
+        else
+        {
+            EmuD3DDrawPost();
         }
         EmuSwapFS(); // XBox FS
         return;
     }
 
-    // Host DrawIndexedPrimitiveUP wants the number of vertices spanned by the
-    // index set; the Xbox call does not carry it, so derive it from the
-    // indices (VertexCount is the number of indices).
-    UINT NumVertices = 0;
+    if(VertexStreamZeroStride == 0 || (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
     {
-        CONST WORD* pIndices = (CONST WORD*)pIndexData;
-        for(UINT i = 0; i < VertexCount; i++)
+        static LONG fvfWarned = 0;
+        if(InterlockedIncrement(&fvfWarned) <= 5)
         {
-            if(pIndices[i] >= NumVertices)
+            EmuWarning("DrawIndexedVerticesUP under the Vulkan render path "
+                       "requires XYZRHW (fvf=0x%.08lX)",
+                       g_EmuCurrentFvf);
+        }
+        EmuSwapFS(); // XBox FS
+        return;
+    }
+
+    // The indices and the stream-0 vertices are the caller's guest memory.
+    // The Xbox call carries no vertex range: the span ends at the largest
+    // index drawn.
+    const std::size_t indexBytes =
+        static_cast<std::size_t>(VertexCount) * sizeof(WORD);
+    bool ready = VertexCount != 0 &&
+                 indexBytes <= (std::numeric_limits<DWORD>::max)() &&
+                 EmuD3DIsReadableRange(pIndexData,
+                                       static_cast<DWORD>(indexBytes));
+    const WORD* sourceIndices = static_cast<const WORD*>(pIndexData);
+    UINT spanVertexCount = 0;
+    if(ready)
+    {
+        for(UINT i = 0; i < VertexCount; ++i)
+        {
+            if(sourceIndices[i] + 1 > spanVertexCount)
             {
-                NumVertices = pIndices[i] + 1;
+                spanVertexCount = sourceIndices[i] + 1;
             }
         }
+        const std::size_t vertexBytes =
+            static_cast<std::size_t>(spanVertexCount) * VertexStreamZeroStride;
+        ready = vertexBytes <= (std::numeric_limits<DWORD>::max)() &&
+                EmuD3DIsReadableRange(pVertexStreamZeroData,
+                                      static_cast<DWORD>(vertexBytes));
     }
 
-    HRESULT hRet = D3D_OK;
-    __try
+    // Quad list: expand each quad's four indices to two triangles.
+    static WORD s_IndexedUpQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
+    const WORD* drawIndices = sourceIndices;
+    UINT indexCount = VertexCount;
+    UINT drawPrimitiveCount = PrimitiveCount;
+    D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
+    if(ready && (DWORD)PrimitiveType == 8)
     {
-        hRet = g_pD3DDevice8->DrawIndexedPrimitiveUP(
-            PCPrimitiveType,
-            0,
-            NumVertices,
-            PrimitiveCount,
-            pIndexData,
-            D3DFMT_INDEX16,
-            pVertexStreamZeroData,
-            VertexStreamZeroStride);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        hRet = D3DERR_INVALIDCALL;
-    }
-
-    if(FAILED(hRet))
-    {
-        static LONG WarnCount = 0;
-        if(InterlockedIncrement(&WarnCount) <= 5)
+        if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
         {
-            EmuWarning("DrawIndexedVerticesUP failed (0x%.08X) prim=%d primCount=%d stride=%d",
-                       hRet, PCPrimitiveType, PrimitiveCount, VertexStreamZeroStride);
+            ready = false;
+        }
+        else
+        {
+            static const WORD quadOrder[6] = { 0, 1, 2, 0, 2, 3 };
+            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
+            {
+                for(UINT k = 0; k < 6; ++k)
+                {
+                    s_IndexedUpQuadExpand[quad * 6 + k] =
+                        sourceIndices[quad * 4 + quadOrder[k]];
+                }
+            }
+            drawIndices = s_IndexedUpQuadExpand;
+            indexCount = VertexCount / 4 * 6;
+            drawPrimitiveCount = VertexCount / 2;
+            drawPrimitiveType = D3DPT_TRIANGLELIST;
         }
     }
-    else
+
+    if(!ready)
     {
-        EmuD3DDrawPost();
+        static LONG dropWarned = 0;
+        if(InterlockedIncrement(&dropWarned) <= 5)
+        {
+            EmuWarning("DrawIndexedVerticesUP dropped (unreadable index or "
+                       "vertex range, or an oversized quad list)");
+        }
+        EmuSwapFS(); // XBox FS
+        return;
     }
 
-    EmuSwapFS(); // XBox FS
+    if(cxbx::d3d8::HostBackendRenders())
+    {
+        // Indexed user-pointer draws go straight to the backend with the
+        // caller's vertex block (the layout DrawIndexedVertices forwards).
+        const unsigned int DiffuseOffset =
+            (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
+        const unsigned int TexCoordOffset =
+            (g_EmuCurrentFvf & D3DFVF_TEX1) != 0
+                ? (DiffuseOffset != 0xFFFFFFFFu ? 20u : 16u)
+                : 0xFFFFFFFFu;
+        cxbx::d3d8::HostBackendDrawIndexed(
+            drawPrimitiveType, drawPrimitiveCount, pVertexStreamZeroData,
+            spanVertexCount, VertexStreamZeroStride, DiffuseOffset,
+            TexCoordOffset, drawIndices, indexCount, 0, 0, 0xFFFFFFFFu);
+        EmuD3DDrawPost();
+        EmuSwapFS(); // XBox FS
+        return;
+    }
 
-    return;
+    // Nothing can consume the draw without the renderer.
+    EmuD3DReportNoRenderer("DrawIndexedVerticesUP");
+
+    EmuSwapFS(); // XBox FS
 }
 
 // ******************************************************************
@@ -19046,8 +17549,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
                      static_cast<std::size_t>(VertexCount) * sizeof(WORD) <=
                          indexByteSize - indexByteOffset;
 
-        // Quad list: expand each quad's four indices to two triangles (the
-        // static buffer keeps the host-forward __try below unwind-free).
+        // Quad list: expand each quad's four indices to two triangles.
         static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
         const WORD* drawIndices = nullptr;
         UINT indexCount = VertexCount;
@@ -19142,82 +17644,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         return;
     }
 
-    IDirect3DVertexBuffer8* pOrigVertexBuffer8 = 0;
-    IDirect3DVertexBuffer8* pHackVertexBuffer8 = 0;
-
-    uint32 nStride = 0;
-
-    if(PrimitiveType == 8) // Quad List
-    {
-        PrimitiveCount *= 2;
-        nStride = EmuQuadHackA(PrimitiveCount, pOrigVertexBuffer8, pHackVertexBuffer8, 0, 0, 0, 0);
-    }
-
-    UINT NumVertices = VertexCount;
-    if((DWORD)PrimitiveType != 8)
-    {
-        // Host DrawIndexedPrimitive validates referenced vertices against
-        // [BaseVertexIndex, BaseVertexIndex + NumVertices); the Xbox call
-        // carries no range, so derive it from the indices actually drawn
-        // (the same derivation DrawIndexedVerticesUP performs). Passing the
-        // raw index count rejected draws whose indices reach beyond it.
-        const XTL::VshCpuDeviceState::IndexBinding indexBinding =
-            XTL::VshCpuDeviceState::IndexBuffer();
-        if(indexBinding.resource != nullptr)
-        {
-            BYTE* indexBytes = nullptr;
-            UINT indexByteSize = 0;
-            if(SUCCEEDED(EmuVshLockIndexBuffer(indexBinding.resource,
-                                               &indexBytes, &indexByteSize)) &&
-               indexBytes != nullptr)
-            {
-                const UINT startIndex = (UINT)(((DWORD)pIndexData) / 2);
-                if(startIndex < indexByteSize / sizeof(WORD))
-                {
-                    const UINT available =
-                        (UINT)(indexByteSize / sizeof(WORD) - startIndex);
-                    const UINT scan =
-                        VertexCount <= available ? VertexCount : available;
-                    const WORD* words =
-                        reinterpret_cast<const WORD*>(indexBytes) + startIndex;
-                    WORD maxIndex = 0;
-                    for(UINT i = 0; i < scan; ++i)
-                    {
-                        if(words[i] > maxIndex)
-                        {
-                            maxIndex = words[i];
-                        }
-                    }
-                    if(maxIndex + 1 > NumVertices)
-                    {
-                        NumVertices = maxIndex + 1;
-                    }
-                }
-                EmuVshUnlockIndexBuffer(indexBinding.resource->EmuIndexBuffer8);
-            }
-        }
-    }
-
-    __try
-    {
-        g_pD3DDevice8->DrawIndexedPrimitive(
-            PCPrimitiveType, 0, NumVertices, ((DWORD)pIndexData) / 2, PrimitiveCount);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        static LONG s_DrawGuardCount = 0;
-        if(InterlockedIncrement(&s_DrawGuardCount) <= 3)
-            EmuWarning("DrawIndexedVertices: host d3d8 threw during DrawIndexedPrimitive (caught)");
-    }
-
-    EmuD3DDrawPost();
-
-    if(PrimitiveType == 8) // Quad List
-        EmuQuadHackB(nStride, pOrigVertexBuffer8, pHackVertexBuffer8);
+    // Nothing can consume the draw without the renderer.
+    EmuD3DReportNoRenderer("DrawIndexedVertices");
 
     EmuSwapFS(); // XBox FS
-
-    return;
 }
 
 // ******************************************************************
@@ -19375,41 +17805,19 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
     }
 
     // On Xbox any surface can become the render target or depth buffer --
-    // there is no D3DUSAGE_RENDERTARGET/DEPTHSTENCIL distinction -- so titles
-    // hand over surfaces the host runtime rejects. Host d3d8 rejects them by
-    // throwing the HRESULT internally (a bare C++ `throw <long>`), and that
-    // throw does not unwind across our FS content-swap: the process dies
-    // 0xE06D7363/D3DERR_INVALIDCALL (Turok Evolution's render-to-texture
-    // path). Pre-validate host-side and only forward pairs the host can
-    // accept; otherwise warn and report success, as real hardware would have
-    // accepted the call.
-    D3DSURFACE_DESC RTDesc, ZSDesc;
-    bool GotRTDesc = (pPCRenderTarget != 0 && SUCCEEDED(pPCRenderTarget->GetDesc(&RTDesc)));
-    bool GotZSDesc = (pPCNewZStencil != 0 && SUCCEEDED(pPCNewZStencil->GetDesc(&ZSDesc)));
+    // there is no D3DUSAGE_RENDERTARGET/DEPTHSTENCIL distinction. The
+    // backend takes any surface too, so the call succeeds, as hardware
+    // would have accepted it.
+    D3DSURFACE_DESC RTDesc = {};
+    const bool GotRTDesc =
+        (pPCRenderTarget != 0 && SUCCEEDED(pPCRenderTarget->GetDesc(&RTDesc)));
 
-    bool HostCompatible = true;
-    if(GotRTDesc && (RTDesc.Usage & D3DUSAGE_RENDERTARGET) == 0)
-        HostCompatible = false;
-    if(GotZSDesc && (ZSDesc.Usage & D3DUSAGE_DEPTHSTENCIL) == 0)
-        HostCompatible = false;
-    if(GotRTDesc && GotZSDesc &&
-       (ZSDesc.Width < RTDesc.Width || ZSDesc.Height < RTDesc.Height ||
-        ZSDesc.MultiSampleType != RTDesc.MultiSampleType))
-        HostCompatible = false;
-
-    HRESULT hRet = D3D_OK;
-    // P8 C3: under the render path the host binding is dead state -- Clear
-    // routes to the backend, Present presents the backend target, and the
-    // RT registry is keyed by the host surface pointer, not by the host
-    // binding. The guest-visible caches below carry everything titles read
-    // back, so the host device is left unbound.
-    if(HostCompatible && !cxbx::d3d8::HostBackendRenders())
-        hRet = g_pD3DDevice8->SetRenderTarget(pPCRenderTarget, pPCNewZStencil);
-
-    // Update the cached guest-side pointers so GetRenderTarget2 /
-    // GetDepthStencilSurface2 return what the title just set, even when the
-    // host call was skipped (host-incompatible surfaces). On real hardware
-    // these always succeed.
+    // The device-level binding is dead state -- Clear routes to the backend,
+    // Present presents the backend target, and the RT registry is keyed by
+    // the guest surface pointer, not by the device binding. The guest-visible
+    // caches below carry everything titles read back, so the device is left
+    // unbound: GetRenderTarget2 / GetDepthStencilSurface2 return what the
+    // title just set.
     if(pRenderTarget != 0)
         g_pCachedRenderTarget = pRenderTarget;
     if(pNewZStencil != 0)
@@ -19417,18 +17825,15 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
     else
         g_pCachedZStencilSurface = NULL;
 
-    // P5 render targets: under the render path the Vulkan-side target keyed
-    // by the host surface pointer is switched (created on demand from the
-    // resolved dimensions). The backbuffer resolves to the main target; the
-    // depth-stencil surface is accepted but not bound in this phase (ZEnable
-    // FALSE covers the P5 gate; real depth testing lands with P6).
-    if(cxbx::d3d8::HostBackendRenders())
+    // The backend's target, switched here and created on demand from the
+    // resolved dimensions. The backbuffer resolves to the main target; the
+    // depth-stencil surface supplies the depth key (shadow binds).
     {
         IDirect3DSurface8* pHostBackBuffer = NULL;
         bool isBackBuffer = false;
         __try
         {
-            if(g_pD3DDevice8 != NULL &&
+            if(pRenderTarget != 0 && g_pD3DDevice8 != NULL &&
                SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
                    0, XTL::D3DBACKBUFFER_TYPE_MONO, &pHostBackBuffer)) &&
                pHostBackBuffer != NULL)
@@ -19467,12 +17872,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
             }
         }
 
-        if(pRenderTarget == 0)
-        {
-            cxbx::d3d8::HostBackendSetRenderTarget(nullptr, 0, 0, pDepthKey,
-                                                   nullptr);
-        }
-        else if(isBackBuffer)
+        if(pRenderTarget == 0 || isBackBuffer)
         {
             cxbx::d3d8::HostBackendSetRenderTarget(nullptr, 0, 0, pDepthKey,
                                                    nullptr);
@@ -19482,30 +17882,16 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
             cxbx::d3d8::HostBackendSetRenderTarget(
                 pRenderTarget, RTDesc.Width, RTDesc.Height, pDepthKey,
                 pTextureKey);
+            // The surface's pixels now live in that backend target; the
+            // native device serves its copies and clears through it.
+            cxbx::d3d8::native::SetSurfaceBackendTarget(pPCRenderTarget,
+                                                        pRenderTarget);
         }
     }
 
     EmuSwapFS(); // XBox FS
 
-    if(!HostCompatible || FAILED(hRet))
-    {
-        EmuWarning(HostCompatible ? "SetRenderTarget Failed! (0x%.08X)"
-                                  : "SetRenderTarget skipped (host-incompatible surfaces) (0x%.08X)",
-                   hRet);
-        if(GotRTDesc)
-            EmuWarning("SetRenderTarget RT   : fmt=%d %dx%d usage=0x%X pool=%d ms=%d",
-                       RTDesc.Format, RTDesc.Width, RTDesc.Height, RTDesc.Usage, RTDesc.Pool, RTDesc.MultiSampleType);
-        if(GotZSDesc)
-            EmuWarning("SetRenderTarget ZS   : fmt=%d %dx%d usage=0x%X pool=%d ms=%d",
-                       ZSDesc.Format, ZSDesc.Width, ZSDesc.Height, ZSDesc.Usage, ZSDesc.Pool, ZSDesc.MultiSampleType);
-    }
-
-    // The title's call would have succeeded on hardware; do not feed it an
-    // error path it never takes there.
-    if(!HostCompatible)
-        hRet = D3D_OK;
-
-    return hRet;
+    return D3D_OK;
 }
 
 // ******************************************************************

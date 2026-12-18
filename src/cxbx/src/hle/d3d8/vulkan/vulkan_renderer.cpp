@@ -83,7 +83,7 @@ struct RendererState
     bool unsupportedLogged = false;
     bool textureFormatLogged = false;
     // P7 tooling parity: VK_EXT_debug_utils labels/object names, mirroring
-    // the d3d8 flavor's CXBX_D3D_PERF_MARKERS events.
+    // the CXBX_D3D_PERF_MARKERS events.
     bool debugUtils = false;
     unsigned int frameIndex = 0;
     unsigned int frameDrawIndex = 0;
@@ -670,10 +670,10 @@ void BarrierAfterTargetWrite()
         0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
 
-// P7 tooling parity: the d3d8 flavor's CXBX_D3D_PERF_MARKERS events (a
-// frame event opened at Swap, a marker per draw) as VK_EXT_debug_utils
-// command-buffer labels, so RenderDoc/apitrace captures over the native
-// backend are self-describing exactly like captures over DXVK.
+// P7 tooling parity: the CXBX_D3D_PERF_MARKERS events (a frame event
+// opened at Swap, a marker per draw) as VK_EXT_debug_utils command-buffer
+// labels, so RenderDoc/apitrace captures of the backend are
+// self-describing.
 void BeginFrameLabel()
 {
     if(!g_R.debugUtils || vkCmdBeginDebugUtilsLabelEXT == nullptr)
@@ -1146,8 +1146,8 @@ unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
 // transitions it in a one-shot submit. Used for render-to-texture targets.
 // Creates one D32 depth attachment with a one-shot transition to
 // GENERAL and a far-plane clear, so draws that never clear
-// depth test deterministically against the far plane (matching the host
-// d3d8 path's backbuffer depth behavior).
+// depth test deterministically against the far plane, as the D3D8-era
+// backbuffer depth did.
 bool CreateDepthAttachment(unsigned int width, unsigned int height,
                            VkImage* outImage, VkDeviceMemory* outMemory,
                            VkImageView* outView)
@@ -4764,6 +4764,93 @@ bool ReadTargetImage(VkImage image, unsigned int readWidth,
     }
     return true;
 }
+
+// Uploads writeWidth x writeHeight BGRA8 rows from host memory into a
+// target image through the texture staging buffer, synchronously. Caller
+// holds the renderer lock.
+bool WriteTargetImage(VkImage image, unsigned int writeWidth,
+                      unsigned int writeHeight, const void* source,
+                      unsigned int pitch)
+{
+    if(!g_R.valid || source == nullptr || image == VK_NULL_HANDLE ||
+       writeWidth == 0 || writeHeight == 0 || pitch < writeWidth * 4)
+    {
+        return false;
+    }
+    // Drain guest draws and clears first: the upload reuses the staging
+    // ring from its start and must not overtake queued work.
+    if(!SubmitFrame())
+    {
+        g_R.valid = false;
+        return false;
+    }
+    const VkDeviceSize bytes =
+        static_cast<VkDeviceSize>(writeWidth) * writeHeight * 4;
+    if(!EnsureTextureStaging(bytes))
+    {
+        return false;
+    }
+    for(unsigned int row = 0; row < writeHeight; ++row)
+    {
+        memcpy(static_cast<char*>(g_R.textureMapped) +
+                   static_cast<size_t>(row) * writeWidth * 4,
+               static_cast<const char*>(source) + static_cast<size_t>(row) * pitch,
+               writeWidth * 4);
+    }
+    g_R.textureCursor = bytes;
+
+    VkCommandBufferBeginInfo begin = {};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkResetCommandBuffer(g_R.commandBuffer, 0);
+    if(vkBeginCommandBuffer(g_R.commandBuffer, &begin) != VK_SUCCESS)
+    {
+        return false;
+    }
+    // Targets live in GENERAL (attachment, clear and readback layout); the
+    // broad masks cover every earlier writer across the submission boundary.
+    VkImageMemoryBarrier toDst = {};
+    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toDst.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.image = image;
+    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDst.subresourceRange.levelCount = 1;
+    toDst.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toDst);
+    VkBufferImageCopy region = {};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = { writeWidth, writeHeight, 1 };
+    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    VkImageMemoryBarrier toGeneral = toDst;
+    toGeneral.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toGeneral.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    toGeneral.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toGeneral.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toGeneral);
+    vkEndCommandBuffer(g_R.commandBuffer);
+    VkSubmitInfo submit = {};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &g_R.commandBuffer;
+    if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
+    {
+        g_R.valid = false;
+        return false;
+    }
+    vkQueueWaitIdle(g_R.queue);
+    return true;
+}
 } // namespace
 
 void RendererCurrentTargetSize(unsigned int* width, unsigned int* height)
@@ -4825,6 +4912,43 @@ bool RendererReadTargetPixels(void* key, void* dst, unsigned int pitch,
         }
     }
     return false;
+}
+
+bool RendererWriteTargetPixels(void* key, const void* source, unsigned int pitch,
+                               unsigned int width, unsigned int height)
+{
+    RendererLockScope rendererLock;
+    if(!g_R.valid || source == nullptr || width == 0 || height == 0)
+    {
+        return false;
+    }
+    VkImage image = VK_NULL_HANDLE;
+    unsigned int targetWidth = 0;
+    unsigned int targetHeight = 0;
+    if(key == nullptr)
+    {
+        image = g_R.target;
+        targetWidth = g_R.width;
+        targetHeight = g_R.height;
+    }
+    else
+    {
+        for(unsigned int i = 0; i < g_R.rtTargetCount; ++i)
+        {
+            if(g_R.rtTargets[i].key == key)
+            {
+                image = g_R.rtTargets[i].image;
+                targetWidth = g_R.rtTargets[i].width;
+                targetHeight = g_R.rtTargets[i].height;
+                break;
+            }
+        }
+    }
+    if(image == VK_NULL_HANDLE || targetWidth < width || targetHeight < height)
+    {
+        return false;
+    }
+    return WriteTargetImage(image, width, height, source, pitch);
 }
 
 bool RendererComposeOverlay(const void* pixels, unsigned int width,
