@@ -14235,6 +14235,9 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
            GetCurrentThreadId(), e->ContextRecord->Eax, e->ContextRecord->Ebx,
            e->ContextRecord->Ecx, e->ContextRecord->Edx,
            e->ContextRecord->Esi, e->ContextRecord->Edi);
+    // On the log before anything below can go wrong: a wild EIP or ESP
+    // leaves the rest of the dump reading unreadable memory.
+    fflush(stdout);
     // Crash-scene dump (opt-in via CXBX_CRASH_DUMP=<file>): write the low guest
     // window at the FIRST reported exception, so dynamically unpacked code (an
     // EvolutionX-style self-inflating image) can be disassembled at the exact
@@ -14429,6 +14432,13 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
         printf("Emu (0x%lX): Vectored bytes unavailable (unresolved XRef sentinel).\n",
                GetCurrentThreadId());
     }
+    else if(!EmuIsReadableRange((ULONG)e->ContextRecord->Eip, 8))
+    {
+        // Probed rather than faulted: a read here re-enters this handler,
+        // and on a wild EIP it was the read that took the process down.
+        printf("Emu (0x%lX): Vectored bytes unavailable (EIP 0x%.08lX unreadable).\n",
+               GetCurrentThreadId(), (ULONG)e->ContextRecord->Eip);
+    }
     else
         __try
         {
@@ -14442,20 +14452,26 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
             printf("Emu (0x%lX): Vectored bytes unavailable.\n", GetCurrentThreadId());
         }
 
-    __try
+    if(!EmuIsReadableRange((ULONG)e->ContextRecord->Esp, 20 * sizeof(DWORD)))
     {
-        DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
+        printf("Emu (0x%lX): Vectored stack unavailable (ESP 0x%.08lX unreadable).\n",
+               GetCurrentThreadId(), (ULONG)e->ContextRecord->Esp);
+    }
+    else
+        __try
+        {
+            DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
 
-        printf("Emu (0x%lX): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-               GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
-               Stack[8], Stack[9], Stack[10], Stack[11]);
-        printf("Emu (0x%lX): Vectored stack+12: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-               GetCurrentThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        printf("Emu (0x%lX): Vectored stack unavailable.\n", GetCurrentThreadId());
-    }
+            printf("Emu (0x%lX): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
+                   GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
+                   Stack[8], Stack[9], Stack[10], Stack[11]);
+            printf("Emu (0x%lX): Vectored stack+12: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
+                   GetCurrentThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]);
+        }
+        __except(EXCEPTION_EXECUTE_HANDLER)
+        {
+            printf("Emu (0x%lX): Vectored stack unavailable.\n", GetCurrentThreadId());
+        }
 
     // Attribute host frames: the faulting EIP plus every stack slot that
     // resolves into a loaded module, so a host-side fault names the DLL and
