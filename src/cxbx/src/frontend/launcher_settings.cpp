@@ -3,14 +3,10 @@
 #include "xbox_controller.h"
 #include "shared_video_config.h"
 #include "shared_controller_config.h"
+#include <windows.h>
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
-
-namespace XTL
-{
-#include <d3d8.h>
-}
 
 namespace cxbx::frontend
 {
@@ -18,83 +14,69 @@ video_settings read_video_settings()
 {
     XBVideo video;
     platform::GetSharedVideoConfig(video);
-    return { static_cast<int>(video.GetDisplayAdapter()), static_cast<int>(video.GetDirect3DDevice()),
-             video.GetVideoResolution(), video.GetFullscreen() != 0, video.GetVSync() != 0 };
+    return { static_cast<int>(video.GetDisplayAdapter()), video.GetVideoResolution(),
+             video.GetFullscreen() != 0, video.GetVSync() != 0 };
 }
 
 void write_video_settings(const video_settings& settings)
 {
-    if(settings.adapter < 0 || settings.device < 0 || settings.device > 1 || settings.resolution.size() >= 100)
+    if(settings.adapter < 0 || settings.resolution.size() >= 100)
     {
         throw std::runtime_error("Invalid video settings.");
     }
     XBVideo video;
     platform::GetSharedVideoConfig(video);
     video.SetDisplayAdapter(settings.adapter);
-    video.SetDirect3DDevice(settings.device);
     video.SetVideoResolution(settings.resolution.c_str());
     video.SetFullscreen(settings.fullscreen);
     video.SetVSync(settings.vsync);
     platform::SetSharedVideoConfig(video);
 }
 
-struct release_d3d
+// Display enumeration through Win32. The Vulkan backend chooses its own
+// device, so the adapter choice only selects which display's modes are
+// listed. Adapters that mirror another one are skipped.
+static std::vector<DISPLAY_DEVICEW> attached_display_adapters()
 {
-    void operator()(XTL::IDirect3D8* value) const
+    std::vector<DISPLAY_DEVICEW> result;
+    for(DWORD index = 0;; ++index)
     {
-        if(value)
+        DISPLAY_DEVICEW adapter{};
+        adapter.cb = sizeof(adapter);
+        if(!EnumDisplayDevicesW(nullptr, index, &adapter, 0))
         {
-            value->Release();
+            break;
         }
+        if((adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0 ||
+           (adapter.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0)
+        {
+            continue;
+        }
+        result.push_back(adapter);
     }
-};
-using d3d_ptr = std::unique_ptr<XTL::IDirect3D8, release_d3d>;
+    return result;
+}
 
-static d3d_ptr system_d3d()
+// The dialog layer converts these ANSI strings to UTF-8, as it did with the
+// Direct3D8 adapter descriptions.
+static std::string ansi(const wchar_t* text)
 {
-    // Settings enumeration must not initialize a guest-side DXVK override that
-    // happens to be next to the launcher. Keep the module alive for its COM objects.
-    static HMODULE module = []
+    const int length = WideCharToMultiByte(CP_ACP, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if(length <= 1)
     {
-        wchar_t directory[MAX_PATH]{};
-        UINT length = GetSystemDirectoryW(directory, MAX_PATH);
-        if(length == 0 || length >= MAX_PATH)
-        {
-            return static_cast<HMODULE>(nullptr);
-        }
-        std::wstring path = directory;
-        path += L"\\d3d8.dll";
-        return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    }();
-    if(!module)
-    {
-        throw std::runtime_error("Could not load the Windows display enumerator.");
+        return {};
     }
-    using create_d3d = XTL::IDirect3D8*(WINAPI*)(UINT);
-    auto create = reinterpret_cast<create_d3d>(GetProcAddress(module, "Direct3DCreate8"));
-    if(!create)
-    {
-        throw std::runtime_error("Windows Direct3DCreate8 is unavailable.");
-    }
-    return d3d_ptr(create(D3D_SDK_VERSION));
+    std::string result(static_cast<std::size_t>(length - 1), '\0');
+    WideCharToMultiByte(CP_ACP, 0, text, -1, result.data(), length, nullptr, nullptr);
+    return result;
 }
 
 std::vector<std::string> video_adapters()
 {
-    auto d3d = system_d3d();
-    if(!d3d)
-    {
-        throw std::runtime_error("Could not enumerate Direct3D display adapters.");
-    }
     std::vector<std::string> result;
-    for(UINT i = 0; i < d3d->GetAdapterCount(); ++i)
+    for(const DISPLAY_DEVICEW& adapter : attached_display_adapters())
     {
-        XTL::D3DADAPTER_IDENTIFIER8 adapter{};
-        if(FAILED(d3d->GetAdapterIdentifier(i, 0, &adapter)))
-        {
-            throw std::runtime_error("Could not read display adapter.");
-        }
-        result.emplace_back(adapter.Description);
+        result.emplace_back(ansi(adapter.DeviceString));
     }
     return result;
 }
@@ -102,35 +84,37 @@ std::vector<std::string> video_adapters()
 std::vector<std::string> video_resolutions(int adapter)
 {
     std::vector<std::string> result{ "Automatic (Default)" };
-    auto d3d = system_d3d();
-    if(!d3d || adapter < 0 || static_cast<UINT>(adapter) >= d3d->GetAdapterCount())
+    const std::vector<DISPLAY_DEVICEW> adapters = attached_display_adapters();
+    if(adapter < 0 || static_cast<std::size_t>(adapter) >= adapters.size())
     {
         return result;
     }
-    for(UINT i = 0; i < d3d->GetAdapterModeCount(adapter); ++i)
+    for(DWORD index = 0;; ++index)
     {
-        XTL::D3DDISPLAYMODE mode{};
-        if(FAILED(d3d->EnumAdapterModes(adapter, i, &mode)))
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if(!EnumDisplaySettingsW(adapters[adapter].DeviceName, index, &mode))
         {
-            continue;
+            break;
         }
         const char* format = nullptr;
-        switch(mode.Format)
+        switch(mode.dmBitsPerPel)
         {
-            case XTL::D3DFMT_X1R5G5B5: format = "16bit x1r5g5b5"; break;
-            case XTL::D3DFMT_R5G6B5: format = "16bit r5g6r5"; break;
-            case XTL::D3DFMT_X8R8G8B8: format = "32bit x8r8g8b8"; break;
-            case XTL::D3DFMT_A8R8G8B8: format = "32bit a8r8g8b8"; break;
+            case 16: format = "16bit r5g6r5"; break;
+            case 32: format = "32bit x8r8g8b8"; break;
             default: continue;
         }
         char text[100];
-        if(mode.RefreshRate)
+        if(mode.dmDisplayFrequency > 1)
         {
-            snprintf(text, sizeof(text), "%u x %u %s (%u hz)", mode.Width, mode.Height, format, mode.RefreshRate);
+            snprintf(text, sizeof(text), "%u x %u %s (%u hz)", static_cast<unsigned>(mode.dmPelsWidth),
+                     static_cast<unsigned>(mode.dmPelsHeight), format,
+                     static_cast<unsigned>(mode.dmDisplayFrequency));
         }
         else
         {
-            snprintf(text, sizeof(text), "%u x %u %s", mode.Width, mode.Height, format);
+            snprintf(text, sizeof(text), "%u x %u %s", static_cast<unsigned>(mode.dmPelsWidth),
+                     static_cast<unsigned>(mode.dmPelsHeight), format);
         }
         if(std::find(result.begin(), result.end(), text) == result.end())
         {

@@ -80,6 +80,10 @@ int main(int argc, char** argv)
         session.open(root + "source.xbe");
         require(session.loaded() && !session.dirty(), "open state");
         require(session.description().find("12345678") != std::string::npos, "title metadata");
+        const auto opened = session.info();
+        require(opened.title == "Launcher regression" && opened.title_id == 0x12345678u &&
+                    !opened.debug && !opened.limited_memory,
+                "opened title info");
         const auto original = session.description();
         bool rejected = false;
         try
@@ -93,9 +97,12 @@ int main(int argc, char** argv)
         require(rejected && session.description() == original, "failed open replaced document");
         session.export_exe(root + "before.exe");
         session.patch_debug();
+        require(session.info().debug, "debug signature patch");
         session.patch_debug();
         session.patch_memory();
+        require(session.info().limited_memory, "memory limit patch");
         session.patch_memory();
+        require(!session.info().debug && !session.info().limited_memory, "patch roundtrip title info");
         require(session.dirty(), "patch dirty state");
         session.export_exe(root + "after.exe");
         require(read(root + "before.exe") == read(root + "after.exe"), "patch roundtrip changed generated PE");
@@ -126,6 +133,9 @@ int main(int argc, char** argv)
         require(session.preferences.recent_xbe.size() <= 10, "recent list cap");
         session.open(root + "before.exe", true);
         require(session.loaded() && session.dirty() && session.path().empty(), "EXE import state");
+        // An imported EXE gets a synthesized certificate rather than the original title's.
+        const auto imported = session.info();
+        require(imported.title == "Untitled" && imported.title_id == 0xFFFF0002u, "imported title info");
         session.save(root + "imported.xbe");
         session.open(root + "imported.xbe");
         require(session.loaded() && !session.dirty(), "imported XBE save/reopen");
@@ -142,6 +152,9 @@ int main(int argc, char** argv)
                 "recent duplicate handling");
         session.close();
         require(!session.loaded() && !session.dirty() && !session.poll_exit(), "closed state");
+        const auto closed = session.info();
+        require(closed.title.empty() && closed.title_id == 0 && !closed.debug && !closed.limited_memory,
+                "closed title info");
         printf("Launcher document, PE roundtrip, logo and error preservation checks passed.\n");
         return 0;
     }

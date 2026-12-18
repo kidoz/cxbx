@@ -4,17 +4,51 @@
 
 For launch steps, see [Launch an Xbox title](../how-to/launch-title.md).
 
-## Files and settings
+## Window
 
-- File: open/close/save XBE, import/export EXE, and the ten most recent files
-  of each type. Unsaved documents prompt to save, discard, or cancel.
-- Edit: import/export a 100 × 17 uncompressed 24-bit BMP logo, toggle the 64 MB
-  limit or debug/retail flags, and dump XBE information.
-- Settings: video adapter, device, resolution, fullscreen and VSync; controller
+The window title is `CXBX`, or `CXBX — <title>` with a trailing `*` while the
+XBE has unsaved changes. The window follows the Windows light or dark theme and
+cannot shrink below 600 × 520 logical pixels.
+
+- No title open: **Open XBE…** and up to four recent XBE files. A recent entry
+  whose file is `default.xbe` is labelled by its parent folder.
+- Title open: the title card shows the XBE logo, title, title ID, the 64 MB
+  limit and debug flags, the file path, and **Open XBE…**, **Save** (only while
+  modified), and **Start**.
+- Emulation running: a notice bar says so, and document and start commands stay
+  disabled until the guest exits. The exit code is then reported.
+- Dropping a `.xbe` or `.exe` file anywhere in the window opens it. A drop is
+  refused while work is in flight, a guest is running, or a dialog is open.
+- Work in flight shows a spinner and a message in the status bar. A failure
+  shows a dismissible error bar under the menu and a line in the log, and opens
+  the log drawer.
+
+## Menus and shortcuts
+
+- File: open (**Ctrl+O**), the ten most recent XBE and EXE files, close
+  (**Ctrl+W**), save (**Ctrl+S**), save as (**Ctrl+Shift+S**), import and
+  export EXE, and exit. Unsaved documents prompt to save, discard, or cancel.
+- XBE: import or export a 100 × 17 uncompressed 24-bit BMP logo, limit memory
+  to 64 MB, switch between debug and retail, and dump XBE information to a
+  file or to the debug output. The two flags are also checkboxes on the title
+  card.
+- Settings: video adapter, resolution, fullscreen and VSync; controller
   mapping with cancellable five-second input capture; generated EXE location
-  and launcher/kernel debug output. Cancel discards a settings working copy.
-- View: clear or export the displayed log. File-based guest output is streamed
-  into a bounded view retaining 4,000 lines. Console output remains available.
+  and launcher/kernel debug output, each with a log file row while its output
+  is **File**. Cancel discards a settings working copy.
+- Emulation: start (**F5**).
+- View: show or hide the log (**Ctrl+L**), clear it, or export it.
+- Help: the project home page and **About CXBX**.
+
+A menu item, its button, and its shortcut are one command: they are enabled
+and checked together, and a disabled command does nothing.
+
+## Log
+
+The log drawer starts collapsed, starts expanded when launcher or kernel output
+goes to a file, and opens on an error. It offers search with a match count,
+clear, and export. File-based guest output is streamed into a bounded view
+retaining 4,000 lines. Console output remains available.
 
 Existing `HKCU\Software\cxbx` preferences and recent-file lists are retained.
 Video/controller settings continue through the shared-runtime configuration
@@ -29,6 +63,8 @@ returns 1. Without `--log`, batch output goes to `cxbx-run.log` beside the
 launcher. A positional XBE starts the UI and launches using temporary EXE
 generation, preserving the existing command-line behavior.
 
-`CXBX_HOST_D3D8_DIR` and `CXBX_NO_HOST_D3D8` control host D3D8 overrides.
+The launcher copies only the emulator runtime (`Cxbx.dll`) beside the
+generated EXE; guest rendering needs no Direct3D runtime. The **Fullscreen**
+setting is stored but not applied: the Vulkan backend presents in a window.
 
 For renderer ownership, see [Launcher architecture](../explanation/launcher.md).

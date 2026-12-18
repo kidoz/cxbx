@@ -10,7 +10,6 @@ namespace cxbx::frontend
 struct video_settings
 {
     int adapter = 0;
-    int device = 0;
     std::string resolution;
     bool fullscreen = false;
     bool vsync = false;

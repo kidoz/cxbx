@@ -21,6 +21,16 @@ struct launcher_preferences
     std::vector<std::string> recent_exe;
 };
 
+// Identity and patchable header flags of the loaded XBE. Every field keeps
+// its default while nothing is loaded.
+struct launcher_title_info
+{
+    std::string title;
+    std::uint32_t title_id = 0;
+    bool limited_memory = false;
+    bool debug = false;
+};
+
 // This header is the C++20/C++23 boundary: no Win32, DirectX, or toolkit types.
 // The UI serializes session operations; a worker owns it exclusively during I/O.
 class launcher_session
@@ -50,6 +60,7 @@ class launcher_session
     bool running() const;
     std::string path() const;
     std::string description() const;
+    launcher_title_info info() const;
     std::array<std::uint32_t, 1700> logo() const;
 
   private:

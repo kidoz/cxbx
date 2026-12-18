@@ -13,14 +13,38 @@ meson test -C $buildDir --print-errorlogs
 
 `host-launcher-session` creates synthetic XBE/PE/BMP fixtures and checks document
 error preservation, EXE import, patch and save/reopen PE equivalence, logo I/O,
-and information dumps. `launcher-ui-smoke` and `launcher-ui-document` exercise
-real windows, settings dialogs, Escape cancellation, and dirty-document
-prompts. They suppress configuration persistence. A desktop session is required
-for the `ui` suite; use `--no-suite ui` for host-only checks.
+information dumps, and the title, title ID, and header flags reported before
+and after each patch and after close. `launcher-ui-smoke` and
+`launcher-ui-document` exercise real windows, settings dialogs, Escape
+cancellation, dirty-document prompts, the log shortcut, and a dropped file.
+They suppress configuration persistence. A desktop session is required for the
+`ui` suite; use `--no-suite ui` for host-only checks.
+
+To review the launcher's states as pictures, run the smoke flow by hand with
+frame capture enabled:
+
+```powershell
+$buildDir = 'C:/cxbx-work/build'
+$frames = 'C:/cxbx-work/launcher-frames'
+New-Item -ItemType Directory -Force $frames | Out-Null
+$env:CXBX_UI_SMOKE_CAPTURE_DIR = $frames
+$run = Start-Process -FilePath "$buildDir/src/cxbx/cxbx.exe" -ArgumentList '--ui-smoke-test' -Wait -PassThru
+Remove-Item Env:CXBX_UI_SMOKE_CAPTURE_DIR
+$run.ExitCode   # 0 when every step passed
+```
+
+Each step writes one PPM frame to that existing directory, named by its order
+and state: `00-welcome` or `00-title`, then `busy`, `error`, `log`, `running`,
+`compact`, `dark`, `drop-target`, `about`, `general`, `video`, `controller`,
+and `drop`, with `modified` and `unsaved-prompt` before the last one when a
+title is open. A frame that cannot be written fails the run. Add
+`CXBX_UI_SMOKE_DARK=1` to run the whole flow in the dark color scheme, so the
+same frames can be checked against both schemes.
 
 For a locally built self-exiting guest probe, `CXBX_UI_SMOKE_LAUNCH=1` together
 with `--ui-smoke-test <probe.xbe> --log <log>` also checks the GUI launch and
 exit flow through F5. `CXBX_UI_SMOKE_SCREENSHOT=<path.ppm>` captures the launcher
 frame directly. This mode is intended for verification and discards in-memory edits.
 Physical controller mapping and multi-monitor DPI transitions still require
-interactive hardware validation. NodalKit's Windows APIs remain experimental.
+interactive hardware validation. NodalKit supports Windows as a secondary
+target, but its i686 build remains experimental upstream.

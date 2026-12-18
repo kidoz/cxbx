@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 
 namespace cxbx::frontend
@@ -208,99 +209,9 @@ static void CopyRuntimeDllNextToExe(const char* szExePath)
     }
 }
 
-// The guest process resolves d3d8.dll from its own directory first, so the
-// dll set staged here (DXVK, delivered next to cxbx.exe by the build; see
-// third_party/dxvk/3.1/README.md) replaces the system d3d8 for the launch.
-// The system d3d8 shipped by the 2026-08-12 Windows update accepts every
-// call the HLE makes but rasterizes nothing, so the override is what makes
-// titles render. Best-effort: without the directory the launch proceeds
-// against the system d3d8.
-static void CopyHostD3D8DllsNextToExe(const char* szExePath)
-{
-    char szTargetDirectory[260];
-    strncpy(szTargetDirectory, szExePath, sizeof(szTargetDirectory) - 1);
-    szTargetDirectory[sizeof(szTargetDirectory) - 1] = '\0';
-
-    char* szSlash = strrchr(szTargetDirectory, '\\');
-    if(szSlash == NULL)
-    {
-        szSlash = strrchr(szTargetDirectory, '/');
-    }
-    if(szSlash == NULL)
-    {
-        return;
-    }
-    *szSlash = '\0';
-
-    if(GetEnvironmentVariableA("CXBX_NO_HOST_D3D8", NULL, 0) != 0)
-    {
-        // Remove a previously staged pair so the switch really falls back to
-        // the system d3d8 even when %TEMP% still holds an earlier copy.
-        const char* szStagedNames[] = { "d3d8.dll", "d3d9.dll" };
-        for(unsigned n = 0; n < sizeof(szStagedNames) / sizeof(szStagedNames[0]); n++)
-        {
-            char szStaged[260];
-            snprintf(szStaged, sizeof(szStaged), "%s\\%s", szTargetDirectory, szStagedNames[n]);
-            DeleteFileA(szStaged);
-        }
-        printf("cxbx: host d3d8 staging disabled (CXBX_NO_HOST_D3D8).\n");
-        return;
-    }
-
-    char szModuleDirectory[260];
-    char szSourceDirectory[260];
-    GetModuleDirectory(szModuleDirectory);
-
-    char szEnvDirectory[260];
-    const DWORD dwEnvLength = GetEnvironmentVariableA("CXBX_HOST_D3D8_DIR", szEnvDirectory, sizeof(szEnvDirectory));
-    if(dwEnvLength != 0 && dwEnvLength < sizeof(szEnvDirectory) && strchr(szEnvDirectory, ':') != NULL)
-    {
-        snprintf(szSourceDirectory, sizeof(szSourceDirectory), "%s", szEnvDirectory);
-    }
-    else if(dwEnvLength != 0 && dwEnvLength < sizeof(szEnvDirectory))
-    {
-        snprintf(szSourceDirectory, sizeof(szSourceDirectory), "%s\\%s", szModuleDirectory, szEnvDirectory);
-    }
-    else
-    {
-        snprintf(szSourceDirectory, sizeof(szSourceDirectory), "%s\\host-d3d8", szModuleDirectory);
-    }
-
-    char szPattern[260];
-    snprintf(szPattern, sizeof(szPattern), "%s\\*.dll", szSourceDirectory);
-
-    WIN32_FIND_DATAA findData;
-    HANDLE hFind = FindFirstFileA(szPattern, &findData);
-    if(hFind == INVALID_HANDLE_VALUE)
-    {
-        printf("cxbx: no host d3d8 override in %s (using the system d3d8).\n", szSourceDirectory);
-        return;
-    }
-
-    do
-    {
-        char szSource[260];
-        char szTarget[260];
-        snprintf(szSource, sizeof(szSource), "%s\\%s", szSourceDirectory, findData.cFileName);
-        snprintf(szTarget, sizeof(szTarget), "%s\\%s", szTargetDirectory, findData.cFileName);
-
-        if(CopyFile(szSource, szTarget, FALSE))
-        {
-            printf("cxbx: staged host d3d8 override %s.\n", findData.cFileName);
-        }
-        else
-        {
-            printf("cxbx: failed to stage %s from %s (error=%lu).\n", findData.cFileName, szSourceDirectory, GetLastError());
-        }
-    } while(FindNextFileA(hFind, &findData));
-
-    FindClose(hFind);
-}
-
 static void* launch_generated(const char* szExePath, const char* xbe_path, const char (&shared_path)[260])
 {
     CopyRuntimeDllNextToExe(szExePath);
-    CopyHostD3D8DllsNextToExe(szExePath);
 
     cxbx::platform::SetSharedXbePath(shared_path);
 
@@ -659,17 +570,34 @@ std::string launcher_session::path() const
     return state_->filename;
 }
 
+launcher_title_info launcher_session::info() const
+{
+    launcher_title_info result;
+    if(!loaded())
+    {
+        return result;
+    }
+    // The ASCII title is a fixed 40-byte field that need not be terminated.
+    const auto& title = state_->xbe->m_szAsciiTitle;
+    result.title.assign(std::begin(title), std::find(std::begin(title), std::end(title), '\0'));
+    result.title_id = static_cast<std::uint32_t>(state_->xbe->m_Certificate.dwTitleId);
+    result.limited_memory = state_->xbe->m_Header.dwInitFlags.bLimit64MB != 0;
+    result.debug = (state_->xbe->m_Header.dwEntryAddr ^ XOR_EP_RETAIL) > 0x01000000;
+    return result;
+}
+
 std::string launcher_session::description() const
 {
     if(!loaded())
     {
         return "Open an Xbox executable to begin.";
     }
+    const auto details = info();
     char info[512];
-    snprintf(info, sizeof(info), "%s\nTitle ID: %08lX   Sections: %lu\n%s | %s\n%s%s", state_->xbe->m_szAsciiTitle,
-             state_->xbe->m_Certificate.dwTitleId, state_->xbe->m_Header.dwSections,
-             state_->xbe->m_Header.dwInitFlags.bLimit64MB ? "64 MB limit" : "More than 64 MB allowed",
-             (state_->xbe->m_Header.dwEntryAddr ^ XOR_EP_RETAIL) > 0x01000000 ? "Debug" : "Retail",
+    snprintf(info, sizeof(info), "%s\nTitle ID: %08X   Sections: %lu\n%s | %s\n%s%s", details.title.c_str(),
+             static_cast<unsigned>(details.title_id), state_->xbe->m_Header.dwSections,
+             details.limited_memory ? "64 MB limit" : "More than 64 MB allowed",
+             details.debug ? "Debug" : "Retail",
              state_->filename.empty() ? "Unsaved XBE" : state_->filename.c_str(), dirty() ? " (modified)" : "");
     return info;
 }
