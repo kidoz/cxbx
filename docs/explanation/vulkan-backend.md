@@ -103,7 +103,7 @@ The backend accepts but does not model the following:
   from every draw call and unlit `XYZ` user-pointer draws are transformed on
   the CPU, while other fixed-function vertex-buffer draws, and any draw that
   needs `D3DRS_LIGHTING`, are dropped with a warning;
-- DXT volume textures.
+- volume textures in other layouts than swizzled 32-bit: DXT volumes register as flat textures and 16-bit ones sample white;
 
 See [Launcher architecture](launcher.md) for how the launcher's own window
 relates to guest rendering.

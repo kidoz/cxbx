@@ -8896,7 +8896,6 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
         // into the host cube, then pull all six level-0 faces face-major
         // into the backend's cube cache (4-byte and DXT host formats; DXT
         // faces stay block-compressed here and decode in the renderer).
-        // Volumes mirror in a later phase.
         auto* pCube8 = static_cast<XTL::IDirect3DCubeTexture8*>(pBaseTexture8);
         EmuCommitSwizzledTexture(pBaseTexture8);
         XTL::D3DSURFACE_DESC faceDesc = {};
@@ -9000,6 +8999,21 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                               0, 0);
             return;
         }
+        static int volumeTraceEnabled = -1;
+        if(volumeTraceEnabled < 0)
+        {
+            volumeTraceEnabled =
+                EmuD3DEnvironmentEnabled("CXBX_TEX_TRACE") ? 1 : 0;
+        }
+        if(volumeTraceEnabled == 1)
+        {
+            printf("TEX| volume-mirror stage=%lu host=0x%.08lX format=%u "
+                   "%ux%ux%u\n",
+                   static_cast<unsigned long>(Stage),
+                   reinterpret_cast<unsigned long>(pBaseTexture8),
+                   static_cast<unsigned>(volumeDesc.Format),
+                   volumeDesc.Width, volumeDesc.Height, volumeDesc.Depth);
+        }
         std::vector<BYTE> slices(
             static_cast<std::size_t>(volumeDesc.Width) * volumeDesc.Height *
             4 * volumeDesc.Depth);
@@ -9041,8 +9055,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     if(pBaseTexture8 == NULL ||
        pBaseTexture8->GetType() != XTL::D3DRTYPE_TEXTURE)
     {
-        // Volumes mirror in a later phase; unbound stages sample the
-        // backend's white dummy.
+        // Unbound stages sample the backend's white dummy.
         cxbx::d3d8::HostBackendSetTexture(Stage, nullptr, nullptr, 0, 0, 0, 0);
         return;
     }
@@ -10465,6 +10478,160 @@ static HRESULT EmuRegisterCubeTexture(
     return D3D_OK;
 }
 
+// SEH body helper (C2712: EmuRegisterVolumeTexture holds std::vector staging,
+// and a function containing __try may declare no destructor-bearing object).
+static HRESULT EmuCreateVolumeTextureGuarded(
+    XTL::X_D3DResource* pResource, DWORD Width, DWORD Height, DWORD Depth,
+    XTL::D3DFORMAT Format)
+{
+    HRESULT result = D3DERR_INVALIDCALL;
+    __try
+    {
+        result = g_pD3DDevice8->CreateVolumeTexture(
+            Width, Height, Depth, 1, 0, Format, XTL::D3DPOOL_MANAGED,
+            &pResource->EmuVolumeTexture8);
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+        result = D3DERR_INVALIDCALL;
+    }
+    return result;
+}
+
+// A registered swizzled volume texture: one Morton-ordered block holds every
+// slice of level 0. Back the resource with a native volume carrying all of
+// them, so the bind pull hands the backend a 3D image. (The flat texture path
+// keeps slice 0 only and unswizzles depth*height rows into a one-slice
+// container.) Returns the creation result; an unreadable source leaves the
+// volume blank.
+static HRESULT EmuRegisterVolumeTexture(
+    XTL::X_D3DResource* pResource,
+    const void* pSource,
+    const void* pAlternateSource,
+    DWORD Width,
+    DWORD Height,
+    DWORD Depth,
+    XTL::D3DFORMAT Format,
+    DWORD BytesPerPixel)
+{
+    if(pResource == NULL || Width == 0 || Height == 0 || Depth <= 1 ||
+       BytesPerPixel == 0)
+    {
+        return D3DERR_INVALIDCALL;
+    }
+
+    const std::uint64_t sourceBytes64 =
+        static_cast<std::uint64_t>(Width) * Height * Depth * BytesPerPixel;
+    if(sourceBytes64 > MAXDWORD)
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    const DWORD sourceBytes = static_cast<DWORD>(sourceBytes64);
+
+    HRESULT result = EmuCreateVolumeTextureGuarded(
+        pResource, Width, Height, Depth, Format);
+    if(FAILED(result) || pResource->EmuVolumeTexture8 == NULL)
+    {
+        EmuWarning("Resource_Register: CreateVolumeTexture(%lu, %lu, %lu, format=0x%.08lX) "
+                   "failed (0x%.08lX); resource left unbacked",
+                   static_cast<unsigned long>(Width),
+                   static_cast<unsigned long>(Height),
+                   static_cast<unsigned long>(Depth),
+                   static_cast<unsigned long>(Format),
+                   static_cast<unsigned long>(result));
+
+        pResource->EmuVolumeTexture8 = NULL;
+        return result;
+    }
+
+    EmuRememberHostResource(pResource->EmuVolumeTexture8);
+
+    std::vector<BYTE> sourceCopy;
+    bool copiedSource = EmuD3DCopyReadableRange(
+        pSource, sourceBytes, sourceCopy);
+    if(!copiedSource && pAlternateSource != pSource)
+    {
+        copiedSource = EmuD3DCopyReadableRange(
+            pAlternateSource, sourceBytes, sourceCopy);
+    }
+    if(!copiedSource)
+    {
+        EmuWarning("Resource_Register: volume source is unreadable "
+                   "(%lux%lux%lu bytes=0x%.08lX); texture left blank",
+                   static_cast<unsigned long>(Width),
+                   static_cast<unsigned long>(Height),
+                   static_cast<unsigned long>(Depth),
+                   static_cast<unsigned long>(sourceBytes));
+        return D3D_OK;
+    }
+
+    // The unswizzle writes tight slices back to back; the locked volume may
+    // carry padded pitches, so it goes through a tight staging buffer first.
+    const DWORD rowBytes = Width * BytesPerPixel;
+    std::vector<BYTE> slices;
+    try
+    {
+        slices.resize(sourceBytes);
+    }
+    catch(...)
+    {
+    }
+    if(slices.empty())
+    {
+        EmuWarning("Resource_Register: volume %lux%lux%lu (bytes=0x%.08lX) "
+                   "does not fit in host memory; texture left blank",
+                   static_cast<unsigned long>(Width),
+                   static_cast<unsigned long>(Height),
+                   static_cast<unsigned long>(Depth),
+                   static_cast<unsigned long>(sourceBytes));
+        return D3D_OK;
+    }
+
+    RECT sourceRect = { 0, 0, 0, 0 };
+    POINT destinationPoint = { 0, 0 };
+    XTL::EmuXGUnswizzleRect(
+        sourceCopy.data(), Width, Height, Depth, slices.data(), rowBytes,
+        sourceRect, destinationPoint, BytesPerPixel);
+
+    XTL::D3DLOCKED_BOX lockedBox = {};
+    result = pResource->EmuVolumeTexture8->LockBox(0, &lockedBox, NULL, 0);
+    if(FAILED(result) || lockedBox.pBits == NULL)
+    {
+        EmuWarning("Resource_Register: volume level 0 lock failed (0x%.08lX)",
+                   static_cast<unsigned long>(result));
+        return D3D_OK;
+    }
+
+    for(DWORD slice = 0; slice < Depth; ++slice)
+    {
+        for(DWORD row = 0; row < Height; ++row)
+        {
+            memcpy(static_cast<BYTE*>(lockedBox.pBits) +
+                       static_cast<std::size_t>(slice) * lockedBox.SlicePitch +
+                       static_cast<std::size_t>(row) * lockedBox.RowPitch,
+                   slices.data() +
+                       (static_cast<std::size_t>(slice) * Height + row) *
+                           rowBytes,
+                   rowBytes);
+        }
+    }
+    pResource->EmuVolumeTexture8->UnlockBox(0);
+
+    if(EmuD3DTexTraceEnabled())
+    {
+        printf("TEX| volume-registered resource=0x%.08lX host=0x%.08lX "
+               "%lux%lux%lu bytes=0x%.08lX\n",
+               reinterpret_cast<unsigned long>(pResource),
+               reinterpret_cast<unsigned long>(pResource->EmuVolumeTexture8),
+               static_cast<unsigned long>(Width),
+               static_cast<unsigned long>(Height),
+               static_cast<unsigned long>(Depth),
+               static_cast<unsigned long>(sourceBytes));
+    }
+
+    return D3D_OK;
+}
+
 // The registration body. Guarded by the __try in
 // EmuIDirect3DResource8_Register; kept in its own function because C2712
 // bans destructor-bearing objects (the std::vector staging below) in any
@@ -10928,6 +11095,30 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     break;
                 }
 
+                // A volume texture keeps the plain TEXTURE type; only its
+                // Format word counts a third dimension. The XDK stores the
+                // depth (PSIZE) for swizzled and compressed layouts only --
+                // a linear header drops it, which the XDK's own GetSize
+                // reads back as one slice. One-slice and compressed volumes
+                // stay on the flat path: the former unswizzles whole there,
+                // and the backend does not mirror DXT slices yet.
+                if(dwCommonType == X_D3DCOMMON_TYPE_TEXTURE && bSwizzled &&
+                   dwDepth > 1 &&
+                   ((pPixelContainer->Format & X_D3DFORMAT_DIMENSION_MASK) >>
+                    X_D3DFORMAT_DIMENSION_SHIFT) == X_D3DFORMAT_DIMENSION_VOLUME)
+                {
+                    hRet = EmuRegisterVolumeTexture(
+                        pResource,
+                        pBase,
+                        reinterpret_cast<const void*>(dwUnmaskedDataAddress),
+                        dwWidth,
+                        dwHeight,
+                        dwDepth,
+                        Format,
+                        dwBPP);
+                    break;
+                }
+
                 if(X_Format == 0x24)
                 {
                     hRet = EmuRegisterYuy2Texture(
@@ -11365,9 +11556,12 @@ HRESULT WINAPI XTL::EmuIDirect3DResource8_Register(
     // the Vulkan backend's binds serve a deterministically populated store
     // instead of adopting lazily at the first bind. RT/DS textures adopt
     // empty content (their samples come through stage-override views).
+    // Only a flat texture keeps a container: cubemaps and volumes are
+    // pulled from the host object at bind.
     if(SUCCEEDED(hRet) &&
        (pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_TEXTURE &&
-       pThis->EmuTexture8 != NULL)
+       pThis->EmuTexture8 != NULL &&
+       pThis->EmuTexture8->GetType() == XTL::D3DRTYPE_TEXTURE)
     {
         EmuNativeTextureEnsureThreadsafe(pThis->EmuTexture8);
         // Slice C: attach the guest identity so binds/releases resolve the
