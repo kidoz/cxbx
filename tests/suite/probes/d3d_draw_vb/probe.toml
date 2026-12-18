@@ -1,0 +1,11 @@
+# XDK-toolchain probe (see d3d_draw): pixel-exact verification of
+# D3DDevice_DrawVertices, the fixed-function vertex-buffer draw. The stream
+# comes from a REGISTERED vertex buffer (XGSetVertexBufferHeader + Register,
+# the way title resource systems hand D3D a block), bound on stream 0 with
+# SetStreamSource under an XYZRHW FVF and drawn from a non-zero start
+# vertex. Pins the stream-0 pull that hands the backend the buffer's bytes.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
