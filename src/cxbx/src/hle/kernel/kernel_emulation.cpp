@@ -9954,6 +9954,9 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     }
 #endif
 
+    const ULONG RequestedBase = BaseAddress != NULL ? (ULONG)*BaseAddress : 0;
+    const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
+
     NTSTATUS ret = NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
     // Module-backed XBE image pages cannot be re-reserved or re-committed on
@@ -9978,6 +9981,27 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
             *BaseAddress = (PVOID)Base;
             *AllocationSize = Size;
             ret = alias;
+        }
+    }
+
+    // A refused request used to return to the title in silence, and a title
+    // that ignores the status goes on using memory that was never committed.
+    // Report the request, so the log names what the host refused and with
+    // which protection bits.
+    if(ret < 0)
+    {
+        static volatile LONG Reported = 0;
+        if(InterlockedIncrement(&Reported) <= 8)
+        {
+            printf("EmuKrnl (0x%lX): NtAllocateVirtualMemory base=0x%.08lX size=0x%.08lX "
+                   "type=0x%.08lX protect=0x%.08lX refused with 0x%.08lX (caller 0x%.08lX).\n",
+                   GetCurrentThreadId(), RequestedBase, RequestedSize, AllocationType,
+                   Protect, (ULONG)ret, (ULONG)__builtin_return_address(0));
+            if(Reported == 8)
+            {
+                printf("EmuKrnl: further NtAllocateVirtualMemory refusals are suppressed.\n");
+            }
+            fflush(stdout);
         }
     }
 
