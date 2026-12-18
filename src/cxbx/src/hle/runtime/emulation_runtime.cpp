@@ -44,6 +44,7 @@ namespace xboxkrnl
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
+#include "seh_chain_policy.h"
 #include "nv2a_logging.h"
 #include "core/d3d_push_buffer.h"
 #include "core/nv2a_capture.h"
@@ -13816,6 +13817,18 @@ static bool EmuIsReadableRange(ULONG Address, ULONG Bytes)
     return (ULONG)mbi.BaseAddress + mbi.RegionSize >= Address + Bytes;
 }
 
+// seh_chain_policy.h's link reader for the handler's chain repair: a record
+// counts as readable only when its link is, so the walk never faults on a
+// crashed context's chain.
+static bool EmuSehReadNextLink(void* /*Context*/, std::uint32_t Record,
+                               std::uint32_t* Next)
+{
+    if(!EmuIsReadableRange((ULONG)Record, sizeof(std::uint32_t)))
+        return false;
+    *Next = *(const std::uint32_t*)Record;
+    return true;
+}
+
 // Nested-fault guard for the vectored dump: a fault while dumping (bad
 // pointer chain, unreadable stack) must not cascade into a second full dump
 // and take down the process before the original dump finishes.
@@ -13992,41 +14005,51 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
             }
         }
 
-        // Prune stale SEH head records: the content-swap can restore a chain
+        // Prune stale SEH records: the content-swap can restore a chain
         // head captured when the stack was deeper. Those functions have long
         // returned, and unwinding through their dead records raises
         // STATUS_BAD_STACK (0xC0000028) mid-unwind. The stack grows down, so
-        // at dispatch time every live registration sits above ESP -- records
-        // below it are provably stale.
+        // every live registration of the faulting context sits above its
+        // ESP -- in the chain this handler inherited, records below it are
+        // the dead ones (seh_chain_policy.h).
+        //
+        // Rewire this handler's own frame past them; never overwrite
+        // TIB->ExceptionList. The frame is the chain head right now (the
+        // prologue registered it after the fault, below the faulting ESP
+        // like every frame since) and the epilogue restores FS:[0] from its
+        // link, so a repair written to the TIB alone is undone on return --
+        // and skipping the head unlinks the frame itself, leaving every
+        // __try further down this handler unguarded. A wild EIP then killed
+        // the process on the instruction-byte read (Arx Fatalis, ~30 s in).
         {
+            char FrameFloor = 0;
             struct SehRecord
             {
                 SehRecord* Next;
                 void* Handler;
             };
-            SehRecord* Head = (SehRecord*)Tib->ExceptionList;
-            ULONG Pruned = 0;
+            SehRecord* Own = (SehRecord*)Tib->ExceptionList;
 
-            while(Pruned < 64 && Head != (SehRecord*)0xFFFFFFFF && (ULONG)Head < Esp)
+            if((ULONG)Own > (ULONG)&FrameFloor && (ULONG)Own < Esp &&
+               Esp >= (ULONG)Tib->StackLimit && Esp < (ULONG)Tib->StackBase &&
+               EmuIsReadableRange((ULONG)Own, sizeof(SehRecord)))
             {
-                if(!EmuIsReadableRange((ULONG)Head, sizeof(SehRecord)))
-                    break; // chain unusable past this point; leave it alone
-                Head = Head->Next;
-                Pruned++;
-            }
-
-            if(Pruned != 0 &&
-               (Head == (SehRecord*)0xFFFFFFFF || (ULONG)Head >= Esp))
-            {
-                static volatile LONG PruneCount = 0;
-                if(InterlockedIncrement(&PruneCount) <= 5)
+                const EmuSehPrune Prune =
+                    EmuSehPruneStaleRecords((ULONG)Own->Next, Esp,
+                                            EmuSehReadNextLink, nullptr);
+                if(Prune.Rewire)
                 {
-                    printf("Emu (0x%lX): SEH chain head repaired for host dispatch: "
-                           "0x%p -> 0x%p (%lu stale records below ESP 0x%.08lX pruned)\n",
-                           GetCurrentThreadId(), Tib->ExceptionList, Head, Pruned, Esp);
-                    fflush(stdout);
+                    static volatile LONG PruneCount = 0;
+                    if(InterlockedIncrement(&PruneCount) <= 5)
+                    {
+                        printf("Emu (0x%lX): SEH chain repaired for host dispatch: "
+                               "0x%.08lX -> 0x%.08lX (%lu stale records below ESP 0x%.08lX pruned)\n",
+                               GetCurrentThreadId(), (ULONG)Own->Next, Prune.Link,
+                               Prune.Pruned, Esp);
+                        fflush(stdout);
+                    }
+                    Own->Next = (SehRecord*)Prune.Link;
                 }
-                Tib->ExceptionList = (struct _EXCEPTION_REGISTRATION_RECORD*)(void*)Head;
             }
         }
     }
