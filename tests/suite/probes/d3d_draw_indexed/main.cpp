@@ -8,14 +8,24 @@
 //   drawn with an index-buffer byte offset of 12 (pIndexData)
 //   everything else                          stays blue (untouched clear)
 //
+// DrawIndexedVerticesUP then covers the user-pointer variant: a yellow
+// triangle list and a magenta quad list straight from guest memory (same
+// XYZRHW layout), and a cyan quad drawn under a custom vertex shader (clip
+// space input on the CPU vertex-shader path, whose stream 0 is the caller's
+// block rather than a bound vertex buffer).
+//
 // Readback discipline: the HLE LockRect leaves the host surface locked, so
 // all drawing happens before the single readback at the end (see
 // d3d_clear_present).
 #include "xdk_xtrace.h"
+#include "cpu_bridge.h"
 
-static const D3DCOLOR COL_CLEAR = 0xFF0000FF; // blue
-static const D3DCOLOR COL_LEFT = 0xFFFF0000;  // red
-static const D3DCOLOR COL_RIGHT = 0xFF00FF00; // green
+static const D3DCOLOR COL_CLEAR = 0xFF0000FF;   // blue
+static const D3DCOLOR COL_LEFT = 0xFFFF0000;    // red
+static const D3DCOLOR COL_RIGHT = 0xFF00FF00;   // green
+static const D3DCOLOR COL_UP_LIST = 0xFFFFFF00; // yellow
+static const D3DCOLOR COL_UP_QUAD = 0xFFFF00FF; // magenta
+static const D3DCOLOR COL_UP_VSH = 0xFF00FFFF;  // cyan
 
 struct VERTEX
 {
@@ -113,6 +123,59 @@ void __cdecl main()
     // Draw 2: indices [6..11] via a 12-byte index offset (right quad).
     D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 6, (CONST WORD*)12);
 
+    // Draw 3: DrawIndexedVerticesUP, triangle list from user memory (yellow,
+    // 256..384 x 0..128). The count is the number of indices.
+    static const VERTEX upListVerts[4] = {
+        { 256.0f, 0.0f, 0.0f, 1.0f, COL_UP_LIST },
+        { 384.0f, 0.0f, 0.0f, 1.0f, COL_UP_LIST },
+        { 384.0f, 128.0f, 0.0f, 1.0f, COL_UP_LIST },
+        { 256.0f, 128.0f, 0.0f, 1.0f, COL_UP_LIST },
+    };
+    static const WORD upListIndices[6] = { 0, 1, 2, 0, 2, 3 };
+    D3DDevice_DrawIndexedVerticesUP(D3DPT_TRIANGLELIST, 6, upListIndices,
+                                    upListVerts, sizeof(VERTEX));
+
+    // Draw 4: DrawIndexedVerticesUP, quad list (magenta, 384..512 x 0..128);
+    // each quad's four indices expand to two triangles.
+    static const VERTEX upQuadVerts[4] = {
+        { 384.0f, 0.0f, 0.0f, 1.0f, COL_UP_QUAD },
+        { 512.0f, 0.0f, 0.0f, 1.0f, COL_UP_QUAD },
+        { 512.0f, 128.0f, 0.0f, 1.0f, COL_UP_QUAD },
+        { 384.0f, 128.0f, 0.0f, 1.0f, COL_UP_QUAD },
+    };
+    static const WORD upQuadIndices[4] = { 0, 1, 2, 3 };
+    D3DDevice_DrawIndexedVerticesUP(D3DPT_QUADLIST, 4, upQuadIndices,
+                                    upQuadVerts, sizeof(VERTEX));
+
+    // Draw 5: DrawIndexedVerticesUP under a custom vertex shader (cyan quad,
+    // 0..128 x 160..288). The shader reads v0 as clip-space position and v1
+    // as diffuse colour -- the same bytes as VERTEX -- and its rcc keeps the
+    // draw on the CPU vertex-shader path.
+    static const VERTEX upVshVerts[4] = {
+        { -1.0f, 0.33333f, 0.0f, 1.0f, COL_UP_VSH },
+        { -0.6f, 0.33333f, 0.0f, 1.0f, COL_UP_VSH },
+        { -0.6f, -0.2f, 0.0f, 1.0f, COL_UP_VSH },
+        { -1.0f, -0.2f, 0.0f, 1.0f, COL_UP_VSH },
+    };
+    static const WORD upVshIndices[6] = { 0, 1, 2, 0, 2, 3 };
+    const DWORD declaration[] = {
+        D3DVSD_STREAM(0),
+        D3DVSD_REG(0, D3DVSDT_FLOAT4),
+        D3DVSD_REG(1, D3DVSDT_D3DCOLOR),
+        D3DVSD_END()
+    };
+    DWORD vertexShader = 0;
+    hr = D3DDevice_CreateVertexShader(declaration, g_CpuBridgeShader,
+                                      &vertexShader, 0);
+    xt_chk("d3d.vsh_ok", 1, SUCCEEDED(hr) && vertexShader != 0);
+    if(SUCCEEDED(hr) && vertexShader != 0)
+    {
+        D3DDevice_SetVertexShader(vertexShader);
+        D3DDevice_DrawIndexedVerticesUP(D3DPT_TRIANGLELIST, 6, upVshIndices,
+                                        upVshVerts, sizeof(VERTEX));
+        D3DDevice_SetVertexShader(FVF_VERTEX);
+    }
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -128,6 +191,12 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 64, 64));
             xt_chk_u32("d3d.idx_right_green", COL_RIGHT & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 192, 64));
+            xt_chk_u32("d3d.idx_up_list_yellow", COL_UP_LIST & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 320, 64));
+            xt_chk_u32("d3d.idx_up_quad_magenta", COL_UP_QUAD & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 448, 64));
+            xt_chk_u32("d3d.idx_up_vsh_cyan", COL_UP_VSH & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 64, 224));
             xt_chk_u32("d3d.idx_clear", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 480, 400));
         }

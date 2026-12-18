@@ -504,6 +504,21 @@ SOOVPA<6> IDirect3DDevice8_DrawIndexedVertices_1_0_5849 =
     }
 };
 
+SOOVPA<8> IDirect3DDevice8_DrawIndexedVerticesUP_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x25, 0x8B },
+        { 0x48, 0x00 },
+        { 0x6D, 0x00 },
+        { 0x91, 0x00 },
+        { 0xB6, 0x45 },
+        { 0xDA, 0x83 },
+        { 0xFF, 0x0C }
+    }
+};
+
 SOOVPA<6> IDirect3DDevice8_SetMaterial_1_0_5849 =
 {
     0, 6, -1, 0,
@@ -1823,6 +1838,14 @@ OOVPATable D3D8_1_0_5849[] =
         XTL::EmuIDirect3DDevice8_DrawIndexedVertices,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_DrawIndexedVertices"
+        #endif
+    },
+    // IDirect3DDevice8::DrawIndexedVerticesUP
+    {
+        (OOVPA*)&IDirect3DDevice8_DrawIndexedVerticesUP_1_0_5849,
+        XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_DrawIndexedVerticesUP"
         #endif
     },
     // IDirect3DDevice8::SetMaterial

@@ -9,6 +9,7 @@ from xdk_build import BuildSpec, main
 SPEC = BuildSpec(
     test_id="0xFFFF0050",
     libraries=("xapilib.lib", "d3d8.lib", "xboxkrnl.lib"),
+    shader=True,
 )
 
 if __name__ == "__main__":
