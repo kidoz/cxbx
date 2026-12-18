@@ -36,6 +36,7 @@
 #include "core/xbe.h"
 #include <windows.h>
 #include "core/exe.h"
+#include "core/system_memory_arena.h"
 #include "shared_runtime_state.h"
 #include <algorithm>
 #include <cstdio>
@@ -337,6 +338,24 @@ static void* launch_generated(const char* szExePath, const char* xbe_path, const
             printf("cxbx: child trap fence 0x%08lX size 0x%lX reserved 0x%lX.\n",
                    kFences[f].Base, kFences[f].Size, Done);
         }
+    }
+
+    // The kernel emulation's MmAllocateSystemMemory arena (see
+    // core/system_memory_arena.h). It commits lazily, at the title's first
+    // call, but the reservation belongs here: the loader maps the
+    // application-compatibility databases top-down below the 0xF0000000
+    // fence, which is inside the arena, and the kernel emulation's own
+    // lazy reservation then failed for the life of the process. One
+    // reservation rather than fence chunks, so a committed block may cross
+    // a 16 MiB boundary.
+    {
+        const ULONG ArenaBase = cxbx::core::SystemMemoryBase;
+        const ULONG ArenaSize = cxbx::core::SystemMemoryLimit - ArenaBase;
+        const bool ArenaReserved =
+            VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)ArenaBase, ArenaSize,
+                           MEM_RESERVE, PAGE_NOACCESS) != NULL;
+        printf("cxbx: child system-memory arena 0x%08lX size 0x%08lX %s.\n",
+               ArenaBase, ArenaSize, ArenaReserved ? "reserved" : "not reserved");
     }
 
     if(ResumeThread(pi.hThread) == static_cast<DWORD>(-1))

@@ -511,6 +511,17 @@ host_stack_precommit_test = executable(
 
 test('host-stack-precommit', host_stack_precommit_test)
 
+# The MmAllocateSystemMemory arena range check shared by the launcher and
+# the kernel emulation.
+host_system_memory_arena_test = executable(
+  'host_system_memory_arena_test',
+  'system_memory_arena.cpp',
+  include_directories : cxbx_public_inc,
+  install : false,
+)
+
+test('host-system-memory-arena', host_system_memory_arena_test)
+
 if not build_host_asan
   host_fs_content_swap_policy_test = executable(
     'host_fs_content_swap_policy_test',

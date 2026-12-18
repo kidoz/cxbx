@@ -69,6 +69,7 @@ namespace NtDll
 #include "file_emulation.h"
 #include "core/trace.h"
 #include "core/xbox_memory.h"
+#include "core/system_memory_arena.h"
 #include "shared_runtime_state.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -3611,8 +3612,8 @@ static EmuSystemMemoryAllocation g_EmuSystemMemoryAllocations[128] = {};
 static EmuContiguousMemoryAllocation g_EmuContiguousMemoryAllocations[1024] = {};
 static EmuIoSpaceMapping g_EmuIoSpaceMappings[64] = {};
 static EmuKernelStackAllocation g_EmuKernelStackAllocations[64] = {};
-static const ULONG EmuSystemMemoryBase = 0xD0000000;
-static const ULONG EmuSystemMemoryLimit = 0xF0000000;
+static const ULONG EmuSystemMemoryBase = cxbx::core::SystemMemoryBase;
+static const ULONG EmuSystemMemoryLimit = cxbx::core::SystemMemoryLimit;
 static ULONG g_EmuNextSystemMemoryAddress = EmuSystemMemoryBase;
 static volatile LONG g_EmuSystemMemoryArenaState = 0;
 // Fake physical addresses handed to titles for contiguous allocations. Keep
@@ -3658,6 +3659,49 @@ static ULONG EmuRoundToPageSize(ULONG NumberOfBytes)
     return EmuSystemMemoryPages(NumberOfBytes) * EmuPageSize;
 }
 
+static bool EmuQueryMemoryRegion(void* /*Context*/, std::uint32_t Address,
+                                 cxbx::core::MemoryRegion* Region)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    if(VirtualQuery((LPCVOID)(uintptr_t)Address, &mbi, sizeof(mbi)) != sizeof(mbi))
+        return false;
+    *Region = { (ULONG)mbi.BaseAddress, (ULONG)mbi.RegionSize, mbi.State,
+                mbi.Protect, mbi.Type };
+    return true;
+}
+
+// One-shot report of what keeps the arena from being reserved: until this
+// line existed the failure was silent and every MmAllocateSystemMemory of
+// the run returned NULL.
+static void EmuReportSystemMemoryArenaFailure(ULONG Address, DWORD Error)
+{
+    static volatile LONG Reported = 0;
+    if(InterlockedIncrement(&Reported) > 1)
+        return;
+
+    cxbx::core::MemoryRegion Region = {};
+    const char* State = "unqueryable";
+    const char* Type = "";
+    if(EmuQueryMemoryRegion(nullptr, Address, &Region))
+    {
+        State = Region.State == MEM_COMMIT    ? "committed"
+                : Region.State == MEM_RESERVE ? "reserved"
+                                              : "free";
+        Type = Region.Type == MEM_PRIVATE  ? "private"
+               : Region.Type == MEM_MAPPED ? "mapped"
+               : Region.Type == MEM_IMAGE  ? "image"
+                                           : "";
+    }
+
+    printf("EmuKrnl (0x%lX): *ARENA FAILED* system memory 0x%.08lX-0x%.08lX "
+           "is not reserved (error %lu): 0x%.08lX +0x%.08lX is %s %s "
+           "protect=0x%.08lX. MmAllocateSystemMemory returns NULL for this run.\n",
+           GetCurrentThreadId(), EmuSystemMemoryBase, EmuSystemMemoryLimit,
+           (ULONG)Error, Region.Base != 0 ? Region.Base : Address,
+           Region.Size, State, Type, Region.Protect);
+    fflush(stdout);
+}
+
 static bool EmuEnsureSystemMemoryArena()
 {
     if(InterlockedCompareExchange(&g_EmuSystemMemoryArenaState, 2, 2) == 2)
@@ -3668,6 +3712,25 @@ static bool EmuEnsureSystemMemoryArena()
         PVOID Arena = VirtualAlloc((PVOID)EmuSystemMemoryBase,
                                    EmuSystemMemoryLimit - EmuSystemMemoryBase,
                                    MEM_RESERVE, PAGE_NOACCESS);
+        if(Arena == NULL)
+        {
+            // Not ours to reserve. The launcher reserves the range in the
+            // child before its first thread runs (see
+            // core/system_memory_arena.h), and committing works on that
+            // reservation as on our own; anything else blocks the arena.
+            const DWORD Error = GetLastError();
+            const cxbx::core::ReservedRangeCheck Check = cxbx::core::CheckReservedRange(
+                EmuSystemMemoryBase, EmuSystemMemoryLimit, EmuQueryMemoryRegion,
+                nullptr);
+            if(Check.Verdict == cxbx::core::ReservedRangeVerdict::Reserved)
+            {
+                Arena = (PVOID)EmuSystemMemoryBase;
+            }
+            else
+            {
+                EmuReportSystemMemoryArenaFailure(Check.Region.Base, Error);
+            }
+        }
         InterlockedExchange(&g_EmuSystemMemoryArenaState, Arena != NULL ? 2 : 3);
         return Arena != NULL;
     }
