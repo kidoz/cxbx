@@ -1,0 +1,17 @@
+# XDK-toolchain probe (see d3d_registered_texture): pixel-exact verification
+# of REGISTERED volume textures. Three volumes -- swizzled 32x32x4, swizzled
+# 64x32x8 (unequal Morton axes) and a linear 32x32 one that requested depth 4
+# -- are built the way a title resource system loads them
+# (XGSetVolumeTextureHeader over one contiguous block, then
+# D3DVolumeTexture_Register), bound on stage 0 and sampled with a 3-float FVF
+# texcoord set at point-filtered texel centres in every slice. Each texel's
+# colour encodes its own (x, y, z), so a sample pins all three axes. Only
+# swizzled and compressed headers carry a depth: the linear one keeps none
+# and is the control (one slice, every depth samples slice 0). Register must
+# back a swizzled volume with every slice: one treated as a flat 2D texture
+# shows slice 0 at every depth.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"

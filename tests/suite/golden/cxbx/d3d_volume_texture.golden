@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe d3d_volume_texture
+#result d3d_volume_texture verdict=PASS checks=45 fail=0
