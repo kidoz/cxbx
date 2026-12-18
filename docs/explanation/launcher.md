@@ -2,7 +2,7 @@
 
 [Explanation](README.md)
 
-The Windows x86 launcher uses NodalKit 0.7.1, pinned by the
+The Windows x86 launcher uses NodalKit 0.7.3, pinned by the
 [Meson wrap](../../subprojects/nodalkit.wrap). The wrap patch excludes
 upstream examples, tools, and tests from the production dependency build.
 NodalKit is MIT licensed; CXBX remains GPL-2.0-or-later.

@@ -1,11 +1,11 @@
 [wrap-git]
-# NodalKit 0.7.1 (MIT), updated 2026-12-05. 0.7.1 keeps the widget tree,
-# layout, theming, diagnostics, and accessibility work, promotes the Windows
-# backend to a secondary supported target, and adds a UI Automation
-# accessibility provider. Bump the revision to move the launcher to a newer
-# NodalKit.
+# NodalKit 0.7.3 (MIT), updated 2026-12-18. 0.7.3 keeps the widget tree,
+# layout, theming, diagnostics, and accessibility work; 0.7.2 hardens input
+# ownership and callback lifetimes, owns Windows clipboard text natively, and
+# adds privacy-safe support bundle export, while 0.7.3 fixes macOS event-loop
+# wake handling. Bump the revision to move the launcher to a newer NodalKit.
 url = https://github.com/kidoz/nodalkit.git
-revision = 2deca63b604e4234b29ce10e1cd33971b8bed2fc
+revision = 8bdd1d52388f5721d20a43b6adb13eebbd34e217
 depth = 1
 # Only the library is consumed; the diff drops upstream's examples, tests,
 # and tools subdirectories so a production build never downloads Catch2 or
