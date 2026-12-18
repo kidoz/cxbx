@@ -1,10 +1,11 @@
 [wrap-git]
-# NodalKit 0.5.0 (MIT), updated 2026-11-17. 0.5.0 keeps the widget tree,
-# layout, theming, diagnostics, and accessibility work and adds an
-# experimental D3D12 Windows renderer. Bump the revision to move the launcher
-# to a newer NodalKit.
+# NodalKit 0.7.1 (MIT), updated 2026-12-05. 0.7.1 keeps the widget tree,
+# layout, theming, diagnostics, and accessibility work, promotes the Windows
+# backend to a secondary supported target, and adds a UI Automation
+# accessibility provider. Bump the revision to move the launcher to a newer
+# NodalKit.
 url = https://github.com/kidoz/nodalkit.git
-revision = f120b1c37d839474034555f16bfd7e64056320ea
+revision = 2deca63b604e4234b29ce10e1cd33971b8bed2fc
 depth = 1
 # Only the library is consumed; the diff drops upstream's examples, tests,
 # and tools subdirectories so a production build never downloads Catch2 or
