@@ -1,0 +1,8 @@
+# XDK-toolchain probe (see xdk_smoke): DSOUND HLE submix buffers -- a
+# DSBCAPS_MIXIN buffer (no format, no bytes) is created, receives volume and
+# a source's SetOutputBuffer routing, and is released.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
