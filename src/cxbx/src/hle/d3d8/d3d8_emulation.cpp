@@ -699,10 +699,24 @@ struct EmuTiledSurfaceLock
     // with CopyRects.
     XTL::IDirect3DSurface8* pStagingSurface8;
     bool StagingWritable;
-    // Depth-stencil host surfaces can be neither locked nor copied: hand the
-    // guest a zero-filled raw buffer and drop the contents at commit.
+    // Depth-stencil host surfaces can be neither locked nor copied: the
+    // guest edits a raw buffer instead. A uniform edit is mirrored into the
+    // depth buffer (EmuCommitTiledSurfaceLock); other content is dropped.
     uint08* pRawStaging;
     DWORD RawStagingSize;
+    // What the lock exposes of the staged depth buffer -- the locked
+    // rectangle, or else the whole buffer -- as pixels with the row pitch
+    // in bytes, and the surface's host format.
+    DWORD RawStagingX, RawStagingY, RawStagingWidth, RawStagingHeight;
+    DWORD RawStagingPitch;
+    bool RawStagingWhole;
+    DWORD RawStagingFormat;
+    // What the last scan found the guest had written in that region: whether
+    // a dword at all, the first one in scan order (the next scan waits until
+    // it changes), and whether every written dword holds its value.
+    bool RawStagingWritten;
+    DWORD RawStagingFirstX, RawStagingFirstY, RawStagingFirstValue;
+    bool RawStagingUniform;
 };
 
 static EmuTiledSurfaceLock g_TiledSurfaceLocks[8] = {};
@@ -3014,6 +3028,168 @@ static EmuTiledSurfaceLock* EmuFindFreeTiledSurfaceLock()
     return &g_TiledSurfaceLocks[0];
 }
 
+// The depth a staged dword stands for in a host depth format: the low 24
+// bits for D24S8 and its kin (D3DFMT_D24S8 75, D3DFMT_D24X8 74,
+// D3DFMT_D24X4S4 79), the low 16 for D16 (80), the low 15 for D15S1 (73),
+// and a float for the rest.
+static float EmuStagedDepthValue(DWORD HostFormat, DWORD Value)
+{
+    DWORD depthBits;
+    switch(HostFormat)
+    {
+        case 74:
+        case 75:
+        case 79:
+            depthBits = 24;
+            break;
+        case 80:
+            depthBits = 16;
+            break;
+        case 73:
+            depthBits = 15;
+            break;
+        default:
+        {
+            float depth;
+            memcpy(&depth, &Value, 4);
+            return depth;
+        }
+    }
+    const DWORD mask = (1u << depthBits) - 1u;
+    return static_cast<float>(Value & mask) / static_cast<float>(mask);
+}
+
+// A bit outside the depth bits of a host depth format (the stencil or an
+// unused bit); zero for the float formats, which have none.
+static DWORD EmuStagedDepthMarkerBit(DWORD HostFormat)
+{
+    switch(HostFormat)
+    {
+        case 73:
+            return 0x00008000u;
+        case 74:
+        case 75:
+        case 79:
+            return 0x01000000u;
+        case 80:
+            return 0x00010000u;
+        default:
+            return 0;
+    }
+}
+
+// The staged dword at pixel (x, y).
+static DWORD EmuStagedDepthAt(const EmuTiledSurfaceLock* pLock, DWORD x, DWORD y)
+{
+    DWORD word;
+    memcpy(&word, pLock->pRawStaging + y * pLock->RawStagingPitch + x * 4, 4);
+    return word;
+}
+
+// The untouched marker at pixel (x, y): a buffer the guest has not written
+// still holds it. The depth bits are clear (it reads as depth 0) and the
+// marker bit is set in a checkerboard: whatever value is written over a
+// region of two or more pixels misses the marker at one of them, so a
+// written buffer is told from the untouched one, which is never uniform.
+static DWORD EmuStagedDepthMarker(const EmuTiledSurfaceLock* pLock, DWORD x, DWORD y)
+{
+    return ((x + y) & 1) ? EmuStagedDepthMarkerBit(pLock->RawStagingFormat) : 0;
+}
+
+// Scans the lock's region for what the guest wrote and records it in the
+// lock: true when every written dword holds one value. Only written dwords
+// count, so a fill of the surface at the size the title knows it is uniform
+// whatever the emulator's padded copy measures.
+static bool EmuScanStagedDepth(EmuTiledSurfaceLock* pLock)
+{
+    pLock->RawStagingWritten = false;
+    pLock->RawStagingUniform = false;
+    for(DWORD y = pLock->RawStagingY; y < pLock->RawStagingY + pLock->RawStagingHeight; ++y)
+    {
+        for(DWORD x = pLock->RawStagingX; x < pLock->RawStagingX + pLock->RawStagingWidth; ++x)
+        {
+            const DWORD word = EmuStagedDepthAt(pLock, x, y);
+            if(word == EmuStagedDepthMarker(pLock, x, y))
+                continue;
+            if(!pLock->RawStagingWritten)
+            {
+                pLock->RawStagingWritten = true;
+                pLock->RawStagingFirstX = x;
+                pLock->RawStagingFirstY = y;
+                pLock->RawStagingFirstValue = word;
+                pLock->RawStagingUniform = true;
+            }
+            else if(word != pLock->RawStagingFirstValue)
+            {
+                pLock->RawStagingUniform = false;
+            }
+        }
+    }
+    return pLock->RawStagingUniform;
+}
+
+// True while nothing the last scan saw was written since: the first written
+// dword it found still holds its value or, before any was, every sampled
+// dword of the region still holds its untouched marker. The samples cover
+// both halves of the checkerboard.
+static bool EmuStagedDepthHolds(const EmuTiledSurfaceLock* pLock)
+{
+    if(pLock->RawStagingWidth == 0 || pLock->RawStagingHeight == 0)
+        return true;
+    if(pLock->RawStagingWritten)
+    {
+        return EmuStagedDepthAt(pLock, pLock->RawStagingFirstX, pLock->RawStagingFirstY) ==
+               pLock->RawStagingFirstValue;
+    }
+    const DWORD x0 = pLock->RawStagingX, y0 = pLock->RawStagingY;
+    const DWORD x1 = x0 + pLock->RawStagingWidth - 1, y1 = y0 + pLock->RawStagingHeight - 1;
+    const DWORD xs[3] = { x0, x0 + 1 < x1 ? x0 + 1 : x1, x1 };
+    const DWORD ys[3] = { y0, y0 + 1 < y1 ? y0 + 1 : y1, y1 };
+    for(unsigned iy = 0; iy < 3; ++iy)
+    {
+        for(unsigned ix = 0; ix < 3; ++ix)
+        {
+            if(EmuStagedDepthAt(pLock, xs[ix], ys[iy]) != EmuStagedDepthMarker(pLock, xs[ix], ys[iy]))
+                return false;
+        }
+    }
+    return true;
+}
+
+// Depth-stencil host surfaces can be neither locked nor copied: a staged
+// uniform value reaches the depth buffer as a clear of what the lock
+// exposed, the rectangle or the whole target.
+static void EmuMirrorStagedDepth(const EmuTiledSurfaceLock* pLock, DWORD Value)
+{
+    const float depth = EmuStagedDepthValue(pLock->RawStagingFormat, Value);
+    XTL::D3DRECT Rect = {};
+    Rect.x1 = (LONG)pLock->RawStagingX;
+    Rect.y1 = (LONG)pLock->RawStagingY;
+    Rect.x2 = (LONG)(pLock->RawStagingX + pLock->RawStagingWidth);
+    Rect.y2 = (LONG)(pLock->RawStagingY + pLock->RawStagingHeight);
+    const bool whole = pLock->RawStagingWhole;
+    __try
+    {
+        g_pD3DDevice8->Clear(whole ? 0 : 1, whole ? NULL : &Rect,
+                             D3DCLEAR_ZBUFFER, 0, depth, 0);
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
+// Bring the depth buffer in line with the lock: a uniform value is mirrored
+// once, when it first appears; a buffer the guest has not written or wrote
+// unevenly changes nothing. The scan is skipped while nothing the last one
+// saw was written since, so a draw before an unchanged lock costs a lookup.
+static void EmuSyncStagedDepth(EmuTiledSurfaceLock* pLock)
+{
+    if(EmuStagedDepthHolds(pLock))
+        return;
+    if(EmuScanStagedDepth(pLock))
+        EmuMirrorStagedDepth(pLock, pLock->RawStagingFirstValue);
+}
+
 // ******************************************************************
 // * func: EmuCommitTiledSurfaceLock
 // ******************************************************************
@@ -3024,41 +3200,25 @@ static void EmuCommitTiledSurfaceLock(EmuTiledSurfaceLock* pLock)
         // Depth-stencil host surfaces can be neither locked nor copied back.
         // A title that fills its depth surface from the CPU (an Xbox idiom:
         // clear the depth buffer through a tiled lock) has its uniform fill
-        // mirrored into the host depth buffer with Clear; non-uniform edits
-        // are dropped.
-        DWORD dwValue = 0;
-        bool uniform = pLock->RawStagingSize > 0;
-        for(DWORD offset = 0; offset + 4 <= pLock->RawStagingSize; offset += 4)
+        // mirrored into the host depth buffer with Clear. Other content is
+        // dropped, and a read-only lock never changes the surface, so it
+        // commits nothing at all.
+        if(pLock->StagingWritable)
         {
-            DWORD word;
-            memcpy(&word, pLock->pRawStaging + offset, 4);
-            if(offset == 0)
-                dwValue = word;
-            else if(word != dwValue)
+            EmuSyncStagedDepth(pLock);
+            if(pLock->RawStagingWritten && !pLock->RawStagingUniform)
             {
-                uniform = false;
-                break;
+                static int s_RawDepthDrops = 0;
+                if(s_RawDepthDrops++ < 3)
+                    printf("*Warning* staged depth commit drops what the guest wrote in "
+                           "%ux%u: not one value\n",
+                           (unsigned)pLock->RawStagingWidth, (unsigned)pLock->RawStagingHeight);
             }
         }
-        if(uniform)
-        {
-            float depth;
-            memcpy(&depth, &dwValue, 4);
-            __try
-            {
-                g_pD3DDevice8->Clear(0, NULL, D3DCLEAR_ZBUFFER, 0, depth, 0);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
-        }
-        static int s_RawDepthCommits = 0;
-        if(s_RawDepthCommits++ < 3)
-            printf("*Warning* staged depth commit %ux uniform=0x%.08X (%s)\n",
-                   pLock->RawStagingSize, dwValue, uniform ? "mirrored" : "dropped");
         free(pLock->pRawStaging);
         pLock->pRawStaging = NULL;
         pLock->RawStagingSize = 0;
+        pLock->RawStagingWritten = false;
         return;
     }
 
@@ -3122,6 +3282,25 @@ static void EmuFlushTiledSurfaceLocks()
     {
         if(g_TiledSurfaceLocks[v].pResource != NULL)
             EmuFlushTiledSurfaceLock(g_TiledSurfaceLocks[v].pResource);
+    }
+}
+
+// ******************************************************************
+// * func: EmuApplyStagedDepthLocks
+// ******************************************************************
+// A staged depth edit is ordinary memory on the Xbox (UnlockRect is an empty
+// inline there): the next draw must see it. Re-apply every writable staged
+// depth buffer's uniform value without releasing it -- the guest may still
+// write through the pointer. A buffer is rescanned once the first dword the
+// last scan found written changes, or, if it found none, a sampled dword.
+static void EmuApplyStagedDepthLocks()
+{
+    for(unsigned v = 0; v < sizeof(g_TiledSurfaceLocks) / sizeof(g_TiledSurfaceLocks[0]); v++)
+    {
+        EmuTiledSurfaceLock* pLock = &g_TiledSurfaceLocks[v];
+        if(pLock->pRawStaging == NULL || !pLock->StagingWritable)
+            continue;
+        EmuSyncStagedDepth(pLock);
     }
 }
 
@@ -3209,25 +3388,86 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
             const DWORD BytesPerPixel = 4;
             const DWORD RawPitch = Desc.Width * BytesPerPixel;
             const DWORD RawSize = RawPitch * Desc.Height;
-            uint08* pRaw = (uint08*)malloc(RawSize);
+            // Twice the surface, zeroed. A title may read past what it locked
+            // (Arx Fatalis multiplies the byte pitch by four again and reads
+            // tens of kilobytes past the end of its 640x480 depth surface),
+            // and on the console the memory after a surface is mapped: such
+            // a read finds zeroed memory here instead of a fault.
+            const DWORD RawAlloc = RawSize * 2;
+            uint08* pRaw = (uint08*)calloc(RawAlloc, 1);
             if(pRaw == NULL)
                 return E_OUTOFMEMORY;
-            memset(pRaw, 0, RawSize);
+            // For a writable lock the untouched marker is clear depth bits
+            // with a bit outside them set in a checkerboard, so that a dword
+            // still holding it was never written (EmuStagedDepthMarker); a
+            // read-only lock is never scanned and stays plain zero, depth 0.
+            // The float formats have no such bit.
+            if((Flags & EMU_D3DLOCK_READONLY) == 0)
+            {
+                const DWORD Marker = EmuStagedDepthMarkerBit((DWORD)HostFormat);
+                for(DWORD row = 0; row < Desc.Height; ++row)
+                {
+                    for(DWORD column = (row + 1) & 1; column < Desc.Width; column += 2)
+                    {
+                        memcpy(pRaw + row * RawPitch + column * 4, &Marker, 4);
+                    }
+                }
+            }
 
-            pLockedRect->pBits = pRaw;
             pLockedRect->Pitch = (LONG)RawPitch;
+
+            // What the lock exposes -- the rectangle, clipped to the buffer,
+            // or else the whole buffer -- and what a uniform write reaches.
+            // The pointer addresses the first exposed pixel.
+            DWORD x = 0, y = 0, width = Desc.Width, height = Desc.Height;
+            if(pRect != nullptr)
+            {
+                LONG left = pRect->left, top = pRect->top;
+                LONG right = pRect->right, bottom = pRect->bottom;
+                if(left < 0)
+                    left = 0;
+                if(top < 0)
+                    top = 0;
+                if(left > (LONG)Desc.Width)
+                    left = (LONG)Desc.Width;
+                if(top > (LONG)Desc.Height)
+                    top = (LONG)Desc.Height;
+                if(right > (LONG)Desc.Width)
+                    right = (LONG)Desc.Width;
+                if(bottom > (LONG)Desc.Height)
+                    bottom = (LONG)Desc.Height;
+                x = (DWORD)left;
+                y = (DWORD)top;
+                width = right > left ? (DWORD)(right - left) : 0;
+                height = bottom > top ? (DWORD)(bottom - top) : 0;
+            }
+            pLockedRect->pBits = pRaw + y * RawPitch + x * 4;
 
             pLock->pResource = pResource;
             pLock->pSurface8 = pSurface8;
             pLock->pSurface8->AddRef();
             pLock->pStagingSurface8 = NULL;
-            pLock->StagingWritable = false;
+            pLock->StagingWritable = (Flags & EMU_D3DLOCK_READONLY) == 0;
             pLock->pRawStaging = pRaw;
-            pLock->RawStagingSize = RawSize;
+            pLock->RawStagingSize = RawAlloc;
+            pLock->RawStagingX = x;
+            pLock->RawStagingY = y;
+            pLock->RawStagingWidth = width;
+            pLock->RawStagingHeight = height;
+            pLock->RawStagingPitch = RawPitch;
+            pLock->RawStagingWhole = pRect == nullptr;
+            pLock->RawStagingFormat = (DWORD)HostFormat;
+            pLock->RawStagingWritten = false;
+            pLock->RawStagingFirstX = 0;
+            pLock->RawStagingFirstY = 0;
+            pLock->RawStagingFirstValue = 0;
+            pLock->RawStagingUniform = false;
 
-            printf("*Warning* staged depth lock %ux%u as raw buffer (contents "
-                   "not preserved)\n",
-                   (unsigned)Desc.Width, (unsigned)Desc.Height);
+            static int s_RawDepthLocks = 0;
+            if(s_RawDepthLocks++ < 3)
+                printf("*Warning* staged depth lock %ux%u as raw buffer (contents "
+                       "not preserved)\n",
+                       (unsigned)Desc.Width, (unsigned)Desc.Height);
             return D3D_OK;
         }
 
@@ -17439,6 +17679,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
 
     EmuUpdateDeferredStates();
 
+    // A staged depth fill is ordinary memory on the Xbox: this draw must
+    // see it.
+    EmuApplyStagedDepthLocks();
     if(!EmuVshIsValidPrimitiveType(PrimitiveType))
     {
         EmuVshLogCpuDraw("DrawVertices", PrimitiveType, VertexCount, false, "invalid_primitive");
@@ -17685,6 +17928,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
 
     EmuUpdateDeferredStates();
 
+    // A staged depth fill is ordinary memory on the Xbox: this draw must
+    // see it.
+    EmuApplyStagedDepthLocks();
     if(!EmuVshIsValidPrimitiveType(PrimitiveType))
     {
         EmuVshLogCpuDraw("DrawVerticesUP", PrimitiveType, VertexCount, false, "invalid_primitive");
@@ -17850,6 +18096,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
 
     EmuUpdateDeferredStates();
 
+    // A staged depth fill is ordinary memory on the Xbox: this draw must
+    // see it.
+    EmuApplyStagedDepthLocks();
     if(!EmuVshIsValidPrimitiveType(PrimitiveType))
     {
         EmuWarning("DrawIndexedVerticesUP rejected invalid primitive type %lu",
@@ -18038,6 +18287,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
 
     EmuUpdateDeferredStates();
 
+    // A staged depth fill is ordinary memory on the Xbox: this draw must
+    // see it.
+    EmuApplyStagedDepthLocks();
     if(!EmuVshIsValidPrimitiveType(PrimitiveType))
     {
         EmuVshLogCpuDraw("DrawIndexedVertices", PrimitiveType, VertexCount, false, "invalid_primitive");
