@@ -55,6 +55,7 @@ namespace xboxkrnl
 #include "shared_video_config.h"
 #include "host_backend.h"
 #include "native_bridge.h"
+#include "core/d3d_fixed_function.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
 #include "core/d3d_pixel_shader_translate.h"
@@ -2091,6 +2092,24 @@ static void EmuD3DReportNoRenderer(const char* what)
     if(InterlockedIncrement(&s_Reported) == 1)
     {
         EmuWarning("%s skipped: the Vulkan renderer is not available", what);
+    }
+}
+
+// A draw the render path refuses. Bounded like the other refusals (the first
+// five, then every 1024th), but every line carries the running total: a title
+// that drops thousands of draws per second must stay countable.
+static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
+                                    DWORD fvf, DWORD primitiveType,
+                                    DWORD count)
+{
+    static volatile LONG s_Refused = 0;
+    const LONG total = InterlockedIncrement(&s_Refused);
+    if(total <= 5 || total % 1024 == 0)
+    {
+        EmuWarning("%s %s (fvf=0x%.08lX prim=%lu count=%lu; %ld refused so far)",
+                   api, reason, fvf,
+                   static_cast<unsigned long>(primitiveType),
+                   static_cast<unsigned long>(count), total);
     }
 }
 
@@ -16998,6 +17017,217 @@ static bool EmuVshIsValidPrimitiveType(XTL::X_D3DPRIMITIVETYPE primitiveType)
     return static_cast<DWORD>(primitiveType) < 11;
 }
 
+// The CPU vertex block one fixed-function draw hands the backend, in its
+// vertex layout (see HostBackendDrawUP): position (x, y, z, rhw) at 0, the
+// diffuse colour, then texcoord set 0.
+struct EmuD3DDrawBlock
+{
+    const BYTE* data = nullptr;
+    UINT stride = 0;
+    unsigned int diffuseOffset = 0xFFFFFFFFu;
+    unsigned int texCoordOffset = 0xFFFFFFFFu;
+    unsigned int texCoordSets = 0;
+};
+
+// Why a draw reached the fixed-function branch with nothing to draw: the
+// bound vertex shader has no executor (the FVF is 0 then), or the FVF
+// carries no position this path takes.
+static const char* EmuD3DFixedFunctionRefusal()
+{
+    return g_EmuCurrentVertexShaderIsCustom
+               ? "needs an executor for the bound vertex shader"
+               : "requires XYZ or XYZRHW";
+}
+
+// The block of a pretransformed (XYZRHW) FVF stream, handed over as it
+// stands.
+static EmuD3DDrawBlock EmuD3DPretransformedBlock(const BYTE* data, UINT stride)
+{
+    EmuD3DDrawBlock block;
+    block.data = data;
+    block.stride = stride;
+    block.diffuseOffset =
+        (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
+    if((g_EmuCurrentFvf & D3DFVF_TEX1) != 0)
+    {
+        block.texCoordOffset = block.diffuseOffset != 0xFFFFFFFFu ? 20u : 16u;
+        // Xbox FVF texcoord-size encoding: 3-float sets (cube directions)
+        // -> vec3 mode, 4-float sets (shadow u/v/r/q) -> single-vec4 mode.
+        const DWORD stage0Size = (g_EmuCurrentFvf >> 16) & 3;
+        if(stage0Size == 1)
+        {
+            block.texCoordSets = 3;
+        }
+        else if(stage0Size == 2)
+        {
+            block.texCoordSets = 5;
+        }
+    }
+    return block;
+}
+
+// Transforms vertexCount unlit fixed-function XYZ vertices (stride bytes
+// apart) into the block the backend draws, through the composite
+// WORLD*VIEW*PROJECTION and the live viewport. Xbox starts with
+// fixed-function lighting disabled; a lit draw has no model yet. apiPath
+// names the draw in refusals ("<call> under the Vulkan render path").
+// False when the draw cannot be transformed -- every refusal is reported.
+static bool EmuD3DTransformFixedFunction(const char* apiPath,
+                                         const BYTE* vertices, UINT stride,
+                                         UINT vertexCount,
+                                         EmuD3DDrawBlock& block)
+{
+    // The widest record: position, diffuse, a four-float texcoord set.
+    static BYTE s_TransformedVertices[EMU_IM_MAXVERTS * 36];
+
+    cxbx::d3d::FixedFunctionSource source = {};
+    if(g_EmuCurrentVertexShaderIsCustom || g_pD3DDevice8 == NULL ||
+       !cxbx::d3d::FixedFunctionUnlitSource(g_EmuCurrentFvf, source))
+    {
+        EmuD3DReportRefusedDraw(apiPath, EmuD3DFixedFunctionRefusal(),
+                                g_EmuCurrentFvf, 0, vertexCount);
+        return false;
+    }
+
+    DWORD lighting = 0;
+    if(!cxbx::d3d8::HostBackendGetRenderState(XTL::D3DRS_LIGHTING,
+                                              &lighting))
+    {
+        g_pD3DDevice8->GetRenderState(XTL::D3DRS_LIGHTING, &lighting);
+    }
+    if(lighting != 0)
+    {
+        static LONG litWarned = 0;
+        if(InterlockedIncrement(&litWarned) <= 5)
+        {
+            EmuWarning("%s: fixed-function lighting is not modeled (fvf=0x%.08lX); "
+                       "draw dropped",
+                       apiPath, g_EmuCurrentFvf);
+        }
+        return false;
+    }
+    if(vertexCount > EMU_IM_MAXVERTS)
+    {
+        static LONG countWarned = 0;
+        if(InterlockedIncrement(&countWarned) <= 5)
+        {
+            EmuWarning("%s: fixed-function transform rejected (count=%lu > %d)",
+                       apiPath, static_cast<unsigned long>(vertexCount),
+                       EMU_IM_MAXVERTS);
+        }
+        return false;
+    }
+    if(stride < source.Stride)
+    {
+        static LONG strideWarned = 0;
+        if(InterlockedIncrement(&strideWarned) <= 5)
+        {
+            EmuWarning("%s: fixed-function vertex stride %lu is below the "
+                       "FVF's %lu bytes; draw dropped",
+                       apiPath, static_cast<unsigned long>(stride),
+                       static_cast<unsigned long>(source.Stride));
+        }
+        return false;
+    }
+    const std::size_t sourceBytes =
+        static_cast<std::size_t>(stride) * (vertexCount - 1) + source.Stride;
+    if(sourceBytes > (std::numeric_limits<DWORD>::max)() ||
+       !EmuD3DIsReadableRange(vertices, static_cast<DWORD>(sourceBytes)))
+    {
+        static LONG rangeWarned = 0;
+        if(InterlockedIncrement(&rangeWarned) <= 5)
+        {
+            EmuWarning("%s: fixed-function vertex range at 0x%.08lX is not "
+                       "readable; draw dropped",
+                       apiPath, reinterpret_cast<unsigned long>(vertices));
+        }
+        return false;
+    }
+
+    // The host shadow carries the live guest transform and viewport state
+    // (both forwarded on write). Backend mirror first (the
+    // SetTransform/SetViewport forwards record); the device's state store
+    // is the fallback.
+    XTL::D3DMATRIX world = {};
+    XTL::D3DMATRIX view = {};
+    XTL::D3DMATRIX projection = {};
+    XTL::D3DVIEWPORT8 viewport = {};
+    constexpr DWORD WorldMatrix0 = 256; // PC D3DTS_WORLDMATRIX(0)
+    if(!cxbx::d3d8::HostBackendGetTransform(
+           WorldMatrix0, reinterpret_cast<float*>(&world)))
+    {
+        g_pD3DDevice8->GetTransform(
+            static_cast<XTL::D3DTRANSFORMSTATETYPE>(WorldMatrix0), &world);
+    }
+    if(!cxbx::d3d8::HostBackendGetTransform(
+           XTL::D3DTS_VIEW, reinterpret_cast<float*>(&view)))
+    {
+        g_pD3DDevice8->GetTransform(XTL::D3DTS_VIEW, &view);
+    }
+    if(!cxbx::d3d8::HostBackendGetTransform(
+           XTL::D3DTS_PROJECTION, reinterpret_cast<float*>(&projection)))
+    {
+        g_pD3DDevice8->GetTransform(XTL::D3DTS_PROJECTION, &projection);
+    }
+    {
+        float recordedViewport[6] = {};
+        if(cxbx::d3d8::HostBackendGetViewport(recordedViewport))
+        {
+            viewport.X = static_cast<DWORD>(recordedViewport[0]);
+            viewport.Y = static_cast<DWORD>(recordedViewport[1]);
+            viewport.Width = static_cast<DWORD>(recordedViewport[2]);
+            viewport.Height = static_cast<DWORD>(recordedViewport[3]);
+            viewport.MinZ = recordedViewport[4];
+            viewport.MaxZ = recordedViewport[5];
+        }
+        else
+        {
+            g_pD3DDevice8->GetViewport(&viewport);
+        }
+    }
+
+    cxbx::d3d::FixedFunctionMatrix fixedWorld = {};
+    cxbx::d3d::FixedFunctionMatrix fixedView = {};
+    cxbx::d3d::FixedFunctionMatrix fixedProjection = {};
+    memcpy(fixedWorld.M, world.m, sizeof(fixedWorld.M));
+    memcpy(fixedView.M, view.m, sizeof(fixedView.M));
+    memcpy(fixedProjection.M, projection.m, sizeof(fixedProjection.M));
+    const cxbx::d3d::FixedFunctionMatrix composite =
+        cxbx::d3d::FixedFunctionComposite(fixedWorld, fixedView,
+                                          fixedProjection);
+    const cxbx::d3d::FixedFunctionViewport fixedViewport = {
+        static_cast<float>(viewport.X), static_cast<float>(viewport.Y),
+        static_cast<float>(viewport.Width),
+        static_cast<float>(viewport.Height), viewport.MinZ, viewport.MaxZ
+    };
+
+    cxbx::d3d::FixedFunctionTransformResult result = {};
+    if(!cxbx::d3d::FixedFunctionTransformVertices(
+           composite, fixedViewport, source, stride, vertices, vertexCount,
+           s_TransformedVertices, sizeof(s_TransformedVertices), result))
+    {
+        return false;
+    }
+    if(result.Unusable != 0)
+    {
+        static LONG unusableWarned = 0;
+        if(InterlockedIncrement(&unusableWarned) <= 5)
+        {
+            EmuWarning("%s: fixed-function transform parked %lu of %lu "
+                       "vertices off screen (non-finite clip w)",
+                       apiPath, static_cast<unsigned long>(result.Unusable),
+                       static_cast<unsigned long>(vertexCount));
+        }
+    }
+
+    block.data = s_TransformedVertices;
+    block.stride = result.Stream.Stride;
+    block.diffuseOffset = result.Stream.DiffuseOffset;
+    block.texCoordOffset = result.Stream.TexCoordOffset;
+    block.texCoordSets = result.Stream.TexCoordSets;
+    return true;
+}
+
 VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
     X_D3DPRIMITIVETYPE PrimitiveType,
     UINT StartVertex,
@@ -17075,17 +17305,16 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
     {
         // Non-indexed VB draws: pull the stream-0 bytes (the Register
         // container first, the buffer lock as fallback) and hand the block
-        // to the backend (fixed-function XYZRHW FVF, mirroring
-        // DrawVerticesUP / DrawIndexedVertices).
-        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+        // to the backend, mirroring DrawVerticesUP. An XYZRHW FVF is
+        // already screen space; a fixed-function XYZ FVF is transformed
+        // first.
+        if(g_EmuCurrentVertexShaderIsCustom ||
+           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
         {
-            static LONG fvfWarned = 0;
-            if(InterlockedIncrement(&fvfWarned) <= 5)
-            {
-                EmuWarning("DrawVertices under the Vulkan render path "
-                           "requires XYZRHW (fvf=0x%.08lX)",
-                           g_EmuCurrentFvf);
-            }
+            EmuD3DReportRefusedDraw("DrawVertices under the Vulkan render path",
+                                    EmuD3DFixedFunctionRefusal(),
+                                    g_EmuCurrentFvf, (DWORD)PrimitiveType,
+                                    VertexCount);
             EmuSwapFS(); // XBox FS
             return;
         }
@@ -17132,84 +17361,87 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
             vertexByteSize = lockSize;
         }
 
-        bool ready = StartVertex <= vertexByteSize / streamBinding.stride &&
-                     static_cast<std::size_t>(StartVertex) +
-                             static_cast<std::size_t>(VertexCount) <=
-                         vertexByteSize / streamBinding.stride;
+        const bool ready =
+            StartVertex <= vertexByteSize / streamBinding.stride &&
+            static_cast<std::size_t>(StartVertex) +
+                    static_cast<std::size_t>(VertexCount) <=
+                vertexByteSize / streamBinding.stride;
+
+        // The drawn vertices as the backend takes them: as they stand, or
+        // transformed from StartVertex into their own block.
+        EmuD3DDrawBlock block =
+            EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride);
+        UINT drawVertex = StartVertex;
+        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+        {
+            if(!EmuD3DTransformFixedFunction(
+                   "DrawVertices under the Vulkan render path",
+                   vertexBytes +
+                       static_cast<std::size_t>(StartVertex) *
+                           streamBinding.stride,
+                   streamBinding.stride, VertexCount, block))
+            {
+                if(lockedVertexData != nullptr)
+                {
+                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
+                }
+                EmuSwapFS(); // XBox FS
+                return;
+            }
+            drawVertex = 0;
+        }
+
+        const BYTE* source =
+            block.data + static_cast<std::size_t>(drawVertex) * block.stride;
         const BYTE* drawData = nullptr;
         D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
         UINT drawPrimitiveCount = PrimitiveCount;
         if(ready && (DWORD)PrimitiveType == 8) // Quad list: expand to tris
         {
-            if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
+            if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS ||
+               block.stride > 64)
             {
-                ready = false;
-            }
-            else
-            {
-                static BYTE s_VBQuadExpand[EMU_IM_MAXVERTS * 3 / 2 * 64];
-                if(streamBinding.stride > 64)
+                EmuWarning("DrawVertices quad expansion rejected "
+                           "(stride=%lu count=%lu)",
+                           static_cast<unsigned long>(block.stride),
+                           static_cast<unsigned long>(VertexCount));
+                if(lockedVertexData != nullptr)
                 {
-                    ready = false;
+                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
                 }
-                else
+                EmuSwapFS(); // XBox FS
+                return;
+            }
+            static BYTE s_VBQuadExpand[EMU_IM_MAXVERTS * 3 / 2 * 64];
+            BYTE* dst = s_VBQuadExpand;
+            static const UINT quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
+            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
+            {
+                for(UINT k = 0; k < 6; ++k)
                 {
-                    const BYTE* source = vertexBytes +
-                        static_cast<std::size_t>(StartVertex) *
-                            streamBinding.stride;
-                    BYTE* dst = s_VBQuadExpand;
-                    static const UINT quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
-                    for(UINT quad = 0; quad < VertexCount / 4; ++quad)
-                    {
-                        for(UINT k = 0; k < 6; ++k)
-                        {
-                            memcpy(dst,
-                                   source + static_cast<std::size_t>(
-                                                 quad * 4 + quadIndices[k]) *
-                                                 streamBinding.stride,
-                                   streamBinding.stride);
-                            dst += streamBinding.stride;
-                        }
-                    }
-                    drawData = s_VBQuadExpand;
-                    drawPrimitiveType = D3DPT_TRIANGLELIST;
-                    drawPrimitiveCount = VertexCount / 2;
+                    memcpy(dst,
+                           source + static_cast<std::size_t>(
+                                        quad * 4 + quadIndices[k]) *
+                                        block.stride,
+                           block.stride);
+                    dst += block.stride;
                 }
             }
+            drawData = s_VBQuadExpand;
+            drawPrimitiveType = D3DPT_TRIANGLELIST;
+            drawPrimitiveCount = VertexCount / 2;
         }
         else if(ready)
         {
-            drawData = vertexBytes +
-                       static_cast<std::size_t>(StartVertex) *
-                           streamBinding.stride;
+            drawData = source;
         }
 
-        if(ready)
+        if(drawData != nullptr)
         {
-            const unsigned int DiffuseOffset =
-                (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
-            unsigned int TexCoordOffset = 0xFFFFFFFFu;
-            unsigned int TexCoordSets = 0;
-            if((g_EmuCurrentFvf & D3DFVF_TEX1) != 0)
-            {
-                TexCoordOffset = DiffuseOffset != 0xFFFFFFFFu ? 20u : 16u;
-                // Xbox FVF texcoord-size encoding: 3-float sets (cube
-                // directions) -> vec3 mode, 4-float sets (shadow u/v/r/q)
-                // -> single-vec4 mode.
-                const DWORD stage0Size = (g_EmuCurrentFvf >> 16) & 3;
-                if(stage0Size == 1)
-                {
-                    TexCoordSets = 3;
-                }
-                else if(stage0Size == 2)
-                {
-                    TexCoordSets = 5;
-                }
-            }
             cxbx::d3d8::HostBackendDrawUP(
                 drawPrimitiveType, drawPrimitiveCount, drawData,
-                streamBinding.stride, DiffuseOffset, TexCoordOffset,
-                TexCoordSets, 0xFFFFFFFFu);
+                block.stride, block.diffuseOffset, block.texCoordOffset,
+                block.texCoordSets, 0xFFFFFFFFu);
             EmuD3DDrawPost();
         }
         else
@@ -17319,222 +17551,50 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
 
     if(cxbx::d3d8::HostBackendRenders())
     {
-        // P2 render path: pretransformed FVF draws go into the backend
-        // target. XYZRHW streams (optional diffuse) feed the backend
-        // directly. Fixed-function XYZ streams transform CPU-side through
-        // the composite WORLD*VIEW*PROJECTION and the live viewport (Xbox
+        // P2 render path: FVF draws go into the backend target. XYZRHW
+        // streams (optional diffuse) feed the backend directly.
+        // Fixed-function XYZ streams transform CPU-side through the
+        // composite WORLD*VIEW*PROJECTION and the live viewport (Xbox
         // starts with fixed-function lighting disabled; lit FVF draws keep
         // the drop until lighting is modeled).
-        unsigned int DiffuseOffset = 0xFFFFFFFFu;
-        unsigned int DrawPrimitiveCount = PrimitiveCount;
-        const void* DrawData = pVertexStreamZeroData;
-        unsigned int DrawStride = VertexStreamZeroStride;
-        static unsigned char s_TransformedVertices[EMU_IM_MAXVERTS * 20];
-        bool transformed = false;
-
-        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+        if(g_EmuCurrentVertexShaderIsCustom ||
+           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
         {
-            DiffuseOffset =
-                (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
-        }
-        else if((g_EmuCurrentFvf & D3DFVF_XYZ) != 0 &&
-                g_pD3DDevice8 != NULL)
-        {
-            DWORD lighting = 0;
-            if(!cxbx::d3d8::HostBackendGetRenderState(XTL::D3DRS_LIGHTING,
-                                                      &lighting))
-            {
-                g_pD3DDevice8->GetRenderState(XTL::D3DRS_LIGHTING, &lighting);
-            }
-            if(lighting != 0)
-            {
-                static LONG litWarned = 0;
-                if(InterlockedIncrement(&litWarned) <= 5)
-                {
-                    EmuWarning("DrawVerticesUP fixed-function lighting is "
-                               "not modeled under the Vulkan render path "
-                               "(fvf=0x%.08lX); draw dropped",
-                               g_EmuCurrentFvf);
-                }
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-            if(VertexCount > EMU_IM_MAXVERTS)
-            {
-                static LONG countWarned = 0;
-                if(InterlockedIncrement(&countWarned) <= 5)
-                {
-                    EmuWarning("DrawVerticesUP fixed-function transform "
-                               "rejected (count=%lu > %d)",
-                               static_cast<unsigned long>(VertexCount),
-                               EMU_IM_MAXVERTS);
-                }
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-
-            // The host shadow carries the live guest transform and viewport
-            // state (both forwarded on write).
-            XTL::D3DMATRIX world = {};
-            XTL::D3DMATRIX view = {};
-            XTL::D3DMATRIX projection = {};
-            XTL::D3DVIEWPORT8 viewport = {};
-            // Backend mirror first (the SetTransform/SetViewport forwards
-            // record); the device's state store is the fallback.
-            if(!cxbx::d3d8::HostBackendGetTransform(
-                   256, reinterpret_cast<float*>(&world)))
-            {
-                g_pD3DDevice8->GetTransform(
-                    static_cast<XTL::D3DTRANSFORMSTATETYPE>(256), &world);
-            }
-            if(!cxbx::d3d8::HostBackendGetTransform(
-                   XTL::D3DTS_VIEW, reinterpret_cast<float*>(&view)))
-            {
-                g_pD3DDevice8->GetTransform(XTL::D3DTS_VIEW, &view);
-            }
-            if(!cxbx::d3d8::HostBackendGetTransform(
-                   XTL::D3DTS_PROJECTION, reinterpret_cast<float*>(&projection)))
-            {
-                g_pD3DDevice8->GetTransform(XTL::D3DTS_PROJECTION, &projection);
-            }
-            {
-                float recordedViewport[6] = {};
-                if(cxbx::d3d8::HostBackendGetViewport(recordedViewport))
-                {
-                    viewport.X = static_cast<DWORD>(recordedViewport[0]);
-                    viewport.Y = static_cast<DWORD>(recordedViewport[1]);
-                    viewport.Width = static_cast<DWORD>(recordedViewport[2]);
-                    viewport.Height = static_cast<DWORD>(recordedViewport[3]);
-                    viewport.MinZ = recordedViewport[4];
-                    viewport.MaxZ = recordedViewport[5];
-                }
-                else
-                {
-                    g_pD3DDevice8->GetViewport(&viewport);
-                }
-            }
-
-            // Composite row-vector transform: clip = v * WORLD * VIEW * PROJ.
-            float composite[4][4] = {};
-            const XTL::D3DMATRIX* chain[2] = { &view, &projection };
-            const XTL::D3DMATRIX* stage = &world;
-            for(int stageIndex = 0; stageIndex < 2; ++stageIndex)
-            {
-                const XTL::D3DMATRIX* next = chain[stageIndex];
-                float result[4][4] = {};
-                for(int row = 0; row < 4; ++row)
-                {
-                    for(int col = 0; col < 4; ++col)
-                    {
-                        float sum = 0.0f;
-                        for(int k = 0; k < 4; ++k)
-                        {
-                            sum += stage->m[row][k] * next->m[k][col];
-                        }
-                        result[row][col] = sum;
-                    }
-                }
-                memcpy(composite, result, sizeof(composite));
-                stage = reinterpret_cast<const XTL::D3DMATRIX*>(composite);
-            }
-
-            // Source diffuse position within the guest FVF: XYZ, then
-            // NORMAL, then POINTSIZE, then DIFFUSE.
-            unsigned int sourceDiffuse = 12;
-            if((g_EmuCurrentFvf & D3DFVF_NORMAL) != 0)
-            {
-                sourceDiffuse += 12;
-            }
-            if((g_EmuCurrentFvf & D3DFVF_PSIZE) != 0)
-            {
-                sourceDiffuse += 4;
-            }
-            const bool hasDiffuse = (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0;
-
-            const unsigned char* source =
-                static_cast<const unsigned char*>(pVertexStreamZeroData);
-            for(UINT vertex = 0; vertex < VertexCount; ++vertex)
-            {
-                const BYTE* in = source + static_cast<size_t>(vertex) * VertexStreamZeroStride;
-                float x = 0.0f;
-                float y = 0.0f;
-                float z = 0.0f;
-                memcpy(&x, in, sizeof(x));
-                memcpy(&y, in + 4, sizeof(y));
-                memcpy(&z, in + 8, sizeof(z));
-
-                const float clip[4] = {
-                    x * composite[0][0] + y * composite[1][0] +
-                        z * composite[2][0] + composite[3][0],
-                    x * composite[0][1] + y * composite[1][1] +
-                        z * composite[2][1] + composite[3][1],
-                    x * composite[0][2] + y * composite[1][2] +
-                        z * composite[2][2] + composite[3][2],
-                    x * composite[0][3] + y * composite[1][3] +
-                        z * composite[2][3] + composite[3][3],
-                };
-                float w = clip[3];
-                if(w < 1e-8f && w > -1e-8f)
-                {
-                    w = w < 0.0f ? -1e-8f : 1e-8f;
-                }
-                const float ndcX = clip[0] / w;
-                const float ndcY = clip[1] / w;
-                const float ndcZ = clip[2] / w;
-                // D3D viewport mapping (y flips from NDC's up-positive to
-                // the framebuffer's down-positive pixels).
-                const float screenX =
-                    static_cast<float>(viewport.X) +
-                    (ndcX + 1.0f) * static_cast<float>(viewport.Width) / 2.0f;
-                const float screenY =
-                    static_cast<float>(viewport.Y) +
-                    (1.0f - ndcY) * static_cast<float>(viewport.Height) / 2.0f;
-                const float screenZ =
-                    viewport.MinZ +
-                    ndcZ * (viewport.MaxZ - viewport.MinZ);
-
-                unsigned char* out =
-                    s_TransformedVertices + static_cast<size_t>(vertex) * 20;
-                memcpy(out, &screenX, sizeof(screenX));
-                memcpy(out + 4, &screenY, sizeof(screenY));
-                memcpy(out + 8, &screenZ, sizeof(screenZ));
-                const float rhw = 1.0f / w;
-                memcpy(out + 12, &rhw, sizeof(rhw));
-                DWORD diffuse = 0;
-                if(hasDiffuse)
-                {
-                    memcpy(&diffuse, in + sourceDiffuse, sizeof(diffuse));
-                }
-                memcpy(out + 16, &diffuse, sizeof(diffuse));
-            }
-
-            DrawData = s_TransformedVertices;
-            DrawStride = 20;
-            DiffuseOffset = hasDiffuse ? 16u : 0xFFFFFFFFu;
-            transformed = true;
-        }
-        else
-        {
-            static LONG fvfWarned = 0;
-            if(InterlockedIncrement(&fvfWarned) <= 5)
-            {
-                EmuWarning("DrawVerticesUP under the Vulkan render path "
-                           "requires XYZRHW (fvf=0x%.08lX)",
-                           g_EmuCurrentFvf);
-            }
+            EmuD3DReportRefusedDraw("DrawVerticesUP under the Vulkan render path",
+                                    EmuD3DFixedFunctionRefusal(),
+                                    g_EmuCurrentFvf, (DWORD)PrimitiveType,
+                                    VertexCount);
             EmuSwapFS(); // XBox FS
             return;
         }
+        EmuD3DDrawBlock block;
+        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+        {
+            block = EmuD3DPretransformedBlock(
+                static_cast<const BYTE*>(pVertexStreamZeroData),
+                VertexStreamZeroStride);
+        }
+        else if(!EmuD3DTransformFixedFunction(
+                    "DrawVerticesUP under the Vulkan render path",
+                    static_cast<const BYTE*>(pVertexStreamZeroData),
+                    VertexStreamZeroStride, VertexCount, block))
+        {
+            EmuSwapFS(); // XBox FS
+            return;
+        }
+
+        UINT DrawPrimitiveCount = PrimitiveCount;
+        const void* DrawData = block.data;
         if(PrimitiveType == 8) // quad list: expand each quad to two triangles
         {
             static unsigned char s_QuadExpand[EMU_IM_MAXVERTS * 3 / 2 * 64];
-            if(DrawStride > 64 ||
+            if(block.stride > 64 ||
                VertexCount > EMU_IM_MAXVERTS ||
                VertexCount % 4 != 0)
             {
                 EmuWarning("DrawVerticesUP quad expansion rejected "
                            "(stride=%lu count=%lu)",
-                           static_cast<unsigned long>(DrawStride),
+                           static_cast<unsigned long>(block.stride),
                            static_cast<unsigned long>(VertexCount));
                 EmuSwapFS(); // XBox FS
                 return;
@@ -17547,38 +17607,19 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
                 static const UINT quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
                 for(UINT k = 0; k < 6; ++k)
                 {
-                    memcpy(dst, src + static_cast<size_t>(quad * 4 + quadIndices[k]) * DrawStride,
-                           DrawStride);
-                    dst += DrawStride;
+                    memcpy(dst, src + static_cast<size_t>(quad * 4 + quadIndices[k]) * block.stride,
+                           block.stride);
+                    dst += block.stride;
                 }
             }
             DrawPrimitiveCount = VertexCount / 2; // 6 verts per quad -> 2 tris
             DrawData = s_QuadExpand;
         }
-        unsigned int TexCoordOffset = 0xFFFFFFFFu;
-        unsigned int TexCoordSets = 0;
-        if(!transformed && (g_EmuCurrentFvf & D3DFVF_TEX1) != 0)
-        {
-            TexCoordOffset = DiffuseOffset != 0xFFFFFFFFu ? 20u : 16u;
-            // Stage-0 set size selects the renderer's texcoord layout:
-            // Xbox's FVF size encoding is nonstandard (TEXTUREFORMAT2=0
-            // default, 3=1, 4=2, 1=3 in the per-set bits). 3-float sets
-            // (cube directions) take the vec3 mode; 4-float sets (shadow
-            // u/v/r/q) take the single-vec4 mode.
-            const DWORD stage0Size = (g_EmuCurrentFvf >> 16) & 3;
-            if(stage0Size == 1)
-            {
-                TexCoordSets = 3;
-            }
-            else if(stage0Size == 2)
-            {
-                TexCoordSets = 5;
-            }
-        }
         cxbx::d3d8::HostBackendDrawUP(PCPrimitiveType, DrawPrimitiveCount,
-                                      DrawData, DrawStride, DiffuseOffset,
-                                      TexCoordOffset, TexCoordSets,
-                                      0xFFFFFFFFu);
+                                      DrawData, block.stride,
+                                      block.diffuseOffset,
+                                      block.texCoordOffset,
+                                      block.texCoordSets, 0xFFFFFFFFu);
         EmuD3DDrawPost();
         EmuSwapFS(); // XBox FS
         return;
@@ -17663,15 +17704,20 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
         return;
     }
 
-    if(VertexStreamZeroStride == 0 || (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+    if(VertexStreamZeroStride == 0)
     {
-        static LONG fvfWarned = 0;
-        if(InterlockedIncrement(&fvfWarned) <= 5)
-        {
-            EmuWarning("DrawIndexedVerticesUP under the Vulkan render path "
-                       "requires XYZRHW (fvf=0x%.08lX)",
-                       g_EmuCurrentFvf);
-        }
+        EmuD3DReportRefusedDraw("DrawIndexedVerticesUP under the Vulkan render path",
+                                "requires a vertex stride", g_EmuCurrentFvf,
+                                (DWORD)PrimitiveType, VertexCount);
+        EmuSwapFS(); // XBox FS
+        return;
+    }
+    if(g_EmuCurrentVertexShaderIsCustom ||
+       (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
+    {
+        EmuD3DReportRefusedDraw("DrawIndexedVerticesUP under the Vulkan render path",
+                                EmuD3DFixedFunctionRefusal(), g_EmuCurrentFvf,
+                                (DWORD)PrimitiveType, VertexCount);
         EmuSwapFS(); // XBox FS
         return;
     }
@@ -17747,18 +17793,26 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
 
     if(cxbx::d3d8::HostBackendRenders())
     {
-        // Indexed user-pointer draws go straight to the backend with the
-        // caller's vertex block (the layout DrawIndexedVertices forwards).
-        const unsigned int DiffuseOffset =
-            (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
-        const unsigned int TexCoordOffset =
-            (g_EmuCurrentFvf & D3DFVF_TEX1) != 0
-                ? (DiffuseOffset != 0xFFFFFFFFu ? 20u : 16u)
-                : 0xFFFFFFFFu;
+        // Indexed user-pointer draws: the caller's vertex block, as it
+        // stands when pretransformed or transformed first when it is a
+        // fixed-function XYZ stream (the layout DrawIndexedVertices takes).
+        EmuD3DDrawBlock block = EmuD3DPretransformedBlock(
+            static_cast<const BYTE*>(pVertexStreamZeroData),
+            VertexStreamZeroStride);
+        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0 &&
+           !EmuD3DTransformFixedFunction(
+               "DrawIndexedVerticesUP under the Vulkan render path",
+               static_cast<const BYTE*>(pVertexStreamZeroData),
+               VertexStreamZeroStride, spanVertexCount, block))
+        {
+            EmuSwapFS(); // XBox FS
+            return;
+        }
         cxbx::d3d8::HostBackendDrawIndexed(
-            drawPrimitiveType, drawPrimitiveCount, pVertexStreamZeroData,
-            spanVertexCount, VertexStreamZeroStride, DiffuseOffset,
-            TexCoordOffset, drawIndices, indexCount, 0, 0, 0xFFFFFFFFu);
+            drawPrimitiveType, drawPrimitiveCount, block.data,
+            spanVertexCount, block.stride, block.diffuseOffset,
+            block.texCoordOffset, drawIndices, indexCount, 0,
+            block.texCoordSets, 0xFFFFFFFFu);
         EmuD3DDrawPost();
         EmuSwapFS(); // XBox FS
         return;
@@ -17851,16 +17905,14 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
     {
         // Indexed draws under the Vulkan render path: pull the current
         // stream-0 and index-buffer bytes and hand the staging blocks to
-        // the backend (fixed-function XYZRHW FVF, mirroring DrawVerticesUP).
-        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+        // the backend, mirroring DrawVerticesUP. An XYZRHW FVF is already
+        // screen space; a fixed-function XYZ FVF is transformed first.
+        if(g_EmuCurrentVertexShaderIsCustom ||
+           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
         {
-            static LONG fvfWarned = 0;
-            if(InterlockedIncrement(&fvfWarned) <= 5)
-            {
-                EmuWarning("DrawIndexedVertices under the Vulkan render path "
-                           "requires XYZRHW (fvf=0x%.08lX)",
-                           g_EmuCurrentFvf);
-            }
+            EmuD3DReportRefusedDraw("DrawIndexedVertices under the Vulkan render path",
+                                    EmuD3DFixedFunctionRefusal(), g_EmuCurrentFvf,
+                                    (DWORD)PrimitiveType, VertexCount);
             EmuSwapFS(); // XBox FS
             return;
         }
@@ -17981,19 +18033,39 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
             }
         }
 
+        // The vertices as the backend takes them: the buffer as it stands
+        // from its start (the SetIndices base vertex offsets the indices),
+        // or the indexed span transformed into its own block.
+        EmuD3DDrawBlock block =
+            EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride);
+        int drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
+        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+        {
+            if(EmuD3DTransformFixedFunction(
+                   "DrawIndexedVertices under the Vulkan render path",
+                   vertexBytes, streamBinding.stride, drawVertexCount, block))
+            {
+                drawVertexOffset = 0;
+            }
+            else
+            {
+                if(lockedVertexData != nullptr)
+                {
+                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
+                }
+                indexBytes.Release();
+                EmuSwapFS(); // XBox FS
+                return;
+            }
+        }
+
         if(ready)
         {
-            const unsigned int DiffuseOffset =
-                (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
-            const unsigned int TexCoordOffset =
-                (g_EmuCurrentFvf & D3DFVF_TEX1) != 0
-                    ? (DiffuseOffset != 0xFFFFFFFFu ? 20u : 16u)
-                    : 0xFFFFFFFFu;
             cxbx::d3d8::HostBackendDrawIndexed(
-                drawPrimitiveType, drawPrimitiveCount, vertexBytes,
-                drawVertexCount, streamBinding.stride, DiffuseOffset,
-                TexCoordOffset, drawIndices, indexCount,
-                static_cast<int>(indexBinding.baseVertex), 0, 0xFFFFFFFFu);
+                drawPrimitiveType, drawPrimitiveCount, block.data,
+                drawVertexCount, block.stride, block.diffuseOffset,
+                block.texCoordOffset, drawIndices, indexCount,
+                drawVertexOffset, block.texCoordSets, 0xFFFFFFFFu);
             EmuD3DDrawPost();
         }
         else

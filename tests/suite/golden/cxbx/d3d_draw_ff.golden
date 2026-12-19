@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe d3d_draw_ff
+#result d3d_draw_ff verdict=PASS checks=24 fail=0

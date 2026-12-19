@@ -332,6 +332,20 @@ if build_host_asan
     suite : 'sanitizer',
   )
 
+  # The unlit fixed-function vertex transform the HLE draw calls share.
+  host_d3d_fixed_function_test = executable(
+    'host_d3d_fixed_function_test',
+    'd3d_fixed_function.cpp',
+    include_directories : cxbx_public_inc,
+  )
+
+  test(
+    'host-d3d-fixed-function',
+    host_d3d_fixed_function_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
   host_asan_runtime_probe = executable(
     'host_asan_runtime_probe',
     'asan_runtime_probe.cpp',
@@ -448,6 +462,16 @@ host_vsh_recompiler_test = executable(
 )
 
 test('host-vsh-recompiler', host_vsh_recompiler_test)
+
+# The unlit fixed-function vertex transform the HLE draw calls share.
+host_d3d_fixed_function_test = executable(
+  'host_d3d_fixed_function_test',
+  'd3d_fixed_function.cpp',
+  include_directories : cxbx_public_inc,
+  install : false,
+)
+
+test('host-d3d-fixed-function', host_d3d_fixed_function_test)
 
 host_trace_core_test = executable(
   'host_trace_core_test',

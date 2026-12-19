@@ -1,0 +1,9 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that an
+# unlit fixed-function XYZ stream draws through DrawVertices,
+# DrawIndexedVertices, DrawVerticesUP and DrawIndexedVerticesUP, transformed
+# by the world, view and projection matrices and the live viewport.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
