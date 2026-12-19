@@ -12128,7 +12128,16 @@ static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
 static bool EmuTryEmulateGdtPatch(LPEXCEPTION_POINTERS e)
 {
     if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+       e->ExceptionRecord->NumberParameters < 2 ||
        e->ContextRecord->Eip >= 0x04000000)
+        return false;
+
+    // A fault on the instruction fetch itself (the guest called through a null
+    // or dangling pointer) leaves nothing to decode. The first byte read below
+    // is hoisted out of the __try (the compiler raises the try level only
+    // after the first compares), so reading an unmapped Eip would fault again
+    // inside this filter and replace the real report with the nested fault.
+    if((ULONG)e->ExceptionRecord->ExceptionInformation[1] == e->ContextRecord->Eip)
         return false;
 
     __try
