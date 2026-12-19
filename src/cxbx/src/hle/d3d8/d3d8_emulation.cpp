@@ -5444,6 +5444,7 @@ static void EmuD3DPerfFrameBoundary(void)
 static void EmuFlushBoundHostTextureLocks();
 static void EmuTraceBoundTextureAtDraw();
 static void EmuDumpBoundTextureAtDraw();
+static XTL::IDirect3DBaseTexture8* EmuBoundHostTexture(DWORD stage);
 
 static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
                            DWORD primitiveCount)
@@ -5487,20 +5488,20 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
         // stage-0 colour op. A textured quad that renders flat white has
         // either lost its binding between SetTexture and the draw, or has a
         // stage op that ignores the texture -- the trace could not tell those
-        // apart while it reported only the shader handles.
+        // apart while it reported only the shader handles. The binding lives
+        // in the HLE (the device object is never told), so it is read from
+        // there; a YUV texture has a guest resource but no host object.
         XTL::IDirect3DBaseTexture8* boundTexture = NULL;
         DWORD stage0ColorOp = 0;
         DWORD stage0ColorArg1 = 0;
         if(g_pD3DDevice8 != 0)
         {
-            g_pD3DDevice8->GetTexture(0, &boundTexture);
-            if(boundTexture != NULL)
-                boundTexture->Release(); // GetTexture adds a reference
+            boundTexture = EmuBoundHostTexture(0);
             g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLOROP, &stage0ColorOp);
             g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLORARG1, &stage0ColorArg1);
         }
         printf("DRAW| frame=%lu draw=%lu %s prim=%lu count=%lu vsh=0x%08lX "
-               "psh=0x%08lX tex0=0x%08lX yuv=%u op=%lu arg1=0x%lX%s\n",
+               "psh=0x%08lX tex0=0x%08lX guest0=0x%08lX yuv=%u op=%lu arg1=0x%lX%s\n",
                static_cast<unsigned long>(g_D3DDebugFrame),
                static_cast<unsigned long>(index), what,
                static_cast<unsigned long>(pcPrimitiveType),
@@ -5508,6 +5509,7 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
                static_cast<unsigned long>(vertexShader),
                static_cast<unsigned long>(g_EmuCurrentPixelShaderHandle),
                reinterpret_cast<unsigned long>(boundTexture),
+               reinterpret_cast<unsigned long>(g_EmuBoundGuestTextures[0]),
                g_bStage0ConvertedYuv ? 1u : 0u,
                static_cast<unsigned long>(stage0ColorOp),
                static_cast<unsigned long>(stage0ColorArg1),
@@ -8586,6 +8588,14 @@ static void EmuFlushHostTextureLocks(XTL::IDirect3DBaseTexture8* baseTexture)
 }
 
 static XTL::IDirect3DBaseTexture8* g_EmuBoundHostTextures[EmuXboxTextureStageCount] = {};
+
+// The texture bound on a stage. SetTexture keeps the binding here and stages
+// the upload into the backend; the device object is never told.
+static XTL::IDirect3DBaseTexture8* EmuBoundHostTexture(DWORD stage)
+{
+    return stage < EmuXboxTextureStageCount ? g_EmuBoundHostTextures[stage]
+                                            : nullptr;
+}
 
 static void EmuFlushBoundHostTextureLocks()
 {
@@ -16360,10 +16370,14 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
     const EmuVshCpuVertex* drawVertices = vertices;
     __try
     {
-        XTL::IDirect3DBaseTexture8* stage0Texture = nullptr;
-        const bool stage0TextureBound =
-            SUCCEEDED(g_pD3DDevice8->GetTexture(0, &stage0Texture)) &&
-            stage0Texture != nullptr;
+        // The bindings live in the HLE (the device object is never told);
+        // the references taken here are released below.
+        XTL::IDirect3DBaseTexture8* stage0Texture = EmuBoundHostTexture(0);
+        if(stage0Texture != nullptr)
+        {
+            stage0Texture->AddRef();
+        }
+        const bool stage0TextureBound = stage0Texture != nullptr;
         const bool stage0TextureHasData = EmuHostTextureHasData(stage0Texture);
         DWORD stage0TextureType = 0;
         DWORD stage0TextureFormat = 0;
@@ -16384,14 +16398,16 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                 }
             }
         }
-        XTL::IDirect3DBaseTexture8* stage3Texture = nullptr;
         DWORD stage3TextureType = 0;
         DWORD stage3TextureFormat = 0;
         UINT stage3TextureWidth = 0;
         UINT stage3TextureHeight = 0;
-        const bool stage3TextureBound =
-            SUCCEEDED(g_pD3DDevice8->GetTexture(3, &stage3Texture)) &&
-            stage3Texture != nullptr;
+        XTL::IDirect3DBaseTexture8* stage3Texture = EmuBoundHostTexture(3);
+        if(stage3Texture != nullptr)
+        {
+            stage3Texture->AddRef();
+        }
+        const bool stage3TextureBound = stage3Texture != nullptr;
         const bool stage3TextureHasData = EmuHostTextureHasData(stage3Texture);
         if(stage3Texture != nullptr)
         {
