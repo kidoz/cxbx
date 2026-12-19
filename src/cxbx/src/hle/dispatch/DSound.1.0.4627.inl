@@ -2043,14 +2043,15 @@ OOVPATable DSound_1_0_4627[] =
     },
     // IDirectSoundBuffer @8 wrapper family (patch-all FALLBACK; must stay
     // the LAST DSOUND entry so every specifically-hooked member is already
-    // E9-patched and skipped)
+    // E9-patched and skipped). Its argument is whatever the swept member
+    // takes, so it cannot go to a member's own handler.
     {
         (OOVPA*)&IDirectSoundBuffer_Setter8_1_0_4627,
 
-        XTL::EmuIDirectSoundBuffer8_SetMixBins,
+        XTL::EmuCDirectSoundVoice_AcceptSetter,
 
         #ifdef _DEBUG_TRACE
-        "EmuIDirectSoundBuffer8_SetMixBins (setter8 fallback)",
+        "EmuCDirectSoundVoice_AcceptSetter (setter8 fallback)",
         #endif
 
         OOVPA_FLAG_PATCH_ALL

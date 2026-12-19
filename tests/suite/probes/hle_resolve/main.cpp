@@ -23,6 +23,19 @@
 extern "C" ULONG __cdecl DbgPrint(const char* Format, ...);
 extern "C" VOID __stdcall HalReturnToFirmware(ULONG Routine);
 
+// Undocumented dsound.lib exports (no XDK header declares them): the standalone
+// 3D calculator and the Set3DVoiceData entry points that apply its results.
+extern "C" {
+void WINAPI IDirectSound3DCalculator_Calculate3D(void* pListener, void* pBuffer);
+void WINAPI IDirectSound3DCalculator_GetVoiceData(const void* pListener, const void* pBuffer,
+                                                  const void* pI3DL2Listener,
+                                                  const void* pI3DL2Buffer, void* pVoiceData);
+HRESULT WINAPI IDirectSoundBuffer_Set3DVoiceData(LPDIRECTSOUNDBUFFER pBuffer,
+                                                 const void* pVoiceData);
+HRESULT WINAPI IDirectSoundStream_Set3DVoiceData(LPDIRECTSOUNDSTREAM pStream,
+                                                 const void* pVoiceData);
+}
+
 // --------------------------------------------------------------------------
 // trace harness (same protocol as every probe; see tests/suite/README.md)
 // --------------------------------------------------------------------------
@@ -76,6 +89,9 @@ static DWORD jump_target(const unsigned char* p)
 static int is_hle_patched(const void* fn)
 {
     const unsigned char* p = (const unsigned char*)fn;
+    // A frame thunk some entries use: push ebp; mov ebp, esp; pop ebp; jmp.
+    if(p[0] == 0x55 && p[1] == 0x8B && p[2] == 0xEC && p[3] == 0x5D && p[4] == 0xE9)
+        p += 4;
     if(p[0] != 0xE9)
         return 0;
     DWORD tgt = jump_target(p);
@@ -205,6 +221,13 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSoundBuffer_SetVolume, 1),
     XF(IDirectSoundBuffer_SetCurrentPosition, 1),
     XF(IDirectSoundBuffer_GetCurrentPosition, 1),
+    // Mix-bin volumes, voice properties and pitch (SetMixBins is listed with
+    // the ring-buffer surface below). CDirectSoundVoice::SetMixBins and
+    // CDirectSoundVoice::SetMixBinVolumes are byte-identical, so those two
+    // chains start at a byte-unique CMcpxVoiceClient method.
+    XF(IDirectSoundBuffer_SetMixBinVolumes, 1),
+    XF(IDirectSoundBuffer_GetVoiceProperties, 1),
+    XF(IDirectSoundBuffer_SetPitch, 1),
     // Ring-buffer surface (the NestopiaX soundNES.cpp pattern). Unlock stays
     // 0: ~20 bytes of mostly relocations with a byte-identical twin in real
     // title images and no call to discriminate by -- unhookable; the guest
@@ -214,18 +237,29 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSoundBuffer_SetMixBins, 1),
     XF(IDirectSoundBuffer_GetStatus, 1),
     // Per-frame pump + the stream wrappers NestopiaX's music path drives.
-    // The four expect=0 stream setters are twin forests all the way down
-    // (wrapper, internal, and voice-level callees all byte-collide) --
-    // documented debt; their un-HLE'd wrappers run guest code against the
-    // fake X_CDirectSoundStream object.
+    // SetEG stays 0: it is not registered. Its CDirectSoundVoice thunk is one
+    // of three byte-identical 19-byte thunks (with SetFilter and SetLFO), so
+    // hooking it takes a callee-anchored chain like the mix-bin setters --
+    // documented debt; the un-HLE'd wrapper runs guest code against the fake
+    // X_CDirectSoundStream object.
     XF(DirectSoundDoWork, 1),
     XF(XAudioDownloadEffectsImage, 1),
     XF(DirectSoundUseFullHRTF, 1),
     XF(IDirectSoundStream_Pause, 1),
     XF(IDirectSoundStream_FlushEx, 1),
     XF(IDirectSoundStream_SetEG, 0),
-    XF(IDirectSoundStream_SetMixBins, 0),
+    XF(IDirectSoundStream_SetMixBins, 1),
+    XF(IDirectSoundStream_SetMixBinVolumes, 1),
+    XF(IDirectSoundStream_GetVoiceProperties, 1),
+    XF(IDirectSoundStream_SetPitch, 1),
     XF(IDirectSoundStream_SetVolume, 1),
+    // The standalone 3D calculator (undocumented exports) and the entry points
+    // that apply its results. Un-hooked, that library code calls through a
+    // table only the XDK's own DirectSoundCreate initialises.
+    XF(IDirectSound3DCalculator_Calculate3D, 1),
+    XF(IDirectSound3DCalculator_GetVoiceData, 1),
+    XF(IDirectSoundBuffer_Set3DVoiceData, 1),
+    XF(IDirectSoundStream_Set3DVoiceData, 1),
 };
 
 // XAPI input family (Xapi.1.0.5849.inl). These are the functions a title's

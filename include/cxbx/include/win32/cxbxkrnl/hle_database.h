@@ -187,7 +187,7 @@ enum XRefDataBaseOffset
     XREF_DS5849_BUF_SETCURRENTPOS,
     XREF_DS5849_BUF_GETCURRENTPOS,
     XREF_DS5849_BUF_LOCK,
-    XREF_DS5849_BUF_SETMIXBINS_T,
+    XREF_DS5849_VOICE_SETMIXBINS,
     XREF_DS5849_BUF_SETMIXBINS,
     XREF_DS5849_BUF_GETSTATUS_T,
     XREF_DS5849_BUF_GETSTATUS,
@@ -297,7 +297,24 @@ enum XRefDataBaseOffset
     XREF_XACT5849_SOUNDBANK_PLAY,
     XREF_XACT5849_REGISTER_NOTIFICATION,
     XREF_XACT5849_UNREGISTER_NOTIFICATION,
-    XREF_XACT5849_FLUSH_NOTIFICATION
+    XREF_XACT5849_FLUSH_NOTIFICATION,
+    // XDK 5558-5933 DSOUND voice methods. CDirectSoundVoice::SetMixBins is
+    // byte-identical to CDirectSoundVoice::SetMixBinVolumes, so a chain can
+    // only start at a byte-unique MCPX leaf: MCPX_ = CMcpxVoiceClient
+    // method, VOICE_ = CDirectSoundVoice thunk, BUF_ = CDirectSoundBuffer
+    // wrapper.
+    XREF_DS5849_MCPX_SETMIXBINS,
+    XREF_DS5849_MCPX_SETVOLUME,
+    XREF_DS5849_VOICE_SETMIXBINVOLUMES,
+    XREF_DS5849_BUF_SETMIXBINVOLUMES,
+    XREF_DS5849_BUF_GETVOICEPROPS,
+    XREF_DS5849_BUF_SETPITCH,
+    // XDK 5558-5933 DSOUND Set3DVoiceData. The buffer and stream wrappers are
+    // byte-identical to their siblings, so those chains start at the
+    // byte-unique CDirectSoundVoice thunk (VOICE_ = that thunk, BUF_ = the
+    // CDirectSoundBuffer wrapper).
+    XREF_DS5849_VOICE_SET3DVOICEDATA,
+    XREF_DS5849_BUF_SET3DVOICEDATA
 };
 
 #endif

@@ -903,15 +903,54 @@ SOOVPA<9> IDirectSoundBuffer8_Lock_1_0_5849 =
     }
 };
 
-// ?SetMixBins@CDirectSoundVoice@DirectSound@@QAGJPBU_DSMIXBINS@@@Z (dsound.lib, 29 bytes)
+// IDirectSoundBuffer::SetMixBins and IDirectSoundStream::SetMixBins.
+//
+// CDirectSoundVoice::SetMixBins is byte-identical to
+// CDirectSoundVoice::SetMixBinVolumes: both are "push esi; ...; call the
+// CDirectSoundVoiceSettings setter; ...; call the CMcpxVoiceClient method;
+// pop esi; ret 8". Their 29-byte thunks cannot be told apart by bytes, so a
+// chain starting there takes whichever twin comes first in the image. Each
+// chain therefore starts at a byte-unique CMcpxVoiceClient method and climbs
+// by call target: MCPX_ is the client method, VOICE_ the voice thunk,
+// BUF_ the CDirectSoundBuffer wrapper.
+
+// ?SetMixBins@CMcpxVoiceClient@DirectSound@@QAEJXZ
+// (dsound.lib 5849, 193 bytes).
 // XRef-save signature (chain leaf, byte-unique).
-SOOVPA<8> CDirectSoundBuffer_SetMixBinsT_1_0_5849 =
+SOOVPA<12> CMcpxVoiceClient_SetMixBins_1_0_5849 =
 {
-    0, 8, XREF_DS5849_BUF_SETMIXBINS_T, 0,
+    0, 12, XREF_DS5849_MCPX_SETMIXBINS, 0,
     {
+        { 0x00, 0x55 },
+        { 0x10, 0xE8 },
+        { 0x22, 0x14 },
+        { 0x34, 0xCE },
+        { 0x45, 0x10 },
+        { 0x57, 0x56 },
+        { 0x68, 0xFC },
+        { 0x7A, 0x00 },
+        { 0x8B, 0xFE },
+        { 0x9D, 0xFE },
+        { 0xAE, 0x42 },
+        { 0xC0, 0xC3 }
+    }
+};
+
+// ?SetMixBins@CDirectSoundVoice@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 29 bytes; call@0x15 -> MCPX voice client).
+// XRef chain level: saved to XREF_DS5849_VOICE_SETMIXBINS, discriminated by callee.
+SOOVPA<13> CDirectSoundVoice_SetMixBins_1_0_5849 =
+{
+    0, 13, XREF_DS5849_VOICE_SETMIXBINS, 1,
+    {
+        { 0x15, XREF_DS5849_MCPX_SETMIXBINS },
         { 0x00, 0x56 },
-        { 0x04, 0x08 },
-        { 0x08, 0x0C },
+        { 0x01, 0x8B },
+        { 0x02, 0x74 },
+        { 0x03, 0x24 },
+        { 0x05, 0xFF },
+        { 0x07, 0x24 },
+        { 0x0A, 0x4E },
         { 0x0C, 0xE8 },
         { 0x11, 0x8B },
         { 0x14, 0xE8 },
@@ -920,36 +959,183 @@ SOOVPA<8> CDirectSoundBuffer_SetMixBinsT_1_0_5849 =
     }
 };
 
-// ?SetMixBins@CDirectSoundBuffer@DirectSound@@QAGJPBU_DSMIXBINS@@@Z (dsound.lib, 78 bytes; call@0x32 ?SetMixBins@CDirectSoundVoice@DirectSound@@QAGJPBU_DSMIXBINS@@@Z -> XREF_DS5849_BUF_SETMIXBINS_T)
+// ?SetMixBins@CDirectSoundBuffer@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 78 bytes; call@0x32 -> voice SetMixBins).
 // XRef chain level: saved to XREF_DS5849_BUF_SETMIXBINS, discriminated by callee.
-SOOVPA<9> CDirectSoundBuffer_SetMixBins_1_0_5849 =
+SOOVPA<13> CDirectSoundBuffer_SetMixBins_1_0_5849 =
 {
-    0, 9, XREF_DS5849_BUF_SETMIXBINS, 1,
+    0, 13, XREF_DS5849_BUF_SETMIXBINS, 1,
     {
-        { 0x32, XREF_DS5849_BUF_SETMIXBINS_T },
+        { 0x32, XREF_DS5849_VOICE_SETMIXBINS },
         { 0x00, 0x56 },
-        { 0x0C, 0x00 },
-        { 0x16, 0x68 },
-        { 0x21, 0xB8 },
-        { 0x2C, 0x10 },
-        { 0x37, 0xF6 },
-        { 0x42, 0x15 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
         { 0x4D, 0x00 }
     }
 };
 
-// _IDirectSoundBuffer_SetMixBins@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DS5849_BUF_SETMIXBINS)
-SOOVPA<9> IDirectSoundBuffer8_SetMixBins_1_0_5849 =
+// ?SetMixBins@CDirectSoundStream@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 82 bytes; call@0x36 -> voice SetMixBins).
+SOOVPA<13> CDirectSoundStream_SetMixBins_1_0_5849 =
 {
-    0, 9, -1, 1,
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5849_VOICE_SETMIXBINS },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x16, 0x68 },
+        { 0x1C, 0x15 },
+        { 0x24, 0x00 },
+        { 0x2C, 0x57 },
+        { 0x33, 0x04 },
+        { 0x3A, 0x85 },
+        { 0x40, 0x68 },
+        { 0x4B, 0x8B },
+        { 0x51, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetMixBins@8 (dsound.lib 5849, 28 bytes;
+// call@0x15 -> XREF_DS5849_BUF_SETMIXBINS)
+SOOVPA<13> IDirectSoundBuffer8_SetMixBins_1_0_5849 =
+{
+    0, 13, -1, 1,
     {
         { 0x15, XREF_DS5849_BUF_SETMIXBINS },
         { 0x00, 0x8B },
-        { 0x03, 0x04 },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
         { 0x07, 0x08 },
-        { 0x0B, 0xC0 },
-        { 0x0F, 0x1B },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
         { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// IDirectSoundBuffer::SetMixBinVolumes and IDirectSoundStream::SetMixBinVolumes,
+// the other twin: its voice thunk is the one whose tail call lands on
+// CMcpxVoiceClient::SetVolume.
+
+// ?SetVolume@CMcpxVoiceClient@DirectSound@@QAEJXZ (dsound.lib 5849, 152 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> CMcpxVoiceClient_SetVolume_1_0_5849 =
+{
+    0, 12, XREF_DS5849_MCPX_SETVOLUME, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0D, 0x8D },
+        { 0x1B, 0x8D },
+        { 0x29, 0x64 },
+        { 0x36, 0xEA },
+        { 0x44, 0x0C },
+        { 0x52, 0xC7 },
+        { 0x60, 0x82 },
+        { 0x6D, 0x54 },
+        { 0x7B, 0xFE },
+        { 0x89, 0x72 },
+        { 0x97, 0xC3 }
+    }
+};
+
+// ?SetMixBinVolumes@CDirectSoundVoice@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 29 bytes; call@0x15 -> MCPX voice client SetVolume).
+// XRef chain level: saved to XREF_DS5849_VOICE_SETMIXBINVOLUMES, discriminated by callee.
+SOOVPA<13> CDirectSoundVoice_SetMixBinVolumes_1_0_5849 =
+{
+    0, 13, XREF_DS5849_VOICE_SETMIXBINVOLUMES, 1,
+    {
+        { 0x15, XREF_DS5849_MCPX_SETVOLUME },
+        { 0x00, 0x56 },
+        { 0x01, 0x8B },
+        { 0x02, 0x74 },
+        { 0x03, 0x24 },
+        { 0x05, 0xFF },
+        { 0x07, 0x24 },
+        { 0x0A, 0x4E },
+        { 0x0C, 0xE8 },
+        { 0x11, 0x8B },
+        { 0x14, 0xE8 },
+        { 0x19, 0x5E },
+        { 0x1C, 0x00 }
+    }
+};
+
+// ?SetMixBinVolumes@CDirectSoundBuffer@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 78 bytes; call@0x32 -> voice SetMixBinVolumes).
+// XRef chain level: saved to XREF_DS5849_BUF_SETMIXBINVOLUMES, discriminated by callee.
+SOOVPA<13> CDirectSoundBuffer_SetMixBinVolumes_1_0_5849 =
+{
+    0, 13, XREF_DS5849_BUF_SETMIXBINVOLUMES, 1,
+    {
+        { 0x32, XREF_DS5849_VOICE_SETMIXBINVOLUMES },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+// ?SetMixBinVolumes@CDirectSoundStream@DirectSound@@QAGJPBU_DSMIXBINS@@@Z
+// (dsound.lib 5849, 82 bytes; call@0x36 -> voice SetMixBinVolumes).
+SOOVPA<13> CDirectSoundStream_SetMixBinVolumes_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5849_VOICE_SETMIXBINVOLUMES },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x16, 0x68 },
+        { 0x1C, 0x15 },
+        { 0x24, 0x00 },
+        { 0x2C, 0x57 },
+        { 0x33, 0x04 },
+        { 0x3A, 0x85 },
+        { 0x40, 0x68 },
+        { 0x4B, 0x8B },
+        { 0x51, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetMixBinVolumes@8 (dsound.lib 5849, 28 bytes;
+// call@0x15 -> XREF_DS5849_BUF_SETMIXBINVOLUMES)
+SOOVPA<13> IDirectSoundBuffer8_SetMixBinVolumes_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5849_BUF_SETMIXBINVOLUMES },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
         { 0x19, 0xC2 },
         { 0x1B, 0x00 }
     }
@@ -1379,6 +1565,51 @@ SOOVPA<17> CDirectSoundStream_SetPitch_1_0_5849 =
     }
 };
 
+// ?SetPitch@CDirectSoundBuffer@DirectSound@@QAGJJ@Z
+// (dsound.lib 5849, 78 bytes; call@0x32 -> voice SetPitch).
+// XRef chain level: saved to XREF_DS5849_BUF_SETPITCH, discriminated by callee.
+SOOVPA<13> CDirectSoundBuffer_SetPitch_1_0_5849 =
+{
+    0, 13, XREF_DS5849_BUF_SETPITCH, 1,
+    {
+        { 0x32, XREF_DS5849_VOICE_SETPITCH },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetPitch@8 (dsound.lib 5849, 28 bytes;
+// call@0x15 -> XREF_DS5849_BUF_SETPITCH)
+SOOVPA<13> IDirectSoundBuffer8_SetPitch_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5849_BUF_SETPITCH },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
 // ?GetVoiceProperties@CMcpxVoiceClient@DirectSound@@QAEJPAU_DSVOICEPROPS@@@Z
 // (dsound.lib 5849, 399 bytes).
 SOOVPA<15> CMcpxVoiceClient_GetVoiceProperties_1_0_5849 =
@@ -1451,6 +1682,51 @@ SOOVPA<17> CDirectSoundStream_GetVoiceProperties_1_0_5849 =
         { 0x35, 0xE8 },
         { 0x3D, 0xF8 },
         { 0x40, 0x68 }
+    }
+};
+
+// ?GetVoiceProperties@CDirectSoundBuffer@DirectSound@@QAGJPAU_DSVOICEPROPS@@@Z
+// (dsound.lib 5849, 78 bytes; call@0x32 -> DirectSound voice).
+// XRef chain level: saved to XREF_DS5849_BUF_GETVOICEPROPS, discriminated by callee.
+SOOVPA<13> CDirectSoundBuffer_GetVoiceProperties_1_0_5849 =
+{
+    0, 13, XREF_DS5849_BUF_GETVOICEPROPS, 1,
+    {
+        { 0x32, XREF_DS5849_VOICE_GETVOICEPROPS },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_GetVoiceProperties@8 (dsound.lib 5849, 28 bytes;
+// call@0x15 -> XREF_DS5849_BUF_GETVOICEPROPS)
+SOOVPA<13> IDirectSoundBuffer8_GetVoiceProperties_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5849_BUF_GETVOICEPROPS },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
     }
 };
 
@@ -1590,6 +1866,133 @@ SOOVPA<13> IDirectSoundBuffer_StopEx_1_0_5849 =
     }
 };
 
+// The standalone 3D calculator dsound.lib exports to titles that do their own
+// 3D audio, and the Set3DVoiceData entry points that apply its results. The
+// calculator is hooked at its bodies: IDirectSound3DCalculator_Calculate3D
+// and _GetVoiceData are jumps to them (and a linker may chain the jump).
+SOOVPA<12> CDirectSound3DCalculator_Calculate3D_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0x78 },
+        { 0x2E, 0x04 },
+        { 0x45, 0x2C },
+        { 0x5C, 0xD2 },
+        { 0x73, 0x78 },
+        { 0x8B, 0x03 },
+        { 0xA2, 0x00 },
+        { 0xB9, 0x54 },
+        { 0xD1, 0x8D },
+        { 0xE7, 0x75 },
+        { 0xFF, 0x54 }
+    }
+};
+
+SOOVPA<12> CDirectSound3DCalculator_GetVoiceData_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0x75 },
+        { 0x2E, 0x10 },
+        { 0x45, 0x46 },
+        { 0x5C, 0xEC },
+        { 0x72, 0xE8 },
+        { 0x8B, 0x04 },
+        { 0xA2, 0xD9 },
+        { 0xB9, 0xC0 },
+        { 0xD0, 0x60 },
+        { 0xE7, 0x01 },
+        { 0xFF, 0x43 }
+    }
+};
+
+// The Set3DVoiceData wrappers are byte-identical to their siblings, so the
+// chain starts at the byte-unique CDirectSoundVoice thunk and climbs by call
+// target: thunk -> buffer wrapper -> C entry, and thunk -> stream wrapper.
+SOOVPA<12> CDirectSoundVoice_Set3DVoiceData_1_0_5849 =
+{
+    0, 12, XREF_DS5849_VOICE_SET3DVOICEDATA, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x17, 0x01 },
+        { 0x2E, 0x8B },
+        { 0x45, 0x00 },
+        { 0x5C, 0x8B },
+        { 0x73, 0x08 },
+        { 0x8B, 0x00 },
+        { 0xA2, 0x8B },
+        { 0xB9, 0x20 },
+        { 0xD0, 0x8B },
+        { 0xE7, 0x00 },
+        { 0xFF, 0x89 }
+    }
+};
+
+SOOVPA<13> CDirectSoundBuffer_Set3DVoiceData_1_0_5849 =
+{
+    0, 13, XREF_DS5849_BUF_SET3DVOICEDATA, 1,
+    {
+        { 0x32, XREF_DS5849_VOICE_SET3DVOICEDATA },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+// Also the XRef anchor of IDirectSoundBuffer8_Set3DVoiceData: a C entry is a
+// 28-byte body shared with every sibling, so only its call target names it.
+
+// IDirectSoundBuffer::Set3DVoiceData (28 bytes; call@0x15 -> XREF_DS5849_BUF_SET3DVOICEDATA)
+SOOVPA<13> IDirectSoundBuffer8_Set3DVoiceData_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5849_BUF_SET3DVOICEDATA },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+SOOVPA<13> CDirectSoundStream_Set3DVoiceData_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5849_VOICE_SET3DVOICEDATA },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x16, 0x68 },
+        { 0x1C, 0x15 },
+        { 0x24, 0x00 },
+        { 0x2C, 0x57 },
+        { 0x33, 0x04 },
+        { 0x3A, 0x85 },
+        { 0x40, 0x68 },
+        { 0x4B, 0x8B },
+        { 0x51, 0x00 }
+    }
+};
+
 OOVPATable DSound_1_0_5849[] =
 {
     // DirectSoundCreate
@@ -1671,20 +2074,35 @@ OOVPATable DSound_1_0_5849[] =
         "EmuIDirectSoundStream_Use3DVoiceData"
         #endif
     },
-    // CDirectSoundVoice::SetPitch
+    // CDirectSoundVoice::SetPitch (XREF save)
     {
-        (OOVPA*)&CDirectSoundVoice_SetPitch_1_0_5849,
-        XTL::EmuCDirectSoundVoice_SetPitch,
+        (OOVPA*)&CDirectSoundVoice_SetPitch_1_0_5849, 0,
         #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundVoice_SetPitch"
+        "CDirectSoundVoice::SetPitch (XREF)"
+        #endif
+    },
+    // CDirectSoundBuffer::SetPitch
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetPitch_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetPitch,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPitch"
+        #endif
+    },
+    // IDirectSoundBuffer::SetPitch
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetPitch_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetPitch,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPitch"
         #endif
     },
     // CDirectSoundStream::SetPitch
     {
         (OOVPA*)&CDirectSoundStream_SetPitch_1_0_5849,
-        XTL::EmuCDirectSoundVoice_SetPitch,
+        XTL::EmuIDirectSoundStream_SetPitch,
         #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundVoice_SetPitch"
+        "EmuIDirectSoundStream_SetPitch"
         #endif
     },
     // CMcpxVoiceClient::GetVoiceProperties (XREF save)
@@ -1694,20 +2112,35 @@ OOVPATable DSound_1_0_5849[] =
         "CMcpxVoiceClient::GetVoiceProperties (XREF)"
         #endif
     },
-    // CDirectSoundVoice::GetVoiceProperties
+    // CDirectSoundVoice::GetVoiceProperties (XREF save)
     {
-        (OOVPA*)&CDirectSoundVoice_GetVoiceProperties_1_0_5849,
-        XTL::EmuCDirectSoundVoice_GetVoiceProperties,
+        (OOVPA*)&CDirectSoundVoice_GetVoiceProperties_1_0_5849, 0,
         #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundVoice_GetVoiceProperties"
+        "CDirectSoundVoice::GetVoiceProperties (XREF)"
+        #endif
+    },
+    // CDirectSoundBuffer::GetVoiceProperties
+    {
+        (OOVPA*)&CDirectSoundBuffer_GetVoiceProperties_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_GetVoiceProperties,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetVoiceProperties"
+        #endif
+    },
+    // IDirectSoundBuffer::GetVoiceProperties
+    {
+        (OOVPA*)&IDirectSoundBuffer8_GetVoiceProperties_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_GetVoiceProperties,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetVoiceProperties"
         #endif
     },
     // CDirectSoundStream::GetVoiceProperties
     {
         (OOVPA*)&CDirectSoundStream_GetVoiceProperties_1_0_5849,
-        XTL::EmuCDirectSoundVoice_GetVoiceProperties,
+        XTL::EmuIDirectSoundStream_GetVoiceProperties,
         #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundVoice_GetVoiceProperties"
+        "EmuIDirectSoundStream_GetVoiceProperties"
         #endif
     },
     // CDirectSoundVoice::SetFormat (XREF save)
@@ -2127,18 +2560,26 @@ OOVPATable DSound_1_0_5849[] =
         "EmuIDirectSoundBuffer8_Lock"
         #endif
     },
-    // CDirectSoundBuffer::SetMixBins chain leaf (XREF save)
+    // CMcpxVoiceClient::SetMixBins (XREF save)
     {
-        (OOVPA*)&CDirectSoundBuffer_SetMixBinsT_1_0_5849, 0,
+        (OOVPA*)&CMcpxVoiceClient_SetMixBins_1_0_5849, 0,
         #ifdef _DEBUG_TRACE
-        "CDirectSoundBuffer::SetMixBins leaf (XREF)"
+        "CMcpxVoiceClient::SetMixBins (XREF)"
         #endif
     },
-    // CDirectSoundBuffer::SetMixBins (XREF save)
+    // CDirectSoundVoice::SetMixBins (XREF save)
     {
-        (OOVPA*)&CDirectSoundBuffer_SetMixBins_1_0_5849, 0,
+        (OOVPA*)&CDirectSoundVoice_SetMixBins_1_0_5849, 0,
         #ifdef _DEBUG_TRACE
-        "CDirectSoundBuffer::SetMixBins (XREF)"
+        "CDirectSoundVoice::SetMixBins (XREF)"
+        #endif
+    },
+    // CDirectSoundBuffer::SetMixBins
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMixBins_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBins,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBins"
         #endif
     },
     // IDirectSoundBuffer::SetMixBins
@@ -2147,6 +2588,99 @@ OOVPATable DSound_1_0_5849[] =
         XTL::EmuIDirectSoundBuffer8_SetMixBins,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundBuffer8_SetMixBins"
+        #endif
+    },
+    // CDirectSoundStream::SetMixBins
+    {
+        (OOVPA*)&CDirectSoundStream_SetMixBins_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetMixBins,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetMixBins"
+        #endif
+    },
+    // CMcpxVoiceClient::SetVolume (XREF save; the SetMixBinVolumes chain leaf)
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetVolume_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetVolume (XREF)"
+        #endif
+    },
+    // CDirectSoundVoice::SetMixBinVolumes (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMixBinVolumes_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetMixBinVolumes (XREF)"
+        #endif
+    },
+    // CDirectSoundBuffer::SetMixBinVolumes
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBinVolumes"
+        #endif
+    },
+    // IDirectSoundBuffer::SetMixBinVolumes
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBinVolumes"
+        #endif
+    },
+    // CDirectSoundStream::SetMixBinVolumes
+    {
+        (OOVPA*)&CDirectSoundStream_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetMixBinVolumes"
+        #endif
+    },
+    // CDirectSoundVoice::Set3DVoiceData (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_Set3DVoiceData_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::Set3DVoiceData (XREF save)"
+        #endif
+    },
+    // CDirectSoundBuffer::Set3DVoiceData (XREF save)
+    {
+        (OOVPA*)&CDirectSoundBuffer_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Set3DVoiceData"
+        #endif
+    },
+    // IDirectSoundBuffer::Set3DVoiceData
+    {
+        (OOVPA*)&IDirectSoundBuffer8_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Set3DVoiceData"
+        #endif
+    },
+    // CDirectSoundStream::Set3DVoiceData
+    {
+        (OOVPA*)&CDirectSoundStream_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundStream_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_Set3DVoiceData"
+        #endif
+    },
+    // CDirectSound3DCalculator::Calculate3D
+    {
+        (OOVPA*)&CDirectSound3DCalculator_Calculate3D_1_0_5849,
+        XTL::EmuIDirectSound3DCalculator_Calculate3D,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound3DCalculator_Calculate3D"
+        #endif
+    },
+    // CDirectSound3DCalculator::GetVoiceData
+    {
+        (OOVPA*)&CDirectSound3DCalculator_GetVoiceData_1_0_5849,
+        XTL::EmuIDirectSound3DCalculator_GetVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound3DCalculator_GetVoiceData"
         #endif
     },
     // CDirectSoundBuffer::GetStatus chain leaf (XREF save)

@@ -50,6 +50,74 @@ struct X_CDirectSound
 };
 
 // ******************************************************************
+// * Xbox mix-bin assignment (DSound.h; the host dsound.h has none of it)
+// ******************************************************************
+#define X_DSMIXBIN_ASSIGNMENT_MAX 8
+
+// DSMIXBIN_* destinations that name a speaker, the 3D cross-talk set or the
+// I3DL2 reverb path. DSMIXBIN_FXSEND_* and DSMIXBIN_VOICE_* follow them.
+enum X_DSMIXBIN : DWORD
+{
+    X_DSMIXBIN_FRONT_LEFT = 0,
+    X_DSMIXBIN_FRONT_RIGHT = 1,
+    X_DSMIXBIN_FRONT_CENTER = 2,
+    X_DSMIXBIN_LOW_FREQUENCY = 3,
+    X_DSMIXBIN_BACK_LEFT = 4,
+    X_DSMIXBIN_BACK_RIGHT = 5,
+    X_DSMIXBIN_XTLK_FRONT_LEFT = 6,
+    X_DSMIXBIN_XTLK_FRONT_RIGHT = 7,
+    X_DSMIXBIN_XTLK_BACK_LEFT = 8,
+    X_DSMIXBIN_XTLK_BACK_RIGHT = 9,
+    X_DSMIXBIN_I3DL2 = 10,
+
+    // Every documented destination fits; a mixbin beyond them has no slot.
+    X_DSMIXBIN_COUNT = 32
+};
+
+struct X_DSMIXBINVOLUMEPAIR
+{
+    DWORD dwMixBin;
+    LONG lVolume;
+};
+
+struct X_DSMIXBINS
+{
+    DWORD dwMixBinCount;
+    X_DSMIXBINVOLUMEPAIR* lpMixBinVolumePairs;
+};
+
+static_assert(sizeof(X_DSMIXBINVOLUMEPAIR) == 0x08, "Xbox DSMIXBINVOLUMEPAIR ABI size changed");
+static_assert(sizeof(X_DSMIXBINS) == 0x08, "Xbox DSMIXBINS ABI size changed");
+
+struct X_DSVOICEPROPS
+{
+    DWORD dwMixBinCount;
+    X_DSMIXBINVOLUMEPAIR MixBinVolumePairs[X_DSMIXBIN_ASSIGNMENT_MAX];
+    LONG lPitch;
+    LONG l3DDistanceVolume;
+    LONG l3DConeVolume;
+    LONG l3DDopplerPitch;
+    LONG lI3DL2DirectVolume;
+    LONG lI3DL2RoomVolume;
+};
+
+static_assert(sizeof(X_DSVOICEPROPS) == 0x5C, "Xbox DSVOICEPROPS ABI size changed");
+
+// A voice's mix-bin assignment the way CDirectSoundVoiceSettings keeps it:
+// the assigned mixbins in order, the volume of each mixbin, and the pitch the
+// title set. It is what GetVoiceProperties reports. Host-only state.
+struct X_DSMixBinState
+{
+    DWORD dwFlags;  // Creation flags: they select the default assignment
+    WORD nChannels; // Of the voice's format: so does the channel count
+    WORD Padding;
+    DWORD dwMixBinCount;
+    BYTE MixBins[X_DSMIXBIN_ASSIGNMENT_MAX];
+    LONG lVolume[X_DSMIXBIN_COUNT];
+    LONG lPitch;
+};
+
+// ******************************************************************
 // * X_CDirectSoundBuffer
 // ******************************************************************
 struct X_CDirectSoundBuffer
@@ -83,6 +151,7 @@ struct X_CDirectSoundBuffer
     BOOL EmuXboxAdpcmDirty;
     BOOL EmuXboxAdpcmRegistered;
     X_CDirectSoundBuffer* EmuXboxAdpcmNext;
+    X_DSMixBinState EmuMixBins;
 };
 
 // ******************************************************************
@@ -120,7 +189,7 @@ class X_CDirectSoundStream
     // ******************************************************************
     // * Construct VTable (or grab ptr to existing)
     // ******************************************************************
-    X_CDirectSoundStream() : pVtbl(&vtbl), EmuState(NULL), EmuRefCount(1) {};
+    X_CDirectSoundStream() : pVtbl(&vtbl), EmuState(NULL), EmuRefCount(1), EmuMixBins() {};
 
     // ******************************************************************
     // * VTable (cached by each instance, via constructor)
@@ -154,6 +223,9 @@ class X_CDirectSoundStream
     // * Debug Mode guard for detecting naughty data accesses
     // ******************************************************************
     BYTE EmuGuardTail[0x200];
+
+    // Host-only, behind the guard area: what GetVoiceProperties reports.
+    X_DSMixBinState EmuMixBins;
 };
 
 static_assert(sizeof(X_XMEDIAPACKET) == 0x18, "Xbox XMEDIAPACKET ABI size changed");
@@ -169,7 +241,7 @@ struct X_DSBUFFERDESC
     DWORD dwFlags;
     DWORD dwBufferBytes;
     LPWAVEFORMATEX lpwfxFormat;
-    LPVOID lpMixBins; // TODO: Implement
+    const X_DSMIXBINS* lpMixBins;
     DWORD dwInputMixBin;
 };
 
@@ -183,7 +255,7 @@ struct X_DSSTREAMDESC
     LPWAVEFORMATEX lpwfxFormat;
     X_LPFNXMEDIAOBJECTCALLBACK lpfnCallback;
     LPVOID lpvContext;
-    PVOID lpMixBins; // TODO: Correct Parameter
+    const X_DSMIXBINS* lpMixBins;
 };
 
 static_assert(sizeof(X_DSSTREAMDESC) == 0x18, "Xbox DSSTREAMDESC ABI size changed");
@@ -539,13 +611,70 @@ HRESULT WINAPI EmuIDirectSoundStream_Use3DVoiceData(
     X_CDirectSoundStream* pThis,
     BOOL bUse3DVoiceData);
 
-HRESULT WINAPI EmuCDirectSoundVoice_SetPitch(
+// ******************************************************************
+// * func: EmuIDirectSoundBuffer8_Set3DVoiceData / EmuIDirectSoundStream_Set3DVoiceData
+// ******************************************************************
+// IDirectSoundBuffer::Set3DVoiceData and the stream one apply a frame of
+// calculator results to the voice. Accepted and not modelled, like the 3D
+// voice data mode itself: the voice keeps the mixbin assignment and pitch it
+// has. The voice data is not read.
+HRESULT WINAPI EmuIDirectSoundBuffer8_Set3DVoiceData(
+    X_CDirectSoundBuffer* pThis,
+    PVOID pVoiceData);
+
+HRESULT WINAPI EmuIDirectSoundStream_Set3DVoiceData(
+    X_CDirectSoundStream* pThis,
+    PVOID pVoiceData);
+
+// ******************************************************************
+// * func: EmuIDirectSound3DCalculator_Calculate3D / EmuIDirectSound3DCalculator_GetVoiceData
+// ******************************************************************
+// The standalone 3D calculator dsound.lib exports to titles that do their own
+// 3D audio. Hooked at the calculator bodies, which every entry reaches.
+// Accepted and not modelled: both return at once and leave the title's
+// records as it initialised them.
+VOID WINAPI EmuIDirectSound3DCalculator_Calculate3D(
+    PVOID pListener,
+    PVOID pBuffer);
+
+VOID WINAPI EmuIDirectSound3DCalculator_GetVoiceData(
+    PVOID pListener,
+    PVOID pBuffer,
+    PVOID pI3DL2Listener,
+    PVOID pI3DL2Buffer,
+    PVOID pVoiceData);
+
+// ******************************************************************
+// * func: EmuCDirectSoundVoice_AcceptSetter
+// ******************************************************************
+// Target of the patch-all setter sweeps (XDK 4627 and 5659 tables): every
+// still-unhooked (this, argument) voice setter lands here. It must stay
+// argument-blind, because the argument is whatever that setter takes.
+HRESULT WINAPI EmuCDirectSoundVoice_AcceptSetter(
     PVOID pThis,
+    PVOID pArgument);
+
+// ******************************************************************
+// * func: EmuIDirectSoundBuffer8_SetPitch / EmuIDirectSoundStream_SetPitch
+// ******************************************************************
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetPitch(
+    X_CDirectSoundBuffer* pThis,
     LONG lPitch);
 
-HRESULT WINAPI EmuCDirectSoundVoice_GetVoiceProperties(
-    PVOID pThis,
-    PVOID pVoiceProperties);
+HRESULT WINAPI EmuIDirectSoundStream_SetPitch(
+    X_CDirectSoundStream* pThis,
+    LONG lPitch);
+
+// ******************************************************************
+// * func: EmuIDirectSoundBuffer8_GetVoiceProperties
+// ******************************************************************
+HRESULT WINAPI EmuIDirectSoundBuffer8_GetVoiceProperties(
+    X_CDirectSoundBuffer* pThis,
+    X_DSVOICEPROPS* pVoiceProperties);
+
+HRESULT WINAPI EmuIDirectSoundStream_GetVoiceProperties(
+    X_CDirectSoundStream* pThis,
+    X_DSVOICEPROPS* pVoiceProperties);
 
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_SetFormat
@@ -668,7 +797,7 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_Unlock(
 // ******************************************************************
 HRESULT WINAPI EmuIDirectSoundBuffer8_SetMixBins(
     X_CDirectSoundBuffer* pThis,
-    LPVOID pMixBins);
+    const X_DSMIXBINS* pMixBins);
 
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_GetStatus
@@ -725,11 +854,15 @@ HRESULT WINAPI EmuIDirectSoundStream_SetEG(
     LPVOID pEnvelopeDesc);
 
 // ******************************************************************
-// * func: EmuIDirectSoundStream_SetMixBinsS
+// * func: EmuIDirectSoundStream_SetMixBins / EmuIDirectSoundStream_SetMixBinVolumes
 // ******************************************************************
-HRESULT WINAPI EmuIDirectSoundStream_SetMixBinsS(
+HRESULT WINAPI EmuIDirectSoundStream_SetMixBins(
     X_CDirectSoundStream* pThis,
-    LPVOID pMixBins);
+    const X_DSMIXBINS* pMixBins);
+
+HRESULT WINAPI EmuIDirectSoundStream_SetMixBinVolumes(
+    X_CDirectSoundStream* pThis,
+    const X_DSMIXBINS* pMixBins);
 
 // ******************************************************************
 // * func: EmuIDirectSoundStream_SetOutputBuffer
@@ -769,7 +902,7 @@ ULONG WINAPI EmuIDirectSoundBuffer8_Release(
 // ******************************************************************
 HRESULT WINAPI EmuIDirectSoundBuffer8_SetMixBinVolumes(
     X_CDirectSoundBuffer* pThis,
-    LPVOID pMixBins);
+    const X_DSMIXBINS* pMixBins);
 
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_SetFrequency

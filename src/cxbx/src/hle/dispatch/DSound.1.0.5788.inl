@@ -358,18 +358,95 @@ OOVPATable DSound_1_0_5788[] =
         "EmuIDirectSoundBuffer8_Lock"
         #endif
     },
-    // CDirectSoundBuffer::SetMixBins chain leaf (XREF save)
+    // CDirectSoundVoice::SetPitch (XREF save)
     {
-        (OOVPA*)&CDirectSoundBuffer_SetMixBinsT_1_0_5849, 0,
+        (OOVPA*)&CDirectSoundVoice_SetPitch_1_0_5849, 0,
         #ifdef _DEBUG_TRACE
-        "CDirectSoundBuffer::SetMixBins leaf (XREF)"
+        "CDirectSoundVoice::SetPitch (XREF save)"
         #endif
     },
-    // CDirectSoundBuffer::SetMixBins (XREF save)
+    // CDirectSoundBuffer::SetPitch
     {
-        (OOVPA*)&CDirectSoundBuffer_SetMixBins_1_0_5849, 0,
+        (OOVPA*)&CDirectSoundBuffer_SetPitch_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetPitch,
         #ifdef _DEBUG_TRACE
-        "CDirectSoundBuffer::SetMixBins (XREF)"
+        "EmuIDirectSoundBuffer8_SetPitch"
+        #endif
+    },
+    // IDirectSoundBuffer::SetPitch
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetPitch_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetPitch,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPitch"
+        #endif
+    },
+    // CDirectSoundStream::SetPitch
+    {
+        (OOVPA*)&CDirectSoundStream_SetPitch_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetPitch,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetPitch"
+        #endif
+    },
+    // CMcpxVoiceClient::GetVoiceProperties (XREF save)
+    {
+        (OOVPA*)&CMcpxVoiceClient_GetVoiceProperties_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::GetVoiceProperties (XREF save)"
+        #endif
+    },
+    // CDirectSoundVoice::GetVoiceProperties (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_GetVoiceProperties_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::GetVoiceProperties (XREF save)"
+        #endif
+    },
+    // CDirectSoundBuffer::GetVoiceProperties
+    {
+        (OOVPA*)&CDirectSoundBuffer_GetVoiceProperties_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_GetVoiceProperties,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetVoiceProperties"
+        #endif
+    },
+    // IDirectSoundBuffer::GetVoiceProperties
+    {
+        (OOVPA*)&IDirectSoundBuffer8_GetVoiceProperties_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_GetVoiceProperties,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetVoiceProperties"
+        #endif
+    },
+    // CDirectSoundStream::GetVoiceProperties
+    {
+        (OOVPA*)&CDirectSoundStream_GetVoiceProperties_1_0_5849,
+        XTL::EmuIDirectSoundStream_GetVoiceProperties,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_GetVoiceProperties"
+        #endif
+    },
+    // CMcpxVoiceClient::SetMixBins (XREF save)
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetMixBins_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetMixBins (XREF save)"
+        #endif
+    },
+    // CDirectSoundVoice::SetMixBins (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMixBins_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetMixBins (XREF save)"
+        #endif
+    },
+    // CDirectSoundBuffer::SetMixBins
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMixBins_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBins,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBins"
         #endif
     },
     // IDirectSoundBuffer::SetMixBins
@@ -378,6 +455,99 @@ OOVPATable DSound_1_0_5788[] =
         XTL::EmuIDirectSoundBuffer8_SetMixBins,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundBuffer8_SetMixBins"
+        #endif
+    },
+    // CDirectSoundStream::SetMixBins
+    {
+        (OOVPA*)&CDirectSoundStream_SetMixBins_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetMixBins,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetMixBins"
+        #endif
+    },
+    // CMcpxVoiceClient::SetVolume (XREF save; the SetMixBinVolumes chain leaf)
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetVolume_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetVolume (XREF save; the SetMixBinVolumes chain leaf)"
+        #endif
+    },
+    // CDirectSoundVoice::SetMixBinVolumes (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMixBinVolumes_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetMixBinVolumes (XREF save)"
+        #endif
+    },
+    // CDirectSoundBuffer::SetMixBinVolumes
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBinVolumes"
+        #endif
+    },
+    // IDirectSoundBuffer::SetMixBinVolumes
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBinVolumes"
+        #endif
+    },
+    // CDirectSoundStream::SetMixBinVolumes
+    {
+        (OOVPA*)&CDirectSoundStream_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetMixBinVolumes"
+        #endif
+    },
+    // CDirectSoundVoice::Set3DVoiceData (XREF save)
+    {
+        (OOVPA*)&CDirectSoundVoice_Set3DVoiceData_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::Set3DVoiceData (XREF save)"
+        #endif
+    },
+    // CDirectSoundBuffer::Set3DVoiceData (XREF save)
+    {
+        (OOVPA*)&CDirectSoundBuffer_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Set3DVoiceData"
+        #endif
+    },
+    // IDirectSoundBuffer::Set3DVoiceData
+    {
+        (OOVPA*)&IDirectSoundBuffer8_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Set3DVoiceData"
+        #endif
+    },
+    // CDirectSoundStream::Set3DVoiceData
+    {
+        (OOVPA*)&CDirectSoundStream_Set3DVoiceData_1_0_5849,
+        XTL::EmuIDirectSoundStream_Set3DVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_Set3DVoiceData"
+        #endif
+    },
+    // CDirectSound3DCalculator::Calculate3D
+    {
+        (OOVPA*)&CDirectSound3DCalculator_Calculate3D_1_0_5849,
+        XTL::EmuIDirectSound3DCalculator_Calculate3D,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound3DCalculator_Calculate3D"
+        #endif
+    },
+    // CDirectSound3DCalculator::GetVoiceData
+    {
+        (OOVPA*)&CDirectSound3DCalculator_GetVoiceData_1_0_5849,
+        XTL::EmuIDirectSound3DCalculator_GetVoiceData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound3DCalculator_GetVoiceData"
         #endif
     },
     // CDirectSoundBuffer::GetStatus chain leaf (XREF save)
