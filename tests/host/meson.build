@@ -332,6 +332,19 @@ if build_host_asan
     suite : 'sanitizer',
   )
 
+  host_vsh_shader_creation_test = executable(
+    'host_vsh_shader_creation_test',
+    'vsh_shader_creation.cpp',
+    dependencies : cxbx_vsh_host_dep,
+  )
+
+  test(
+    'host-vsh-shader-creation',
+    host_vsh_shader_creation_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
   # The unlit fixed-function vertex transform the HLE draw calls share.
   host_d3d_fixed_function_test = executable(
     'host_d3d_fixed_function_test',
@@ -462,6 +475,15 @@ host_vsh_recompiler_test = executable(
 )
 
 test('host-vsh-recompiler', host_vsh_recompiler_test)
+
+# The creation plan when only the CPU executes vertex programs.
+host_vsh_shader_creation_test = executable(
+  'host_vsh_shader_creation_test',
+  'vsh_shader_creation.cpp',
+  dependencies : cxbx_vsh_host_dep,
+)
+
+test('host-vsh-shader-creation', host_vsh_shader_creation_test)
 
 # The unlit fixed-function vertex transform the HLE draw calls share.
 host_d3d_fixed_function_test = executable(

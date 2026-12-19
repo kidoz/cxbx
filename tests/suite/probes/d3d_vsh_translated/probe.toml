@@ -1,0 +1,9 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that a
+# vertex shader the vs.1.1 translation can express still draws. The
+# emulator-owned device has no vertex-program stage, so the program runs on
+# the CPU executor.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"

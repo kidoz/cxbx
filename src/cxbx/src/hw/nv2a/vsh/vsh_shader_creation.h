@@ -24,6 +24,10 @@ struct Request
     bool isXboxFunction = false;
     bool hasDeclaration = false;
     VshDiagnostics::DiagnosticSink diagnosticSink = nullptr;
+    // False when nothing but the CPU executor can run a vertex program: the
+    // emulator-owned device has no shader execution, so a program the plan
+    // would hand to the host device is executed on the CPU instead.
+    bool hostExecutesVertexPrograms = true;
 };
 
 struct Plan
@@ -33,6 +37,9 @@ struct Plan
     std::array<std::uint32_t, 128> translatedDeclaration{};
     std::size_t declarationTokenCount = 0;
     bool translatedDeclarationAvailable = false;
+    // False when the declaration carries a tessellator or extension token
+    // the CPU executor cannot fetch vertices through.
+    bool declarationCpuCompatible = true;
     std::string reason;
 };
 

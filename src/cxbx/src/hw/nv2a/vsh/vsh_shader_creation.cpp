@@ -4,7 +4,9 @@
 
 namespace XTL::VshShaderCreation
 {
-Plan BuildPlan(const Request& request)
+namespace
+{
+Plan BuildHostPlan(const Request& request)
 {
     Plan plan;
     bool declarationCpuCompatible = true;
@@ -58,6 +60,7 @@ Plan BuildPlan(const Request& request)
                                                      plan.translatedDeclaration);
         plan.declarationTokenCount = declarationResult.tokenCount;
         declarationCpuCompatible = declarationResult.cpuCompatible;
+        plan.declarationCpuCompatible = declarationResult.cpuCompatible;
         plan.translatedDeclarationAvailable =
             declarationResult.disposition !=
                 VshDiagnostics::XboxFunctionDisposition::Reject &&
@@ -131,5 +134,27 @@ Plan BuildPlan(const Request& request)
         plan.reason = "translation_validation_exception";
         return plan;
     }
+}
+} // namespace
+
+Plan BuildPlan(const Request& request)
+{
+    Plan plan = BuildHostPlan(request);
+    // A program the plan hands to the host device has no executor when only
+    // the CPU can run vertex programs. The executor takes the Xbox microcode
+    // itself, so the translation is not needed; it still needs a declaration
+    // it can fetch vertices through, and anything else keeps its outcome.
+    if(request.hostExecutesVertexPrograms ||
+       plan.disposition != Disposition::CreateOnHost ||
+       !request.hasDeclaration || !plan.declarationCpuCompatible)
+    {
+        return plan;
+    }
+
+    plan.disposition = Disposition::ExecuteOnCpu;
+    plan.reason = "no_host_vertex_execution";
+    plan.translatedFunction.clear();
+    plan.translatedDeclarationAvailable = false;
+    return plan;
 }
 } // namespace XTL::VshShaderCreation

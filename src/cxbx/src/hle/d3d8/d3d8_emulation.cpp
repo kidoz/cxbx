@@ -4594,6 +4594,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     const std::vector<std::uint32_t> fixedDeclaration =
         pDeclaration != nullptr ? VshInternal::CopyXboxDeclaration(pDeclaration)
                                 : std::vector<std::uint32_t>{};
+    // The emulator-owned device has no vertex-program stage: every program
+    // runs on the CPU executor, including one the vs.1.1 translation could
+    // express. CXBX_VSH_NO_CPU_ROUTING=1 leaves such a program without an
+    // executor instead (A/B attribution of a rendering change).
+    static const bool routeToCpu = !EmuD3DEnvironmentEnabled("CXBX_VSH_NO_CPU_ROUTING");
     const XTL::VshShaderCreation::Plan creationPlan =
         XTL::VshShaderCreation::BuildPlan({
             fixedFunction,
@@ -4601,6 +4606,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
             isXboxFunction,
             pDeclaration != nullptr,
             EmuWarning,
+            !routeToCpu,
         });
     std::vector<DWORD> translatedFunction(creationPlan.translatedFunction.size());
     std::transform(creationPlan.translatedFunction.begin(),
@@ -4760,9 +4766,15 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     }
     else if(wasRecompiled)
     {
-        printf("EmuD3D8 (0x%X): CreateVertexShader OK (recompiled Xbox shader).\n",
-               GetCurrentThreadId());
-        fflush(stdout);
+        // Accepted, but nothing executes it: the CPU executor was not an
+        // option (no declaration, or one it cannot fetch vertices through).
+        EmuWarning("CreateVertexShader: program %08X has no executor under the "
+                   "Vulkan render path (%s); its draws are dropped",
+                   static_cast<unsigned int>(
+                       XTL::VshDiagnostics::HashXboxFunction(fixedFunction)),
+                   pDeclaration == nullptr
+                       ? "the CPU executor needs a declaration"
+                       : "the declaration uses tessellator or extension tokens");
     }
 
     EmuSwapFS(); // XBox FS
