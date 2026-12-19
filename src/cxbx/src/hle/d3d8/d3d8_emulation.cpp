@@ -6458,8 +6458,115 @@ struct EmuNativeTexture
     UINT Width = 0;
     UINT Height = 0;
     UINT HostFormat = 0;
+    // The level-0 payload as the guest block held it at Register, for a
+    // compressed registered texture only (its container is captured once).
+    const BYTE* pCompressedSource = nullptr;
+    std::size_t CompressedSourceBytes = 0;
 };
 static std::vector<EmuNativeTexture> g_EmuNativeTextures;
+
+// Diagnostic (CXBX_TEX_TRACE): a compressed container is captured once, at
+// Register. Report how much of its payload is non-zero and how much of the
+// guest block it came from is non-zero now: a container that was captured
+// before the title wrote its texels stays blank, and only the comparison
+// with the live block tells that from a blank source.
+static size_t EmuCountNonZeroBytes(const BYTE* bytes, std::size_t size)
+{
+    if(bytes == nullptr ||
+       !EmuD3DIsReadableRange(bytes, static_cast<DWORD>(size)))
+    {
+        return 0;
+    }
+    size_t count = 0;
+    for(std::size_t offset = 0; offset < size; ++offset)
+    {
+        count += bytes[offset] != 0;
+    }
+    return count;
+}
+
+static void EmuTraceCompressedContainerBind(const EmuNativeTexture& native,
+                                            const void* key)
+{
+    static int traceEnabled = -1;
+    if(traceEnabled < 0)
+    {
+        traceEnabled = EmuD3DTexTraceEnabled() ? 1 : 0;
+    }
+    if(traceEnabled != 1)
+    {
+        return;
+    }
+    struct Seen
+    {
+        const void* Key;
+        unsigned int Binds;
+    };
+    // The first binds of each key, and no more than this many keys.
+    static Seen seen[64] = {};
+    Seen* slot = nullptr;
+    for(auto& entry : seen)
+    {
+        if(entry.Key == key)
+        {
+            slot = &entry;
+            break;
+        }
+    }
+    if(slot == nullptr)
+    {
+        for(auto& entry : seen)
+        {
+            if(entry.Key == nullptr)
+            {
+                entry.Key = key;
+                slot = &entry;
+                break;
+            }
+        }
+        if(slot == nullptr)
+        {
+            return;
+        }
+    }
+    if(slot->Binds++ >= 3)
+    {
+        return;
+    }
+    const bool dxt = native.HostFormat == 0x31545844 ||
+                     native.HostFormat == 0x32545844 ||
+                     native.HostFormat == 0x33545844 ||
+                     native.HostFormat == 0x34545844 ||
+                     native.HostFormat == 0x35545844;
+    if(!dxt)
+    {
+        return;
+    }
+    const std::size_t payload = static_cast<std::size_t>(native.Pitch) *
+                                ((native.Height + 3) / 4);
+    const bool guestReadable =
+        native.pCompressedSource != nullptr &&
+        EmuD3DIsReadableRange(
+            native.pCompressedSource,
+            static_cast<DWORD>(native.CompressedSourceBytes));
+    char guestText[24] = "unreadable";
+    if(guestReadable)
+    {
+        snprintf(guestText, sizeof(guestText), "%lu",
+                 static_cast<unsigned long>(EmuCountNonZeroBytes(
+                     native.pCompressedSource, native.CompressedSourceBytes)));
+    }
+    printf("TEX| compressed-bind key=0x%.08lX %ux%u pitch=%u fmt=%u "
+           "payload=%lu container_nonzero=%lu guest_nonzero=%s\n",
+           reinterpret_cast<unsigned long>(key), native.Width,
+           native.Height, native.Pitch, native.HostFormat,
+           static_cast<unsigned long>(payload),
+           static_cast<unsigned long>(
+               EmuCountNonZeroBytes(native.Pixels.data(),
+                                    (std::min)(payload, native.Pixels.size()))),
+           guestText);
+    fflush(stdout);
+}
 
 static EmuNativeTexture* EmuNativeTextureFind(
     XTL::IDirect3DBaseTexture8* pHostTexture)
@@ -9283,6 +9390,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                native->HostFormat);
                         fflush(stdout);
                     }
+                    EmuTraceCompressedContainerBind(*native, pGuestKey);
                     cxbx::d3d8::HostBackendSetTexture(
                         Stage, pGuestKey, native->Pixels.data(),
                         native->Pitch, native->Width, native->Height,
@@ -11471,6 +11579,35 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                 memcpy(dst, src, rowBytes);
                                 dst += pNative->Pitch;
                                 src += rowBytes;
+                            }
+                            // Captured once: remember the guest block the
+                            // payload came from.
+                            const BYTE* sourceBytes =
+                                EmuD3DIsReadableRange(pBase, dwSourceSize)
+                                    ? static_cast<const BYTE*>(pBase)
+                                    : reinterpret_cast<const BYTE*>(
+                                          dwUnmaskedDataAddress);
+                            pNative->pCompressedSource = sourceBytes;
+                            pNative->CompressedSourceBytes =
+                                static_cast<std::size_t>(pNative->Pitch) *
+                                blockRows;
+                            if(EmuD3DTexTraceEnabled())
+                            {
+                                printf("TEX| compressed-fill key=0x%.08lX %lux%lu "
+                                       "mips=%lu pitch=%lu payload=%lu source=0x%.08lX "
+                                       "source_nonzero=%lu\n",
+                                       reinterpret_cast<unsigned long>(pThis),
+                                       static_cast<unsigned long>(dwSourceWidth),
+                                       static_cast<unsigned long>(dwSourceHeight),
+                                       static_cast<unsigned long>(dwMipMapLevels),
+                                       static_cast<unsigned long>(pNative->Pitch),
+                                       static_cast<unsigned long>(
+                                           pNative->CompressedSourceBytes),
+                                       reinterpret_cast<unsigned long>(sourceBytes),
+                                       static_cast<unsigned long>(EmuCountNonZeroBytes(
+                                           sourceCopy.data(),
+                                           pNative->CompressedSourceBytes)));
+                                fflush(stdout);
                             }
                         }
                         else
