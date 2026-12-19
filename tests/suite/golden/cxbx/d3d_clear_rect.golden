@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe d3d_clear_rect
+#result d3d_clear_rect verdict=PASS checks=34 fail=0

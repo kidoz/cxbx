@@ -1,0 +1,8 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that a Clear
+# with rectangles clears only those rectangles (colour and depth), clipped to
+# the target, at the call's position in the frame.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
