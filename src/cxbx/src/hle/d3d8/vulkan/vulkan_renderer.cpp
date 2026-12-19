@@ -104,6 +104,8 @@ struct RendererState
     unsigned int sourceBlend = 2;      // ONE
     unsigned int destinationBlend = 1; // ZERO
     unsigned int blendOp = 1;          // ADD
+    // D3DRS_BLENDCOLOR as RGBA in 0..1: the constant blend factors.
+    float blendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     unsigned int colorWriteMask = 15;
     unsigned int cullMode = 1; // NONE until guest state is supplied
     bool alphaTest = false;
@@ -277,6 +279,8 @@ struct RendererStateSnapshot
     unsigned int sourceBlend = 2;      // ONE
     unsigned int destinationBlend = 1; // ZERO
     unsigned int blendOp = 1;          // ADD
+    // D3DRS_BLENDCOLOR as RGBA in 0..1: the constant blend factors.
+    float blendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     unsigned int colorWriteMask = 15;
     unsigned int cullMode = 1; // NONE
     bool alphaTest = false;
@@ -363,6 +367,12 @@ VkBlendFactor BlendFactor(unsigned int value)
         case 9: return VK_BLEND_FACTOR_DST_COLOR;
         case 10: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
         case 11: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+        // Xbox constant blend factors (EmuBlendConstant): the first two keep
+        // the D3D9 numbers.
+        case 14: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+        case 15: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+        case 16: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+        case 17: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
         default: return VK_BLEND_FACTOR_ONE;
     }
 }
@@ -524,16 +534,18 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     stages[1].module = g_R.fragmentShader;
     stages[1].pName = "main";
 
-    VkDynamicState dynamicStates[5] = {
+    VkDynamicState dynamicStates[6] = {
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+        // The constant blend factors read D3DRS_BLENDCOLOR per draw.
+        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
     };
     VkPipelineDynamicStateCreateInfo dynamic = {};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 5;
+    dynamic.dynamicStateCount = 6;
     dynamic.pDynamicStates = dynamicStates;
 
     // Dynamic rendering needs the attachment formats the pipeline was built
@@ -2684,6 +2696,14 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
         case 27: g_R.blendEnable = value != 0; break;
         case 168: g_R.colorWriteMask = value & 15u; break;
         case 171: g_R.blendOp = value; break;
+        // D3DRS_BLENDCOLOR (0xAARRGGBB), the constant of the constant blend
+        // factors (14..17).
+        case 72:
+            g_R.blendColor[0] = static_cast<float>((value >> 16) & 0xFF) / 255.0f;
+            g_R.blendColor[1] = static_cast<float>((value >> 8) & 0xFF) / 255.0f;
+            g_R.blendColor[2] = static_cast<float>(value & 0xFF) / 255.0f;
+            g_R.blendColor[3] = static_cast<float>((value >> 24) & 0xFF) / 255.0f;
+            break;
         default: break;
     }
 }
@@ -2833,6 +2853,8 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     VkRect2D scissor = { { 0, 0 }, { g_R.width, g_R.height } };
     vkCmdSetViewport(g_R.commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(g_R.commandBuffer, 0, 1, &scissor);
+    // d3d8 D3DRS_BLENDCOLOR for the constant blend factors.
+    vkCmdSetBlendConstants(g_R.commandBuffer, g_R.blendColor);
     // d3d8 depth state: ZEnable / ZWriteEnable / ZFUNC. The d3d8 compare
     // enumeration is VkCompareOp shifted by one (NEVER = 1 vs 0).
     vkCmdSetDepthTestEnable(g_R.commandBuffer,
@@ -3035,8 +3057,18 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
     if(VkDrawTraceEnabled() && s_VkDrawTraceThisFrame < 8)
     {
         ++s_VkDrawTraceThisFrame;
+        // The blend constants packed 0xAARRGGBB, like a D3DCOLOR.
+        const auto channel = [](float value)
+        {
+            return static_cast<unsigned int>(value * 255.0f + 0.5f);
+        };
+        const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24) |
+                                        (channel(g_R.blendColor[0]) << 16) |
+                                        (channel(g_R.blendColor[1]) << 8) |
+                                        channel(g_R.blendColor[2]);
         printf("VKDRAW| draw=%u prim=%u vcount=%u vp=%.1f,%.1f,%.1f,%.1f "
-               "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u cw=%u comb=%u "
+               "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u op=%u bc=%08X "
+               "cw=%u comb=%u "
                "tex0=%p tss0=%u,%u,%u sets=%u fog=%u stride=%u diff=%u tc=%u "
                "wrapU=%u wrapV=%u\n",
                s_VkDrawTraceThisFrame - 1, primitiveType, vertexCount,
@@ -3045,7 +3077,8 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                g_R.depthWrite ? 1u : 0u, g_R.depthFunc, g_R.cullMode,
                g_R.alphaTest ? 1u : 0u, g_R.alphaFunc, g_R.alphaRef,
                g_R.blendEnable ? 1u : 0u, g_R.sourceBlend,
-               g_R.destinationBlend, g_R.colorWriteMask,
+               g_R.destinationBlend, g_R.blendOp, blendColor,
+               g_R.colorWriteMask,
                g_R.useCombiner ? 1u : 0u,
                static_cast<void*>(g_R.stageTexture[0] != nullptr
                                       ? g_R.stageTexture[0]->key
@@ -4472,6 +4505,7 @@ bool RendererStateBlockCapture(unsigned int token)
     snapshot.sourceBlend = g_R.sourceBlend;
     snapshot.destinationBlend = g_R.destinationBlend;
     snapshot.blendOp = g_R.blendOp;
+    memcpy(snapshot.blendColor, g_R.blendColor, sizeof(g_R.blendColor));
     snapshot.colorWriteMask = g_R.colorWriteMask;
     snapshot.cullMode = g_R.cullMode;
     snapshot.alphaTest = g_R.alphaTest;
@@ -4552,6 +4586,7 @@ bool RendererStateBlockApply(unsigned int token)
     g_R.sourceBlend = snapshot.sourceBlend;
     g_R.destinationBlend = snapshot.destinationBlend;
     g_R.blendOp = snapshot.blendOp;
+    memcpy(g_R.blendColor, snapshot.blendColor, sizeof(g_R.blendColor));
     g_R.colorWriteMask = snapshot.colorWriteMask;
     g_R.cullMode = snapshot.cullMode;
     g_R.alphaTest = snapshot.alphaTest;

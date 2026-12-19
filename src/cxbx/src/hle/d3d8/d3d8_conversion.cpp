@@ -158,7 +158,7 @@ CONST DWORD XTL::EmuD3DRenderStateSimpleEncoded[174] = {
     X_D3DRSSE_UNK, // 68
     X_D3DRSSE_UNK,
     X_D3DRSSE_UNK, // 70
-    X_D3DRSSE_UNK,
+    0x0004034C,    // D3DRS_BLENDCOLOR (Xbox extension) under the D3D9 number 72
     X_D3DRSSE_UNK, // 72
     X_D3DRSSE_UNK,
     X_D3DRSSE_UNK, // 74

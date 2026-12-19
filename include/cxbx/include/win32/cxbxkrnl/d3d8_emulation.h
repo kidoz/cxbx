@@ -133,6 +133,21 @@ inline D3DBLENDOP EmuXB2PC_D3DBLENDOP(X_D3DBLENDOP Value)
     return Value == 0xF005 ? D3DBLENDOP_REVSUBTRACT : D3DBLENDOP_ADD;
 }
 
+// Backend-seam numbers for what host D3D8 lacks: the constant blend factors
+// (Xbox D3DBLEND_CONSTANTCOLOR 0x8001, INVCONSTANTCOLOR 0x8002,
+// CONSTANTALPHA 0x8003, INVCONSTANTALPHA 0x8004) and the D3DRS_BLENDCOLOR
+// state they read (0xAARRGGBB, Xbox simple encode 0x04034C). The first two
+// keep the D3D9 numbers (D3DBLEND_BLENDFACTOR, D3DBLEND_INVBLENDFACTOR).
+enum EmuBlendConstant
+{
+    EMU_D3DBLEND_BLENDFACTOR = 14,
+    EMU_D3DBLEND_INVBLENDFACTOR = 15,
+    EMU_D3DBLEND_CONSTANTALPHA = 16,
+    EMU_D3DBLEND_INVCONSTANTALPHA = 17,
+    // D3DRS_BLENDCOLOR under its D3D9 render-state number.
+    EMU_D3DRS_BLENDCOLOR = 72
+};
+
 // Todo: Fill out this enumeration table for convienance
 typedef DWORD X_D3DBLEND;
 
@@ -146,16 +161,18 @@ inline D3DBLEND EmuXB2PC_D3DBLEND(X_D3DBLEND Value)
     else if(Value < 0x309)
         return (D3DBLEND)((Value & 0xF) + 3);
 
-    // Xbox constant-blend extensions (NV2A blend factors 0x8001..0x8004:
-    // CONSTANTCOLOR/INVCONSTANTCOLOR/CONSTANTALPHA/INVCONSTANTALPHA) have no
-    // D3D8 host equivalent (constant blend factors arrive in D3D9). The
-    // constant is set via D3DRS_BLENDCOLOR, which we also cannot honor, so
-    // approximate: the non-inverted factors act as ONE, the inverted as ZERO
-    // (Arx Fatalis sets CONSTANTALPHA with blend color 0xC0C0C0C0).
-    if(Value >= 0x8001 && Value <= 0x8004)
+    // The constant-blend extensions blend with D3DRS_BLENDCOLOR (see
+    // EmuBlendConstant); the backend models them exactly.
+    switch(Value)
     {
-        EmuWarning("EmuXB2PC_D3DBLEND: constant-blend extension (0x%.08X) approximated", Value);
-        return (Value & 1) ? D3DBLEND_ONE : D3DBLEND_ZERO;
+        case 0x8001:
+            return (D3DBLEND)EMU_D3DBLEND_BLENDFACTOR;
+        case 0x8002:
+            return (D3DBLEND)EMU_D3DBLEND_INVBLENDFACTOR;
+        case 0x8003:
+            return (D3DBLEND)EMU_D3DBLEND_CONSTANTALPHA;
+        case 0x8004:
+            return (D3DBLEND)EMU_D3DBLEND_INVCONSTANTALPHA;
     }
 
     EmuWarning("EmuXB2PC_D3DBLEND: Unknown Xbox D3DBLEND (0x%.08X) -> ONE", Value);
