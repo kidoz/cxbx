@@ -2610,8 +2610,141 @@ void RendererSetViewport(float x, float y, float width, float height)
     g_R.viewport[3] = height != 0.0f ? height : static_cast<float>(g_R.height);
 }
 
+// A rectangular clear at its call position: any whole-target clear still
+// deferred is materialized first, then the rectangles are cleared inside a
+// rendering instance that keeps the current content. Rectangles are target
+// pixels with x2 and y2 exclusive, clipped to the live viewport rectangle
+// (the Clear contract) and to the target.
+static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
+                            unsigned int stencil, const int* rects,
+                            unsigned int rectCount)
+{
+    FlushPendingClears();
+    const RTEntry* current =
+        g_R.rtCurrent >= 0 ? &g_R.rtTargets[g_R.rtCurrent] : nullptr;
+    const unsigned int targetWidth =
+        current != nullptr ? current->width : g_R.width;
+    const unsigned int targetHeight =
+        current != nullptr ? current->height : g_R.height;
+    const bool clearColor = (flags & 0x1u) != 0;
+    const bool clearDepth = (flags & 0x2u) != 0 &&
+                            (current != nullptr ? current->depthImage
+                                                : g_R.mainDepthImage) !=
+                                VK_NULL_HANDLE;
+    if(!clearColor && !clearDepth)
+    {
+        return true;
+    }
+
+    VkClearAttachment attachments[2] = {};
+    unsigned int attachmentCount = 0;
+    if(clearColor)
+    {
+        attachments[attachmentCount].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        attachments[attachmentCount].clearValue.color.float32[0] =
+            static_cast<float>((color >> 16) & 0xFF) / 255.0f;
+        attachments[attachmentCount].clearValue.color.float32[1] =
+            static_cast<float>((color >> 8) & 0xFF) / 255.0f;
+        attachments[attachmentCount].clearValue.color.float32[2] =
+            static_cast<float>(color & 0xFF) / 255.0f;
+        attachments[attachmentCount].clearValue.color.float32[3] =
+            static_cast<float>((color >> 24) & 0xFF) / 255.0f;
+        ++attachmentCount;
+    }
+    if(clearDepth)
+    {
+        attachments[attachmentCount].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        attachments[attachmentCount].clearValue.depthStencil.depth = z;
+        attachments[attachmentCount].clearValue.depthStencil.stencil = stencil;
+        ++attachmentCount;
+    }
+
+    const float clipX1 = (std::max)(0.0f, g_R.viewport[0]);
+    const float clipY1 = (std::max)(0.0f, g_R.viewport[1]);
+    const float clipX2 =
+        (std::min)(static_cast<float>(targetWidth),
+                   g_R.viewport[0] + g_R.viewport[2]);
+    const float clipY2 =
+        (std::min)(static_cast<float>(targetHeight),
+                   g_R.viewport[1] + g_R.viewport[3]);
+    constexpr unsigned int kRectChunk = 64;
+    VkClearRect chunk[kRectChunk];
+    unsigned int chunkCount = 0;
+    bool any = false;
+    const auto flushChunk = [&]()
+    {
+        if(chunkCount != 0)
+        {
+            vkCmdClearAttachments(g_R.commandBuffer, attachmentCount,
+                                  attachments, chunkCount, chunk);
+            chunkCount = 0;
+        }
+    };
+
+    VkRenderingAttachmentInfo attachment = {};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = current != nullptr ? current->view : g_R.targetView;
+    attachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo depthAttachment = {};
+    depthAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depthAttachment.imageView = current != nullptr
+                                    ? current->depthView
+                                    : g_R.mainDepthView;
+    depthAttachment.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo rendering = {};
+    rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    rendering.renderArea.extent = { targetWidth, targetHeight };
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &attachment;
+    rendering.pDepthAttachment =
+        depthAttachment.imageView != VK_NULL_HANDLE ? &depthAttachment : nullptr;
+    BarrierAfterTargetWrite();
+    vkCmdBeginRendering(g_R.commandBuffer, &rendering);
+    for(unsigned int index = 0; index < rectCount; ++index)
+    {
+        const int x1 = static_cast<int>(
+            (std::max)(clipX1, static_cast<float>(rects[index * 4])));
+        const int y1 = static_cast<int>(
+            (std::max)(clipY1, static_cast<float>(rects[index * 4 + 1])));
+        const int x2 = static_cast<int>(
+            (std::min)(clipX2, static_cast<float>(rects[index * 4 + 2])));
+        const int y2 = static_cast<int>(
+            (std::min)(clipY2, static_cast<float>(rects[index * 4 + 3])));
+        if(x2 <= x1 || y2 <= y1)
+        {
+            continue;
+        }
+        chunk[chunkCount].rect.offset = { x1, y1 };
+        chunk[chunkCount].rect.extent = {
+            static_cast<std::uint32_t>(x2 - x1),
+            static_cast<std::uint32_t>(y2 - y1)
+        };
+        chunk[chunkCount].baseArrayLayer = 0;
+        chunk[chunkCount].layerCount = 1;
+        ++chunkCount;
+        any = true;
+        if(chunkCount == kRectChunk)
+        {
+            flushChunk();
+        }
+    }
+    flushChunk();
+    vkCmdEndRendering(g_R.commandBuffer);
+    if(any)
+    {
+        g_R.gpuWroteTarget = true;
+    }
+    return true;
+}
+
 bool RendererClear(unsigned int flags, unsigned int color, float z,
-                   unsigned int stencil)
+                   unsigned int stencil, const int* rects,
+                   unsigned int rectCount)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || flags == 0)
@@ -2624,6 +2757,17 @@ bool RendererClear(unsigned int flags, unsigned int color, float z,
         return false;
     }
     CloseRendering();
+    // CXBX_VK_DRAW_TRACE=1: every clear with its flags, depth value and
+    // rectangle count.
+    if(VkDrawTraceEnabled())
+    {
+        printf("VKCLEAR| flags=%u color=%08X z=%.6f stencil=%u rects=%u\n",
+               flags, color, z, stencil, rectCount);
+    }
+    if(rectCount != 0 && rects != nullptr)
+    {
+        return ClearRectangles(flags, color, z, stencil, rects, rectCount);
+    }
 
     // PC D3DCLEAR flag subset: bit 0 = target, bit 1 = z, bit 2 = stencil.
     // X_D3DCOLOR 0xAARRGGBB into RGBA channel order: VkClearColorValue
@@ -2643,12 +2787,6 @@ bool RendererClear(unsigned int flags, unsigned int color, float z,
         g_R.pendingClearZ = z;
         g_R.pendingClearStencil = stencil;
         g_R.hasPendingClearZ = true;
-    }
-    // CXBX_VK_DRAW_TRACE=1: every clear with its flags and depth value.
-    if(VkDrawTraceEnabled())
-    {
-        printf("VKCLEAR| flags=%u color=%08X z=%.6f stencil=%u\n", flags,
-               color, z, stencil);
     }
     return true;
 }
@@ -2786,6 +2924,10 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             current != nullptr ? current->width : g_R.width;
         const unsigned int targetHeight =
             current != nullptr ? current->height : g_R.height;
+        // What this instance's load operations do, kept for the trace below
+        // (the flags are consumed while the attachments are filled).
+        const bool clearColor = g_R.hasPendingClear;
+        const bool clearDepth = g_R.hasPendingClearZ;
         VkRenderingAttachmentInfo attachment = {};
         attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         attachment.imageView = current != nullptr ? current->view
@@ -2832,8 +2974,8 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             printf("VKOPEN| rendering open target=%ux%u colorLoad=%s "
                    "depthLoad=%s clearZ=%.6f\n",
                    targetWidth, targetHeight,
-                   g_R.hasPendingClear ? "CLEAR" : "LOAD",
-                   g_R.hasPendingClearZ ? "CLEAR" : "LOAD", g_R.pendingClearZ);
+                   clearColor ? "CLEAR" : "LOAD",
+                   clearDepth ? "CLEAR" : "LOAD", g_R.pendingClearZ);
         }
         BarrierAfterTargetWrite();
         vkCmdBeginRendering(g_R.commandBuffer, &rendering);

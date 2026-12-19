@@ -1713,19 +1713,22 @@ HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT* rects, DWORD
     {
         return D3DERR_OUTOFVIDEOMEMORY;
     }
-    // A backend target is served through the hooks. A whole clear is the
-    // backend's own clear, planes and all. A rectangle list has no backend
-    // path for depth and stencil, and its color rectangles go through a
-    // read-modify-write. Whatever the backend does not take ends in CPU
-    // storage below.
+    // A backend target is served through the hooks. With the clear hook a
+    // clear, whole or rectangular, is the backend's own, planes and all.
+    // Without it the color rectangles go through a read-modify-write and the
+    // depth and stencil rectangles are dropped. Whatever the backend does
+    // not take ends in CPU storage below.
     bool targetOnBackend = false;
     bool depthOnBackend = false;
     bool depthRectsDropped = false;
     if(target != nullptr && target->IsBackendTarget())
     {
-        if(count == 0 && m_hooks.clear != nullptr)
+        if(m_hooks.clear != nullptr)
         {
-            m_hooks.clear(flags, color, z, stencil);
+            m_hooks.clear(flags, color, z, stencil,
+                          count != 0 ? reinterpret_cast<const int*>(rects)
+                                     : nullptr,
+                          count);
             targetOnBackend = clearTarget;
             depthOnBackend = clearDepth;
         }

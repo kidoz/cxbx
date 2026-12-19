@@ -215,11 +215,12 @@ void HostBackendSetTargetSize(unsigned int width, unsigned int height)
 }
 
 void HostBackendClear(unsigned int flags, unsigned int color, float z,
-                      unsigned int stencil)
+                      unsigned int stencil, const int* rects,
+                      unsigned int rectCount)
 {
     if(HostBackendRenders())
     {
-        vulkan::RendererClear(flags, color, z, stencil);
+        vulkan::RendererClear(flags, color, z, stencil, rects, rectCount);
     }
 }
 

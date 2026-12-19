@@ -33,8 +33,10 @@ struct BackendHooks
     bool (*writeTarget)(void* targetKey, const void* source, unsigned int pitch,
                         unsigned int width, unsigned int height);
     // Clears the backend's current target (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER
-    // | D3DCLEAR_STENCIL).
-    void (*clear)(unsigned int flags, unsigned int color, float z, unsigned int stencil);
+    // | D3DCLEAR_STENCIL): the whole target, or only the rectangles
+    // (x1, y1, x2, y2 each, target pixels) when rectCount is not zero.
+    void (*clear)(unsigned int flags, unsigned int color, float z, unsigned int stencil,
+                  const int* rects, unsigned int rectCount);
     // One-time diagnostics for refused operations.
     void (*log)(const char* message);
 };

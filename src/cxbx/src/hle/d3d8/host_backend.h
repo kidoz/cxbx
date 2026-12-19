@@ -57,9 +57,12 @@ bool HostBackendComposeOverlay(const void* pixels, unsigned int width,
 void HostBackendSetTargetSize(unsigned int width, unsigned int height);
 
 // PC D3DCLEAR flag subset (bit 0 = target, bit 1 = z, bit 2 = stencil) with
-// an X_D3DCOLOR clear value and the Clear call's z/stencil values.
+// an X_D3DCOLOR clear value and the Clear call's z/stencil values. A
+// non-zero rectCount clears only those rectangles (x1, y1, x2, y2 per
+// rectangle in target pixels) instead of the whole target.
 void HostBackendClear(unsigned int flags, unsigned int color, float z,
-                      unsigned int stencil);
+                      unsigned int stencil, const int* rects,
+                      unsigned int rectCount);
 
 // Draws CPU vertices: position float4 (x, y, z, rhw) at offset 0, optional
 // D3DCOLOR diffuse at diffuseOffset (0xFFFFFFFF = none), optional float2

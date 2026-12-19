@@ -68,6 +68,7 @@ struct FakeBackend
     unsigned int clearColor = 0;
     float clearZ = 0.0f;
     unsigned int clearStencil = 0;
+    unsigned int clearRectCount = 0;
     std::vector<std::string> logs;
     bool reachable = true;
 
@@ -139,13 +140,42 @@ struct FakeBackend
         return true;
     }
 
-    static void Clear(unsigned int flags, unsigned int color, float z, unsigned int stencil)
+    static void Clear(unsigned int flags, unsigned int color, float z, unsigned int stencil,
+                      const int* rects, unsigned int rectCount)
     {
         ++current->clearCalls;
         current->clearFlags = flags;
         current->clearColor = color;
         current->clearZ = z;
         current->clearStencil = stencil;
+        current->clearRectCount = rectCount;
+        // The fake targets are 4x2 BGRA8: like the backend, a target clear
+        // fills its rectangles, or all of the target without a list.
+        if((flags & D3DCLEAR_TARGET) != 0 && current->reachable)
+        {
+            const std::uint8_t texel[4] = { static_cast<std::uint8_t>(color & 0xFF),
+                                            static_cast<std::uint8_t>((color >> 8) & 0xFF),
+                                            static_cast<std::uint8_t>((color >> 16) & 0xFF),
+                                            static_cast<std::uint8_t>((color >> 24) & 0xFF) };
+            for(auto& target : current->targets)
+            {
+                const unsigned int count = rectCount != 0 ? rectCount : 1u;
+                for(unsigned int index = 0; index < count; ++index)
+                {
+                    const int x1 = rectCount != 0 ? rects[index * 4] : 0;
+                    const int y1 = rectCount != 0 ? rects[index * 4 + 1] : 0;
+                    const int x2 = rectCount != 0 ? rects[index * 4 + 2] : 4;
+                    const int y2 = rectCount != 0 ? rects[index * 4 + 3] : 2;
+                    for(int y = y1; y < y2; ++y)
+                    {
+                        for(int x = x1; x < x2; ++x)
+                        {
+                            std::memcpy(target.second.data() + (y * 4 + x) * 4, texel, 4);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     static void Log(const char* message)
@@ -975,9 +1005,8 @@ void TestBackendTargets()
           "a whole clear on the bound backend target goes to the clear hook");
 
     const D3DRECT rects[] = { { 1, 0, 3, 1 } };
-    // A rectangle list on the bound backend target: the color rectangles
-    // are a read-modify-write; the backend has no rectangle path for depth
-    // and stencil, so those are dropped there and reported.
+    // A rectangle list on the bound backend target is the backend's own
+    // clear too: the rectangles and every plane go to the clear hook.
     IDirect3DSurface8* depthSurface = nullptr;
     CheckHr(device->CreateDepthStencilSurface(4, 2, D3DFMT_D24S8, D3DMULTISAMPLE_NONE,
                                               &depthSurface),
@@ -986,11 +1015,15 @@ void TestBackendTargets()
             "SetRenderTarget with a depth surface");
     CheckHr(device->Clear(1, rects, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0x03000000u, 0.0f, 0),
             D3D_OK, "Clear with a rectangle list");
+    Check(backend.clearRectCount == 1 &&
+              backend.clearFlags == (D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER) &&
+              backend.clearZ == 0.0f,
+          "a rectangle clear hands the backend its rectangles and every plane");
     Check(backend.Texel(key, 1, 0) == 0x03000000u && backend.Texel(key, 2, 0) == 0x03000000u &&
-              backend.Texel(key, 0, 0) == 0x02000000u,
+              backend.Texel(key, 0, 0) == 0x11223344u,
           "a rectangle clear fills only its rectangles");
-    Check(backend.Logged("depth and stencil rectangles were dropped"),
-          "a rectangle clear reports the dropped depth and stencil planes");
+    Check(!backend.Logged("rectangles were dropped"),
+          "a rectangle clear drops no plane on a hooked backend target");
     Release(depthSurface);
 
     // A backend target the backend cannot reach keeps a CPU image that

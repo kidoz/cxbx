@@ -44,9 +44,13 @@ bool RendererValid();
 void RendererSetViewport(float x, float y, float width, float height);
 
 // PC D3DCLEAR flag subset (bit 0 = target, bit 1 = z, bit 2 = stencil) with
-// an X_D3DCOLOR clear value and the Clear call's z/stencil values.
+// an X_D3DCOLOR clear value and the Clear call's z/stencil values. Without
+// rectangles the whole target is cleared. With them (x1, y1, x2, y2 per
+// rectangle in target pixels, x2 and y2 exclusive) only those rectangles
+// are, at the call's position in the frame.
 bool RendererClear(unsigned int flags, unsigned int color, float z,
-                   unsigned int stencil);
+                   unsigned int stencil, const int* rects = nullptr,
+                   unsigned int rectCount = 0);
 
 // Stores d3d8 depth-test state for subsequent draws (type: 0 = ZEnable,
 // 1 = ZWriteEnable, 2 = ZFUNC with the host D3DCMPFUNC value).

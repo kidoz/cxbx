@@ -9786,8 +9786,29 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
     {
         // The backend render target replaces the host backbuffer; the
         // PC-flag subset carries the target/z/stencil bits with the
-        // call's z and stencil values.
-        cxbx::d3d8::HostBackendClear(Flags, Color, Z, Stencil);
+        // call's z and stencil values. A Clear with rectangles clears only
+        // those rectangles; an unreadable rectangle list falls back to the
+        // whole-target clear.
+        unsigned int rectCount = 0;
+        if(Count != 0 && pRects != NULL)
+        {
+            if(EmuD3DIsReadableRange(pRects,
+                                     static_cast<DWORD>(Count) * sizeof(D3DRECT)))
+            {
+                rectCount = Count;
+            }
+            else
+            {
+                EmuWarning("Clear: unreadable rectangle list (%lu rectangles at 0x%.08lX); clearing the whole target",
+                           static_cast<unsigned long>(Count),
+                           reinterpret_cast<unsigned long>(pRects));
+            }
+        }
+        cxbx::d3d8::HostBackendClear(Flags, Color, Z, Stencil,
+                                     rectCount != 0
+                                         ? reinterpret_cast<const int*>(pRects)
+                                         : nullptr,
+                                     rectCount);
         ret = D3D_OK;
     }
 
