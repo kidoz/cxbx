@@ -117,10 +117,27 @@ host_nv2a_pgraph_flip_state_test = executable(
   install : false,
 )
 
+# The boot-time PCI configuration space behind HalReadWritePCISpace, and the
+# retail kernel's buffer transfer over it.
+host_pci_config_space_test = executable(
+  'host_pci_config_space_test',
+  'pci_config_space.cpp',
+  dependencies : cxbx_pci_dep,
+  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+  install : false,
+)
+
 if build_host_asan
   test(
     'host-yuy2-conversion',
     host_yuy2_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
+  test(
+    'host-pci-config-space',
+    host_pci_config_space_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -381,6 +398,7 @@ if build_host_asan
   subdir_done()
 else
   test('host-yuy2-conversion', host_yuy2_test)
+  test('host-pci-config-space', host_pci_config_space_test)
   test('host-nv2a-device-state', host_nv2a_device_state_test)
   test('host-nv2a-pfifo', host_nv2a_pfifo_test)
   test('host-nv2a-pgraph-surface', host_nv2a_pgraph_surface_test)

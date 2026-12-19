@@ -70,6 +70,8 @@ namespace NtDll
 #include "core/trace.h"
 #include "core/xbox_memory.h"
 #include "core/system_memory_arena.h"
+#include "hw/pci_config_space.h"
+#include "pci_config_transfer.h"
 #include "shared_runtime_state.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -4857,8 +4859,24 @@ XBSYSAPI EXPORTNUM(46) VOID NTAPI xboxkrnl::HalReadWritePCISpace(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    if(!WritePCISpace && Buffer != 0 && Length != 0)
-        memset(Buffer, 0, Length);
+    // The retail kernel validates nothing, because its buffer is kernel
+    // memory. A guest buffer the host cannot access is refused here instead.
+    const bool Write = WritePCISpace != 0;
+    const bool BufferUsable =
+        Buffer != NULL && Length != 0 &&
+        (Write ? EmuIsReadableMemoryRange(Buffer, Length)
+               : EmuIsWritableMemoryRange(Buffer, Length));
+
+    if(BufferUsable)
+    {
+        cxbx::hal::TransferPciConfigSpace(
+            cxbx::pci::BootBus(), BusNumber, SlotNumber, RegisterNumber,
+            static_cast<std::uint8_t*>(Buffer), Length, Write);
+    }
+
+    printf("EmuKrnl (0x%lX): HalReadWritePCISpace write=%lu bus=0x%02lX slot=0x%02lX register=0x%02lX bytes=0x%lX buffer=%p applied=%lu.\n",
+           GetCurrentThreadId(), (ULONG)Write, BusNumber, SlotNumber,
+           RegisterNumber, Length, Buffer, (ULONG)BufferUsable);
 
     EmuSwapFS(); // Xbox FS
 }

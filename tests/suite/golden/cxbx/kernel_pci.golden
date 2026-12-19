@@ -1,0 +1,30 @@
+#suite xbox-conformance v1
+#probe kernel_pci
+CHK pci.hostbridge.id PASS
+CHK pci.hostbridge.ram_top PASS
+CHK pci.hostbridge3.clock PASS
+CHK pci.mcpx.id PASS
+CHK pci.mcpx.irq_route PASS
+CHK pci.smbus.bar0 PASS
+CHK pci.usb0.bar0 PASS
+CHK pci.usb1.bar0 PASS
+CHK pci.nvnet.bar0 PASS
+CHK pci.apu.bar0 PASS
+CHK pci.aci.bar2 PASS
+CHK pci.usb0.int_line PASS
+CHK pci.usb1.int_line PASS
+CHK pci.apu.int_line PASS
+CHK pci.agp.buses PASS
+CHK pci.nv2a.id PASS
+CHK pci.nv2a.bar0 PASS
+CHK pci.nv2a.int_line PASS
+CHK pci.absent.ones PASS
+CHK pci.lane.byte3 PASS
+CHK pci.lane.word2 PASS
+CHK pci.odd_length PASS
+CHK pci.register_wrap PASS
+CHK pci.write.readback PASS
+CHK pci.id.read_only PASS
+CHK pci.null_buffer.survives PASS
+CHK pci.zero_length.untouched PASS
+#result kernel_pci verdict=PASS checks=27 fail=0
