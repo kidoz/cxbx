@@ -5,7 +5,7 @@
 Use this guide to locate the first command or graphics-state difference
 between a baseline run and a candidate run.
 
-Prerequisites: Python 3.14 or later with uv and two completed `.nv2acap`
+Prerequisites: Python 3.15 or later with uv and two completed `.nv2acap`
 bundles collected for the same title and target frame. Use
 [Capture an NV2A frame for offline analysis](capture-nv2a.md) to collect them.
 Run commands from the repository root and replace the example bundle paths

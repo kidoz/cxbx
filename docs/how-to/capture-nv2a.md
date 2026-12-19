@@ -5,7 +5,7 @@
 Use this guide to collect a complete `.nv2acap` bundle and check that it is
 valid before using it in a graphics investigation.
 
-Prerequisites: Python 3.14 or later with uv, a built CXBX, and a configured
+Prerequisites: Python 3.15 or later with uv, a built CXBX, and a configured
 title runner. See [title debugging](debug-title.md) for runner setup.
 Run commands from the repository root. Replace example title and capture
 paths with your own.

@@ -5,7 +5,7 @@
 Use this guide to inspect reconstructed draw state and determine whether a
 capture's scanouts can be reproduced by the offline pixel renderer.
 
-Prerequisites: Python 3.14 or later with uv and a completed `.nv2acap` bundle.
+Prerequisites: Python 3.15 or later with uv and a completed `.nv2acap` bundle.
 [Capture and validate a bundle](capture-nv2a.md) first. Run commands from the
 repository root and replace the example capture path with your own.
 

@@ -2,7 +2,7 @@
 
 [How-to guides](README.md)
 
-Prerequisites: a built CXBX, a title XBE and its data, Python 3.14 or later with
+Prerequisites: a built CXBX, a title XBE and its data, Python 3.15 or later with
 uv, and a desktop session for screenshots. Use the tracked
 [configuration example](../../tools/config.toml.example) to configure tooling,
 or pass the emulator path with `--exe`. Examples run from the repository root;

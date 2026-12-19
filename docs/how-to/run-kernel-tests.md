@@ -2,7 +2,7 @@
 
 [How-to guides](README.md)
 
-Prerequisites: a built emulator, uv with Python 3.14 or later, and the toolchain
+Prerequisites: a built emulator, uv with Python 3.15 or later, and the toolchain
 required by the selected probe. Configure local runner settings using the
 tracked [configuration example](../../tools/config.toml.example); the
 `CXBX_TOOLS_CONFIG` environment variable can select your configuration file.

@@ -6,7 +6,7 @@ In this exercise you will connect a small CPU test to its recorded result.
 By the end, you will know how to find a probe, recognize a check, and locate
 the runner option that selects that probe.
 
-You need a checkout, PowerShell, uv, and Python 3.14 or later. Run the commands
+You need a checkout, PowerShell, uv, and Python 3.15 or later. Run the commands
 from the repository root. This exercise reads source and a checked-in baseline;
 it does not run guest code or establish a new emulator test result.
 

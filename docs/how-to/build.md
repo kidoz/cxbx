@@ -5,7 +5,7 @@
 Use a Windows development environment with Clang/LLVM (including LLD,
 llvm-lib, and llvm-rc), the Windows SDK, Meson 1.11 or later, and Ninja.
 The NodalKit launcher requires a C++23-capable compiler; emulator and launcher
-service code use C++20. Python tooling requires Python 3.14 or later and uv.
+service code use C++20. Python tooling requires Python 3.15 or later and uv.
 
 Run commands from the repository root. Choose an absolute output directory
 outside the checkout; replace the illustrative path below with your own.

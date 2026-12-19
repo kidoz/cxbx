@@ -2,18 +2,18 @@
 name = "cxbx-tools"
 version = "0.1.0"
 description = "Developer tooling for the CXBX project"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = []
 
 [dependency-groups]
 dev = [
-    "mypy>=2.3",
-    "ruff>=0.16",
+    "mypy>=2.5",
+    "ruff>=0.17",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 # Sibling-import roots: the tools are standalone scripts that import each other
 # by bare module name after a sys.path insert, so first-party detection needs
 # every directory that holds an imported module.
@@ -38,7 +38,7 @@ select = [
 line-ending = "lf"
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.15"
 files = ["tools"]
 strict = true
 # Same reason as ruff's src: resolve the bare sibling imports (traceevt,
