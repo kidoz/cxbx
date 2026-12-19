@@ -1,0 +1,8 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that the
+# Xbox D3DBLENDOP values (ADD, SUBTRACT, REVSUBTRACT, MIN, MAX) reach the
+# backend's blend equation.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
