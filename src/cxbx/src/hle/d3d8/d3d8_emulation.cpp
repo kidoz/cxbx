@@ -1871,6 +1871,66 @@ static void EmuDiscardCreatedIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer)
     }
 }
 
+// A registered index buffer keeps its title-owned backing store, as a
+// registered vertex buffer does: the title may fill or reuse the buffer
+// after Register, and the draw reads what is there at draw time.
+struct EmuRegisteredIndexBuffer
+{
+    XTL::X_D3DIndexBuffer* resource = nullptr;
+    const BYTE* guestData = nullptr;
+    DWORD byteSize = 0;
+};
+
+static std::vector<EmuRegisteredIndexBuffer> g_EmuRegisteredIndexBuffers;
+
+static EmuRegisteredIndexBuffer* EmuFindRegisteredIndexBuffer(
+    XTL::X_D3DIndexBuffer* indexBuffer)
+{
+    for(EmuRegisteredIndexBuffer& registration : g_EmuRegisteredIndexBuffers)
+    {
+        if(registration.resource == indexBuffer)
+        {
+            return &registration;
+        }
+    }
+    return nullptr;
+}
+
+static void EmuDiscardRegisteredIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer)
+{
+    for(std::vector<EmuRegisteredIndexBuffer>::iterator registration =
+            g_EmuRegisteredIndexBuffers.begin();
+        registration != g_EmuRegisteredIndexBuffers.end(); ++registration)
+    {
+        if(registration->resource == indexBuffer)
+        {
+            g_EmuRegisteredIndexBuffers.erase(registration);
+            return;
+        }
+    }
+}
+
+static void EmuResetRegisteredIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer,
+                                          const void* guestData, DWORD byteSize)
+{
+    EmuRegisteredIndexBuffer* registration = EmuFindRegisteredIndexBuffer(indexBuffer);
+    if(registration != nullptr)
+    {
+        registration->guestData = static_cast<const BYTE*>(guestData);
+        registration->byteSize = byteSize;
+        return;
+    }
+
+    try
+    {
+        g_EmuRegisteredIndexBuffers.push_back(
+            { indexBuffer, static_cast<const BYTE*>(guestData), byteSize });
+    }
+    catch(...)
+    {
+    }
+}
+
 static void EmuReleaseRecordedPushBufferState(EmuRecordedPushBuffer& recording)
 {
     if(g_pD3DDevice8 != NULL)
@@ -10800,20 +10860,24 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                 X_D3DIndexBuffer* pIndexBuffer = (X_D3DIndexBuffer*)pResource;
 
+                // A zero / unknown allocation size (hand-built resource
+                // headers, or backing store that is not committed yet) leaves
+                // nothing behind the registered resource's Data (it points at
+                // the buffer lock), so use a realistic buffer size: an
+                // undersized one is overrun by the title's own index reads
+                // and writes.
+                DWORD dwSize = EmuCheckAllocationSize(pBase);
+                if(dwSize == 0)
+                    dwSize = 0x10000;
+
+                // A draw reads the registered backing store as it stands at
+                // draw time; the container below is only a copy of it.
+                EmuResetRegisteredIndexBuffer(pIndexBuffer, pBase, dwSize);
+
                 // ******************************************************************
                 // * Create the index buffer
                 // ******************************************************************
                 {
-                    DWORD dwSize = EmuCheckAllocationSize(pBase);
-
-                    // A zero / unknown allocation size (hand-built resource
-                    // headers) leaves nothing behind the registered resource's
-                    // Data (it points at the buffer lock), so use a realistic
-                    // buffer size: an undersized one is overrun by the title's
-                    // own index reads and writes.
-                    if(dwSize == 0)
-                        dwSize = 0x10000;
-
                     HRESULT hRet = g_pD3DDevice8->CreateIndexBuffer(
                         dwSize, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED,
                         &pIndexBuffer->EmuIndexBuffer8);
@@ -10841,12 +10905,25 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         break;
                     }
 
+                    if(!EmuD3DIsReadableRange(pBase, dwSize))
+                    {
+                        EmuWarning("EmuIDirect3DResource8_Register: IndexBuffer data at 0x%.08X (%lu bytes) is not readable host memory -- resource left unbacked",
+                                   (DWORD)pBase, dwSize);
+                        pResource->EmuIndexBuffer8->Unlock();
+                        pResource->EmuIndexBuffer8->Release();
+                        pResource->EmuIndexBuffer8 = 0;
+                        pResource->Data = 0;
+                        EmuDiscardRegisteredIndexBuffer(pIndexBuffer);
+                        break;
+                    }
+
                     if(!EmuMemcpyGuarded(pData, (void*)pBase, dwSize))
                     {
                         EmuWarning("EmuIDirect3DResource8_Register: IndexBuffer data copy fault at 0x%.08X -- resource left unbacked", (DWORD)pBase);
                         pResource->EmuIndexBuffer8->Unlock();
                         pResource->EmuIndexBuffer8 = 0;
                         pResource->Data = 0;
+                        EmuDiscardRegisteredIndexBuffer(pIndexBuffer);
                         break;
                     }
 
@@ -11746,7 +11823,8 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
             }
             else if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_INDEXBUFFER)
             {
-                EmuDiscardCreatedIndexBuffer(static_cast<X_D3DIndexBuffer*>(pThis));
+                EmuDiscardCreatedIndexBuffer(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
+                EmuDiscardRegisteredIndexBuffer(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
                 EmuNativeBufferForgetGuest(pThis);
                 EmuNativeBufferForget(pResource8);
             }
@@ -15969,6 +16047,54 @@ static void EmuVshUnlockIndexBuffer(XTL::IDirect3DIndexBuffer8* buffer)
     }
 }
 
+// The index bytes one draw reads. A registered index buffer keeps its
+// title-owned backing store (the title may fill or reuse the buffer after
+// Register), so its live memory comes first; any other buffer is read from
+// the container, which stays locked until Release.
+struct EmuD3DIndexBytes
+{
+    const BYTE* data = nullptr;
+    UINT byteSize = 0;
+    XTL::IDirect3DIndexBuffer8* lockedBuffer = nullptr;
+
+    bool Acquire(XTL::X_D3DIndexBuffer* resource)
+    {
+        if(resource == nullptr)
+        {
+            return false;
+        }
+        const EmuRegisteredIndexBuffer* registration =
+            EmuFindRegisteredIndexBuffer(resource);
+        if(registration != nullptr && registration->guestData != nullptr)
+        {
+            data = registration->guestData;
+            byteSize = registration->byteSize;
+            return true;
+        }
+        BYTE* containerData = nullptr;
+        lockedBuffer = resource->EmuIndexBuffer8;
+        if(lockedBuffer == nullptr ||
+           FAILED(EmuVshLockIndexBuffer(resource, &containerData, &byteSize)))
+        {
+            lockedBuffer = nullptr;
+            return false;
+        }
+        data = containerData;
+        return data != nullptr;
+    }
+
+    void Release()
+    {
+        if(lockedBuffer != nullptr)
+        {
+            EmuVshUnlockIndexBuffer(lockedBuffer);
+            lockedBuffer = nullptr;
+        }
+        data = nullptr;
+        byteSize = 0;
+    }
+};
+
 static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport)
 {
     // Backend mirror first (records every guest SetViewport); the host
@@ -16717,45 +16843,39 @@ static bool EmuVshTryDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
 static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
                                     UINT primitiveCount, UINT vertexCount, const WORD* indexData)
 {
-    XTL::IDirect3DIndexBuffer8* hostIndexBuffer = nullptr;
-    BYTE* indexBytes = nullptr;
+    EmuD3DIndexBytes indexBytes;
     try
     {
         const XTL::VshCpuDeviceState::IndexBinding binding =
             XTL::VshCpuDeviceState::IndexBuffer();
-        hostIndexBuffer =
-            binding.resource == nullptr ? nullptr : binding.resource->EmuIndexBuffer8;
-        UINT indexByteSize = 0;
         const std::size_t byteOffset = reinterpret_cast<std::size_t>(indexData);
-        bool rendered = false;
-        if(hostIndexBuffer != nullptr &&
-           SUCCEEDED(EmuVshLockIndexBuffer(binding.resource, &indexBytes, &indexByteSize)) &&
-           byteOffset <= indexByteSize && vertexCount <= (indexByteSize - byteOffset) / sizeof(WORD))
+        const std::size_t drawnBytes =
+            static_cast<std::size_t>(vertexCount) * sizeof(WORD);
+        if(!indexBytes.Acquire(binding.resource) ||
+           byteOffset > indexBytes.byteSize ||
+           drawnBytes > indexBytes.byteSize - byteOffset ||
+           (drawnBytes != 0 &&
+            !EmuD3DIsReadableRange(indexBytes.data + byteOffset,
+                                   static_cast<DWORD>(drawnBytes))))
         {
-            std::vector<std::uint32_t> indices(vertexCount);
-            for(UINT index = 0; index < vertexCount; ++index)
-            {
-                WORD value = 0;
-                std::memcpy(&value, indexBytes + byteOffset + index * sizeof(WORD), sizeof(value));
-                indices[index] = value;
-            }
-            EmuVshUnlockIndexBuffer(hostIndexBuffer);
-            indexBytes = nullptr;
-            rendered = EmuVshDrawCpuBound(quadList, primitiveType, primitiveCount,
-                                          binding.baseVertex, vertexCount, indices.data());
+            indexBytes.Release();
+            return false;
         }
-        if(indexBytes != nullptr)
+        std::vector<std::uint32_t> indices(vertexCount);
+        for(UINT index = 0; index < vertexCount; ++index)
         {
-            EmuVshUnlockIndexBuffer(hostIndexBuffer);
+            WORD value = 0;
+            std::memcpy(&value, indexBytes.data + byteOffset + index * sizeof(WORD), sizeof(value));
+            indices[index] = value;
         }
-        return rendered;
+        // Released before the draw, as the container lock always was.
+        indexBytes.Release();
+        return EmuVshDrawCpuBound(quadList, primitiveType, primitiveCount,
+                                  binding.baseVertex, vertexCount, indices.data());
     }
     catch(...)
     {
-        if(indexBytes != nullptr)
-        {
-            EmuVshUnlockIndexBuffer(hostIndexBuffer);
-        }
+        indexBytes.Release();
         return false;
     }
 }
@@ -17731,17 +17851,17 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
             vertexByteSize = lockSize;
         }
 
-        BYTE* indexBytes = nullptr;
-        UINT indexByteSize = 0;
-        bool indexLocked =
-            SUCCEEDED(EmuVshLockIndexBuffer(indexBinding.resource, &indexBytes,
-                                            &indexByteSize)) &&
-            indexBytes != nullptr;
+        EmuD3DIndexBytes indexBytes;
         const std::size_t indexByteOffset =
             reinterpret_cast<std::size_t>(pIndexData);
-        bool ready = indexLocked && indexByteOffset <= indexByteSize &&
+        bool ready = indexBytes.Acquire(indexBinding.resource) &&
+                     indexByteOffset <= indexBytes.byteSize &&
                      static_cast<std::size_t>(VertexCount) * sizeof(WORD) <=
-                         indexByteSize - indexByteOffset;
+                         indexBytes.byteSize - indexByteOffset &&
+                     (VertexCount == 0 ||
+                      EmuD3DIsReadableRange(
+                          indexBytes.data + indexByteOffset,
+                          static_cast<DWORD>(VertexCount) * sizeof(WORD)));
 
         // Quad list: expand each quad's four indices to two triangles.
         static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
@@ -17763,7 +17883,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
                     for(UINT k = 0; k < 6; ++k)
                     {
                         s_IndexQuadExpand[quad * 6 + k] = reinterpret_cast<const WORD*>(
-                            indexBytes + indexByteOffset)[quad * 4 + quadOrder[k]];
+                            indexBytes.data + indexByteOffset)[quad * 4 + quadOrder[k]];
                     }
                 }
                 drawIndices = s_IndexQuadExpand;
@@ -17775,7 +17895,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         else if(ready)
         {
             drawIndices =
-                reinterpret_cast<const WORD*>(indexBytes + indexByteOffset);
+                reinterpret_cast<const WORD*>(indexBytes.data + indexByteOffset);
         }
 
         unsigned int drawVertexCount = 0;
@@ -17830,10 +17950,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         {
             EmuVshUnlockVertexBuffer(lockedVertexBuffer);
         }
-        if(indexLocked)
-        {
-            EmuVshUnlockIndexBuffer(indexBinding.resource->EmuIndexBuffer8);
-        }
+        indexBytes.Release();
         EmuSwapFS(); // XBox FS
         return;
     }
