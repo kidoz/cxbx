@@ -1,0 +1,8 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that the
+# Xbox constant blend factors (CONSTANTCOLOR, INVCONSTANTCOLOR, CONSTANTALPHA,
+# INVCONSTANTALPHA) blend with the D3DRS_BLENDCOLOR value.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
