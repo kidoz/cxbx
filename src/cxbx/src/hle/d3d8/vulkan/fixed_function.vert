@@ -48,7 +48,18 @@ void main()
         texCoord = vec4[4](inTexCoord[0], inTexCoord[0], inTexCoord[0],
                            inTexCoord[0]);
     }
+    // A pretransformed vertex's rhw only forms the clip w (the perspective
+    // weight of the interpolants): its screen position never depends on it.
+    // Arx Fatalis stores its menu glyph vertices with rhw 0 and z 0 and
+    // expects them on the same pixels as its rhw 1 quads. The reciprocal of
+    // 0 would make every clip component infinite or NaN and drop the
+    // primitive, so a reciprocal that is not a finite non-zero number falls
+    // back to an affine w of 1.
     float w = 1.0 / inPosition.w;
+    if(isnan(w) || isinf(w) || w == 0.0)
+    {
+        w = 1.0;
+    }
     vec2 ndc = ((inPosition.xy + 0.5 - pc.viewport.xy) / pc.viewport.zw) * 2.0 - 1.0;
     gl_Position = vec4(ndc * w, inPosition.z * w, w);
 }
