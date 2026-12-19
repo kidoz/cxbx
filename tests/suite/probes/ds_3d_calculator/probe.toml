@@ -1,0 +1,9 @@
+# XDK-toolchain probe (see xdk_smoke): DSOUND HLE 3D calculator -- the
+# standalone calculator dsound.lib exports (IDirectSound3DCalculator_*) and
+# the Set3DVoiceData entry points are hooked; the calls return and leave a
+# voice's mixbin assignment as it was set. The 3D arithmetic is not modelled.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
