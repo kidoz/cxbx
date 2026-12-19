@@ -10743,18 +10743,27 @@ static HRESULT EmuResourceRegisterGuardedBody(
         // memory. Match the XDK routine before inspecting or copying the resource.
         const DWORD dwResolvedDataAddress = cxbx::d3d::XboxResourceDataAddress(
             reinterpret_cast<std::uintptr_t>(pBase), pThis->Data, isPushBuffer);
+
+        // The masked address names the memory for the NV2A only; the host
+        // reads the title's own pointer. Take the unmasked address wherever it
+        // is readable memory, whether or not the contiguous-allocation tracker
+        // knows the block: titles keep resources in their own arenas above the
+        // 256 MiB D3D resource window (Turok's level textures at 0x11xxxxxx,
+        // Arx Fatalis' index buffers at 0x18xxxxxx), whose masked 0x0Nxxxxxx
+        // alias maps nothing here.
+        const bool hasUnmaskedBacking =
+            hasTrackedBacking ||
+            EmuD3DIsReadableRange(
+                reinterpret_cast<const void*>(dwUnmaskedDataAddress), 1);
         const DWORD dwHostDataAddress = isPushBuffer
                                             ? dwResolvedDataAddress
                                             : cxbx::d3d::XboxResourceHostDataAddress(
                                                   dwRegisterBase, dwDataOffset,
-                                                  hasTrackedBacking);
+                                                  hasUnmaskedBacking);
 
-        // Preserve the XDK's masked guest/NV2A address semantics, but upload from
-        // the live host alias when the contiguous-allocation tracker proves that
-        // the unmasked pointer belongs to title-owned memory.  Heap-backed Xbox
-        // allocations commonly live above the 256 MiB D3D resource window (for
-        // example Turok's level textures at 0x11xxxxxx); masking those host
-        // pointers before the copy turns valid pixels into an unreadable address.
+        // Preserve the XDK's masked guest/NV2A address semantics for whatever
+        // is left: a pointer whose unmasked form is unreadable keeps the
+        // masked address the XDK computes.
         pBase = reinterpret_cast<PVOID>(dwHostDataAddress);
 
         // ******************************************************************
@@ -10843,7 +10852,12 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                     pResource->EmuVertexBuffer8->Unlock();
 
-                    pResource->Data = (ULONG)pData;
+                    // A registered buffer is unified memory: Data names the
+                    // title's backing store (Lock hands it out and the draws
+                    // read it), not the container copy.
+                    pResource->Data = cxbx::d3d8::HostBackendRenders()
+                                          ? dwHostDataAddress
+                                          : (ULONG)pData;
                 }
 
 #ifdef _DEBUG_TRACE
@@ -10938,7 +10952,10 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                     pResource->EmuIndexBuffer8->Unlock();
 
-                    pResource->Data = (ULONG)pData;
+                    // Same unified-memory rule as the vertex-buffer branch.
+                    pResource->Data = cxbx::d3d8::HostBackendRenders()
+                                          ? dwHostDataAddress
+                                          : (ULONG)pData;
                 }
             }
             break;
