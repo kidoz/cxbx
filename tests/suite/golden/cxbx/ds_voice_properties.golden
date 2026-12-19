@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe ds_voice_properties
+#result ds_voice_properties verdict=PASS checks=123 fail=0

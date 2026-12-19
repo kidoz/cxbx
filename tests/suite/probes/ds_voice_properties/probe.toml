@@ -1,0 +1,10 @@
+# XDK-toolchain probe (see xdk_smoke): DSOUND HLE voice properties -- a
+# buffer and a stream report their mixbin assignment through
+# GetVoiceProperties: the default pairs at creation, what SetMixBins
+# assigned, the volumes SetMixBinVolumes changed, and the reset by
+# SetFormat.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
