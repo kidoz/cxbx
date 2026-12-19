@@ -14398,6 +14398,28 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetTransform(
 static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource,
                                       BYTE** data, UINT* byteSize);
 
+// The title-owned backing store of a registered vertex buffer under the
+// Vulkan render path, or null when there is none to hand out. A registered
+// buffer is unified memory: the XDK's Lock returns Data-relative memory and
+// the draws read the same bytes, so a lock hands out the registered block,
+// never the container copy.
+static BYTE* EmuRegisteredVertexBufferLockData(XTL::X_D3DVertexBuffer* vertexBuffer)
+{
+    if(!cxbx::d3d8::HostBackendRenders())
+    {
+        return nullptr;
+    }
+    const EmuRegisteredVertexBuffer* registration =
+        EmuFindRegisteredVertexBuffer(vertexBuffer);
+    if(registration == nullptr || registration->guestData == nullptr ||
+       !EmuD3DIsReadableRange(registration->guestData,
+                              registration->byteSize))
+    {
+        return nullptr;
+    }
+    return const_cast<BYTE*>(registration->guestData);
+}
+
 // * func: EmuIDirect3DVertexBuffer8_Lock
 // ******************************************************************
 VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
@@ -14428,6 +14450,18 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
 #endif
 
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
+
+    // A registered buffer locks its own backing store (the memory Data
+    // names and the draws read).
+    {
+        BYTE* registeredBits = EmuRegisteredVertexBufferLockData(ppVertexBuffer);
+        if(registeredBits != nullptr)
+        {
+            *ppbData = registeredBits + OffsetToLock;
+            EmuSwapFS(); // XBox FS
+            return;
+        }
+    }
 
     // Slice B: under the Vulkan backend the title locks the container in
     // place; the CPU-fallback reads read the same memory. The offset
@@ -14520,7 +14554,16 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
 
     // Slice B: container write-in-place under the Vulkan backend (the Lock
-    // wrapper above carries the birth logic).
+    // wrapper above carries the birth logic). A registered buffer locks its
+    // own backing store instead.
+    {
+        BYTE* registeredBits = EmuRegisteredVertexBufferLockData(ppVertexBuffer);
+        if(registeredBits != nullptr)
+        {
+            EmuSwapFS(); // XBox FS
+            return registeredBits;
+        }
+    }
     if(cxbx::d3d8::HostBackendRenders())
     {
         BYTE* lockBits = nullptr;

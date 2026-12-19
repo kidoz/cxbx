@@ -1,0 +1,9 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that a
+# REGISTERED buffer is unified memory -- Lock hands out its backing store and
+# the draw reads what the title wrote there, through the lock or its own
+# block pointer.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
