@@ -1,0 +1,8 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that a
+# pretransformed (XYZRHW) vertex with rhw 0 draws at its screen coordinates
+# exactly like one with rhw 1, through all four HLE draw calls.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
