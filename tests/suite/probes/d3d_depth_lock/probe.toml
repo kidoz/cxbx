@@ -1,0 +1,9 @@
+# XDK-toolchain probe (see xdk_smoke): pixel-exact verification that a
+# LockRect of the depth surface leaves the depth buffer as the Xbox leaves
+# it: a read-only or unwritten lock changes nothing, a fill is visible to
+# the next draw, and a D24S8 fill decodes as 24-bit depth.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
