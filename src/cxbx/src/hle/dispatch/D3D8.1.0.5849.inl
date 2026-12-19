@@ -2024,6 +2024,15 @@ OOVPATable D3D8_1_0_5849[] =
         "EmuIDirect3DDevice8_SetVertexShaderConstantNotInlineFast"
         #endif
     },
+    // D3DDevice::SetVertexShaderConstant1Fast (* body byte-identical to
+    // 5558's; same ABI as Constant1 *)
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstant1Fast_1_0_5558,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstant1,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstant1Fast"
+        #endif
+    },
     // D3DDevice::DeletePixelShader
     {
         (OOVPA*)&IDirect3DDevice8_DeletePixelShader_1_0_5849,

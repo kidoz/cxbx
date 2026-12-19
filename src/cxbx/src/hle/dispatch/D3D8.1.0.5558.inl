@@ -211,6 +211,54 @@ SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstant4_1_0_5558 =
     }
 };
 
+// @D3DDevice_SetVertexShaderConstant1Fast@8 (d3d8.lib 5558, 73 bytes)
+SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstant1Fast_1_0_5558 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0xA1 },
+        { 0x09, 0x05 },
+        { 0x15, 0xC7 },
+        { 0x1E, 0xE8 },
+        { 0x29, 0x48 },
+        { 0x33, 0x08 },
+        { 0x3D, 0xC3 },
+        { 0x48, 0xB7 }
+    }
+};
+
+// @D3DDevice_SetVertexShaderConstantNotInline@12 (d3d8.lib 5558, 49 bytes)
+SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstantNotInline_1_0_5558 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x08, 0x10 },
+        { 0x0D, 0x08 },
+        { 0x14, 0xC1 },
+        { 0x1D, 0x8B },
+        { 0x22, 0xA5 },
+        { 0x28, 0xE8 },
+        { 0x30, 0x00 }
+    }
+};
+
+// @D3DDevice_SetVertexShaderConstantNotInlineFast@12 (d3d8.lib 5558, 210 bytes)
+SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5558 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x1D, 0x1E },
+        { 0x3B, 0xF3 },
+        { 0x59, 0x0F },
+        { 0x77, 0x0F },
+        { 0x95, 0x7F },
+        { 0xB1, 0x3D },
+        { 0xD1, 0x77 }
+    }
+};
+
 // _D3DDevice_CreatePixelShader@8 (d3d8.lib 5558, 72 bytes)
 SOOVPA<8> IDirect3DDevice8_CreatePixelShader_1_0_5558 =
 {
@@ -1362,6 +1410,29 @@ OOVPATable D3D8_1_0_5558[] =
         XTL::EmuIDirect3DDevice8_SetVertexShaderConstant4,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_SetVertexShaderConstant4"
+        #endif
+    },
+    // IDirect3DDevice8_SetVertexShaderConstant1Fast (same ABI as Constant1)
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstant1Fast_1_0_5558,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstant1,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstant1Fast"
+        #endif
+    },
+    // IDirect3DDevice8_SetVertexShaderConstantNotInline (+Fast)
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstantNotInline_1_0_5558,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstantNotInline,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstantNotInline"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5558,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstantNotInline,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstantNotInlineFast"
         #endif
     },
     // IDirect3DDevice8_CreatePixelShader

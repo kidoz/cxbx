@@ -173,6 +173,32 @@ OOVPATable D3D8_1_0_5788[] =
         "EmuIDirect3DDevice8_SetVertexShaderConstant4"
         #endif
     },
+    // IDirect3DDevice8::SetVertexShaderConstant1Fast (5558 body; same ABI as
+    // Constant1)
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstant1Fast_1_0_5558,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstant1,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstant1Fast"
+        #endif
+    },
+    // IDirect3DDevice8::SetVertexShaderConstantNotInline (+Fast) (* bodies
+    // byte-identical to 5849's; a title uploads every count but 1 and 4
+    // through them *)
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstantNotInline_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstantNotInline,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstantNotInline"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetVertexShaderConstantNotInline,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetVertexShaderConstantNotInlineFast"
+        #endif
+    },
     // IDirect3DDevice8::CreatePixelShader (* unchanged since 4361 *)
     {
         (OOVPA*)&IDirect3DDevice8_CreatePixelShader_1_0_5849,
