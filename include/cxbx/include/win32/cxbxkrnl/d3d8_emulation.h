@@ -112,11 +112,25 @@ inline D3DBLENDOP EmuXB2PC_D3DBLENDOP(X_D3DBLENDOP Value)
     {
         case 0x8006:
             return D3DBLENDOP_ADD;
+        case 0x800A:
+            return D3DBLENDOP_SUBTRACT;
+        case 0x800B:
+            return D3DBLENDOP_REVSUBTRACT;
+        case 0x8007:
+            return D3DBLENDOP_MIN;
+        case 0x8008:
+            return D3DBLENDOP_MAX;
     }
 
-    EmuCleanup("Unknown D3DBLENDOP (0x%.08X)", Value);
+    // The Xbox signed extensions treat the source as a signed offset around
+    // 0.5 (XDK: ADDSIGNED 0xF006 is "twos complement(Source) +
+    // Destination", REVSUBTRACTSIGNED 0xF005 is "Destination - twos
+    // complement(Source)"). No backend blend equation adds a constant, so the
+    // unsigned operation stands in, reported.
+    EmuWarning("EmuXB2PC_D3DBLENDOP: 0x%.08X has no exact backend operation; using %s",
+               Value, Value == 0xF005 ? "REVSUBTRACT" : "ADD");
 
-    return (D3DBLENDOP)Value;
+    return Value == 0xF005 ? D3DBLENDOP_REVSUBTRACT : D3DBLENDOP_ADD;
 }
 
 // Todo: Fill out this enumeration table for convienance
