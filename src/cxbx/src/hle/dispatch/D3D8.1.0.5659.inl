@@ -947,7 +947,7 @@ OOVPATable D3D8_1_0_5659[] =
     },
     // IDirect3DTexture8::LockRect (* unchanged since 3925 *)
     {
-        (OOVPA*)&IDirect3DTexture8_LockRect_1_0_5558,
+        (OOVPA*)&IDirect3DTexture8_LockRect_1_0_3925,
         XTL::EmuIDirect3DTexture8_LockRect,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DTexture8_LockRect"
