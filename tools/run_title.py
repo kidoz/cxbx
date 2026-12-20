@@ -52,23 +52,14 @@ PROFILES = {
 # flag archaeology does not have to be re-derived every session; --env still
 # overrides, and --no-title-profile disables the layer entirely.
 TITLE_PROFILES: dict[str, dict[str, str]] = {
-    # Samurai Shodown V (SN-004): the patched XONLINES wrappers corrupt an
-    # XNET object and kill the title ~15 s in, so the library runs raw; the
-    # thread-fault guard rides out the XACT worker's stray touches; and the
-    # network-init worker needs synthesized NIC interrupts or its blocking
-    # Winsock call parks forever and the boot never completes. The title also
-    # binds SZ-format textures whose data lands linearly in emulated VRAM (the
-    # PFB-tiling swizzle step real hardware performs on CPU uploads is not
-    # modeled), so the sampler must not deswizzle.
+    # Samurai Shodown V (SN-004) uses the raw NV2A rasterizer and native
+    # network startup. The runtime supplies both defaults for normal launches.
+    # XG now uploads Morton-order data, so keep the hardware texture layout.
     "534e0004": {
         "CXBX_HLE_SKIP": "XONLINES",
-        "CXBX_SURVIVE_THREAD_FAULT": "1",
-        "CXBX_NVNET_IRQ": "1",
-        "CXBX_NV2A_TEXTURE_LINEAR": "1",
+        "CXBX_NV2A_RASTER": "1",
     },
-    # King of Fighters 2002 (SN-006): same SNK engine and 5849 XDK as SN-004,
-    # so it inherits the same boot gates and the linear read for its
-    # SZ-format CPU texture uploads.
+    # King of Fighters 2002 (SN-006) retains its separate bring-up settings.
     "534e0006": {
         "CXBX_HLE_SKIP": "XONLINES",
         "CXBX_SURVIVE_THREAD_FAULT": "1",
@@ -509,7 +500,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     xbe_info = read_xbe_info(xbe)
     title_profile: dict[str, str] | None = None
     title_key = f"{xbe_info['title_id']:08x}"
-    if not args.no_title_profile and title_key in TITLE_PROFILES:
+    if args.no_title_profile:
+        env["CXBX_NO_TITLE_PROFILE"] = "1"
+    elif title_key in TITLE_PROFILES:
         title_profile = dict(TITLE_PROFILES[title_key])
         env.update(title_profile)
     env_overrides: dict[str, str] = {}

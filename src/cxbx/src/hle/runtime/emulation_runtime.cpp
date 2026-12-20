@@ -15529,6 +15529,28 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     {
         printf("Emu (0x%X): Detected Microsoft XDK application...\n", GetCurrentThreadId());
 
+        // Samurai Shodown V submits raw NV2A commands through inlined LTCG
+        // code. Its native XNET consumers also require the original startup
+        // objects. Keep these defaults local to this guest and overridable.
+        // The PE still covers the guest certificate at this point. Use the
+        // saved XBE header, as for the launch-data page.
+        const uint32 certificateOffset = pXbeHeader->dwCertificateAddr - pXbeHeader->dwBaseAddr;
+        uint32 titleId = 0;
+        if(pXbeHeader->dwCertificateAddr >= pXbeHeader->dwBaseAddr &&
+           certificateOffset <= dwXbeHeaderSize &&
+           sizeof(Xbe::Certificate) <= dwXbeHeaderSize - certificateOffset)
+        {
+            memcpy(&titleId, reinterpret_cast<const BYTE*>(pXbeHeader) + certificateOffset + offsetof(Xbe::Certificate, dwTitleId),
+                   sizeof(titleId));
+        }
+        const bool samurai = titleId == 0x534E0004u &&
+                             GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
+        if(samurai && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
+        {
+            g_bEmuNv2aRaster = true;
+            g_bEmuNv2aRasterChecked = true;
+        }
+
         // Install the pattern-scanned bootstraps BEFORE the HLE pass: the OOVPA
         // engine overwrites located functions' prologues (e.g. D3DDevice_Swap,
         // whose first bytes carry the D3D__pDevice address the CDX bootstrap
@@ -15593,6 +15615,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // A partially-hooked library is often worse than an unhooked
                 // one: an HLE'd create hands out an emulator-owned object and
                 // the first un-hooked guest method that receives it faults.
+                const bool nativeNetwork = samurai && BuildVersion == 5849 &&
+                                           strcmp(szLibraryName, "XONLINES") == 0;
                 bool skipped_by_env = false;
                 {
                     const char* skip = getenv("CXBX_HLE_SKIP");
@@ -15600,7 +15624,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         skipped_by_env = true;
                 }
 
-                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env; d++)
+                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork; d++)
                 {
                     if(BuildVersion != HLEDataBase[d].BuildVersion || MinorVersion != HLEDataBase[d].MinorVersion || MajorVersion != HLEDataBase[d].MajorVersion || strcmp(szLibraryName, HLEDataBase[d].Library) != 0)
                         continue;
@@ -15665,6 +15689,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                 if(skipped_by_env)
                     printf("Skipped (CXBX_HLE_SKIP)\n");
+                else if(nativeNetwork)
+                    printf("Skipped (native network startup)\n");
                 else if(!found)
                     printf("Skipped\n");
 

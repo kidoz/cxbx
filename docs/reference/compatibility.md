@@ -7,8 +7,9 @@ the emulator build used for that run. Each game was observed for a nominal
 30-second run unless it exited earlier. An unresponsive window could extend the
 wall-clock duration of the capture attempt.
 
-These results describe startup behavior only. They do not prove that a game is
-playable from beginning to end.
+Dated follow-ups in the table describe additional testing. The original smoke
+test covers startup only. A successful match does not establish that an entire
+game is playable.
 
 | Game | Result | Observation |
 |---|---|---|
@@ -21,7 +22,7 @@ playable from beginning to end.
 | Metal Slug 3 | Black screen | Remains running for the full test without visible game output. |
 | Mortal Kombat: Deception Kollector's Edition | Crashes | Exits before the first frame can be captured. |
 | Need For Speed: Underground | Crashes | Becomes unresponsive, shows a black screen, and then exits. |
-| Samurai Showdown V | Reaches in-game fight | Re-verified 2026-08-27 with the per-title bring-up profile: boots, completes network init, and plays through the menu, character select, and story cutscene into a live match (damage lands, the CPU opponent fights back), with music streams and sound-buffer playback active. Menu navigation requires the Xbox analog-button state layout (A/B/X/Y are analog bytes, not wButtons bits). Runs at roughly quarter speed under the software rasterizer, so a full round exceeds a 5-minute capture; intermittent single-frame black rectangles remain under investigation (correlated with the game's fade-backdrop quads). |
+| Samurai Shodown V | Completed an offline Arcade match | Rechecked 2026-12-21. The default profile for title ID `534E0004` uses the raw NV2A software renderer and native network startup. With `CXBX_KEYBOARD_PAD=1`, keyboard input selected a fighter, moved and attacked. Both rounds ran through to Continue and Game Over with audio output. Speed varies by scene. |
 | Soul Calibur 2 | Black screen | Remains running for the full test without visible game output. |
 | Turok - Evolution | Reaches frontend | Completes the intro sequence, reaches the interactive save prompt, and remains running for the full test. |
 | WhiteOut | Blank output | Remains running after showing a solid-blue frame and then a black screen. |

@@ -132,8 +132,7 @@ The early investigation recorded two bring-up limitations:
   `INLINE_ARRAY`). It had not reached its render loop, so the device-init
   handshake was still incomplete in that run.
 
-Later bring-up progressed beyond these stalls: the compatibility record reports
-Samurai Shodown V reaching a live match on 2026-08-27. Use the
+Samurai Shodown V subsequently completed an offline Arcade match. Use the
 [dated compatibility observations](../reference/compatibility.md) for title
 results and [title debugging](../how-to/debug-title.md) for current collection
 steps.

@@ -13,6 +13,16 @@ sys.path.insert(0, str(ROOT / "tools"))
 import run_title  # noqa: E402
 
 
+class TitleProfileTests(unittest.TestCase):
+    def test_samurai_uses_morton_textures_and_native_network_startup(self) -> None:
+        profile = run_title.TITLE_PROFILES["534e0004"]
+        self.assertEqual(profile["CXBX_NV2A_RASTER"], "1")
+        self.assertEqual(profile["CXBX_HLE_SKIP"], "XONLINES")
+        self.assertNotIn("CXBX_NV2A_TEXTURE_LINEAR", profile)
+        self.assertNotIn("CXBX_NVNET_IRQ", profile)
+        self.assertNotIn("CXBX_SURVIVE_THREAD_FAULT", profile)
+
+
 class CaptureResultTests(unittest.TestCase):
     def test_parse_saved_capture(self) -> None:
         result = run_title.parse_capture_result(
