@@ -1,8 +1,9 @@
-<p align="center">
-  <img src="docs/branding/cxbx-icon.svg" alt="CXBX icon" width="180">
-</p>
-
-# CXBX
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/cxbx-logo.svg">
+    <img src="docs/branding/cxbx-logo-light.svg" alt="CXBX" width="420">
+  </picture>
+</h1>
 
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
 [![Build system: Meson](https://img.shields.io/badge/build-Meson-00ADD8.svg)](https://mesonbuild.com/)

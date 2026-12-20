@@ -27,7 +27,7 @@ explains how Direct3D HLE calls become presented frames.
 
 - [Historical records](reference/history/README.md): release history, old task
   lists, implementation experiments, and acknowledgements.
-- [Screenshots](screenshots/) and [branding](branding/).
+- [Screenshots](screenshots/) and [branding assets and usage](branding/README.md).
 - [Project overview](../README.md).
 
 ## Contributing documentation

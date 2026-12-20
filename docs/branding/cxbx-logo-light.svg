@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 256" role="img" aria-labelledby="title desc">
+  <title id="title">CXBX</title>
+  <desc id="desc">A cube with a D-pad on top beside the CXBX wordmark.</desc>
+  <path fill="#101732" d="M118 6Q128 0 138 6L230 59Q240 65 240 77V179Q240 191 230 197L138 250Q128 256 118 250L26 197Q16 191 16 179V77Q16 65 26 59Z"/>
+  <path fill-rule="evenodd" fill="#bdff37" transform="matrix(.96 .55 -.96 .55 128 14)" d="M0 0H100V100H0ZM37 16H63V37H84V63H63V84H37V63H16V37H37Z"/>
+  <path fill="#32efb6" transform="matrix(.96 .55 0 1.1 26 78)" d="M100 0H14L0 14V86L14 100H100V71H31V29H100Z"/>
+  <path fill="#5b9bff" transform="matrix(.96 -.55 0 1.1 134 133)" d="M0 0H33L50 26L67 0H100V15L74 50L100 85V100H67L50 74L33 100H0V85L26 50L0 15Z"/>
+  <g transform="translate(292 60) scale(1.36)">
+    <g fill="#101732">
+      <path d="M105 0H14L0 14V86L14 100H105V72H31V28H105Z"/>
+      <path transform="translate(118 0)" d="M0 0H36L58 29L80 0H116V8L81 50L116 92V100H80L58 71L36 100H0V92L35 50L0 8Z"/>
+      <path fill-rule="evenodd" transform="translate(247 0)" d="M0 0H94L108 14V40L98 50L108 60V86L94 100H0ZM30 23V39H77V23ZM30 61V77H77V61Z"/>
+      <path transform="translate(368 0)" d="M0 0H36L58 29L80 0H116V8L81 50L116 92V100H80L58 71L36 100H0V92L35 50L0 8Z"/>
+    </g>
+  </g>
+</svg>
