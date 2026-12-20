@@ -26,9 +26,9 @@ void GetSharedXbePath(char (&path)[kSharedXbePathCapacity])
     g_EmuShared->GetXbePath(path);
 }
 
-void SetSharedXbePath(const char (&path)[kSharedXbePathCapacity])
+void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity])
 {
-    g_EmuShared->SetXbePath(path);
+    g_EmuShared->GetDataRoot(path);
 }
 
 void GetSharedContiguousWindow(std::uint32_t& base, std::uint32_t& size)

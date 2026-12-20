@@ -510,6 +510,7 @@ cxbx_launcher_src = files(
   'src/platform/win32/shared_runtime_state_launcher.cpp',
   'src/platform/win32/shared_video_config.cpp',
   'src/frontend/launcher_session.cpp',
+  'src/frontend/win32/guest_process.cpp',
   'src/frontend/launcher_settings.cpp',
   'src/frontend/win32/xbe_to_pe_converter.cpp',
   'src/frontend/win32/executable_prolog.cpp',

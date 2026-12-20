@@ -15410,25 +15410,25 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // * Initialize T:\ and U:\ directories
     // ******************************************************************
     {
-        char szBuffer[260];
-
-#ifdef _DEBUG
-        GetModuleFileName(GetModuleHandle("cxbxkrnl.dll"), szBuffer, 260);
-#else
-        GetModuleFileName(GetModuleHandle("cxbx.dll"), szBuffer, 260);
-#endif
-
-        sint32 spot = -1;
-        for(int v = 0; v < 260; v++)
+        char szBuffer[260]{};
+        cxbx::platform::GetSharedDataRoot(szBuffer);
+        if(!szBuffer[0])
         {
-            if(szBuffer[v] == '\\')
-                spot = v;
-            else if(szBuffer[v] == '\0')
-                break;
+            const DWORD length = GetModuleFileNameA(nullptr, szBuffer, sizeof(szBuffer));
+            char* slash = strrchr(szBuffer, '\\');
+            if(!length || length >= sizeof(szBuffer) || !slash)
+            {
+                EmuCleanup("Could not determine title storage root.");
+                return;
+            }
+            *slash = '\0';
         }
-
-        if(spot != -1)
-            szBuffer[spot] = '\0';
+        const size_t spot = strlen(szBuffer);
+        if(spot + sizeof("\\CxbxCacheX\\12345678\\CACHE") > sizeof(szBuffer))
+        {
+            EmuCleanup("Title storage path is too long.");
+            return;
+        }
 
         Xbe::Certificate* pCertificate = (Xbe::Certificate*)pXbeHeader->dwCertificateAddr;
 

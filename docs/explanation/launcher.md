@@ -7,9 +7,16 @@ The Windows x86 launcher uses NodalKit 0.7.3, pinned by the
 upstream examples, tools, and tests from the production dependency build.
 NodalKit is MIT licensed; CXBX remains GPL-2.0-or-later.
 
-The GUI and batch entry paths use the same conversion, DLL staging, guest
-working directory, suspended process creation, Xbox RAM reservation, and
-MMIO aperture fences.
+The GUI and batch entry paths share the same launcher session. The session
+owns the open document and handles conversion. Its Windows guest process
+object stages the runtime DLL, creates the child suspended in a Windows job,
+and reserves Xbox RAM and MMIO address ranges before resuming the child.
+
+Each child inherits a handle to its own configuration snapshot. Changes to
+launcher preferences apply on the next launch. Temporary executables and
+DLLs use separate directories, while title data keeps its existing location.
+When the launcher exits, Windows closes its job handle and stops the guest.
+Guest code runs with the user's permissions, so use only trusted titles.
 
 ## Interface structure
 

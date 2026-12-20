@@ -40,6 +40,8 @@
 #undef FIELD_OFFSET // prevent macro redefinition warnings
 #include <windows.h>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 
 // ******************************************************************
 // * exported globals
@@ -61,35 +63,40 @@ static bool g_EmuSharedPersistDisabled = false;
 // ******************************************************************
 CXBXKRNL_API void EmuShared::Init()
 {
-    // ******************************************************************
-    // * Ensure initialization only occurs once
-    // ******************************************************************
-    bool init = true;
-
-    // ******************************************************************
-    // * Prevent multiple initializations
-    // ******************************************************************
-    if(hMapObject != NULL)
-        return;
-
-    // ******************************************************************
-    // * Create the shared memory "file"
-    // ******************************************************************
+    if(hMapObject != nullptr)
     {
-        hMapObject = CreateFileMapping(
-            INVALID_HANDLE_VALUE, // Paging file
-            NULL,                 // default security attributes
-            PAGE_READWRITE,       // read/write access
-            0,                    // size: high 32 bits
-            sizeof(EmuShared),    // size: low 32 bits
-            "Local\\EmuShared"    // name of map object
-        );
+        return;
+    }
 
-        if(hMapObject == NULL)
-            EmuCleanup("Could not map shared memory!");
-
-        if(GetLastError() == ERROR_ALREADY_EXISTS)
-            init = false;
+    // Only the generated executable receives the launcher's explicit handle
+    // list. A normal launcher or standalone process has private configuration.
+    const char* command = GetCommandLineA();
+    const char* end = command[0] == '"' ? strchr(command + 1, '"') : nullptr;
+    constexpr char marker[] = "\" --cxbx-session=";
+    const bool guest = end && strncmp(end, marker, sizeof(marker) - 1) == 0;
+    if(guest)
+    {
+        const char* value = end + sizeof(marker) - 1;
+        char* tail = nullptr;
+        const auto handle = std::strtoul(value, &tail, 10);
+        if(handle == 0 || !tail || *tail != '\0')
+        {
+            EmuCleanup("Invalid launch mapping.");
+            return;
+        }
+        hMapObject = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle));
+        SetHandleInformation(hMapObject, HANDLE_FLAG_INHERIT, 0);
+        g_EmuSharedPersistDisabled = true;
+    }
+    else
+    {
+        hMapObject = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                        sizeof(EmuShared), nullptr);
+    }
+    if(!hMapObject)
+    {
+        EmuCleanup("Could not create runtime mapping.");
+        return;
     }
 
     // ******************************************************************
@@ -115,7 +122,7 @@ CXBXKRNL_API void EmuShared::Init()
                 FILE_MAP_WRITE, // read/write access
                 0,              // high offset:  map from
                 0,              // low offset:   beginning
-                0,              // default: map entire file
+                sizeof(EmuShared),
                 (LPVOID)PreferredBases[i]);
             if(g_EmuShared != NULL)
                 break;
@@ -128,8 +135,10 @@ CXBXKRNL_API void EmuShared::Init()
     // ******************************************************************
     // * Executed only on first initialization of shared memory
     // ******************************************************************
-    if(init)
-        g_EmuShared->EmuShared::EmuShared();
+    if(!guest)
+    {
+        new(g_EmuShared) EmuShared();
+    }
 
     g_EmuSharedRefCount++;
 }
@@ -147,7 +156,11 @@ CXBXKRNL_API void EmuShared::DisablePersist()
 // ******************************************************************
 CXBXKRNL_API void EmuShared::Cleanup()
 {
-    g_EmuSharedRefCount--;
+    if(!g_EmuShared || g_EmuSharedRefCount == 0)
+    {
+        return;
+    }
+    --g_EmuSharedRefCount;
 
     // The refcount is per-process, so the destructor -- which persists the
     // controller/video configuration to the registry via XBController::Save --
@@ -161,10 +174,14 @@ CXBXKRNL_API void EmuShared::Cleanup()
     // masking the title's real exit status on every voluntary exit (observed
     // with NFS Underground). Persisting is the launcher/GUI's job; the guest
     // opts out via DisablePersist at EmuInit.
-    if(g_EmuSharedRefCount == 0 && !g_EmuSharedPersistDisabled)
-        g_EmuShared->EmuShared::~EmuShared();
-
+    if(!g_EmuSharedPersistDisabled)
+    {
+        g_EmuShared->~EmuShared();
+    }
     UnmapViewOfFile(g_EmuShared);
+    CloseHandle(hMapObject);
+    g_EmuShared = nullptr;
+    hMapObject = nullptr;
 }
 
 // ******************************************************************

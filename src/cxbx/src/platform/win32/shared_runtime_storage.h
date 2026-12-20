@@ -104,10 +104,27 @@ class EmuShared : public Mutex
     // ******************************************************************
     // * Xbe Path Accessors
     // ******************************************************************
+    // Called only by the launcher before the new child's first instruction.
+    void PrepareLaunch(EmuShared& configuration, const char* path, const char* dataRoot,
+                       ULONG base, ULONG size)
+    {
+        configuration.GetXBController(&m_XBController);
+        configuration.GetXBVideo(&m_XBVideo);
+        strcpy_s(m_XbePath, path);
+        strcpy_s(m_DataRoot, dataRoot);
+        m_ContiguousWindowBase = base;
+        m_ContiguousWindowSize = size;
+    }
+    void GetDataRoot(char (&path)[260]) const
+    {
+        memcpy(path, m_DataRoot, sizeof(path));
+        path[259] = '\0';
+    }
     CXBXKRNL_API void GetXbePath(char* path)
     {
         Lock();
-        strcpy(path, m_XbePath);
+        memcpy(path, m_XbePath, sizeof(m_XbePath));
+        path[259] = '\0';
         Unlock();
     }
     CXBXKRNL_API void SetXbePath(const char* path)
@@ -141,7 +158,8 @@ class EmuShared : public Mutex
     // ******************************************************************
     XBController m_XBController;
     XBVideo m_XBVideo;
-    char m_XbePath[260];
+    char m_XbePath[260]{};
+    char m_DataRoot[260]{};
     // Largest free span below the 64 MiB Xbox RAM line that the launcher
     // reserved in the guest process; contiguous "physical" allocations are
     // committed from it.

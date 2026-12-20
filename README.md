@@ -61,6 +61,12 @@ failures. Typical debugging targets are missing XDK signatures, wrong HLE
 implementations, unimplemented kernel ordinals, FS-segment state, and GPU MMIO
 state.
 
+## Running titles safely
+
+Run only trusted XBEs and use a standard Windows account. Guest x86 code runs
+with the user's permissions. The Windows job controls process lifetime and
+does not sandbox guest code or restrict access to host files.
+
 ## Getting Started
 
 ### Prerequisites

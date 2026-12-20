@@ -16,7 +16,12 @@ void ShutdownSharedRuntime();
 // process's static data by exit time).
 void DisableSharedRuntimePersist();
 void GetSharedXbePath(char (&path)[kSharedXbePathCapacity]);
-void SetSharedXbePath(const char (&path)[kSharedXbePathCapacity]);
+// Launcher creates one inheritable mapping per suspended child. The caller
+// closes the handle after publication. Only the child keeps a mapped view.
+[[nodiscard]] void* CreateLaunchMapping();
+[[nodiscard]] bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapacity],
+                                        const char* dataRoot, std::uint32_t base, std::uint32_t size);
+void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity]);
 
 // Largest free span below the 64 MiB Xbox RAM line that the launcher reserved
 // in the guest process. Contiguous "physical" guest memory is committed from
@@ -24,6 +29,5 @@ void SetSharedXbePath(const char (&path)[kSharedXbePathCapacity]);
 // the invariant the NV2A DMA engine relies on when a title programs the
 // pushbuffer with masked-physical addresses.
 void GetSharedContiguousWindow(std::uint32_t& base, std::uint32_t& size);
-void SetSharedContiguousWindow(std::uint32_t base, std::uint32_t size);
 
 } // namespace cxbx::platform

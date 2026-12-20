@@ -55,6 +55,14 @@ Video/controller settings continue through the shared-runtime configuration
 facades. Paths must fit the existing emulator's 260-byte Windows ANSI path
 contract; the UI rejects paths that would lose characters during conversion.
 
+## Guest isolation
+
+Run only trusted titles without administrator privileges. Each launch passes
+a private configuration snapshot to the child and uses a Windows job that
+ends when the launcher closes. Temporary executables have separate directories.
+Title saves and caches retain their usual per-title locations. These measures
+do not restrict the permissions of native guest code.
+
 ## Automation
 
 `--run` constructs no NodalKit application, waits for the guest, and returns its

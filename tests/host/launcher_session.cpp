@@ -1,5 +1,6 @@
 // Document/converter regression tests. No guest boot or user configuration writes.
 #include "../../src/cxbx/src/frontend/launcher_session.h"
+#include "../../src/cxbx/src/frontend/win32/guest_process.h"
 #include "core/exe.h"
 #include "core/xbe.h"
 #include "shared_runtime_state.h"
@@ -107,6 +108,42 @@ static void check_pe_relocations(const std::string& path)
     require(incomplete.GetError() != nullptr, "truncated PE relocation accepted");
 }
 
+static void check_guest_ownership(const std::string& root)
+{
+    using cxbx::frontend::guest_process;
+    namespace fs = std::filesystem;
+    fs::path first, second;
+    {
+        guest_process left("same.xbe", {});
+        guest_process right("same.xbe", {});
+        first = fs::path(left.executable()).parent_path();
+        second = fs::path(right.executable()).parent_path();
+        require(first != second && fs::is_directory(first) && fs::is_directory(second),
+                "temporary guests share a directory");
+        fixture(left.executable());
+    }
+    require(!fs::exists(first) && !fs::exists(second), "temporary launch files left behind");
+
+    const auto blocked = fs::path(root) / "blocked";
+    fs::create_directories(blocked / "Cxbx.dll");
+    guest_process guest("same.xbe", (blocked / "absent.exe").string());
+    char directory[260]{};
+    bool rejected = false;
+    try
+    {
+        guest.start(directory);
+    }
+    catch(const std::runtime_error& error)
+    {
+        rejected = std::string(error.what()).find("install the guest runtime") != std::string::npos;
+    }
+    require(rejected && fs::is_directory(blocked / "Cxbx.dll"), "runtime staging did not fail safely");
+    for(const auto& item : fs::directory_iterator(blocked))
+    {
+        require(item.path().filename() == "Cxbx.dll", "staging file left behind");
+    }
+}
+
 int main(int argc, char** argv)
 {
     try
@@ -114,6 +151,7 @@ int main(int argc, char** argv)
         cxbx::platform::DisableSharedRuntimePersist();
         require(argc == 2, "temporary test directory required");
         std::string root = std::string(argv[1]) + "\\";
+        check_guest_ownership(root);
         fixture(root + "source.xbe");
         launcher_session session;
         session.preferences.kernel_debug = 0;

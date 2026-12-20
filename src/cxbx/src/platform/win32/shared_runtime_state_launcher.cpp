@@ -1,4 +1,5 @@
 // Launcher-local shared-runtime access through the legacy exported storage ABI.
+#include <new>
 #include "shared_runtime_state.h"
 
 #include "shared_runtime_storage.h"
@@ -21,14 +22,29 @@ void DisableSharedRuntimePersist()
     EmuShared::DisablePersist();
 }
 
-void SetSharedXbePath(const char (&path)[kSharedXbePathCapacity])
+void* CreateLaunchMapping()
 {
-    g_EmuShared->SetXbePath(path);
+    SECURITY_ATTRIBUTES security{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
+    return CreateFileMappingA(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0,
+                              sizeof(EmuShared), nullptr);
 }
 
-void SetSharedContiguousWindow(std::uint32_t base, std::uint32_t size)
+bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapacity],
+                          const char* dataRoot, std::uint32_t base, std::uint32_t size)
 {
-    g_EmuShared->SetContiguousWindow(base, size);
+    if(!g_EmuShared || !dataRoot || strlen(dataRoot) >= kSharedXbePathCapacity ||
+       !memchr(path, 0, sizeof(path)))
+    {
+        return false;
+    }
+    void* memory = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(EmuShared));
+    if(!memory)
+    {
+        return false;
+    }
+    auto* snapshot = new(memory) EmuShared();
+    snapshot->PrepareLaunch(*g_EmuShared, path, dataRoot, base, size);
+    return UnmapViewOfFile(memory) != FALSE;
 }
 
 } // namespace cxbx::platform
