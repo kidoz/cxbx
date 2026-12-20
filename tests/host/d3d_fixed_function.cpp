@@ -39,7 +39,7 @@ bool CheckLayout(std::uint32_t fvf, std::uint32_t stride,
                  std::uint32_t texCoordFloats, const char* name)
 {
     FixedFunctionSource source = {};
-    if(cxbx::d3d::FixedFunctionUnlitSource(fvf, source) &&
+    if(cxbx::d3d::FixedFunctionSourceLayout(fvf, source) &&
        source.Stride == stride && source.DiffuseOffset == diffuseOffset &&
        source.TexCoordOffset == texCoordOffset &&
        source.TexCoordFloats == texCoordFloats)
@@ -87,6 +87,12 @@ bool CheckRunSourceLayouts()
                           40, 12, 20, 2, "xyz diffuse specular tex2");
     passed &= CheckLayout(kXyz | kTex1 | kSet0Floats4, 28, kNoField, 12, 4,
                           "xyz tex1 vec4");
+    passed &= CheckLayout(kXyzRhw | kDiffuse | kSpecular | kTex1, 32, 16, 24, 2,
+                          "xyzrhw diffuse specular tex1");
+    passed &= CheckLayout(kXyzRhw | kPSize | kDiffuse | kTex2, 40, 20, 24, 2,
+                          "xyzrhw point size diffuse tex2");
+    passed &= CheckLayout(kXyzRhw | kSpecular | kTex1, 28, kNoField, 20, 2,
+                          "xyzrhw specular tex1");
     passed &= CheckRefusedFvf(kXyzRhw | kDiffuse, "xyzrhw");
     passed &= CheckRefusedFvf(kDiffuse, "no position");
     passed &= CheckRefusedFvf(kXyz | kDiffuse | kTex1 | kSet0Floats1,

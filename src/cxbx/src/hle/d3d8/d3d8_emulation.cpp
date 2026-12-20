@@ -17467,29 +17467,21 @@ static const char* EmuD3DFixedFunctionRefusal()
 
 // The block of a pretransformed (XYZRHW) FVF stream, handed over as it
 // stands.
-static EmuD3DDrawBlock EmuD3DPretransformedBlock(const BYTE* data, UINT stride)
+static bool EmuD3DPretransformedBlock(const BYTE* data, UINT stride, EmuD3DDrawBlock& block)
 {
-    EmuD3DDrawBlock block;
+    cxbx::d3d::FixedFunctionSource source{};
+    if(!cxbx::d3d::FixedFunctionSourceLayout(g_EmuCurrentFvf, source) || source.Stride > stride)
+    {
+        EmuD3DReportRefusedDraw("Pretransformed draw", "invalid FVF or stride",
+                                g_EmuCurrentFvf, 0, 0);
+        return false;
+    }
     block.data = data;
     block.stride = stride;
-    block.diffuseOffset =
-        (g_EmuCurrentFvf & D3DFVF_DIFFUSE) != 0 ? 16u : 0xFFFFFFFFu;
-    if((g_EmuCurrentFvf & D3DFVF_TEX1) != 0)
-    {
-        block.texCoordOffset = block.diffuseOffset != 0xFFFFFFFFu ? 20u : 16u;
-        // Xbox FVF texcoord-size encoding: 3-float sets (cube directions)
-        // -> vec3 mode, 4-float sets (shadow u/v/r/q) -> single-vec4 mode.
-        const DWORD stage0Size = (g_EmuCurrentFvf >> 16) & 3;
-        if(stage0Size == 1)
-        {
-            block.texCoordSets = 3;
-        }
-        else if(stage0Size == 2)
-        {
-            block.texCoordSets = 5;
-        }
-    }
-    return block;
+    block.diffuseOffset = source.DiffuseOffset;
+    block.texCoordOffset = source.TexCoordOffset;
+    block.texCoordSets = cxbx::d3d::FixedFunctionOutputStream(source).TexCoordSets;
+    return true;
 }
 
 // Transforms vertexCount unlit fixed-function XYZ vertices (stride bytes
@@ -17790,7 +17782,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
             vertexByteSize = lockSize;
         }
 
-        const bool ready =
+        bool ready =
             StartVertex <= vertexByteSize / streamBinding.stride &&
             static_cast<std::size_t>(StartVertex) +
                     static_cast<std::size_t>(VertexCount) <=
@@ -17798,8 +17790,11 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
 
         // The drawn vertices as the backend takes them: as they stand, or
         // transformed from StartVertex into their own block.
-        EmuD3DDrawBlock block =
-            EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride);
+        EmuD3DDrawBlock block;
+        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+        {
+            ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
+        }
         UINT drawVertex = StartVertex;
         if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
         {
@@ -17821,7 +17816,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
         }
 
         const BYTE* source =
-            block.data + static_cast<std::size_t>(drawVertex) * block.stride;
+            ready ? block.data + static_cast<std::size_t>(drawVertex) * block.stride : nullptr;
         const BYTE* drawData = nullptr;
         D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
         UINT drawPrimitiveCount = PrimitiveCount;
@@ -18002,9 +17997,12 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
         EmuD3DDrawBlock block;
         if((g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
         {
-            block = EmuD3DPretransformedBlock(
-                static_cast<const BYTE*>(pVertexStreamZeroData),
-                VertexStreamZeroStride);
+            if(!EmuD3DPretransformedBlock(static_cast<const BYTE*>(pVertexStreamZeroData),
+                                         VertexStreamZeroStride, block))
+            {
+                EmuSwapFS();
+                return;
+            }
         }
         else if(!EmuD3DTransformFixedFunction(
                     "DrawVerticesUP under the Vulkan render path",
@@ -18231,11 +18229,17 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
         // Indexed user-pointer draws: the caller's vertex block, as it
         // stands when pretransformed or transformed first when it is a
         // fixed-function XYZ stream (the layout DrawIndexedVertices takes).
-        EmuD3DDrawBlock block = EmuD3DPretransformedBlock(
-            static_cast<const BYTE*>(pVertexStreamZeroData),
-            VertexStreamZeroStride);
-        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0 &&
-           !EmuD3DTransformFixedFunction(
+        EmuD3DDrawBlock block;
+        if((g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+        {
+            if(!EmuD3DPretransformedBlock(static_cast<const BYTE*>(pVertexStreamZeroData),
+                                         VertexStreamZeroStride, block))
+            {
+                EmuSwapFS();
+                return;
+            }
+        }
+        else if(!EmuD3DTransformFixedFunction(
                "DrawIndexedVerticesUP under the Vulkan render path",
                static_cast<const BYTE*>(pVertexStreamZeroData),
                VertexStreamZeroStride, spanVertexCount, block))
@@ -18474,8 +18478,11 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         // The vertices as the backend takes them: the buffer as it stands
         // from its start (the SetIndices base vertex offsets the indices),
         // or the indexed span transformed into its own block.
-        EmuD3DDrawBlock block =
-            EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride);
+        EmuD3DDrawBlock block;
+        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+        {
+            ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
+        }
         int drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
         if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
         {

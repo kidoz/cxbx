@@ -64,20 +64,18 @@ struct FixedFunctionSource
     std::uint32_t TexCoordFloats; // of set 0; 0 when there is none
 };
 
-// False for an FVF that cannot take the transform: no XYZ position (an
-// XYZRHW stream is already screen space) or a one-float first texcoord set,
-// which no backend layout carries.
-inline bool FixedFunctionUnlitSource(std::uint32_t fvf,
-                                     FixedFunctionSource& source) noexcept
+// XYZ and XYZRHW share the same optional fields. A pretransformed
+// stream keeps them in place, including the specular colour before UVs.
+inline bool FixedFunctionSourceLayout(std::uint32_t fvf,
+                                      FixedFunctionSource& source) noexcept
 {
-    if((fvf & FixedFunctionFvfXyz) == 0 ||
-       (fvf & FixedFunctionFvfXyzRhw) != 0)
+    const bool screenSpace = (fvf & FixedFunctionFvfXyzRhw) != 0;
+    if(!screenSpace && (fvf & FixedFunctionFvfXyz) == 0)
     {
         return false;
     }
-
     FixedFunctionSource layout = {};
-    std::uint32_t offset = 12;
+    std::uint32_t offset = screenSpace ? 16u : 12u;
     if((fvf & FixedFunctionFvfNormal) != 0)
     {
         offset += 12;
@@ -103,6 +101,10 @@ inline bool FixedFunctionUnlitSource(std::uint32_t fvf,
     layout.TexCoordOffset = FixedFunctionNoField;
     const std::uint32_t texCoordSets =
         (fvf >> FixedFunctionFvfTexCountShift) & FixedFunctionFvfTexCountMask;
+    if(texCoordSets > 8)
+    {
+        return false;
+    }
     for(std::uint32_t set = 0; set < texCoordSets; ++set)
     {
         const std::uint32_t floats = FixedFunctionTexCoordFloats(
@@ -122,6 +124,12 @@ inline bool FixedFunctionUnlitSource(std::uint32_t fvf,
     layout.Stride = offset;
     source = layout;
     return true;
+}
+
+inline bool FixedFunctionUnlitSource(std::uint32_t fvf,
+                                     FixedFunctionSource& source) noexcept
+{
+    return (fvf & FixedFunctionFvfXyzRhw) == 0 && FixedFunctionSourceLayout(fvf, source);
 }
 
 // Row-major 4x4 in D3DMATRIX order ([row][column]; row vectors multiply
