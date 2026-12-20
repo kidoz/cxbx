@@ -58,6 +58,10 @@ int main(void)
         for(int x = 0; x < FBW; x++)
             px[y * FBW + x] = pattern_px(x, y);
 
+    // The scanout dumper records at most one frame per second. Separate
+    // this presentation from the initialization flip, even on a fast boot.
+    Sleep(1100);
+
     // Present: flip the CRTC scanout base to this surface. This is the
     // NV_PCRTC_START write the capture intercepts. Do it a few times so the
     // target sees a stable, repeated frame.
