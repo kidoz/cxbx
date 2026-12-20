@@ -10842,17 +10842,15 @@ static void EmuNv2aRunPusher()
     // straight from host memory, anchoring GET at the block base (channel init is
     // stubbed, so GET arrives uninitialized). The physical-map path is preserved
     // for the self-checking probes, which submit through the shadow aperture.
-    ULONG BlockBase = EmuContiguousBlockBase(Put, NULL);
+    ULONG BlockSize = 0;
+    ULONG BlockBase = EmuContiguousBlockBase(Put, &BlockSize);
     bool HostMode = BlockBase != 0;
     ULONG BaseAddress = 0;
     ULONG Limit = 0xFFFFFFFF;
 
     if(HostMode)
     {
-        if(Get < BlockBase || Get >= Put)
-        {
-            Get = BlockBase;
-        }
+        Get = cxbx::nv2a::PfifoRingStart(Get, BlockBase, BlockSize);
     }
     else if(!EmuNv2aLoadDmaObject(&BaseAddress, &Limit))
     {

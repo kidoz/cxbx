@@ -63,6 +63,15 @@ struct PfifoInsertedCallback
     std::uint32_t context = 0;
 };
 
+// Raw host-backed pushbuffers have no channel initialization. Anchor a
+// missing or stale GET at the allocation start. PUT can already be back
+// at the head while the last methods and the jump are still at the tail.
+[[nodiscard]] constexpr std::uint32_t PfifoRingStart(
+    std::uint32_t get, std::uint32_t base, std::uint32_t bytes) noexcept
+{
+    return get >= base && get - base < bytes ? get : base;
+}
+
 [[nodiscard]] bool IsPfifoDmaWordInRange(
     std::uint32_t offset, std::uint32_t limit) noexcept;
 [[nodiscard]] std::uint32_t ApplyPfifoPusherError(

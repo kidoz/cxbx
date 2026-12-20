@@ -50,6 +50,32 @@ int main() noexcept
         return 1;
     }
 
+    // The guest submitted through the end of the ring and advanced PUT
+    // to the first word after the jump target. Both sides must execute.
+    {
+        constexpr std::uint32_t base = 0x02561000;
+        constexpr std::uint32_t bytes = 0x80000;
+        constexpr std::uint32_t tail = base + bytes - 12;
+        PfifoPusherState ring{};
+        ring.get = cxbx::nv2a::PfifoRingStart(tail, base, bytes);
+        if(!ExpectEqual(cxbx::nv2a::PfifoRingStart(0, base, bytes), base, "initial GET") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(base + bytes, base, bytes), base, "stale GET") ||
+           !ExpectEqual(ring.get, tail, "pending ring tail") ||
+           !ExpectKind(cxbx::nv2a::StepPfifoPusher(ring, 0x00041818u).kind,
+                       PfifoPusherStepKind::Header, "tail header") ||
+           !ExpectKind(cxbx::nv2a::StepPfifoPusher(ring, 0xAABBCCDDu).kind,
+                       PfifoPusherStepKind::Method, "tail data") ||
+           !ExpectKind(cxbx::nv2a::StepPfifoPusher(ring, base | 1u).kind,
+                       PfifoPusherStepKind::Jump, "wrap jump") ||
+           !ExpectEqual(ring.get, base, "wrapped GET") ||
+           !ExpectKind(cxbx::nv2a::StepPfifoPusher(ring, 0).kind,
+                       PfifoPusherStepKind::Header, "ring head") ||
+           !ExpectEqual(ring.get, base + 4, "caught up to PUT"))
+        {
+            return 1;
+        }
+    }
+
     PfifoPusherState state{};
     auto step = cxbx::nv2a::StepPfifoPusher(state, 0x00080100u);
     if(!ExpectKind(step.kind, PfifoPusherStepKind::Header,
