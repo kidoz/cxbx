@@ -7,6 +7,26 @@
 namespace cxbx::nv2a
 {
 
+// Half-open clip rows owned by one participant in a parallel draw. Each
+// participant processes the entire primitive list in submission order.
+struct RasterRows
+{
+    int first;
+    int end;
+};
+
+inline constexpr RasterRows PartitionRasterRows(
+    int top, int bottom, unsigned slot, unsigned participants) noexcept
+{
+    if(bottom <= top || slot >= participants)
+    {
+        return { top, top };
+    }
+    const auto height = static_cast<std::int64_t>(bottom) - top;
+    return { static_cast<int>(top + height * slot / participants),
+             static_cast<int>(top + height * (slot + 1) / participants) };
+}
+
 inline constexpr bool IsUsableHomogeneousW(float w) noexcept
 {
     return w > 1.0e-5f && w < (std::numeric_limits<float>::max)();

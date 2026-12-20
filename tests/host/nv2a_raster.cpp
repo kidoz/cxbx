@@ -17,6 +17,31 @@ constexpr bool Near(float lhs, float rhs)
 
 int main()
 {
+    // Include nonzero scissor origins, uneven bands and fewer rows than
+    // workers. Every row must be visited once, with no gaps or overlap.
+    for(unsigned workers = 1; workers <= 8; ++workers)
+    {
+        for(int height : { 1, 3, 479, 480 })
+        {
+            int next = 7;
+            for(unsigned slot = 0; slot < workers; ++slot)
+            {
+                const auto rows = cxbx::nv2a::PartitionRasterRows(7, 7 + height, slot, workers);
+                if(rows.first != next || rows.end < rows.first)
+                {
+                    std::fputs("overlap or gap in parallel raster rows\n", stderr);
+                    return 1;
+                }
+                next = rows.end;
+            }
+            if(next != 7 + height)
+            {
+                std::fputs("last raster row missing\n", stderr);
+                return 1;
+            }
+        }
+    }
+
     if(!cxbx::nv2a::CanRasterizeHomogeneousTriangle(1.0f, 0.5f, 2.0f) ||
        cxbx::nv2a::CanRasterizeHomogeneousTriangle(1.0f, -0.5f, 2.0f) ||
        cxbx::nv2a::CanRasterizeHomogeneousTriangle(1.0f, 0.0f, 2.0f) ||

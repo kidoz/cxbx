@@ -7796,6 +7796,9 @@ struct EmuNv2aRasterTarget
     bool StencilTest;
     ULONG StencilFunc, StencilRef, StencilFuncMask, StencilMask;
     ULONG StencilOpFail, StencilOpZFail, StencilOpZPass;
+    // Each fill worker has its own target copy. Merge counters after joining.
+    mutable ULONG ShadedPixels;
+    mutable ULONG BlockPixels;
 };
 
 struct EmuNv2aTextureCoordinateArrays
@@ -8252,7 +8255,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         Color = EmuNv2aBlend(Color, *Destination, Target->BlendSFactor,
                              Target->BlendDFactor, Target->BlendEquation);
     }
-    g_EmuNv2aShadedPixelCount++;
+    ++Target->ShadedPixels;
     if(Stats)
     {
         if(g_EmuNv2aPixelStats.Written == 0)
@@ -8556,7 +8559,7 @@ static void EmuNv2aFillP8LinearQuadSpans(
                         Colors[3] = TexPalette[(FourBytes >> 24) & 0xFFu];
                         EmuNv2aFillP8SpanBlock4(
                             DepthRow, ColorRow, X, ZValues, Colors);
-                        g_EmuPerfBlockPx += 4;
+                        Target->BlockPixels += 4;
                         USpan.value += USpan.step;
                         USpan.value += USpan.step;
                         USpan.value += USpan.step;
@@ -8711,7 +8714,7 @@ static void EmuNv2aFillP8LinearQuadSpans(
                 {
                     EmuNv2aFillP8SpanBlock4(
                         DepthRow, ColorRow, X, ZValues, Colors);
-                    g_EmuPerfBlockPx += 4;
+                    Target->BlockPixels += 4;
                 }
                 else
                 {
@@ -9582,31 +9585,24 @@ static void EmuNv2aRasterizeImmediateVertices(
     g_EmuNv2aRasterizingImmediate = false;
 }
 
-// Row-partitioned parallel fill for large QUADS draws. Rasterization is
-// per-pixel deterministic: every pixel's inputs depend only on its own
-// primitive and the draw state, so splitting a draw's quad list across
-// workers produces the same output as serial filling (verified by the frame
-// CRC gate). Chunks keep contiguous quad-index ranges, so cross-chunk draw
-// order matches the serial order; only genuinely concurrent same-depth
-// overlapping quads across chunk boundaries could race, which the CRC gate
-// covers for the shipped titles.
+// A worker owns disjoint clip rows, not a range of primitives. Two quads
+// can overlap, so every row must see all of them in guest submission order.
 struct EmuNv2aQuadChunk
 {
-    const EmuNv2aRasterTarget* Target;
+    EmuNv2aRasterTarget Target;
     const EmuNv2aTextureCoordinateArrays* TexCoords;
     const float* VX;
     const float* VY;
     const float* VZ;
     const float* VW;
     const ULONG* VC;
-    const ULONG* Bases;
-    ULONG BaseCount;
+    ULONG QuadCount;
 };
 
 // Worker count is tunable (CXBX_NV2A_RASTER_WORKERS, default 3): fill
 // threads stream read-modify-write into the shared surface, and the sweet
 // spot depends on the host's cache hierarchy.
-static ULONG EmuNv2aQuadWorkerCountActive = 3;
+static ULONG EmuNv2aQuadWorkerCountActive = 0xFFFFFFFFu;
 #define EmuNv2aQuadWorkerCount 8
 
 static ULONG EmuNv2aQuadWorkerCountActiveGet()
@@ -9845,11 +9841,19 @@ static void EmuNv2aRasterizeOneQuad(
 
 static void EmuNv2aRasterizeQuadChunk(const EmuNv2aQuadChunk* Chunk)
 {
-    for(ULONG Q = 0; Q < Chunk->BaseCount; ++Q)
+    // A guest surface fault must still let the worker signal completion.
+    __try
     {
-        EmuNv2aRasterizeOneQuad(Chunk->Target, Chunk->TexCoords, Chunk->VX,
-                                Chunk->VY, Chunk->VZ, Chunk->VW, Chunk->VC,
-                                Chunk->Bases[Q]);
+        for(ULONG Q = 0; Q < Chunk->QuadCount; ++Q)
+        {
+            EmuNv2aRasterizeOneQuad(&Chunk->Target, Chunk->TexCoords, Chunk->VX,
+                                    Chunk->VY, Chunk->VZ, Chunk->VW, Chunk->VC, Q * 4);
+        }
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+        printf("NV2A raster: fault while filling quad rows %d..%d.\n",
+               Chunk->Target.ClipMinY, Chunk->Target.ClipMaxY);
     }
 }
 
@@ -9893,9 +9897,22 @@ static void EmuNv2aEnsureQuadPool()
     {
         g_EmuQuadWorkStart[Slot] = CreateSemaphore(NULL, 0, 1, NULL);
         g_EmuQuadWorkDone[Slot] = CreateSemaphore(NULL, 0, 1, NULL);
-        g_EmuQuadWorkerThreads[Slot] = CreateThread(
-            NULL, 0, EmuQuadWorkerThread,
-            reinterpret_cast<LPVOID>(static_cast<uintptr_t>(Slot)), 0, NULL);
+        if(g_EmuQuadWorkStart[Slot] && g_EmuQuadWorkDone[Slot])
+        {
+            g_EmuQuadWorkerThreads[Slot] = CreateThread(
+                NULL, 0, EmuQuadWorkerThread,
+                reinterpret_cast<LPVOID>(static_cast<uintptr_t>(Slot)), 0, NULL);
+        }
+        if(!g_EmuQuadWorkerThreads[Slot])
+        {
+            // Only dispatch to live workers. The caller handles the remaining rows.
+            if(g_EmuQuadWorkStart[Slot])
+                CloseHandle(g_EmuQuadWorkStart[Slot]);
+            if(g_EmuQuadWorkDone[Slot])
+                CloseHandle(g_EmuQuadWorkDone[Slot]);
+            EmuNv2aQuadWorkerCountActive = Slot;
+            break;
+        }
     }
 }
 
@@ -9951,85 +9968,46 @@ static void EmuNv2aRasterizeFillGuarded(
             {
                 const ULONG QuadTotal =
                     Count >= 4 ? (Count - 4) / 4 + 1 : 0;
-                if(QuadTotal >= 128)
+                // Pixel tracing records the first hit in submission order.
+                // Keep it serial, as well as very short scissor rectangles.
+                // A batch this large has already initialized the pool for
+                // vertex transformation. A short depth pitch can alias rows.
+                const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
+                const int DepthBytes = Target.DepthFormat == 2 ? 4 : 2;
+                if(QuadTotal >= 128 && Workers != 0 && !EmuNv2aPixelStatsEnabled() &&
+                   Target.ClipMaxY - Target.ClipMinY > static_cast<int>(Workers) &&
+                   Target.ClipMaxX <= Target.PitchPx &&
+                   (!Target.Depth || Target.ClipMaxX <= Target.DepthPitchB / DepthBytes))
                 {
-                    // Large batch: split the quad list contiguously across
-                    // the worker pool (plus this thread). Contiguous ranges
-                    // keep cross-chunk draw order identical to serial.
-                    EmuNv2aEnsureQuadPool();
-                    static ULONG* s_QuadBases = nullptr;
-                    static ULONG s_QuadBaseCapacity = 0;
-                    if(s_QuadBaseCapacity < QuadTotal)
+                    g_EmuPoolWorkKind = EmuNv2aPoolWorkQuads;
+                    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
                     {
-                        ULONG NewCapacity = s_QuadBaseCapacity != 0
-                                                ? s_QuadBaseCapacity
-                                                : 1024;
-                        while(NewCapacity < QuadTotal)
+                        const auto Rows = cxbx::nv2a::PartitionRasterRows(
+                            Target.ClipMinY, Target.ClipMaxY, Slot, Workers + 1);
+                        auto& Chunk = g_EmuQuadChunk[Slot];
+                        Chunk = { Target, &TextureCoordinates, VX, VY, VZ, VW, VC, QuadTotal };
+                        Chunk.Target.ClipMinY = Rows.first;
+                        Chunk.Target.ClipMaxY = Rows.end;
+                        if(Slot != 0)
                         {
-                            NewCapacity *= 2;
-                        }
-                        ULONG* Grown = static_cast<ULONG*>(
-                            realloc(s_QuadBases, NewCapacity * sizeof(ULONG)));
-                        if(Grown == nullptr)
-                        {
-                            // Allocation failure: fall back to serial fill.
-                            s_QuadBases = nullptr;
-                            s_QuadBaseCapacity = 0;
-                        }
-                        else
-                        {
-                            s_QuadBases = Grown;
-                            s_QuadBaseCapacity = NewCapacity;
+                            ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
                         }
                     }
-                    if(s_QuadBases != nullptr)
+                    EmuNv2aRasterizeQuadChunk(&g_EmuQuadChunk[0]);
+                    for(ULONG Slot = 0; Slot < Workers; ++Slot)
                     {
-                        ULONG Written = 0;
-                        for(ULONG i = 0; i + 3 < Count; i += 4)
-                        {
-                            s_QuadBases[Written++] = i;
-                        }
-                        const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
-                        const ULONG ChunkStride =
-                            (QuadTotal + Workers) / (Workers + 1);
-                        ULONG Offset = 0;
-                        for(ULONG Slot = 0; Slot <= Workers; ++Slot)
-                        {
-                            ULONG ChunkCount = ChunkStride;
-                            if(Offset + ChunkCount > QuadTotal ||
-                               Slot == Workers)
-                            {
-                                ChunkCount = QuadTotal - Offset;
-                            }
-                            EmuNv2aQuadChunk& Chunk = g_EmuQuadChunk[Slot];
-                            Chunk.Target = &Target;
-                            Chunk.TexCoords = &TextureCoordinates;
-                            Chunk.VX = VX;
-                            Chunk.VY = VY;
-                            Chunk.VZ = VZ;
-                            Chunk.VW = VW;
-                            Chunk.VC = VC;
-                            Chunk.Bases = s_QuadBases + Offset;
-                            Chunk.BaseCount = ChunkCount;
-                            Offset += ChunkCount;
-                        }
-                        for(ULONG Slot = 0; Slot < Workers; ++Slot)
-                        {
-                            ReleaseSemaphore(g_EmuQuadWorkStart[Slot], 1, NULL);
-                        }
-                        EmuNv2aRasterizeQuadChunk(&g_EmuQuadChunk[0]);
-                        for(ULONG Slot = 0; Slot < Workers; ++Slot)
-                        {
-                            WaitForSingleObject(g_EmuQuadWorkDone[Slot],
-                                                INFINITE);
-                        }
-                        Triangles += QuadTotal * 2;
-                        break;
+                        WaitForSingleObject(g_EmuQuadWorkDone[Slot], INFINITE);
                     }
+                    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
+                    {
+                        Target.ShadedPixels += g_EmuQuadChunk[Slot].Target.ShadedPixels;
+                        Target.BlockPixels += g_EmuQuadChunk[Slot].Target.BlockPixels;
+                    }
+                    Triangles += QuadTotal * 2;
+                    break;
                 }
                 for(ULONG i = 0; i + 3 < Count; i += 4)
                 {
-                    InterlockedIncrement(&g_EmuPerfQuads);
                     EmuNv2aRasterizeOneQuad(&Target, &TextureCoordinates, VX,
                                             VY, VZ, VW, VC, i);
                     Triangles += 2;
@@ -10663,6 +10641,8 @@ static void EmuNv2aRasterizeDrawArrays(
     EmuNv2aRasterizeFillGuarded(BeginOp, Count, SurfaceHost, &Triangles,
                                 &Target, &TextureCoordinates, VX, VY, VZ, VW,
                                 VC);
+    g_EmuNv2aShadedPixelCount += Target.ShadedPixels;
+    g_EmuPerfBlockPx += Target.BlockPixels;
 
     if(EmuNv2aPixelStatsEnabled())
     {
