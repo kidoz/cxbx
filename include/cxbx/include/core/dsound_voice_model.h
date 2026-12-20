@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 namespace cxbx::audio
 {
@@ -53,7 +54,9 @@ enum VoiceFlag : std::uint32_t
     // Not in the public headers: dsound.lib tests it at the side of
     // DSBCAPS_CTRL3D, and a voice carrying it takes the 3D mixbins and no
     // headroom as a 3D voice does.
-    VoiceInternal3D = 0x00200000
+    VoiceInternal3D = 0x00200000,
+    // Allocates a calculator result independently of the 3D speaker routing.
+    VoiceExternalData = 0x00400000
 };
 
 struct MixBinVolumePair
@@ -61,6 +64,52 @@ struct MixBinVolumePair
     std::uint32_t mixBin;
     std::int32_t volume;
 };
+
+// Standalone calculator records shared with the 32-bit guest. The curve
+// address is interpreted only by the HLE boundary, never by the mixer.
+struct Vector3
+{
+    float x, y, z;
+    bool operator==(const Vector3&) const = default;
+};
+
+struct Listener3D
+{
+    std::uint32_t changes, valid;
+    Vector3 position, velocity, front, up;
+    float distanceFactor, rolloffFactor, dopplerFactor;
+    Vector3 right;
+};
+
+struct Source3D
+{
+    std::uint32_t changes, valid;
+    Vector3 position, velocity;
+    std::uint32_t insideAngle, outsideAngle;
+    Vector3 cone;
+    std::int32_t outsideVolume;
+    float minimum, maximum;
+    std::uint32_t mode;
+    float distanceFactor, rolloffFactor, dopplerFactor;
+    std::uint32_t curveAddress, curveCount, flags;
+    Vector3 direction;
+    float distance, radialSpeed, coneAngle, azimuth, elevation;
+};
+
+struct VoiceData3D
+{
+    std::uint32_t changes;
+    std::int32_t distance, cone, front, rear, sides, center, direct, room, doppler;
+    float azimuth, elevation;
+    std::uint32_t directFilter, roomFilter;
+};
+
+static_assert(sizeof(Listener3D) == 80 && sizeof(Source3D) == 124 &&
+              sizeof(VoiceData3D) == 56);
+
+void Calculate3D(Listener3D& listener, Source3D* source) noexcept;
+void CalculateVoiceData(const Listener3D& listener, const Source3D& source,
+                        std::span<const float> curve, VoiceData3D& data) noexcept;
 
 struct VoiceSettings
 {
@@ -87,6 +136,11 @@ struct VoiceSettings
     // The mix-in buffer the voice plays into, null when the voice plays to
     // its own mixbins.
     const VoiceSettings* output = nullptr;
+
+    // Keep absolute guest settings intact across updates and mode switches.
+    VoiceData3D spatial = {};
+    bool useSpatial = true;
+    bool hasSpatialFrame = false;
 };
 
 struct VoiceProperties
@@ -122,6 +176,20 @@ struct VoiceProperties
     return (flags & kNoHeadroom) != 0 ? 0 : kDefaultHeadroom;
 }
 
+[[nodiscard]] constexpr std::int32_t DopplerPitch(const VoiceSettings& voice) noexcept
+{
+    return voice.useSpatial ? voice.spatial.doppler : 0;
+}
+
+// A source using an external calculator can share a directional mix-in
+// with other sources. Keep its individual curve and pitch in that case.
+[[nodiscard]] constexpr bool HasSourceFrame(const VoiceSettings& voice) noexcept
+{
+    return voice.hasSpatialFrame && voice.useSpatial && (voice.flags & VoiceExternalData) != 0 &&
+           voice.output != nullptr && (voice.output->flags & VoiceInternal3D) != 0 &&
+           IsMixInDestination(*voice.output);
+}
+
 // The pitch the hardware plays the voice at. The pitch of the mix-in buffer
 // a voice plays into is added to the voice's own -- the sources of a 3D
 // mix-in buffer are what a Doppler shift moves -- and a mix-in buffer
@@ -135,9 +203,15 @@ struct VoiceProperties
 
     // Sum in 64 bits: guest pitch values are not range-checked before they
     // are stored, so two extreme pitches must saturate instead of overflowing.
-    const std::int64_t pitch =
-        static_cast<std::int64_t>(voice.pitch) +
-        (voice.output != nullptr ? static_cast<std::int64_t>(voice.output->pitch) : 0);
+    std::int64_t pitch = static_cast<std::int64_t>(voice.pitch) + DopplerPitch(voice);
+    if(voice.output != nullptr)
+    {
+        pitch += voice.output->pitch;
+        if(!HasSourceFrame(voice))
+        {
+            pitch += DopplerPitch(*voice.output);
+        }
+    }
     // Spelled out: the emulator's translation units have min and max as
     // macros.
     return pitch < kPitchMin ? kPitchMin
@@ -171,8 +245,11 @@ void SetOutputBuffer(VoiceSettings& voice, const VoiceSettings* output) noexcept
 // What IDirectSoundBuffer::GetVoiceProperties reports: the assignment with
 // the volume the hardware applies to each pair (before its rounding to
 // 1/64 dB), pairs the voice does not use as unused, and the pitch it plays
-// at. The 3D members are not part of the model.
+// at. The HLE reports individual spatial levels separately.
 [[nodiscard]] VoiceProperties ReadVoiceProperties(const VoiceSettings& voice) noexcept;
+
+// Unit vector in listener space for mono host spatialization.
+[[nodiscard]] Vector3 HostVoiceDirection(const VoiceSettings& voice, std::int32_t pan) noexcept;
 
 // The volume and pan of a host buffer that plays the voice on two speakers.
 // The hardware spreads the mixbin pairs evenly over the voice's channels and

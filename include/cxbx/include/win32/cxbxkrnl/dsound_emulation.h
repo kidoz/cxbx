@@ -642,9 +642,7 @@ HRESULT WINAPI EmuIDirectSoundStream_Use3DVoiceData(
 // * func: EmuIDirectSoundBuffer8_Set3DVoiceData / EmuIDirectSoundStream_Set3DVoiceData
 // ******************************************************************
 // IDirectSoundBuffer::Set3DVoiceData and the stream one apply a frame of
-// calculator results to the voice. Accepted and not modelled, like the 3D
-// voice data mode itself: the voice keeps the mixbin assignment and pitch it
-// has. The voice data is not read.
+// calculator results without replacing the mixbin assignment.
 HRESULT WINAPI EmuIDirectSoundBuffer8_Set3DVoiceData(
     X_CDirectSoundBuffer* pThis,
     PVOID pVoiceData);
@@ -658,8 +656,6 @@ HRESULT WINAPI EmuIDirectSoundStream_Set3DVoiceData(
 // ******************************************************************
 // The standalone 3D calculator dsound.lib exports to titles that do their own
 // 3D audio. Hooked at the calculator bodies, which every entry reaches.
-// Accepted and not modelled: both return at once and leave the title's
-// records as it initialised them.
 VOID WINAPI EmuIDirectSound3DCalculator_Calculate3D(
     PVOID pListener,
     PVOID pBuffer);

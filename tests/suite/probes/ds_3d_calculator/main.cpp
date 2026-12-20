@@ -1,20 +1,6 @@
-// ds_3d_calculator -- verification that the standalone 3D calculator dsound.lib
-// exports to titles is hooked, and that its calls are accepted without
-// disturbing a voice's mixbin assignment.
-//
-// IDirectSound3DCalculator_Calculate3D, IDirectSound3DCalculator_GetVoiceData
-// and IDirectSoundBuffer/Stream_Set3DVoiceData are undocumented dsound.lib
-// exports: no XDK header declares them. A title that does its own 3D audio
-// runs the calculator on listener and buffer records of its own, then hands
-// the voice data it gets to Set3DVoiceData every frame. Un-hooked, that
-// library code dispatches through a table only the XDK's own DirectSoundCreate
-// initialises -- which the HLE replaces -- so the title's first 3D voice calls
-// through a null pointer.
-//
-// The emulator does not model the calculator. The calls are hooked, return,
-// and leave the voice's assignment as the title set it; those are the
-// properties checked here, not the 3D arithmetic. The records are oversized
-// zeroed byte arrays: their layout is not public.
+// Check the standalone DirectSound calculator and its buffer and stream consumers.
+// These exports are absent from public XDK headers. Keep the patch guards:
+// the native implementations need dispatch tables the HLE device does not set up.
 #include "xdk_xtrace.h"
 
 // The undocumented exports, named as the library decorates them.
@@ -120,6 +106,60 @@ void __cdecl main()
         xt_end_and_exit();
     }
 
+    // The calculator embeds the public listener and buffer fields after two
+    // masks, omitting dwSize. The last stage contains the derived quantities.
+    struct Listener
+    {
+        DWORD changes, valid;
+        float position[3], velocity[3], front[3], up[3], distance, rolloff, doppler, right[3];
+    };
+    struct Source
+    {
+        DWORD changes, valid;
+        float position[3], velocity[3];
+        DWORD inside, outside;
+        float orientation[3];
+        LONG coneVolume;
+        float minimum, maximum;
+        DWORD mode;
+        float distance, rolloff, doppler;
+        const float* points;
+        DWORD count, flags;
+        float direction[3], range, speed, theta, azimuth, elevation;
+    };
+    struct Result
+    {
+        DWORD changes;
+        LONG distance, cone, front, rear, sides, center, direct, room, pitch;
+        float azimuth, elevation;
+        DWORD filters[2];
+    };
+    Listener ear = { 0 };
+    Source source = { 0 };
+    Result result = { 0 };
+    ear.changes = 7;
+    ear.front[2] = ear.up[1] = ear.distance = ear.rolloff = ear.doppler = 1;
+    source.changes = 0x07ff0000;
+    source.position[0] = 2;
+    source.velocity[0] = -171;
+    source.inside = source.outside = 360;
+    source.orientation[2] = source.minimum = source.distance = source.rolloff = source.doppler = 1;
+    source.maximum = 3;
+    float curve = 0;
+    source.points = &curve;
+    source.count = 1;
+    IDirectSound3DCalculator_Calculate3D(&ear, &source);
+    xt_chk("calc.range", 1, source.range == 2 && source.direction[0] == 1);
+    xt_chk("calc.direction", 1, source.azimuth > 89.99f && source.azimuth < 90.01f && source.elevation == 0);
+    xt_chk("calc.valid", 1, (source.valid & 0xf8000000) == 0xf8000000);
+    IDirectSound3DCalculator_GetVoiceData(&ear, &source, NULL, NULL, &result);
+    xt_chk("calc.curve", 1, result.distance == -602);
+    xt_chk("calc.pitch", 1, result.pitch == 2396);
+    xt_chk("calc.mask", 1, (result.changes & 0x61) == 0x61 && result.azimuth == source.azimuth);
+    result.changes = 0;
+    IDirectSound3DCalculator_GetVoiceData(&ear, &source, NULL, NULL, &result);
+    xt_chk("calc.unchanged", 0, result.changes);
+
     BYTE listener[256];
     BYTE buffer[256];
     BYTE i3dl2Listener[256];
@@ -186,6 +226,13 @@ void __cdecl main()
         read_properties(pBuffer, &after);
         xt_chk("calc.buffer_assignment_kept", 1,
                read && before.dwMixBinCount == 1 && same_properties(&before, &after));
+        result.changes = 0x61;
+        hr = IDirectSoundBuffer_Set3DVoiceData(pBuffer, &result);
+        xt_chk("calc.buffer_spatial", 1,
+               SUCCEEDED(hr) && read_properties(pBuffer, &after) &&
+                   after.l3DDistanceVolume == -602 && after.l3DDopplerPitch == 2396 &&
+                   after.lPitch == before.lPitch + 2396 && after.dwMixBinCount == 1 &&
+                   after.MixBinVolumePairs[0].dwMixBin == DSMIXBIN_FRONT_CENTER);
         IDirectSoundBuffer_Release(pBuffer);
     }
 
@@ -199,6 +246,13 @@ void __cdecl main()
         read_stream_properties(pStream, &after);
         xt_chk("calc.stream_assignment_kept", 1,
                read && before.dwMixBinCount == 1 && same_properties(&before, &after));
+        result.changes = 0x61;
+        hr = IDirectSoundStream_Set3DVoiceData(pStream, &result);
+        xt_chk("calc.stream_spatial", 1,
+               SUCCEEDED(hr) && read_stream_properties(pStream, &after) &&
+                   after.l3DDistanceVolume == -602 && after.l3DDopplerPitch == 2396 &&
+                   after.lPitch == before.lPitch + 2396 && after.dwMixBinCount == 1 &&
+                   after.MixBinVolumePairs[0].dwMixBin == DSMIXBIN_FRONT_CENTER);
         IDirectSoundStream_Release(pStream);
     }
 

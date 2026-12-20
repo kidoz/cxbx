@@ -39,6 +39,8 @@
 
 #include <windows.h>
 
+#include "core/dsound_voice_model.h"
+
 #include "emulation_runtime.h"
 
 // ******************************************************************

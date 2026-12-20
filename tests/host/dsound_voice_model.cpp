@@ -1,5 +1,6 @@
 #include "core/dsound_voice_model.h"
 
+#include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
@@ -460,6 +461,102 @@ int main()
            pan < -10000 || pan > 10000)
         {
             return 25;
+        }
+    }
+
+    // The title calculates a mono source and a directional mix-in separately.
+    // A one-point curve fades from unity to silence over the distance range.
+    {
+        using namespace cxbx::audio;
+        Listener3D listener = {};
+        listener.front.z = listener.up.y = 1;
+        listener.distanceFactor = listener.rolloffFactor = listener.dopplerFactor = 1;
+        listener.position.x = 5;
+        Source3D source = {};
+        source.position.x = 7;
+        source.velocity.x = -171;
+        source.minimum = source.distanceFactor = source.rolloffFactor = source.dopplerFactor = 1;
+        source.maximum = 3;
+        source.insideAngle = source.outsideAngle = 360;
+        constexpr float fade[] = { 0 };
+        VoiceData3D frame = {};
+        Calculate3D(listener, &source);
+        CalculateVoiceData(listener, source, fade, frame);
+        if(source.distance != 2 || source.radialSpeed != -171 || frame.distance != -602 ||
+           frame.doppler != 2396 || std::abs(frame.azimuth - 90.f) > 0.001f)
+        {
+            return 26;
+        }
+        frame.changes = 0;
+        CalculateVoiceData(listener, source, fade, frame);
+        if(frame.changes != 0)
+        {
+            return 27;
+        }
+
+        VoiceSettings bus = MixInBuffer();
+        bus.flags |= VoiceInternal3D;
+        bus.spatial = frame;
+        bus.hasSpatialFrame = true;
+        VoiceSettings sound = MonoVoice();
+        sound.flags |= VoiceExternalData;
+        sound.spatial = frame;
+        sound.hasSpatialFrame = true;
+        SetOutputBuffer(sound, &bus);
+        if(!HostVolumeIs(sound, 1, -1202, 10000) || EffectivePitch(sound) != sound.pitch + 2396)
+        {
+            return 28;
+        }
+        listener.front.z = -1;
+        Calculate3D(listener, &source);
+        CalculateVoiceData(listener, source, fade, frame);
+        bus.spatial.azimuth = frame.azimuth;
+        if(!HostVolumeIs(sound, 1, -1202, -10000) || HostVoiceDirection(sound, 0).x > -0.999f)
+        {
+            return 29;
+        }
+        sound.useSpatial = bus.useSpatial = false;
+        if(!HostVolumeIs(sound, 1, -600, 0) || EffectivePitch(sound) != sound.pitch)
+        {
+            return 30;
+        }
+
+        source.mode = 1;
+        source.position = { 0, 0, 2 };
+        source.velocity = { 0, 0, 171 };
+        source.cone = { 0, 0, 1 };
+        source.insideAngle = 60;
+        source.outsideAngle = 120;
+        source.outsideVolume = -900;
+        Calculate3D(listener, &source);
+        CalculateVoiceData(listener, source, {}, frame);
+        if(frame.azimuth != 0 || frame.distance != -602 || frame.doppler != -4096 ||
+           frame.cone != -900)
+        {
+            return 31;
+        }
+        source.flags = 4;
+        source.position.z = 3;
+        Calculate3D(listener, &source);
+        CalculateVoiceData(listener, source, {}, frame);
+        if(frame.distance != kVolumeMin)
+        {
+            return 32;
+        }
+        source.mode = 2;
+        CalculateVoiceData(listener, source, fade, frame);
+        if(frame.distance || frame.doppler || frame.cone || frame.azimuth || frame.elevation)
+        {
+            return 33;
+        }
+        source.mode = 0;
+        source.position.x = (std::numeric_limits<float>::quiet_NaN)();
+        source.velocity.z = (std::numeric_limits<float>::infinity)();
+        Calculate3D(listener, &source);
+        CalculateVoiceData(listener, source, fade, frame);
+        if(!std::isfinite(frame.azimuth) || !std::isfinite(frame.elevation) || frame.doppler != 0)
+        {
+            return 34;
         }
     }
 

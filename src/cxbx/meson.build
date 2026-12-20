@@ -554,11 +554,12 @@ cxbx_frontend_nodalkit_dep = declare_dependency(
   dependencies : nodalkit_dep.partial_dependency(links : true, link_args : true),
 )
 
+# Host code needs the CRT math functions. The guest xlibc archive
+# overrides atan2, sin, cos and log10 with incompatible implementations.
 cxbx_link_libs = [
   libxboxkrnl,
   libxgfx2d,
   libxhal,
-  libxlibc,
   libxvga,
 ]
 

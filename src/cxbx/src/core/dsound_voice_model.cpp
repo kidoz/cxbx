@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace cxbx::audio
 {
@@ -125,6 +126,16 @@ void RemoveMixBin(VoiceSettings& voice, std::uint32_t mixBin) noexcept
     voice.mixBinCount = kept;
 }
 
+std::int32_t SpatialAttenuation(const VoiceSettings& voice) noexcept
+{
+    if(!voice.useSpatial)
+    {
+        return 0;
+    }
+    const auto& data = voice.spatial;
+    return ClampVolume(static_cast<std::int64_t>(data.distance) + data.cone + data.direct);
+}
+
 // The least attenuation, toward `toward`, of the pair the voice has on
 // `mixBin`: straight to the speaker the mixbin feeds, or through the mix-in
 // buffer the voice plays into when the mixbin is its input.
@@ -148,7 +159,7 @@ std::int32_t PairAttenuation(const VoiceSettings& voice, std::uint32_t mixBin,
                 const std::int64_t attenuation =
                     static_cast<std::int64_t>(VolumeOnMixBin(voice, mixBin)) +
                     VolumeOnMixBin(output, outputMixBin) + output.volume -
-                    output.headroom;
+                    output.headroom + (HasSourceFrame(voice) ? 0 : SpatialAttenuation(output));
                 result = std::max(result, attenuation);
             }
         }
@@ -191,7 +202,157 @@ std::int32_t AmplitudeToVolume(float amplitude) noexcept
     }
 
     const float volume = 2000.0f * std::log10(static_cast<double>(amplitude));
-    return static_cast<std::int32_t>(volume);
+    return std::max(kVolumeMin, static_cast<std::int32_t>(volume));
+}
+
+namespace
+{
+constexpr float kDegrees = 180.0f / std::numbers::pi_v<float>;
+
+float Finite(float value) noexcept
+{
+    return std::isfinite(value) ? value : 0.0f;
+}
+
+float Dot(Vector3 a, Vector3 b) noexcept
+{
+    return Finite(a.x * b.x + a.y * b.y + a.z * b.z);
+}
+
+Vector3 Cross(Vector3 a, Vector3 b) noexcept
+{
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+Vector3 Difference(Vector3 a, Vector3 b) noexcept
+{
+    return { a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
+Vector3 Unit(Vector3 v, Vector3 fallback = {}) noexcept
+{
+    const float length = std::sqrt(Dot(v, v));
+    if(length == 0)
+    {
+        return fallback;
+    }
+    return { v.x / length, v.y / length, v.z / length };
+}
+
+std::int32_t DistanceVolume(const Listener3D& listener, const Source3D& source,
+                            std::span<const float> curve) noexcept
+{
+    const float low = Finite(source.minimum);
+    const float high = std::max(low, Finite(source.maximum));
+    const float distance = Finite(source.distance);
+    if(low <= 0 || distance <= low)
+    {
+        return 0;
+    }
+    if(distance >= high && (source.flags & 4) != 0)
+    {
+        return kVolumeMin;
+    }
+    if(high == low)
+    {
+        return 0;
+    }
+    if(!curve.empty())
+    {
+        // The implicit first point is unity at minimum distance.
+        const float t = (std::min(distance, high) - low) / (high - low);
+        const double offset = static_cast<double>(t) * curve.size();
+        const auto i = std::min(static_cast<std::size_t>(offset), curve.size() - 1);
+        const float a = i == 0 ? 1.0f : Finite(curve[i - 1]);
+        const float b = Finite(curve[i]);
+        return AmplitudeToVolume(std::lerp(a, b, static_cast<float>(offset - i)));
+    }
+    const float scale = std::max(0.0f, Finite(listener.rolloffFactor * source.rolloffFactor));
+    const double excess = static_cast<double>(std::min(distance, high)) / low - 1;
+    return AmplitudeToVolume(static_cast<float>(1.0 / (1.0 + scale * excess)));
+}
+
+template <class T>
+void Update(T& field, T value, std::uint32_t& changes, std::uint32_t mask) noexcept
+{
+    if(field != value)
+    {
+        field = value;
+        changes |= mask;
+    }
+}
+} // namespace
+
+void Calculate3D(Listener3D& listener, Source3D* source) noexcept
+{
+    const Vector3 forward = Unit(listener.front, { 0, 0, 1 });
+    const Vector3 right = Unit(Cross(listener.up, forward), { 1, 0, 0 });
+    Update(listener.right, right, listener.changes, 0x40);
+    listener.valid |= 0x40;
+    if(source == nullptr || source->mode == 2)
+    {
+        return;
+    }
+
+    const bool relative = source->mode == 1;
+    const Vector3 offset = relative ? source->position
+                                    : Difference(source->position, listener.position);
+    const Vector3 velocity = relative ? source->velocity
+                                      : Difference(source->velocity, listener.velocity);
+    const Vector3 direction = Unit(offset);
+    const Vector3 local = relative ? direction
+                                   : Vector3{ Dot(direction, right),
+                                              Dot(direction, Cross(forward, right)),
+                                              Dot(direction, forward) };
+    const float horizontal = std::hypot(local.x, local.z);
+    const float azimuth = horizontal > 0 ? std::atan2(local.x, local.z) * kDegrees : 0;
+    const float elevation = std::atan2(local.y, horizontal) * kDegrees;
+    const float distance = std::sqrt(Dot(offset, offset));
+    const float theta = distance > 0
+                            ? std::acos(std::clamp(-Dot(direction, Unit(source->cone)), -1.f, 1.f)) *
+                                  kDegrees
+                            : 0.f;
+
+    Update(source->direction, direction, source->changes, 0x08000000);
+    Update(source->distance, distance, source->changes, 0x10000000);
+    Update(source->azimuth, azimuth, source->changes, 0x20000000);
+    Update(source->elevation, elevation, source->changes, 0x20000000);
+    Update(source->coneAngle, theta, source->changes, 0x40000000);
+    Update(source->radialSpeed, Dot(velocity, direction), source->changes, 0x80000000);
+    source->valid |= 0xf8000000;
+}
+
+void CalculateVoiceData(const Listener3D& listener, const Source3D& source,
+                        std::span<const float> curve, VoiceData3D& data) noexcept
+{
+    const bool enabled = source.mode != 2;
+    const float azimuth = enabled ? std::clamp(Finite(source.azimuth), -180.f, 180.f) : 0;
+    const float elevation = enabled ? std::clamp(Finite(source.elevation), -90.f, 90.f) : 0;
+    const float span = static_cast<float>(source.outsideAngle) - source.insideAngle;
+    const float delta = 2 * Finite(source.coneAngle) - source.insideAngle;
+    const float blend = span > 0 ? std::clamp(delta / span, 0.f, 1.f) : (delta > 0 ? 1.f : 0.f);
+    const auto cone = static_cast<std::int32_t>(blend * ClampVolume(source.outsideVolume));
+
+    const double speed = static_cast<double>(Finite(source.radialSpeed)) *
+                         Finite(source.distanceFactor) * Finite(listener.distanceFactor) *
+                         Finite(source.dopplerFactor) * Finite(listener.dopplerFactor);
+    const double ratio = std::clamp(1.0 - speed / 342.0, 0.0, 2.0);
+    const auto pitch = ratio <= 0 ? kPitchMin : std::max(kPitchMin, static_cast<std::int32_t>(std::round(4096.0 * std::log2(ratio))));
+
+    // The guest can request separate front/rear and center sends. The
+    // stereo host folds these back down and uses the angles for panning.
+    const float forward = std::cos(azimuth / kDegrees) * std::cos(elevation / kDegrees);
+    const float rear = enabled && (source.flags & 1) != 0 ? (1.f - forward) * 0.5f : 0.f;
+    const float center = enabled && (source.flags & 2) != 0 ? std::max(0.f, forward) : 0.f;
+    Update(data.distance, enabled ? DistanceVolume(listener, source, curve) : 0, data.changes, 1);
+    Update(data.cone, enabled ? cone : 0, data.changes, 2);
+    Update(data.front, AmplitudeToVolume(std::sqrt(1.f - rear)), data.changes, 4);
+    Update(data.rear, AmplitudeToVolume(std::sqrt(rear)), data.changes, 4);
+    Update(data.sides, AmplitudeToVolume(std::sqrt(1.f - center)), data.changes, 8);
+    Update(data.center, AmplitudeToVolume(std::sqrt(center)), data.changes, 8);
+    Update(data.doppler, enabled ? pitch : 0, data.changes, 0x20);
+    Update(data.azimuth, azimuth, data.changes, 0x40);
+    Update(data.elevation, elevation, data.changes, 0x40);
 }
 
 void SetMixBins(VoiceSettings& voice, const MixBinVolumePair* pairs,
@@ -311,6 +472,45 @@ VoiceProperties ReadVoiceProperties(const VoiceSettings& voice) noexcept
     return properties;
 }
 
+Vector3 HostVoiceDirection(const VoiceSettings& voice, std::int32_t pan) noexcept
+{
+    const VoiceSettings* spatial = &voice;
+    if(voice.output != nullptr && IsMixInDestination(*voice.output) &&
+       (voice.output->flags & (VoiceInternal3D | VoiceCtrl3D)) != 0)
+    {
+        spatial = voice.output;
+    }
+    if(spatial->useSpatial && (spatial->flags & (VoiceInternal3D | VoiceCtrl3D)) != 0)
+    {
+        const float azimuth = Finite(spatial->spatial.azimuth) / kDegrees;
+        const float elevation = Finite(spatial->spatial.elevation) / kDegrees;
+        return { std::sin(azimuth) * std::cos(elevation), std::sin(elevation),
+                 std::cos(azimuth) * std::cos(elevation) };
+    }
+    // A voice can start on ordinary mixbins before being routed to a 3D bus.
+    if(pan == 0)
+    {
+        return { 0, 0, 1 };
+    }
+    const float power = std::pow(10.f, -std::abs(static_cast<float>(pan)) / 1000.f);
+    const float x = std::copysign((1 - power) / (1 + power), static_cast<float>(pan));
+    return { x, 0, std::sqrt(1 - x * x) };
+}
+
+// Fallback for devices with only a stereo pan control.
+// Project the source onto the listener's right axis. Only the 3D stage
+// supplies direction when a mono sound feeds a spatial submix.
+static std::int32_t SpatialBalance(float lateral) noexcept
+{
+    if(lateral == 0)
+    {
+        return 0;
+    }
+    const float side = std::min(std::abs(lateral), 1.f);
+    const auto farEar = AmplitudeToVolume(std::sqrt((1.f - side) / (1.f + side)));
+    return lateral < 0 ? farEar : -farEar;
+}
+
 void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
                      std::int32_t& volume, std::int32_t& pan) noexcept
 {
@@ -351,13 +551,19 @@ void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
         }
     }
 
-    if(hostChannels > 2)
+    if(hostChannels <= 2)
+    {
+        const auto balance = SpatialBalance(HostVoiceDirection(voice, 0).x);
+        left = ClampVolume(left - std::max(balance, 0));
+        right = ClampVolume(right + std::min(balance, 0));
+    }
+    else
     {
         left = right = std::max(left, right);
     }
 
     const std::int64_t total = static_cast<std::int64_t>(voice.volume) -
-                               voice.headroom + std::max(left, right);
+                               voice.headroom + std::max(left, right) + SpatialAttenuation(voice);
     volume = ClampVolume(total);
     const std::int64_t balance = static_cast<std::int64_t>(right) - left;
     pan = balance < -10000 ? -10000

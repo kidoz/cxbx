@@ -43,6 +43,7 @@ namespace xboxkrnl
 };
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +78,7 @@ namespace XTL
 // * Static Variable(s)
 // ******************************************************************
 static XTL::LPDIRECTSOUND8 g_pDSound8 = NULL;
+static std::atomic_bool g_virtualizationUnavailable = false;
 
 static void EmuBufferUnlockPrevious(XTL::IDirectSoundBuffer* pBuffer);
 
@@ -553,6 +555,60 @@ HRESULT SetMixBinVolumes(XTL::X_DSMixBinState* pState,
     return DS_OK;
 }
 
+// A 3D host buffer cannot also use CTRLPAN. Accept the virtualizer only
+// when the device supplies the interface and accepts a head-relative source.
+// Other drivers (and the null device) keep the ordinary pan-capable buffer.
+bool CanSpatialize(DWORD flags, WORD channels)
+{
+    using namespace cxbx::audio;
+    return channels == 1 && (flags & (VoiceCtrl3D | VoiceInternal3D | VoiceExternalData)) != 0 &&
+           (flags & (VoiceMixIn | VoiceFxIn | VoiceFxIn2)) == 0;
+}
+
+HRESULT CreateVoiceBuffer(const XTL::DSBUFFERDESC& descriptor, DWORD flags,
+                          XTL::IDirectSoundBuffer** buffer)
+{
+    if(!g_virtualizationUnavailable && descriptor.lpwfxFormat && CanSpatialize(flags, descriptor.lpwfxFormat->nChannels))
+    {
+        auto spatial = descriptor;
+        spatial.dwFlags &= ~DSBCAPS_CTRLPAN;
+        spatial.dwFlags |= DSBCAPS_CTRL3D | DSBCAPS_LOCSOFTWARE;
+        spatial.guid3DAlgorithm = XTL::DS3DALG_HRTF_FULL;
+        XTL::IDirectSoundBuffer* candidate = nullptr;
+        const HRESULT result = g_pDSound8->CreateSoundBuffer(&spatial, &candidate, nullptr);
+        XTL::IDirectSound3DBuffer* control = nullptr;
+        bool ready = false;
+        if(result == DS_OK && candidate != nullptr &&
+           SUCCEEDED(candidate->QueryInterface(XTL::IID_IDirectSound3DBuffer,
+                                               reinterpret_cast<void**>(&control))))
+        {
+            ready = SUCCEEDED(control->SetMode(DS3DMODE_HEADRELATIVE, DS3D_IMMEDIATE)) &&
+                    SUCCEEDED(control->SetPosition(0, 0, 1, DS3D_IMMEDIATE));
+            control->Release();
+        }
+        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
+        {
+            printf("AUDIO| spatial-backend mode=%s create=0x%08lX\n",
+                   ready ? "hrtf" : "pan", static_cast<DWORD>(result));
+        }
+        if(result == DS_NO_VIRTUALIZATION)
+        {
+            // Avoid allocating two buffers for every sound on this device.
+            g_virtualizationUnavailable = true;
+        }
+        if(ready)
+        {
+            *buffer = candidate;
+            return DS_OK;
+        }
+        if(candidate != nullptr)
+        {
+            candidate->Release();
+        }
+    }
+    return g_pDSound8->CreateSoundBuffer(&descriptor, buffer, nullptr);
+}
+
 // Puts a host buffer in the state of the Xbox voice it plays: the volume and
 // the pan of its mixbins (straight to the speakers, or through the mix-in
 // buffer it plays into) and the rate of its pitch.
@@ -567,14 +623,31 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
     std::int32_t lVolume = DSBVOLUME_MAX;
     std::int32_t lPan = 0;
     cxbx::audio::HostVoiceVolume(state, hostChannels, lVolume, lPan);
+    if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio) &&
+       (state.spatial.changes || (state.output && state.output->spatial.changes)))
+    {
+        printf("AUDIO| spatial buffer=%p volume=%d pan=%d pitch=%d distance=%d cone=%d routed=%u\n",
+               pHostBuffer, lVolume, lPan, cxbx::audio::EffectivePitch(state),
+               state.spatial.distance, state.spatial.cone, state.output != nullptr ? 1u : 0u);
+    }
     pHostBuffer->SetVolume(lVolume);
-    pHostBuffer->SetPan(lPan);
+    XTL::IDirectSound3DBuffer* control = nullptr;
+    if(FAILED(pHostBuffer->SetPan(lPan)) && CanSpatialize(state.flags, hostChannels) &&
+       SUCCEEDED(pHostBuffer->QueryInterface(XTL::IID_IDirectSound3DBuffer,
+                                             reinterpret_cast<void**>(&control))))
+    {
+        // The guest already controls distance and Doppler. Send a direction
+        // at unit distance and no velocity to avoid applying either twice.
+        const auto position = cxbx::audio::HostVoiceDirection(state, lPan);
+        control->SetPosition(position.x, position.y, position.z, DS3D_IMMEDIATE);
+        control->Release();
+    }
     pHostBuffer->SetFrequency(PitchToFrequency(cxbx::audio::EffectivePitch(state)));
 }
 
 // IDirectSoundBuffer::GetVoiceProperties and the stream one. The hardware
-// reports these in 1/64 dB steps, the emulator as the title set them; the 3D
-// attenuation members are not modelled and read 0.
+// reports these in 1/64 dB steps. Keep the calculator components separate
+// from the title's mixbin assignments.
 void ReadVoiceProperties(const XTL::X_DSMixBinState& state,
                          XTL::X_DSVOICEPROPS* pVoiceProperties)
 {
@@ -588,6 +661,14 @@ void ReadVoiceProperties(const XTL::X_DSMixBinState& state,
     }
 
     pVoiceProperties->lPitch = properties.pitch;
+    if(state.useSpatial)
+    {
+        pVoiceProperties->l3DDistanceVolume = state.spatial.distance;
+        pVoiceProperties->l3DConeVolume = state.spatial.cone;
+        pVoiceProperties->l3DDopplerPitch = state.spatial.doppler;
+        pVoiceProperties->lI3DL2DirectVolume = state.spatial.direct;
+        pVoiceProperties->lI3DL2RoomVolume = state.spatial.room;
+    }
 }
 } // namespace
 
@@ -784,6 +865,7 @@ HRESULT EnsureDirectSoundDevice()
     }
 
     g_pDSound8 = NULL;
+    g_virtualizationUnavailable = false;
     HRESULT result = DirectSoundCreate8(NULL, &g_pDSound8, NULL);
     if(SUCCEEDED(result) && g_pDSound8 != NULL)
     {
@@ -811,6 +893,7 @@ HRESULT EnsureDirectSoundDevice()
         g_pDSound8 = NULL;
     }
 
+    g_virtualizationUnavailable = true;
     g_pDSound8 = XTL::CreateNullHostDevice();
     if(g_pDSound8 == NULL)
     {
@@ -1283,7 +1366,7 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     hostDescriptor.dwBufferBytes = state->BufferBytes;
     hostDescriptor.lpwfxFormat = &state->HostFormat;
 
-    result = g_pDSound8->CreateSoundBuffer(&hostDescriptor, &state->HostBuffer, NULL);
+    result = CreateVoiceBuffer(hostDescriptor, descriptor->dwFlags, &state->HostBuffer);
     if(FAILED(result))
     {
         DeleteCriticalSection(&state->Lock);
@@ -1506,7 +1589,8 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         // pitch and mix bins, and the DSBCAPS_* constants do not line up
         // (Xbox CTRLVOLUME is host CTRLFREQUENCY).
         const DWORD dwAcceptableMask = kXbVoiceCtrl3D | 0x00000020 | 0x00000080 |
-                                       0x00000100 | kXbBufferLocDefer;
+                                       0x00000100 | kXbBufferLocDefer |
+                                       cxbx::audio::VoiceInternal3D | cxbx::audio::VoiceExternalData;
         const DWORD dwHostFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN |
                                   DSBCAPS_CTRLFREQUENCY | DSBCAPS_CTRLPOSITIONNOTIFY |
                                   DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS |
@@ -1604,7 +1688,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     {
         return hRet;
     }
-    hRet = g_pDSound8->CreateSoundBuffer(&DSBufferDesc, &buffer->EmuDirectSoundBuffer8, NULL);
+    hRet = CreateVoiceBuffer(DSBufferDesc, pdsbd->dwFlags, &buffer->EmuDirectSoundBuffer8);
 
     if(FAILED(hRet))
     {
@@ -3244,7 +3328,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         }
 
         IDirectSoundBuffer* replacement = NULL;
-        HRESULT resizeResult = g_pDSound8->CreateSoundBuffer(&descriptor, &replacement, NULL);
+        HRESULT resizeResult = CreateVoiceBuffer(descriptor, pThis->EmuMixBins.flags, &replacement);
         if(FAILED(resizeResult))
         {
             return resizeResult;
@@ -3414,47 +3498,76 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetOutputBuffer(
     return hRet;
 }
 
-// ******************************************************************
-// * func: EmuIDirectSoundBuffer8_Use3DVoiceData
-// ******************************************************************
-HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Use3DVoiceData(
-    X_CDirectSoundBuffer* pThis,
-    BOOL bUse3DVoiceData)
+static void ApplyBufferSettingsLocked(XTL::X_CDirectSoundBuffer* buffer);
+
+// The calculator returns a complete frame. Keep it separate from SetVolume,
+// SetPitch and SetMixBins so reapplying a frame cannot compound the effect.
+static HRESULT UpdateBufferSpatial(XTL::X_CDirectSoundBuffer* object,
+                                   const void* frame, bool enabled)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-#ifdef _DEBUG_TRACE
+    const RoutingLock routingLock;
+    auto* buffer = ResolveBuffer(object);
+    if(buffer == nullptr)
     {
-        printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Use3DVoiceData\n"
-               "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   bUse3DVoiceData           : 0x%.08X\n"
-               ");\n",
-               GetCurrentThreadId(), pThis, bUse3DVoiceData);
+        return DSERR_INVALIDPARAM;
     }
-#endif
-
-    // Xbox voice-data reuse has no host DirectSound equivalent. The HLE
-    // buffer already owns its host-side 3D state, so accept the mode change.
-    EmuSwapFS(); // XBox FS
-
+    auto& voice = buffer->EmuMixBins;
+    if(frame != nullptr)
+    {
+        if(IsBadReadPtr(frame, sizeof(voice.spatial)))
+        {
+            return DSERR_INVALIDPARAM;
+        }
+        std::memcpy(&voice.spatial, frame, sizeof(voice.spatial));
+        voice.hasSpatialFrame = true;
+    }
+    else
+    {
+        voice.useSpatial = enabled;
+    }
+    ApplyBufferSettingsLocked(buffer);
     return DS_OK;
 }
 
-HRESULT WINAPI XTL::EmuIDirectSoundStream_Use3DVoiceData(
-    X_CDirectSoundStream* pThis,
-    BOOL bUse3DVoiceData)
+static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
+                                   const void* frame, bool enabled)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    // Xbox voice-data reuse has no host DirectSound equivalent. Stream state
-    // is already owned by the HLE object, so accept the mode change.
-    (void)pThis;
-    (void)bUse3DVoiceData;
-
-    EmuSwapFS(); // XBox FS
-
+    const RoutingLock routingLock;
+    auto* stream = ResolveStream(object);
+    if(stream == nullptr || stream->EmuState == nullptr ||
+       (frame != nullptr && IsBadReadPtr(frame, sizeof(stream->EmuMixBins.spatial))))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    auto* state = stream->EmuState;
+    EnterCriticalSection(&state->Lock);
+    auto& voice = stream->EmuMixBins;
+    if(frame != nullptr)
+    {
+        std::memcpy(&voice.spatial, frame, sizeof(voice.spatial));
+        voice.hasSpatialFrame = true;
+    }
+    else
+    {
+        voice.useSpatial = enabled;
+    }
+    ApplyVoiceState(state->HostBuffer, voice, state->HostFormat.nChannels);
+    LeaveCriticalSection(&state->Lock);
     return DS_OK;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Use3DVoiceData(
+    X_CDirectSoundBuffer* pThis, BOOL bUse3DVoiceData)
+{
+    const HostAudioScope hostScope;
+    return UpdateBufferSpatial(pThis, nullptr, bUse3DVoiceData != FALSE);
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundStream_Use3DVoiceData(
+    X_CDirectSoundStream* pThis, BOOL bUse3DVoiceData)
+{
+    const HostAudioScope hostScope;
+    return UpdateStreamSpatial(pThis, nullptr, bUse3DVoiceData != FALSE);
 }
 
 // ******************************************************************
@@ -3478,92 +3591,97 @@ HRESULT WINAPI XTL::EmuCDirectSoundVoice_AcceptSetter(
     return DS_OK;
 }
 
-// ******************************************************************
-// * func: EmuIDirectSoundBuffer8_Set3DVoiceData / EmuIDirectSoundStream_Set3DVoiceData
-// ******************************************************************
-// IDirectSoundBuffer::Set3DVoiceData and the stream one hand a frame of
-// calculator results to the voice. Accepted and not modelled, like the 3D
-// voice data mode itself: the voice keeps the mixbin assignment and pitch it
-// has. The voice data is not read.
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Set3DVoiceData(
-    X_CDirectSoundBuffer* pThis,
-    PVOID pVoiceData)
+    X_CDirectSoundBuffer* pThis, PVOID pVoiceData)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    (void)pVoiceData;
-    const HRESULT hRet = pThis != NULL ? DS_OK : DSERR_INVALIDPARAM;
-
-    EmuSwapFS(); // XBox FS
-
-    return hRet;
+    const HostAudioScope hostScope;
+    return pVoiceData != nullptr ? UpdateBufferSpatial(pThis, pVoiceData, true)
+                                 : DSERR_INVALIDPARAM;
 }
 
 HRESULT WINAPI XTL::EmuIDirectSoundStream_Set3DVoiceData(
-    X_CDirectSoundStream* pThis,
-    PVOID pVoiceData)
+    X_CDirectSoundStream* pThis, PVOID pVoiceData)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    (void)pVoiceData;
-    const HRESULT hRet = pThis != NULL ? DS_OK : DSERR_INVALIDPARAM;
-
-    EmuSwapFS(); // XBox FS
-
-    return hRet;
-}
-
-// ******************************************************************
-// * func: EmuIDirectSound3DCalculator_Calculate3D / EmuIDirectSound3DCalculator_GetVoiceData
-// ******************************************************************
-// dsound.lib exports its 3D calculator to titles that do their own 3D audio:
-// IDirectSound3DCalculator_Calculate3D runs the listener and buffer maths,
-// GetVoiceData turns the result into the voice data Set3DVoiceData applies.
-// The calculator is not modelled. Both return at once and leave the title's
-// records as it initialised them, so a 3D voice plays without distance,
-// Doppler, pan or HRTF processing. Un-hooked, the library code dispatches
-// through a table only the XDK's own DirectSoundCreate fills, which the HLE
-// one replaces: the first call then goes through a null pointer.
-static void EmuNote3DCalculatorNotModelled()
-{
-    static bool s_Noted = false;
-    if(!s_Noted)
-    {
-        s_Noted = true;
-        printf("*Warning* IDirectSound3DCalculator is not modelled; 3D voices play without distance, Doppler and HRTF processing\n");
-    }
+    const HostAudioScope hostScope;
+    return pVoiceData != nullptr ? UpdateStreamSpatial(pThis, pVoiceData, true)
+                                 : DSERR_INVALIDPARAM;
 }
 
 VOID WINAPI XTL::EmuIDirectSound3DCalculator_Calculate3D(
-    PVOID pListener,
-    PVOID pBuffer)
+    PVOID pListener, PVOID pBuffer)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    (void)pListener;
-    (void)pBuffer;
-    EmuNote3DCalculatorNotModelled();
-
-    EmuSwapFS(); // XBox FS
+    const HostAudioScope hostScope;
+    cxbx::audio::Listener3D listener;
+    cxbx::audio::Source3D source;
+    if(IsBadWritePtr(pListener, sizeof(listener)) ||
+       (pBuffer != nullptr && IsBadWritePtr(pBuffer, sizeof(source))))
+    {
+        return;
+    }
+    std::memcpy(&listener, pListener, sizeof(listener));
+    if(pBuffer != nullptr)
+    {
+        std::memcpy(&source, pBuffer, sizeof(source));
+    }
+    cxbx::audio::Calculate3D(listener, pBuffer != nullptr ? &source : nullptr);
+    std::memcpy(pListener, &listener, sizeof(listener));
+    if(pBuffer != nullptr)
+    {
+        std::memcpy(pBuffer, &source, sizeof(source));
+    }
 }
 
 VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
-    PVOID pListener,
-    PVOID pBuffer,
-    PVOID pI3DL2Listener,
-    PVOID pI3DL2Buffer,
-    PVOID pVoiceData)
+    PVOID pListener, PVOID pBuffer, PVOID pI3DL2Listener,
+    PVOID pI3DL2Buffer, PVOID pVoiceData)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    const HostAudioScope hostScope;
+    cxbx::audio::Listener3D listener;
+    cxbx::audio::Source3D source;
+    cxbx::audio::VoiceData3D result;
+    if(IsBadReadPtr(pListener, sizeof(listener)) || IsBadReadPtr(pBuffer, sizeof(source)) ||
+       IsBadWritePtr(pVoiceData, sizeof(result)))
+    {
+        return;
+    }
+    std::memcpy(&listener, pListener, sizeof(listener));
+    std::memcpy(&source, pBuffer, sizeof(source));
+    std::memcpy(&result, pVoiceData, sizeof(result));
 
-    (void)pListener;
-    (void)pBuffer;
-    (void)pI3DL2Listener;
-    (void)pI3DL2Buffer;
-    (void)pVoiceData;
-    EmuNote3DCalculatorNotModelled();
+    // Arx uses a single zero endpoint for a linear fade. Reject oversized
+    // and unreadable guest tables before any interpolation or pointer math.
+    std::span<const float> curve;
+    const auto* points = reinterpret_cast<const float*>(source.curveAddress);
+    if(points != nullptr && source.curveCount != 0 && source.curveCount <= 65536 &&
+       source.curveAddress % alignof(float) == 0 &&
+       !IsBadReadPtr(points, source.curveCount * sizeof(float)))
+    {
+        curve = { points, source.curveCount };
+    }
+    cxbx::audio::CalculateVoiceData(listener, source, curve, result);
 
-    EmuSwapFS(); // XBox FS
+    // Direct and room levels precede the environmental filter parameters.
+    // Preserve filter coefficients until the effects path consumes them.
+    struct Levels
+    {
+        DWORD changes;
+        LONG direct, directHF, room;
+    };
+    Levels levels;
+    if(pI3DL2Listener != nullptr && pI3DL2Buffer != nullptr &&
+       !IsBadReadPtr(pI3DL2Buffer, sizeof(levels)))
+    {
+        std::memcpy(&levels, pI3DL2Buffer, sizeof(levels));
+        const LONG direct = source.mode == 2 ? 0 : levels.direct;
+        const LONG room = source.mode == 2 ? 0 : levels.room;
+        if(result.direct != direct || result.room != room)
+        {
+            result.direct = direct;
+            result.room = room;
+            result.changes |= 0x10;
+        }
+    }
+    std::memcpy(pVoiceData, &result, sizeof(result));
 }
 
 // ******************************************************************
