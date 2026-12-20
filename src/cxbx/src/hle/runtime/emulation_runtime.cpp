@@ -9685,9 +9685,9 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
         *Ctx->TransformState;
     const EmuNv2aTextureModes& TextureMode = *Ctx->TextureMode;
 
+    InterlockedExchangeAdd(&g_EmuPerfVertices, Ctx->End - Ctx->Begin);
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
-        InterlockedIncrement(&g_EmuPerfVertices);
         ULONG Index = Ctx->Indices == nullptr ? Ctx->Start + i : Ctx->Indices[i];
         EmuNv2aRasterVertex Vertex{};
         cxbx::nv2a::PgraphVertexComponents RawPosition{};
