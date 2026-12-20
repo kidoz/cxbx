@@ -53,6 +53,17 @@ cxbx_pci_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_console_settings = static_library(
+  'cxbx_console_settings',
+  'src/hw/console_settings.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_console_settings_dep = declare_dependency(
+  link_with : cxbx_console_settings,
+  include_directories : cxbx_public_inc,
+)
+
 # All PGRAPH method/state decoders share identical compile settings (cxbx_public_inc
 # only, no special args) and have no external-name collisions: helpers live in
 # anonymous namespaces and each file exposes uniquely-named cxbx::nv2a::Apply*
@@ -332,7 +343,7 @@ cxbx_hle_kernel = static_library(
     cxbx_krnl_inc,
     openxdk_inc,
   ],
-  dependencies : [cxbx_trace_dep, cxbx_pci_dep],
+  dependencies : [cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -345,6 +356,7 @@ cxbx_hle_kernel_dep = declare_dependency(
   dependencies : [
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_pci_dep.partial_dependency(links : true),
+    cxbx_console_settings_dep.partial_dependency(links : true),
     cxbx_trace_dep.partial_dependency(links : true),
   ],
 )

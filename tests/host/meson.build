@@ -127,6 +127,15 @@ host_pci_config_space_test = executable(
   install : false,
 )
 
+# The console's non-volatile settings store behind ExQueryNonVolatileSetting
+# and ExSaveNonVolatileSetting.
+host_console_settings_test = executable(
+  'host_console_settings_test',
+  'console_settings.cpp',
+  dependencies : cxbx_console_settings_dep,
+  install : false,
+)
+
 if build_host_asan
   test(
     'host-yuy2-conversion',
@@ -138,6 +147,13 @@ if build_host_asan
   test(
     'host-pci-config-space',
     host_pci_config_space_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
+  test(
+    'host-console-settings',
+    host_console_settings_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -399,6 +415,7 @@ if build_host_asan
 else
   test('host-yuy2-conversion', host_yuy2_test)
   test('host-pci-config-space', host_pci_config_space_test)
+  test('host-console-settings', host_console_settings_test)
   test('host-nv2a-device-state', host_nv2a_device_state_test)
   test('host-nv2a-pfifo', host_nv2a_pfifo_test)
   test('host-nv2a-pgraph-surface', host_nv2a_pgraph_surface_test)

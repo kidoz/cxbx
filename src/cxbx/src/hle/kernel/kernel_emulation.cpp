@@ -70,6 +70,7 @@ namespace NtDll
 #include "core/trace.h"
 #include "core/xbox_memory.h"
 #include "core/system_memory_arena.h"
+#include "hw/console_settings.h"
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
 #include "shared_runtime_state.h"
@@ -264,6 +265,23 @@ static const NTSTATUS EmuStatusObjectTypeMismatch = (NTSTATUS)0xC0000024;
 static const NTSTATUS EmuStatusSuspendCountExceeded = (NTSTATUS)0xC000004A;
 static const NTSTATUS EmuStatusInsufficientResources = (NTSTATUS)0xC000009A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
+static const NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
+static const NTSTATUS EmuStatusAccessViolation = (NTSTATUS)0xC0000005;
+
+static NTSTATUS EmuNtStatusOf(cxbx::settings::SettingStatus status)
+{
+    switch(status)
+    {
+        case cxbx::settings::SettingStatus::NameNotFound:
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        case cxbx::settings::SettingStatus::BufferTooSmall:
+            return EmuStatusBufferTooSmall;
+        case cxbx::settings::SettingStatus::InvalidParameter:
+            return EmuStatusInvalidParameter;
+        default:
+            return STATUS_SUCCESS;
+    }
+}
 
 extern "C" VOID NTAPI EmuDbgBreakPoint()
 {
@@ -7674,115 +7692,66 @@ XBSYSAPI EXPORTNUM(24) NTSTATUS NTAPI xboxkrnl::ExQueryNonVolatileSetting(
     }
 #endif
 
+    // The retail kernel writes Type, Value and ResultLength without checking
+    // them, because a title's buffers are kernel memory. A buffer the host
+    // cannot access is refused here instead.
+    const bool TypeUsable = Type == NULL || EmuIsWritableMemoryRange(Type, sizeof(*Type));
+    const bool ResultUsable = ResultLength == NULL || EmuIsWritableMemoryRange(ResultLength, sizeof(*ResultLength));
+    const bool ValueUsable = Value == NULL || ValueLength == 0 || EmuIsWritableMemoryRange(Value, ValueLength);
+
     NTSTATUS ret = STATUS_SUCCESS;
-    auto WriteDwordSetting = [&](DWORD Setting)
+    if(!TypeUsable || !ResultUsable || !ValueUsable)
     {
+        ret = EmuStatusAccessViolation;
+    }
+    else if(ValueIndex == 0xFFFF)
+    {
+        // The retail kernel answers this with the whole 256-byte image and
+        // STATUS_BUFFER_TOO_SMALL for less. nxdk seeds rand_s from it, so
+        // the pattern stays.
+        if(Type != NULL)
+        {
+            *Type = 0x04;
+        }
+
         if(Value != NULL)
         {
-            const SIZE_T CopyLength = ValueLength < sizeof(Setting) ? ValueLength : sizeof(Setting);
-            memcpy(Value, &Setting, CopyLength);
+            for(SIZE_T i = 0; i < ValueLength; i++)
+            {
+                Value[i] = (UCHAR)((i * 37 + 0x4D) & 0xFFu);
+            }
         }
 
         if(ResultLength != NULL)
-            *ResultLength = sizeof(Setting);
-    };
-
-    // ******************************************************************
-    // * handle eeprom read
-    // ******************************************************************
-    switch(ValueIndex)
+        {
+            *ResultLength = ValueLength;
+        }
+    }
+    else
     {
-        // nxdk uses 0xFFFF as an entropy source for rand_s initialization.
-        case 0xFFFF:
+        // The out parameters are copied in and back, so a refused query
+        // leaves them as it found them.
+        std::uint32_t type = Type != NULL ? static_cast<std::uint32_t>(*Type) : 0u;
+        std::uint32_t length = ResultLength != NULL ? static_cast<std::uint32_t>(*ResultLength) : 0u;
+        ret = EmuNtStatusOf(cxbx::settings::ConsoleStore().Query(
+            ValueIndex, Type != NULL ? &type : nullptr, Value,
+            static_cast<std::uint32_t>(ValueLength),
+            ResultLength != NULL ? &length : nullptr));
+        if(Type != NULL)
         {
-            if(Type != 0)
-                *Type = 0x04;
-
-            if(Value != 0)
-            {
-                for(SIZE_T i = 0; i < ValueLength; i++)
-                    Value[i] = (UCHAR)((i * 37 + 0x4D) & 0xFF);
-            }
-
-            if(ResultLength != 0)
-                *ResultLength = ValueLength;
+            *Type = type;
         }
-        break;
 
-        // Factory Game Region
-        case 0x104:
+        if(ResultLength != NULL)
         {
-            // TODO: configurable region or autodetect of some sort
-            if(Type != 0)
-                *Type = 0x04;
-
-            WriteDwordSetting(0x00000001); // North America
+            *ResultLength = length;
         }
-        break;
+    }
 
-        // Factory AC Region
-        case 0x103:
-        {
-            // TODO: configurable region or autodetect of some sort
-            if(Type != 0)
-                *Type = 0x04;
-
-            // XGetVideoStandard reads the video standard from bits 8-15.
-            WriteDwordSetting(0x00000100); // NTSC_M
-        }
-        break;
-
-        // Language
-        case 0x007:
-        {
-            // TODO: configurable language or autodetect of some sort
-            if(Type != 0)
-                *Type = 0x04;
-
-            WriteDwordSetting(0x00000001); // English
-        }
-        break;
-
-        // Video Flags
-        case 0x008:
-        {
-            // TODO: configurable video flags or autodetect of some sort
-            if(Type != 0)
-                *Type = 0x04;
-
-            // XGetVideoFlags reads optional dashboard flags from bits 16-22.
-            // The default standard-pack configuration is NTSC 4:3.
-            WriteDwordSetting(0x00000000);
-        }
-        break;
-
-        // Audio Flags
-        case 0x009:
-        {
-            // TODO: configurable audio flags or autodetect of some sort
-            if(Type != 0)
-            {
-                *Type = 0x04;
-            }
-
-            // Default to analog stereo with Dolby Digital and DTS disabled.
-            WriteDwordSetting(0x00000000);
-        }
-        break;
-
-        case EEPROM_MISC:
-        {
-            if(Type != 0)
-                *Type = 0x04;
-
-            WriteDwordSetting(0x00000000);
-        }
-        break;
-
-        default:
-            printf("ExQueryNonVolatileSetting unknown ValueIndex (%lu)\n", ValueIndex);
-            ret = STATUS_OBJECT_NAME_NOT_FOUND;
-            break;
+    if(ret != STATUS_SUCCESS)
+    {
+        printf("EmuKrnl (0x%lX): ExQueryNonVolatileSetting index=0x%.08lX bytes=0x%lX status=0x%.08lX.\n",
+               GetCurrentThreadId(), ValueIndex, (ULONG)ValueLength, static_cast<ULONG>(ret));
     }
 
     EmuSwapFS(); // Xbox FS
@@ -7819,12 +7788,20 @@ extern "C" NTSTATUS NTAPI EmuExSaveNonVolatileSetting(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("EmuKrnl (0x%lX): ExSaveNonVolatileSetting index=0x%.08lX type=0x%.08lX value=%p length=0x%.08lX.\n",
-           GetCurrentThreadId(), ValueIndex, Type, Value, (ULONG)ValueLength);
+    // The retail kernel reads the value without checking it. A buffer the
+    // host cannot read is refused here instead. The store lives for this
+    // process; nothing is kept between runs.
+    const bool ValueUsable = Value == NULL || ValueLength == 0 || EmuIsReadableMemoryRange(Value, ValueLength);
+    const NTSTATUS ret = EmuNtStatusOf(
+        ValueUsable ? cxbx::settings::ConsoleStore().Save(ValueIndex, Value, static_cast<std::uint32_t>(ValueLength))
+                    : cxbx::settings::SettingStatus::InvalidParameter);
+
+    printf("EmuKrnl (0x%lX): ExSaveNonVolatileSetting index=0x%.08lX type=0x%.08lX value=%p length=0x%.08lX status=0x%.08lX.\n",
+           GetCurrentThreadId(), ValueIndex, Type, Value, (ULONG)ValueLength, static_cast<ULONG>(ret));
 
     EmuSwapFS(); // Xbox FS
 
-    return STATUS_SUCCESS;
+    return ret;
 }
 
 extern "C" VOID NTAPI EmuExRaiseException(PEXCEPTION_RECORD ExceptionRecord)
