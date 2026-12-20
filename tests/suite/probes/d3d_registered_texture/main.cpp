@@ -196,6 +196,13 @@ void __cdecl main()
     BYTE* pBlockD = NULL;
     BYTE* pBlockH = NULL;
     D3DTexture* pTexA = register_texture(D3DFMT_DXT1, COL_A_BASE, true);
+    // A caller-owned header can outlive its host texture. Release it before
+    // registering another texture, then use A again through GetSurfaceLevel.
+    if(pTexA != NULL)
+    {
+        D3DResource_Release((D3DResource*)pTexA);
+        xt_chk("reg.released_lock", 1, pTexA->Lock == 0);
+    }
     D3DTexture* pTexB = register_texture(D3DFMT_A8R8G8B8, COL_B_BASE, false);
     D3DTexture* pTexC = register_texture(D3DFMT_DXT1, COL_C_BASE, true);
     D3DTexture* pTexD = register_texture(D3DFMT_LIN_A8R8G8B8, COL_D_BASE, false, &pBlockD);
@@ -211,6 +218,13 @@ void __cdecl main()
        pTexE == NULL || pTexF == NULL || pTexG == NULL || pTexH == NULL ||
        pBlockD == NULL || pBlockH == NULL)
         xt_end_and_exit();
+
+    // Register resolves Data once. A later bind or header reuse must not
+    // treat the original file offset as an absolute guest address.
+    xt_chk("reg.resolved_data", 1,
+           pTexA->Data == (DWORD)((BYTE*)pTexA + TEXEL_OFFSET) &&
+               pTexB->Data == (DWORD)((BYTE*)pTexB + TEXEL_OFFSET) &&
+               pTexD->Data == (DWORD)(pBlockD + TEXEL_OFFSET));
 
     D3DSurface* pLevelA = D3DTexture_GetSurfaceLevel2(pTexA, 0);
     D3DSurface* pLevelB = D3DTexture_GetSurfaceLevel2(pTexB, 0);

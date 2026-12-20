@@ -7076,13 +7076,21 @@ static EmuNativeTexture* EmuNativeTextureEnsureGuestContainer(
                    static_cast<unsigned>(g_EmuNativeTextures.capacity()));
             fflush(stdout);
         }
+    }
+    // A level reload can reuse the guest header for a different allocation.
+    // Rebind its container before writing any rows with the new geometry.
+    if(entry->pHostTexture != pHostTexture || entry->Width != width ||
+       entry->Height != height || entry->Pitch != pitch || entry->HostFormat != hostFormat)
+    {
+        entry->pCompressedSource = nullptr;
+        entry->CompressedSourceBytes = 0;
         entry->pHostTexture = pHostTexture;
         entry->pGuestResource = pGuestResource;
         entry->HostFormat = hostFormat;
         entry->Width = width;
         entry->Height = height;
         entry->Pitch = pitch;
-        entry->Pixels.resize(static_cast<std::size_t>(pitch) * height);
+        entry->Pixels.resize(static_cast<std::size_t>(pitch) * entry->StorageRows());
     }
     return entry;
 }
@@ -11689,7 +11697,13 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         D3DPOOL_MANAGED, &pResource->EmuTexture8);
 
                     if(SUCCEEDED(hRet))
+                    {
                         EmuRememberHostResource(pResource->EmuTexture8);
+                        // Register consumes the offset. A subsequent bind can
+                        // rebuild the host resource with a null base, so keep
+                        // the resolved backing address just as for buffers.
+                        pResource->Data = dwHostDataAddress;
+                    }
 
                     if(FAILED(hRet))
                     {
@@ -12331,6 +12345,14 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
             if(EmuForgetOwnedGuestResource(pThis))
             {
                 delete pThis;
+            }
+            else if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_TEXTURE)
+            {
+                // A registered header belongs to the title. Its Lock aliases
+                // the released host interface, whose address can immediately
+                // be reused for a different texture. Force a fresh Register
+                // from the resolved Data address on the next bind.
+                pThis->Lock = 0;
             }
         }
     }
