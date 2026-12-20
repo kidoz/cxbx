@@ -496,6 +496,17 @@ bool TestNullPointers(const ConsoleSettings& store)
 
 bool TestSave(const ConsoleSettings& defaultStore, ConsoleSettings& store)
 {
+    ConsoleSettings carryStore;
+    const std::uint8_t allBits[]{ 0xFF, 0xFF, 0xFF, 0xFF };
+    std::array<std::uint8_t, 0x60> section{};
+    if(!ExpectStatus(carryStore.Save(0x0Du, allBits, 4), SettingStatus::Success, "save address") ||
+       !ExpectStatus(carryStore.Save(0x10u, allBits, 4), SettingStatus::Success, "save subnet") ||
+       !ReadSection(carryStore, XcMaxOs, BinaryType, section.data(), section.size()) ||
+       !ExpectEqual(SectionSum(section.data(), section.size()), 0xFFFFFFFFu, "second checksum carry"))
+    {
+        return false;
+    }
+
     const std::uint8_t german[]{ 0x03u, 0x00u, 0x00u, 0x00u };
     if(!ExpectStatus(store.Save(XcLanguage, german, 4u), SettingStatus::Success,
                      "save the language") ||

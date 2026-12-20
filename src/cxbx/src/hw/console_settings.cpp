@@ -132,8 +132,10 @@ constexpr std::uint32_t SectionChecksum(
     {
         sum += ReadDword(image, at);
     }
-    return static_cast<std::uint32_t>(sum) +
-           static_cast<std::uint32_t>(sum >> (BitsPerByte * DwordSize));
+    // Adding the carry count to the low word can itself generate a carry.
+    constexpr auto width = BitsPerByte * DwordSize;
+    const auto folded = (sum & ChecksumTarget) + (sum >> width);
+    return static_cast<std::uint32_t>((folded & ChecksumTarget) + (folded >> width));
 }
 
 constexpr std::array<std::uint8_t, ImageSize> MakeDefaultImage()
