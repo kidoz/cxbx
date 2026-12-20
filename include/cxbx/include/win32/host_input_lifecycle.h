@@ -16,5 +16,7 @@ namespace cxbx::platform
 bool InitializeHostInput();
 void ShutdownHostInput();
 void NotifyHostInputDeviceChange();
+void UpdateKeyboardPad(unsigned int key, bool pressed);
+void ReleaseKeyboardPad();
 
 } // namespace cxbx::platform

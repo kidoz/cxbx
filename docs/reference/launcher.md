@@ -55,6 +55,32 @@ Video/controller settings continue through the shared-runtime configuration
 facades. Paths must fit the existing emulator's 260-byte Windows ANSI path
 contract; the UI rejects paths that would lose characters during conversion.
 
+## Keyboard controls
+
+Set `CXBX_KEYBOARD_PAD=1` before launch to use the guest window's keyboard
+as controller 1. This replaces the first physical pad for that launch.
+Other ports keep their usual XInput mapping. Switching focus away from the
+guest releases all keys. Leave the variable unset for physical controllers.
+
+```powershell
+$env:CXBX_KEYBOARD_PAD = '1'
+.\cxbx.exe --run 'C:\Games\Example\default.xbe'
+```
+
+| Keyboard | Xbox controller |
+| --- | --- |
+| W A S D | Left stick |
+| I J K L | Right stick |
+| Hold Shift | Reduce both sticks to half travel |
+| Z / X | Press left / right stick |
+| Arrow keys | Directional pad |
+| Space / C / F / R | A / B / X / Y |
+| Q / E | White / Black |
+| U / O | Left / right trigger |
+| Enter / Backspace | Start / Back |
+
+Escape closes the guest window.
+
 ## Guest isolation
 
 Run only trusted titles without administrator privileges. Each launch passes

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace
 {
@@ -27,6 +28,31 @@ constexpr std::uint16_t Button(HostInput::XInputButton button)
 
 int main()
 {
+    HostInput::KeyboardPad keyboard;
+    keyboard.SetKey('W', true);
+    keyboard.SetKey('J', true);
+    keyboard.SetKey('O', true);
+    keyboard.SetKey('R', true);
+    keyboard.SetKey(0x0d, true); // Enter
+    keyboard.SetKey(0x20, true); // Space
+    HostInput::GamepadState keyboardState{};
+    HostInput::TranslateXInputGamepad(keyboard.Sample(), keyboardState);
+    Check("keyboard forward", keyboardState.leftThumbY, 32767);
+    Check("keyboard look left", keyboardState.rightThumbX, -32767);
+    Check("keyboard start", keyboardState.buttons, 0x10);
+    Check("keyboard A", keyboardState.analogButtons[0], 255);
+    Check("keyboard Y", keyboardState.analogButtons[3], 255);
+    Check("keyboard strike", keyboardState.analogButtons[7], 255);
+    keyboard.SetKey('S', true);
+    Check("keyboard opposed", keyboard.Sample().leftThumbY, 0);
+    keyboard.SetKey('S', false);
+    keyboard.SetKey(0x10, true); // Shift
+    Check("keyboard slow movement", keyboard.Sample().leftThumbY, 16000);
+    keyboard.ReleaseAll();
+    Check("keyboard focus loss stick", keyboard.Sample().rightThumbX, 0);
+    Check("keyboard focus loss buttons", keyboard.Sample().buttons, 0);
+    Check("keyboard focus loss trigger", keyboard.Sample().rightTrigger, 0);
+
     HostInput::ConnectionTracker connections;
     HostInput::ConnectionSnapshot connection = connections.Snapshot();
     Check("connections initial current", connection.currentMask,
@@ -213,6 +239,23 @@ int main()
     }
     HostInput::Shutdown();
     Check("host input shutdown", HostInput::IsInitialized(), false);
+
+    Check("enable keyboard", _putenv_s("CXBX_KEYBOARD_PAD", "1"), 0);
+    Check("keyboard initialize", HostInput::Initialize(), true);
+    Check("keyboard connected", HostInput::GetConnectedMask() & 1u, 1u);
+    HostInput::SetKeyboardKey('D', true);
+    Check("keyboard poll", HostInput::Poll(0, keyboardState), true);
+    Check("keyboard strafe", keyboardState.leftThumbX, 32767);
+    const auto packet = keyboardState.packetNumber;
+    HostInput::SetKeyboardKey('D', true);
+    Check("keyboard repeat poll", HostInput::Poll(0, keyboardState), true);
+    Check("keyboard repeat packet", keyboardState.packetNumber, packet);
+    HostInput::ReleaseKeyboardKeys();
+    Check("keyboard release poll", HostInput::Poll(0, keyboardState), true);
+    Check("keyboard released", keyboardState.leftThumbX, 0);
+    Check("keyboard release packet", keyboardState.packetNumber, packet + 1);
+    Check("keyboard rumble ignored", HostInput::SetRumble(0, 1, 1), 0u);
+    HostInput::Shutdown();
 
     if(g_failures == 0)
     {

@@ -2469,9 +2469,16 @@ static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
             cxbx::platform::NotifyHostInputDeviceChange();
             return 0;
 
+        case WM_KEYUP:
         case WM_KEYDOWN:
-            if(wParam == VK_ESCAPE)
+            if(wParam == VK_ESCAPE && msg == WM_KEYDOWN)
+            {
                 PostMessage(hWnd, WM_CLOSE, 0, 0);
+            }
+            else
+            {
+                cxbx::platform::UpdateKeyboardPad(static_cast<unsigned int>(wParam), msg == WM_KEYDOWN);
+            }
             break;
 
         case WM_SETFOCUS:
@@ -2479,6 +2486,7 @@ static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
             break;
 
         case WM_KILLFOCUS:
+            cxbx::platform::ReleaseKeyboardPad();
             dwRestoreSleepRate = EmuAutoSleepRate;
             EmuAutoSleepRate = 0;
             break;

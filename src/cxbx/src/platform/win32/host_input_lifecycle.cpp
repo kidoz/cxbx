@@ -1,5 +1,6 @@
 // Host-input lifecycle access for runtime consumers.
 #include "host_input_lifecycle.h"
+#include "host_input.h"
 
 namespace cxbx::platform
 {
@@ -17,6 +18,16 @@ void ShutdownHostInput()
 void NotifyHostInputDeviceChange()
 {
     XTL::EmuDInputNotifyDeviceChange();
+}
+
+void UpdateKeyboardPad(unsigned int key, bool pressed)
+{
+    HostInput::SetKeyboardKey(key, pressed);
+}
+
+void ReleaseKeyboardPad()
+{
+    HostInput::ReleaseKeyboardKeys();
 }
 
 } // namespace cxbx::platform

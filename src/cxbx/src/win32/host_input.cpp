@@ -51,6 +51,8 @@ std::array<bool, HostInput::MaxPorts> g_hasLastState{};
 std::array<std::uint32_t, HostInput::MaxPorts> g_packetNumber{};
 std::array<DWORD, HostInput::MaxPorts> g_lastConnectionProbe{};
 HostInput::ConnectionTracker g_connections;
+HostInput::KeyboardPad g_keyboard;
+bool g_keyboardEnabled = false;
 HWND g_notificationWindow = nullptr;
 std::mutex g_mutex;
 
@@ -122,6 +124,10 @@ void ObservePortConnectionUnlocked(std::uint32_t port, bool connected)
 
 void RefreshConnectionsUnlocked(bool force)
 {
+    if(g_keyboardEnabled)
+    {
+        ObservePortConnectionUnlocked(0, true);
+    }
     if(g_xinputGetState == nullptr)
     {
         return;
@@ -131,6 +137,10 @@ void RefreshConnectionsUnlocked(bool force)
     std::uint32_t observedMask = g_connections.Snapshot().currentMask;
     for(std::uint32_t port = 0; port < HostInput::MaxPorts; ++port)
     {
+        if(port == 0 && g_keyboardEnabled)
+        {
+            continue;
+        }
         const std::uint32_t portMask = 1u << port;
         const bool connected = (observedMask & portMask) != 0;
         const bool probeDisconnected =
@@ -450,10 +460,83 @@ HostInput::ConnectionSnapshot HostInput::ConnectionTracker::Consume()
     return snapshot;
 }
 
+void HostInput::KeyboardPad::SetKey(std::uint32_t key, bool pressed)
+{
+    if(key < m_pressed.size())
+    {
+        m_pressed[key] = pressed;
+    }
+}
+
+void HostInput::KeyboardPad::ReleaseAll()
+{
+    m_pressed.fill(false);
+}
+
+HostInput::XInputGamepad HostInput::KeyboardPad::Sample() const
+{
+    XInputGamepad pad{};
+    const auto button = [&](unsigned key, XInputButton value)
+    {
+        if(m_pressed[key])
+        {
+            pad.buttons |= static_cast<std::uint16_t>(value);
+        }
+    };
+    button(VK_RETURN, XInputButton::Start);
+    button(VK_BACK, XInputButton::Back);
+    button(VK_UP, XInputButton::DPadUp);
+    button(VK_DOWN, XInputButton::DPadDown);
+    button(VK_LEFT, XInputButton::DPadLeft);
+    button(VK_RIGHT, XInputButton::DPadRight);
+    button(VK_SPACE, XInputButton::A);
+    button('C', XInputButton::B);
+    button('F', XInputButton::X);
+    button('R', XInputButton::Y);
+    button('Q', XInputButton::LeftShoulder);
+    button('E', XInputButton::RightShoulder);
+    button('Z', XInputButton::LeftThumb);
+    button('X', XInputButton::RightThumb);
+    pad.leftTrigger = m_pressed['U'] ? 255 : 0;
+    pad.rightTrigger = m_pressed['O'] ? 255 : 0;
+    const auto axis = [&](unsigned negative, unsigned positive) -> std::int16_t
+    {
+        if(m_pressed[negative] == m_pressed[positive])
+        {
+            return 0;
+        }
+        const int magnitude = m_pressed[VK_SHIFT] ? 16000 : 32767;
+        return static_cast<std::int16_t>(m_pressed[negative] ? -magnitude : magnitude);
+    };
+    pad.leftThumbX = axis('A', 'D');
+    pad.leftThumbY = axis('S', 'W');
+    pad.rightThumbX = axis('J', 'L');
+    pad.rightThumbY = axis('K', 'I');
+    return pad;
+}
+
+void HostInput::SetKeyboardKey(std::uint32_t key, bool pressed)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if(g_keyboardEnabled)
+    {
+        g_keyboard.SetKey(key, pressed);
+    }
+}
+
+void HostInput::ReleaseKeyboardKeys()
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_keyboard.ReleaseAll();
+}
+
 bool HostInput::Initialize()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(!InitializeUnlocked())
+    char mode[2]{};
+    g_keyboardEnabled = GetEnvironmentVariableA("CXBX_KEYBOARD_PAD", mode, sizeof(mode)) == 1 &&
+                        mode[0] == '1';
+    if(!InitializeUnlocked() && !g_keyboardEnabled)
     {
         return false;
     }
@@ -465,13 +548,13 @@ bool HostInput::Initialize()
 bool HostInput::IsInitialized()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_xinputGetState != nullptr && g_xinputSetState != nullptr;
+    return g_keyboardEnabled || (g_xinputGetState != nullptr && g_xinputSetState != nullptr);
 }
 
 bool HostInput::AttachWindow(void* nativeWindow)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(g_xinputGetState == nullptr || nativeWindow == nullptr)
+    if((!g_keyboardEnabled && g_xinputGetState == nullptr) || nativeWindow == nullptr)
     {
         return false;
     }
@@ -546,23 +629,29 @@ bool HostInput::Poll(std::uint32_t port, GamepadState& state)
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(g_xinputGetState == nullptr)
-    {
-        return false;
-    }
-
     NativeXInputState nativeState{};
-    const DWORD result = g_xinputGetState(port, &nativeState);
-    if(result != ERROR_SUCCESS)
+    if(port == 0 && g_keyboardEnabled)
     {
-        if(result == ERROR_DEVICE_NOT_CONNECTED)
-        {
-            ObservePortConnectionUnlocked(port, false);
-            g_hasLastState[port] = false;
-        }
-        return false;
+        nativeState.gamepad = g_keyboard.Sample();
     }
-    ObservePortConnectionUnlocked(port, true);
+    else
+    {
+        if(g_xinputGetState == nullptr)
+        {
+            return false;
+        }
+        const DWORD result = g_xinputGetState(port, &nativeState);
+        if(result != ERROR_SUCCESS)
+        {
+            if(result == ERROR_DEVICE_NOT_CONNECTED)
+            {
+                ObservePortConnectionUnlocked(port, false);
+                g_hasLastState[port] = false;
+            }
+            return false;
+        }
+        ObservePortConnectionUnlocked(port, true);
+    }
 
     GamepadState translated{};
     TranslateXInputGamepad(nativeState.gamepad, translated);
@@ -588,6 +677,10 @@ std::uint32_t HostInput::SetRumble(std::uint32_t port,
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
+    if(port == 0 && g_keyboardEnabled)
+    {
+        return ERROR_SUCCESS;
+    }
     if(g_xinputSetState == nullptr)
     {
         return ERROR_DEVICE_NOT_CONNECTED;
@@ -617,6 +710,8 @@ void HostInput::Shutdown()
     g_packetNumber.fill(0);
     g_lastConnectionProbe.fill(0);
     g_connections.Reset();
+    g_keyboardEnabled = false;
+    g_keyboard.ReleaseAll();
 
     if(g_xinputModule != nullptr)
     {

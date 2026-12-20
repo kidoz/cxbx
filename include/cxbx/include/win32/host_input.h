@@ -51,6 +51,22 @@ struct GamepadState
     std::int16_t rightThumbY;
 };
 
+// Window-local keyboard controller. Only the guest window feeds key
+// transitions, and losing focus releases every held control.
+class KeyboardPad
+{
+  public:
+    void SetKey(std::uint32_t key, bool pressed);
+    void ReleaseAll();
+    XInputGamepad Sample() const;
+
+  private:
+    std::array<bool, 256> m_pressed{};
+};
+
+void SetKeyboardKey(std::uint32_t key, bool pressed);
+void ReleaseKeyboardKeys();
+
 constexpr std::size_t MaxInjectedGamepadFrames = 256;
 
 bool ParseInjectedGamepadState(std::string_view text, GamepadState& state);
