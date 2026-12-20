@@ -3279,7 +3279,16 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
     // Source-texture interception: capture the KELVIN texture descriptors as
     // they stream past, and snapshot the bound stage-0 texture whenever a
     // primitive batch begins.
-    if(Class == NV_CLASS_KELVIN)
+    if(Class == NV_CLASS_KELVIN &&
+       Method == cxbx::nv2a::PgraphVertexSubmissionMethod::InlineArray)
+    {
+        // Inline payload words only append vertex data. Keep register,
+        // callback and trace handling below, without redispatching each
+        // component to every state decoder.
+        static_cast<void>(cxbx::nv2a::ApplyPgraphVertexSubmissionMethod(
+            g_EmuNv2aVertexSubmissionState, Method, Data));
+    }
+    else if(Class == NV_CLASS_KELVIN)
     {
         const cxbx::nv2a::PgraphTextureStep TextureStep =
             cxbx::nv2a::ApplyPgraphTextureMethod(
