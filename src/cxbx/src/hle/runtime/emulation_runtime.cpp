@@ -14871,17 +14871,18 @@ static bool EmuThreadSampleCapture(DWORD Tid, EmuThreadSample* Out)
         ULONG Ebp = (ULONG)Context.Ebp;
         while(Out->FrameCount < sizeof(Out->Frames) / sizeof(Out->Frames[0]))
         {
-            ULONG ReturnAddress = 0;
-            ULONG NextEbp = 0;
-            __try
-            {
-                ReturnAddress = *(ULONG*)(Ebp + 4);
-                NextEbp = *(ULONG*)Ebp;
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+            // Optimized code can use EBP as a general register. Probing an
+            // invalid frame with a direct read invokes the guest exception
+            // handler while the sampled thread is still suspended.
+            ULONG Frame[2];
+            if(Ebp < Context.Esp || Ebp - Context.Esp > 0x00100000 ||
+               !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(Ebp),
+                                  Frame, sizeof(Frame), nullptr))
             {
                 break;
             }
+            const ULONG NextEbp = Frame[0];
+            const ULONG ReturnAddress = Frame[1];
 
             if(ReturnAddress == 0)
                 break;
