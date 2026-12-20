@@ -691,30 +691,6 @@ OOVPATable DSound_1_0_5659[] =
         "EmuIDirectSound8_CreateSoundStream"
         #endif
     },
-    // IDirectSoundStream_SetVolume (XACTENG path)
-    {
-        (OOVPA*)&IDirectSoundStream_SetVolume_1_0_5659,
-        XTL::EmuCDirectSoundStream_SetVolume,
-        #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundStream_SetVolume"
-        #endif
-    },
-    // IDirectSoundStream_SetOutputBuffer (XACTENG path)
-    {
-        (OOVPA*)&IDirectSoundStream_SetOutputBuffer_1_0_5659,
-        XTL::EmuIDirectSoundStream_SetOutputBuffer,
-        #ifdef _DEBUG_TRACE
-        "EmuIDirectSoundStream_SetOutputBuffer"
-        #endif
-    },
-    // IDirectSoundStream_SetFormat (XACTENG path)
-    {
-        (OOVPA*)&IDirectSoundStream_SetFormat_1_0_5659,
-        XTL::EmuIDirectSoundStream_SetFormat,
-        #ifdef _DEBUG_TRACE
-        "EmuIDirectSoundStream_SetFormat"
-        #endif
-    },
     // CDirectSound::SetI3DL2Listener (XREF save)
     {
         (OOVPA*)&CDirectSound_SetI3DL2Listener_1_0_5849, 0,
@@ -1353,6 +1329,32 @@ OOVPATable DSound_1_0_5659[] =
         XTL::EmuIDirectSoundBuffer8_SetNotificationPositions,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundBuffer8_SetNotificationPositions"
+        #endif
+    },
+    // Resolve these after the buffer chains have saved the shared voice
+    // targets. The fallback below would otherwise claim them on pass one.
+    // IDirectSoundStream_SetVolume (XACTENG path)
+    {
+        (OOVPA*)&IDirectSoundStream_SetVolume_1_0_5659,
+        XTL::EmuCDirectSoundStream_SetVolume,
+        #ifdef _DEBUG_TRACE
+        "EmuCDirectSoundStream_SetVolume"
+        #endif
+    },
+    // IDirectSoundStream_SetOutputBuffer (XACTENG path)
+    {
+        (OOVPA*)&IDirectSoundStream_SetOutputBuffer_1_0_5659,
+        XTL::EmuIDirectSoundStream_SetOutputBuffer,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetOutputBuffer"
+        #endif
+    },
+    // IDirectSoundStream_SetFormat (XACTENG path)
+    {
+        (OOVPA*)&IDirectSoundStream_SetFormat_1_0_5659,
+        XTL::EmuIDirectSoundStream_SetFormat,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetFormat"
         #endif
     },
     // Setter twin-family sweeps (patch-all FALLBACK; must stay the LAST
