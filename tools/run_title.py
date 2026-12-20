@@ -9,6 +9,9 @@ launcher it started and collects frames from a private temporary directory.
     python tools/run_title.py path/to/default.xbe --dump-frames --profile trace
     python tools/run_title.py "Samurai Showdown V"        # name under other/games/
 
+What the title sent to the speakers is a number too:
+    python tools/run_title.py "other/games/Arx Fatalis" --seconds 60 --shots 0 --audio-levels
+
 Feed the run log straight into crash triage:
     cxbxdbg locate <xbe> --log <run-dir>/run.log
 """
@@ -28,6 +31,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import audio_level
 import nv2a_capture
 import tool_config
 from launch_temp import launch_directory
@@ -449,6 +453,16 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FRAME",
         help="capture PFIFO commands/resources through FRAME to a replay bundle",
     )
+    ap.add_argument(
+        "--audio-levels",
+        action="store_true",
+        help="record the default audio endpoint's loopback and report its levels in the summary",
+    )
+    ap.add_argument(
+        "--audio-wav",
+        action="store_true",
+        help="with --audio-levels, also keep the recording as audio.wav (large)",
+    )
     ap.add_argument("--out", default=None, help="base output dir (default: tools/run)")
     ap.add_argument("--exe", default=None, help="cxbx.exe path (default: from tools/config.toml)")
     ap.add_argument(
@@ -537,9 +551,28 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     print(f"  out dir  : {outdir}")
     print(f"  duration : {args.seconds:g}s, {args.shots} shot(s)\n")
 
+    # Endpoint loopback may include other applications.
+    recorder: audio_level.Recorder | None = None
+    audio_error: str | None = None
+    if args.audio_levels:
+        recorder = audio_level.Recorder()
+        try:
+            recorder.start()
+        except audio_level.AudioCaptureError as error:
+            print(f"  audio    : not recorded ({error})")
+            recorder, audio_error = None, str(error)
+
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     started = time.time()
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except BaseException:
+        if recorder is not None:
+            try:
+                recorder.stop()
+            except audio_level.AudioCaptureError:
+                pass
+        raise
     try:
         print(f"  launcher pid {p.pid}; locating guest child...")
 
@@ -602,6 +635,21 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             print(f"Stopping launcher {p.pid} and its guest job...")
             p.kill()
             p.wait(timeout=5)
+
+    audio: dict[str, Any] = {"recorded": False, "error": audio_error}
+    if recorder is not None:
+        try:
+            recording = recorder.stop()
+        except audio_level.AudioCaptureError as error:
+            audio["error"] = str(error)
+        else:
+            audio = {"recorded": True, "error": None, **recording.summary()}
+            if args.audio_wav:
+                try:
+                    recording.write_wav(outdir / "audio.wav")
+                    audio["wav"] = "audio.wav"
+                except OSError as error:
+                    audio["error"] = str(error)
 
     n_frames = collect_dumps(frames_dir, temp) if args.dump_frames else 0
     log_summary = summarize_log(logpath)
@@ -667,6 +715,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "symbols": str(symbols_path) if symbols_path is not None else None,
         "collected_frames": n_frames,
         "pushbuffer_capture": capture_summary,
+        "audio": audio,
     }
     summary_path = outdir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -693,6 +742,15 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             f"{log_summary['fatal_lines']} fatal/terminate marker(s)"
         )
         print(f'             triage: cxbxdbg locate "{xbe}" --log "{logpath}"')
+    if args.audio_levels:
+        if audio["recorded"]:
+            print(
+                f"  audio    : peak {audio['peak_db']:.1f} dBFS, {audio['active_seconds']} of "
+                f"{audio['duration_seconds']:.0f} s active, {audio['active_mean_rms_db']:.1f} dBFS "
+                "mean when active"
+            )
+        else:
+            print(f"  audio    : not recorded ({audio['error']})")
     print(f"  shots    : {shots_taken}/{len(shot_times)} saved in {shots_dir}")
     if args.dump_frames:
         print(f"  frames   : {n_frames} backbuffer BMP(s) in {frames_dir}")

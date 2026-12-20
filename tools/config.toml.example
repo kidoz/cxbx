@@ -16,6 +16,9 @@ exe = "build-min/src/cxbx/cxbx.exe"
 run_args = ["--run", "{xbe}", "--log", "{log}"]
 timeout = 25
 build_dir = "build-min"
+# Add "audio" once this machine has a usable default render endpoint: probes
+# carrying [[audio_tone]] tables record its loopback (see tests/suite/README.md)
+# and fail rather than skip when the endpoint cannot be captured.
 capabilities = ["nv2a", "aci", "apu", "usb0", "xdk"]
 d_drive = "."
 

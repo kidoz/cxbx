@@ -114,6 +114,69 @@ line. When running the full set, a probe whose tags aren't all covered is
 that lacks a GPU model. Bypass with `--all`, or force one with `--probe <name>`
 (explicitly named probes always run). Untagged probes run everywhere.
 
+## Audio expectations
+
+Guest checks cannot see pitch, mix-bin volumes or pan: those exist only in
+what the emulator sends to the speakers. A probe can state what must be
+*heard* with `[[audio_tone]]` tables in its `probe.toml`, and must then carry
+the `audio` capability tag (a machine with no default render endpoint would
+otherwise fail it for the environment):
+
+```toml
+tags = ["xdk", "audio"]
+
+[[audio_tone]]                 # one table per sound, in the order played
+name = "reference"
+hz = 1000.0                    # hz_tol (fraction, default 0.02) is the tolerance
+db = [-17.0, -13.0]            # optional: allowed RMS level of the tone, dBFS
+
+[[audio_tone]]
+name = "quiet"
+hz = 1000.0
+rel_to = "reference"           # optional: level relative to a named table...
+rel_db = -20.0                 # ...in dB (rel_tol, default 1.5)
+balance_db = [-120.0, -20.0]   # optional: right minus left in dB (balance_tol, default 1.5)
+```
+
+The runner records the default render endpoint's loopback (WASAPI) around the
+emulator run, splits the recording on silence and matches the sounds to the
+tables in order: an extra or missing sound fails, as does a sound that is not
+its tone (reported like image goldens, and in the JUnit output). Only `xtest run --keep-audio`
+retains the endpoint mix as `probes/<name>/bin/audio.wav`. Play each sound for at least 150 ms
+and leave at least 150 ms of silence between sounds. Loopback carries every
+sound on the endpoint, so audio from another application during the run shows
+up as an extra sound. `tools/audio_level.py` measures the endpoint by hand:
+
+```powershell
+uv run python tools/audio_level.py --seconds 10 --wav out.wav --out levels.json
+```
+
+A level is what the emulator sends: a 2D voice starts with 6 dB of headroom, so
+a half-amplitude sine on a default voice is about -15 dBFS on each speaker.
+The emulator plays each voice on its own host buffer, which has one volume and
+one pan, and `cxbx::audio::HostVoiceVolume` (unit-tested as
+`host-dsound-voice-model`) derives them from the Xbox pair formula. Two things
+a volume and a pan cannot say are therefore not reproduced, and probes do not
+expect them: the channels of a stereo voice routed into a mix-in buffer are not
+summed into the buffer's one input (each stays on its own speaker, so such a
+voice is heard up to 6 dB below the Xbox), and a voice on both its own mix
+bins and its buffer's input mix bin is not summed over the two paths. The 3D
+attenuation members are not modelled either, nor is the hardware per-mix-bin
+headroom (`IDirectSound8::SetMixBinHeadroom`): the Xbox takes another 6 dB on
+every mix bin but `DSMIXBIN_SUBMIX` unless a title removes it, as XACT does,
+so a DirectSound title sounds 6 dB louder here than there, all voices alike.
+
+On a host that cannot play sound -- no audio endpoint, or one whose engine is
+gone, which takes the device and its buffers and then refuses to play them --
+the emulator gives the title a device that plays nothing and keeps time
+(`cxbx::audio::NullAudioBuffer`, unit-tested as `host-null-audio`), and says
+so once in its log (`EmuDSound: the host cannot play sound`). A title's audio
+logic runs on it unchanged, so the guest checks of every audio probe mean
+what they say there; only the `[[audio_tone]]` tables cannot be checked. Run
+an `audio` probe explicitly on such a host and read its guest checks from
+`probes/<name>/bin/run.log`: the run reports the missing endpoint as a
+capture failure.
+
 ## Adding a probe
 
 1. `mkdir probes/<name>`; add `main.c` and a `Makefile`:
@@ -217,8 +280,13 @@ after locking the backbuffer.
 | `d3d_perf` | XDK instrumented D3D8 | `d3d8i` HLE resolution, API counters/reset, PIX event nesting, and push-buffer accounting |
 | `d3d_pushbuffer` | XDK D3D8 command stream | push-buffer record/offset/replay, kick/idle, fences, display field, and pixel readback |
 | `ds_buffer`  | DSOUND HLE (host audio) | create → PCM upload → Play → play cursor advances in real time → Stop |
-| `ds_status`  | DSOUND HLE (buffer state) | GetStatus state machine (stopped → PLAYING+LOOPING → stopped → PLAYING-only) + Lock/Unlock write-readback |
+| `ds_status`  | DSOUND HLE (buffer state) | GetStatus state machine (stopped → PLAYING+LOOPING → stopped → PLAYING-only), `Play(DSBPLAY_FROMSTART)` restarts from the beginning wherever the cursor was, Lock/Unlock write-readback, final release and buffer recreation |
 | `ds_stream`  | DSOUND HLE (stream packets) | XDK 4627 queue → pending → host playback completion/callback → flush → release lifecycle |
+| `ds_mixin_buffer` | DSOUND HLE (submix buffers) | buffers created with `DSBCAPS_MIXIN`/`FXIN`: creation, format-less descriptors, reference lifetime |
+| `ds_voice_properties` | DSOUND HLE (voice settings) | `GetVoiceProperties` reports the default mix bins, `SetMixBins`/`SetMixBinVolumes` results, the `SetFormat` reset and the pitch (of the format's rate as created, else as set); each pair at its mix-bin volume plus the voice volume less its headroom (600 for a 2D voice, none for a 3D one), unused pairs as unused |
+| `ds_3d_calculator` | DSOUND HLE (3D calculator) | the `IDirectSound3DCalculator` exports and `Set3DVoiceData` are hooked: calls return instead of dispatching through an uninitialised table |
+| `ds_tone`    | DSOUND HLE (audio output) | what reaches the speakers: `SetPitch` (octave up/down), mix-bin volume, left/right `SetMixBins`, `SetVolume`, silence with no mix bin, and the same on a stream -- checked from a loopback recording (`[[audio_tone]]`); a 2D voice's 6 dB of headroom in the level |
+| `ds_routing` | DSOUND HLE (output-buffer routing) | a voice routed into a `DSBCAPS_MIXIN` buffer with `SetOutputBuffer` is heard through it: its mix bins, `SetVolume` and `SetPitch` apply to the source, `SetMixBins` after routing adds to the input mix bin, `SetOutputBuffer(NULL)` keeps those, a buffer and a stream -- `GetVoiceProperties` and a loopback recording (`[[audio_tone]]`) |
 | `xact_cue`   | XACT HLE (host audio) | XDK 5849 generated PCM banks; cue lookup, prepare/play/stop, natural autorelease, stop-notification polling, invalid-index rejection, and ownership teardown |
 | `xmv_decode` | XMV pass-through (media) | XDK 5849 file decode; exact video/audio descriptors, stream synchronization/ownership, timestamped YUY2 frame, reset, and decode-after-reset |
 | `xinput_state` | XAPI input HLE      | device enumeration + XInputGetState returns the CXBX_INPUT_STATE-injected pad state (headless input) |

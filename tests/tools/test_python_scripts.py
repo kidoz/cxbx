@@ -1,18 +1,22 @@
 """Behavior checks for the Python build, CI and capture entry points."""
 
+import array
 import ctypes
 import io
 import json
+import math
 import os
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import wave
 import zlib
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TextIO, cast
 from unittest.mock import patch
 
@@ -29,6 +33,7 @@ import clang_tidy_diff  # noqa: E402
 import run_native_asan  # noqa: E402
 import run_vulkan_validation  # noqa: E402
 
+import audio_level  # noqa: E402
 import capture_window  # noqa: E402
 import launch_temp  # noqa: E402
 import xdk_build  # noqa: E402
@@ -204,6 +209,102 @@ class ScriptTests(unittest.TestCase):
             report = xtest.ET.parse(root / "results.xml").getroot()
             self.assertEqual(report.attrib["failures"], "1")
             self.assertIsNotNone(report.find("testcase/failure"))
+
+    def test_audio_tone_tables_are_checked_against_the_recording(self) -> None:
+        run = lambda name, timeout, env: xtest.RunResult(Path("t"), Path("l"), 0, False)  # noqa: E731
+        adapter = SimpleNamespace(run=run)
+        silent = audio_level.Recording(audio_level.AudioFormat(2, 44100, "h"), bytes(44100 * 4))
+        fake = SimpleNamespace(start=lambda: None, stop=lambda: silent)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            probe = root / "probes/example"
+            (probe / "bin").mkdir(parents=True)
+            (probe / "probe.toml").write_text(
+                '[[audio_tone]]\nname = "ref"\nhz = 1000\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                xtest.probe_audio_tones(root, "example"), [{"name": "ref", "hz": 1000}]
+            )
+            # A silent recording holds no tone: the expectation fails by count.
+            with patch.object(xtest, "Recorder", return_value=fake):
+                result, lines = xtest.run_with_audio(adapter, "example", 25, None, root)
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(lines, ["AUDIO segments expect=1 got=0 FAIL"])
+            self.assertEqual(audio_level.failed(lines), 1)
+            self.assertFalse((probe / "bin" / "audio.wav").exists())
+            with patch.object(xtest, "Recorder", return_value=fake):
+                xtest.run_with_audio(adapter, "example", 25, None, root, keep_audio=True)
+            self.assertTrue((probe / "bin" / "audio.wav").exists())
+            # No tables: the probe runs unrecorded.
+            with patch.object(xtest, "Recorder") as recorder:
+                _result, lines = xtest.run_with_audio(adapter, "missing", 25, None, root)
+            self.assertEqual(lines, [])
+            recorder.assert_not_called()
+            # A machine without a render endpoint reports it instead of crashing.
+            with patch.object(
+                xtest, "Recorder", side_effect=audio_level.AudioCaptureError("no device")
+            ):
+                _result, lines = xtest.run_with_audio(adapter, "example", 25, None, root)
+            self.assertEqual(lines, ["AUDIO capture FAIL: no device"])
+            # A malformed tone table fails that probe's audio instead of
+            # aborting the whole conformance run.
+            (probe / "probe.toml").write_text(
+                '[[audio_tone]]\nname = "bad"\nhz = -1\n', encoding="utf-8"
+            )
+            with patch.object(xtest, "Recorder") as recorder:
+                _result, lines = xtest.run_with_audio(adapter, "example", 25, None, root)
+            recorder.assert_not_called()
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0].startswith("AUDIO config FAIL:"), lines)
+            self.assertEqual(audio_level.failed(lines), 1)
+
+            # A missing rel_to reference is a normal FAIL line, not StopIteration.
+            samples = array.array(
+                "h",
+                (int(12000 * math.sin(2 * math.pi * 1000 * i / 44100)) for i in range(22050)),
+            )
+            recording = audio_level.Recording(
+                audio_level.AudioFormat(1, 44100, "h"), samples.tobytes()
+            )
+            expectations = audio_level.parse_tone_expectations(
+                [
+                    {"name": "A", "hz": 1000.0, "rel_to": "B", "rel_db": -3.0},
+                    {"name": "B", "hz": 1000.0},
+                ]
+            )
+            lines = audio_level.check_tones(recording, expectations)
+            self.assertTrue(any("missing FAIL" in line for line in lines), lines)
+            self.assertGreaterEqual(audio_level.failed(lines), 1)
+
+    def test_audio_recorder_closes_capture_after_start_timeout(self) -> None:
+        released = threading.Event()
+        closed = threading.Event()
+        stopped = threading.Event()
+
+        class SlowCapture:
+            def __init__(self) -> None:
+                self.format = audio_level.AudioFormat(1, 48000, "h")
+                released.wait(2.0)
+
+            def poll(self) -> bytes:
+                return bytes(960)
+
+            def stop(self) -> None:
+                stopped.set()
+
+            def close(self) -> None:
+                closed.set()
+
+        recorder = audio_level.Recorder()
+        with patch.object(audio_level, "LoopbackCapture", SlowCapture):
+            with self.assertRaises(audio_level.AudioCaptureError):
+                recorder.start(timeout=0.01)
+            released.set()
+            self.assertTrue(closed.wait(2.0))
+            self.assertTrue(stopped.is_set())
+            assert recorder._thread is not None
+            recorder._thread.join(2.0)
+            self.assertFalse(recorder._thread.is_alive())
 
     def test_custom_adapter_does_not_use_a_shell(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

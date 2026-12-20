@@ -37,6 +37,13 @@ TOOLS_DIR = HERE.parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from audio_level import (  # noqa: E402
+    AudioCaptureError,
+    Recorder,
+    parse_tone_expectations,
+)
+from audio_level import check_tones as check_audio_tones  # noqa: E402
+from audio_level import failed as audio_failed  # noqa: E402
 from launch_temp import launch_directory  # noqa: E402
 from tool_config import (  # noqa: E402
     config_path_value,
@@ -157,6 +164,19 @@ def probe_golden_images(suite_dir: Path, name: str) -> list[dict[str, Any]]:
             }
         )
     return parsed
+
+
+def probe_audio_tones(suite_dir: Path, name: str) -> list[dict[str, Any]]:
+    """`[[audio_tone]]` tables from probes/<name>/probe.toml: the sounds the run
+    must produce, in order. The runner records the default render endpoint's
+    loopback around the run and checks them against that recording (see
+    tests/suite/README.md, "Audio expectations").
+    """
+    path = suite_dir / "probes" / name / "probe.toml"
+    if not path.exists():
+        return []
+    with open(path, "rb") as file:
+        return [dict(entry) for entry in tomllib.load(file).get("audio_tone", [])]
 
 
 def target_capabilities(cfg: Config, args: argparse.Namespace) -> set[str] | None:
@@ -302,6 +322,54 @@ class CustomAdapter:
         return RunResult(trace, log, code, timed_out)
 
 
+def run_with_audio(
+    adapter: CxbxAdapter | CustomAdapter,
+    name: str,
+    timeout: int,
+    runtime_env: dict[str, str] | None,
+    suite_dir: Path,
+    keep_audio: bool = False,
+) -> tuple[RunResult, list[str]]:
+    """One emulator run, recorded when the probe states what must be heard.
+
+    The endpoint mix includes other applications. Retain the recording only
+    when explicitly requested. Probes without tone tables run unrecorded.
+    """
+    try:
+        tables = probe_audio_tones(suite_dir, name)
+        expectations = parse_tone_expectations(tables)
+    except (OSError, TypeError, ValueError) as error:
+        return adapter.run(name, timeout, runtime_env), [f"AUDIO config FAIL: {error}"]
+    if not tables:
+        return adapter.run(name, timeout, runtime_env), []
+    # Opening the endpoint happens here, before the launch: a machine without
+    # one fails the probe's audio rather than its guest checks.
+    try:
+        recorder = Recorder()
+        recorder.start()
+    except AudioCaptureError as error:
+        return adapter.run(name, timeout, runtime_env), [f"AUDIO capture FAIL: {error}"]
+    lines: list[str] = []
+    try:
+        result = adapter.run(name, timeout, runtime_env)
+    finally:
+        try:
+            recording = recorder.stop()
+        except AudioCaptureError as error:
+            lines = [f"AUDIO capture FAIL: {error}"]
+        else:
+            if keep_audio:
+                try:
+                    recording.write_wav(suite_dir / "probes" / name / "bin" / "audio.wav")
+                except OSError as error:
+                    print(f"Could not retain audio for {name}: {error}", file=sys.stderr)
+            try:
+                lines = check_audio_tones(recording, expectations)
+            except (TypeError, ValueError) as error:
+                lines = [f"AUDIO check FAIL: {error}"]
+    return result, lines
+
+
 # --------------------------------------------------------------------------- #
 # Trace parsing, normalization, golden diff
 # --------------------------------------------------------------------------- #
@@ -323,6 +391,8 @@ class ProbeResult:
         self.host_trace_error = ""
         self.image_lines: list[str] = []  # per-artifact image-golden outcomes
         self.image_fail = False
+        self.audio_lines: list[str] = []  # [[audio_tone]] outcomes against the loopback
+        self.audio_fail = False
 
     def passed(self) -> bool:
         return (
@@ -332,6 +402,7 @@ class ProbeResult:
             and self.golden != "DIFF"
             and not self.host_trace_error
             and not self.image_fail
+            and not self.audio_fail
         )
 
 
@@ -612,6 +683,10 @@ def print_report(results: Sequence[ProbeResult], emulator: str) -> bool:
             print(f"\n  [{r.name}] image goldens:")
             for line in r.image_lines:
                 print("    " + line)
+        if r.audio_lines:
+            print(f"\n  [{r.name}] audio:")
+            for line in r.audio_lines:
+                print("    " + line)
         if r.host_trace_error:
             print(f"\n  [{r.name}] host trace error: {r.host_trace_error}")
     print()
@@ -644,10 +719,14 @@ def write_junit(results: Sequence[ProbeResult], emulator: str) -> None:
                 msg += "; " + r.host_trace_error
             if r.image_fail:
                 msg += "; image golden mismatch"
+            if r.audio_fail:
+                msg += "; audio mismatch"
             fail = ET.SubElement(
                 tc, "failure", message=msg, type=r.verdict if r.verdict != "PASS" else "regression"
             )
-            fail.text = "\n".join(r.image_lines) + "\n" + (r.diff or r.trace_text)[:4000]
+            fail.text = (
+                "\n".join(r.image_lines + r.audio_lines) + "\n" + (r.diff or r.trace_text)[:4000]
+            )
     path = OUT_DIR / "results.xml"
     ET.ElementTree(ts).write(path, encoding="utf-8", xml_declaration=True)
     print(f"  JUnit: {path}")
@@ -741,7 +820,14 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
                     channels.update(args.host_channel)
                     runtime_env["CXBX_TRACE"] = ",".join(sorted(channels))
                     runtime_env["CXBX_TRACE_EVT_FILE"] = str(event_path.resolve())
-                rr = adapter.run(name, timeout, runtime_env)
+                rr, audio_lines = run_with_audio(
+                    adapter,
+                    name,
+                    timeout,
+                    runtime_env,
+                    suite_dir,
+                    getattr(args, "keep_audio", False),
+                )
                 res = ProbeResult(name)
                 res.timed_out = rr.timed_out
                 if rr.trace_path and Path(rr.trace_path).exists():
@@ -777,11 +863,15 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
         if res.trace_text:
             keep_values = args.golden_values or probe_golden_mode(suite_dir, name) == "values"
             golden_compare(suite_dir, args.emulator, res, args.update_golden, keep_values)
+        res.audio_lines = audio_lines
+        res.audio_fail = audio_failed(audio_lines) > 0
         status = "FAIL" if res.verdict == "PASS" and not res.passed() else res.verdict
         if res.golden != "-":
             status += f" ({res.golden})"
         if res.image_fail:
             status += " IMGDIFF"
+        if res.audio_fail:
+            status += " AUDIO"
         print(status)
         results.append(res)
 
@@ -934,6 +1024,11 @@ def main() -> int:
         "--show-host-trace",
         action="store_true",
         help="print decoded host-channel captures after the report",
+    )
+    r.add_argument(
+        "--keep-audio",
+        action="store_true",
+        help="retain the full endpoint mix as a WAV for tone probes",
     )
     r.set_defaults(func=cmd_run)
 
