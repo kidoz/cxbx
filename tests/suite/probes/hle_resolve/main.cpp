@@ -221,6 +221,12 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSoundBuffer_SetVolume, 1),
     XF(IDirectSoundBuffer_SetCurrentPosition, 1),
     XF(IDirectSoundBuffer_GetCurrentPosition, 1),
+    // Position notifications stay 0: no 5849 table entry exists for them
+    // (DSound.1.0.5849.inl; only the 5659 table has the pair, and the 5849
+    // library's bodies match those signatures at every registered offset).
+    // Until one is registered the XDK's own code runs on the HLE buffer and
+    // faults in it.
+    XF(IDirectSoundBuffer_SetNotificationPositions, 0),
     // Mix-bin volumes, voice properties and pitch (SetMixBins is listed with
     // the ring-buffer surface below). CDirectSoundVoice::SetMixBins and
     // CDirectSoundVoice::SetMixBinVolumes are byte-identical, so those two
