@@ -26,8 +26,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
-import time
 import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
@@ -39,6 +37,7 @@ TOOLS_DIR = HERE.parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from launch_temp import launch_directory  # noqa: E402
 from tool_config import (  # noqa: E402
     config_path_value,
     repo_root,
@@ -160,18 +159,6 @@ def probe_golden_images(suite_dir: Path, name: str) -> list[dict[str, Any]]:
     return parsed
 
 
-def clean_golden_image_artifacts(suite_dir: Path, name: str) -> None:
-    """Delete stale artifact files from earlier runs so a probe that fails to
-    dump cannot silently compare against a leftover."""
-    temp = Path(tempfile.gettempdir())
-    for entry in probe_golden_images(suite_dir, name):
-        for stale in temp.glob(entry["clean"]):
-            try:
-                stale.unlink()
-            except OSError:
-                pass
-
-
 def target_capabilities(cfg: Config, args: argparse.Namespace) -> set[str] | None:
     """Capabilities the target advertises: --capability flags, else the
     emulator's config `capabilities`. None => no filtering (run everything)."""
@@ -230,34 +217,6 @@ class RunResult:
         self.timed_out = timed_out
 
 
-def _kill(names: Sequence[str]) -> None:
-    for n in names:
-        subprocess.run(["taskkill", "/IM", n, "/F"], capture_output=True, text=True)
-    # Wait for the kills to complete: a still-dying guest holds %TEMP% files
-    # locked and destabilizes the next probe's launch.
-    deadline = time.time() + 3.0
-    while time.time() < deadline:
-        r = subprocess.run(["tasklist", "/NH"], capture_output=True, text=True)
-        if not any(n.lower() in r.stdout.lower() for n in names):
-            break
-        time.sleep(0.1)
-
-
-def _wait_temp_unlock(names: Sequence[str], seconds: float = 3.0) -> None:
-    """Cxbx reconstructs the title as %TEMP%\\<name> and a just-killed guest can
-    hold the file locked briefly; launching the next probe then fails with
-    'Could not open .exe file' and shows up as a spurious TIMEOUT. Delete the
-    leftover (retrying through the lock) before starting a new run."""
-    for n in names:
-        p = Path(tempfile.gettempdir()) / n
-        deadline = time.time() + seconds
-        while p.exists() and time.time() < deadline:
-            try:
-                p.unlink()
-            except OSError:
-                time.sleep(0.1)
-
-
 class CxbxAdapter:
     """Built-in adapter for the Cxbx emulator's headless --run/--log mode."""
 
@@ -284,14 +243,23 @@ class CxbxAdapter:
         timed_out = False
         code = None
         env = dict(os.environ, **extra_env) if extra_env else None
-        _wait_temp_unlock(self.ecfg.get("kill_names", []))
-        p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        # The launcher owns the guest through a kill-on-close Windows job.
+        # Only terminate this invocation's process handle, never an image name.
+        p = subprocess.Popen(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
         try:
             code = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            p.kill()
-        _kill(self.ecfg.get("kill_names", []))
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
         return RunResult(trace, log, code, timed_out)
 
 
@@ -318,7 +286,9 @@ class CustomAdapter:
         timed_out = False
         code = None
         env = dict(os.environ, **extra_env) if extra_env else None
-        p = subprocess.Popen(cmd, shell=True, env=env)
+        # On Windows a command string with shell=False is passed straight to
+        # CreateProcess; no cmd.exe parsing or metacharacter expansion happens.
+        p = subprocess.Popen(cmd, shell=False, env=env)
         try:
             code = p.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -354,6 +324,16 @@ class ProbeResult:
         self.image_lines: list[str] = []  # per-artifact image-golden outcomes
         self.image_fail = False
 
+    def passed(self) -> bool:
+        return (
+            self.verdict == "PASS"
+            and self.fails == 0
+            and not self.fail_names
+            and self.golden != "DIFF"
+            and not self.host_trace_error
+            and not self.image_fail
+        )
+
 
 CHK_RE = re.compile(r"^CHK (\S+) .*?(PASS|FAIL)\s*$")
 RESULT_RE = re.compile(r"^#result (\S+) verdict=(\S+) checks=(\d+) fail=(\d+)")
@@ -374,20 +354,23 @@ def dbgprint_trace(log_path: Path | None) -> str:
     if not log_path:
         return ""
     try:
-        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+        # A timed-out probe may have emitted a large volume of diagnostics.
+        # Keep only trace payloads while reading the log one line at a time.
+        with Path(log_path).open(encoding="utf-8", errors="replace") as log:
+            return "\n".join(
+                payload
+                for line in log
+                if (payload := extract_prefixed_payload(line.rstrip("\r\n"), "XT")) is not None
+            )
     except OSError:
         return ""
-    lines = [
-        payload
-        for line in text.splitlines()
-        if (payload := extract_prefixed_payload(line, "XT")) is not None
-    ]
-    return "\n".join(lines)
 
 
 def parse_trace(text: str, res: ProbeResult) -> None:
     for line in text.splitlines():
-        m = CHK_RE.match(line)
+        # XDK mirrors use two spaces after CHK. Keep existing golden
+        # projections stable while reporting failures from either harness.
+        m = CHK_RE.match(line.replace("CHK  ", "CHK ", 1))
         if m and m.group(2) == "FAIL":
             res.fail_names.append(m.group(1))
             res.fail_lines.append(line.strip())
@@ -436,7 +419,7 @@ def capture_host_trace(event_path: Path, probe: str) -> tuple[str, str]:
         else:
             return "", f"unknown event id {record['event_id']}"
     output = OUT_DIR / f"{probe}.host.trace"
-    output.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    output.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8", newline="\n")
     violations = decoded["sequence_violations"]
     return "\n".join(lines), "; ".join(str(item) for item in violations)
 
@@ -451,7 +434,8 @@ def golden_compare(
     actual = normalize_for_golden(res.trace_text, keep_values)
     if update:
         gdir.mkdir(parents=True, exist_ok=True)
-        gpath.write_text("\n".join(actual) + "\n", encoding="utf-8")
+        # Line feeds, as the repository's .gitattributes has every text file.
+        gpath.write_text("\n".join(actual) + "\n", encoding="utf-8", newline="\n")
         res.golden = "WROTE"
         return
     if not gpath.exists():
@@ -541,11 +525,12 @@ def compare_bmp_images(
     )
 
 
-def golden_images_compare(suite_dir: Path, emulator: str, res: ProbeResult, update: bool) -> None:
+def golden_images_compare(
+    suite_dir: Path, emulator: str, res: ProbeResult, update: bool, temp: Path
+) -> None:
     entries = probe_golden_images(suite_dir, res.name)
     if not entries:
         return
-    temp = Path(tempfile.gettempdir())
     golden_dir = suite_dir / "golden" / emulator / "images" / res.name
     for entry in entries:
         artifact = temp / entry["artifact"]
@@ -585,9 +570,11 @@ def golden_images_compare(suite_dir: Path, emulator: str, res: ProbeResult, upda
 
 def print_report(results: Sequence[ProbeResult], emulator: str) -> bool:
     print()
+    width = max((len(result.name) + 2 for result in results), default=14)
+    width = max(width, 14)
     print(f"  Xbox conformance suite -- target: {emulator}")
     print("  " + "-" * 62)
-    print(f"  {'PROBE':<14}{'VERDICT':<10}{'CHECKS':<8}{'FAIL':<6}{'GOLDEN':<8}")
+    print(f"  {'PROBE':<{width}}{'VERDICT':<10}{'CHECKS':<8}{'FAIL':<6}{'GOLDEN':<8}")
     print("  " + "-" * 62)
     n_pass = n_fail = 0
     for r in results:
@@ -598,11 +585,13 @@ def print_report(results: Sequence[ProbeResult], emulator: str) -> bool:
             "PARTIAL": "PARTIAL",
             "TIMEOUT": "TIMEOUT",
         }.get(r.verdict, r.verdict)
-        if r.verdict == "PASS":
+        if r.passed():
             n_pass += 1
         else:
             n_fail += 1
-        print(f"  {r.name:<14}{mark:<10}{r.checks:<8}{r.fails:<6}{r.golden:<8}")
+            if mark == "PASS":
+                mark = "FAIL"
+        print(f"  {r.name:<{width}}{mark:<10}{r.checks:<8}{r.fails:<6}{r.golden:<8}")
     print("  " + "-" * 62)
     print(f"  {n_pass} passed, {n_fail} not-passed, {len(results)} total")
 
@@ -626,11 +615,7 @@ def print_report(results: Sequence[ProbeResult], emulator: str) -> bool:
         if r.host_trace_error:
             print(f"\n  [{r.name}] host trace error: {r.host_trace_error}")
     print()
-    return (
-        n_fail == 0
-        and not any(r.host_trace_error for r in results)
-        and not any(r.image_fail for r in results)
-    )
+    return n_fail == 0
 
 
 def write_junit(results: Sequence[ProbeResult], emulator: str) -> None:
@@ -639,7 +624,7 @@ def write_junit(results: Sequence[ProbeResult], emulator: str) -> None:
         "testsuite",
         name=f"xbox-conformance:{emulator}",
         tests=str(len(results)),
-        failures=str(sum(1 for r in results if r.verdict != "PASS" or r.image_fail)),
+        failures=str(sum(1 for r in results if not r.passed())),
     )
     for r in results:
         tc = ET.SubElement(
@@ -649,13 +634,19 @@ def write_junit(results: Sequence[ProbeResult], emulator: str) -> None:
             name=r.name,
             assertions=str(r.checks),
         )
-        if r.verdict != "PASS" or r.image_fail:
+        if not r.passed():
             msg = f"verdict={r.verdict} fails={r.fails}"
             if r.fail_names:
                 msg += " (" + ", ".join(r.fail_names) + ")"
+            if r.golden == "DIFF":
+                msg += "; trace golden mismatch"
+            if r.host_trace_error:
+                msg += "; " + r.host_trace_error
             if r.image_fail:
                 msg += "; image golden mismatch"
-            fail = ET.SubElement(tc, "failure", message=msg, type=r.verdict)
+            fail = ET.SubElement(
+                tc, "failure", message=msg, type=r.verdict if r.verdict != "PASS" else "regression"
+            )
             fail.text = "\n".join(r.image_lines) + "\n" + (r.diff or r.trace_text)[:4000]
     path = OUT_DIR / "results.xml"
     ET.ElementTree(ts).write(path, encoding="utf-8", xml_declaration=True)
@@ -732,48 +723,51 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
     results = []
     for name in names:
         print(f"[run] {name} ...", end=" ", flush=True)
-        # One retry for environmental no-runs (stale guest process / locked
-        # %TEMP% exe left by the previous probe): a genuinely broken probe
-        # fails identically twice, so the retry cannot mask a real regression.
+        # Retry an incomplete trace once with a fresh artifact directory.
         event_path: Path | None = None
         for attempt in range(2):
-            clean_golden_image_artifacts(suite_dir, name)
-            runtime_env = probe_env(suite_dir, name)
-            if args.host_channel:
-                OUT_DIR.mkdir(exist_ok=True)
-                event_path = OUT_DIR / f"{name}.evt"
-                event_path.unlink(missing_ok=True)
-                channels = {
-                    item.strip()
-                    for item in runtime_env.get("CXBX_TRACE", "").split(",")
-                    if item.strip()
-                }
-                channels.update(args.host_channel)
-                runtime_env["CXBX_TRACE"] = ",".join(sorted(channels))
-                runtime_env["CXBX_TRACE_EVT_FILE"] = str(event_path.resolve())
-            rr = adapter.run(name, timeout, runtime_env)
-            res = ProbeResult(name)
-            res.timed_out = rr.timed_out
-            if rr.trace_path and Path(rr.trace_path).exists():
-                res.trace_text = Path(rr.trace_path).read_text(encoding="utf-8", errors="replace")
-                parse_trace(res.trace_text, res)
-            elif rr.timed_out:
-                res.verdict = "TIMEOUT"
-            # Fall back to the DbgPrint mirror in the emulator log when the
-            # guest's file-channel trace is missing or truncated: it is the same
-            # trace delivered through the emulator's own synchronous logging, so
-            # it survives a D:\ file-I/O flake under load. Only adopt it when it
-            # carries a complete #result -- a mirror that is itself partial adds
-            # nothing and we let the retry/timeout path handle it.
-            if res.verdict in ("NOTRACE", "PARTIAL", "TIMEOUT"):
-                mirror = dbgprint_trace(rr.log_path)
-                if mirror.strip():
-                    mres = ProbeResult(name)
-                    parse_trace(mirror, mres)
-                    if mres.verdict not in ("NOTRACE", "PARTIAL"):
-                        mres.timed_out = rr.timed_out
-                        mres.trace_text = mirror
-                        res = mres
+            with launch_directory("cxbx-probe-") as temp:
+                runtime_env = probe_env(suite_dir, name)
+                runtime_env.update(TEMP=str(temp), TMP=str(temp))
+                if args.host_channel:
+                    OUT_DIR.mkdir(exist_ok=True)
+                    event_path = OUT_DIR / f"{name}.evt"
+                    event_path.unlink(missing_ok=True)
+                    channels = {
+                        item.strip()
+                        for item in runtime_env.get("CXBX_TRACE", "").split(",")
+                        if item.strip()
+                    }
+                    channels.update(args.host_channel)
+                    runtime_env["CXBX_TRACE"] = ",".join(sorted(channels))
+                    runtime_env["CXBX_TRACE_EVT_FILE"] = str(event_path.resolve())
+                rr = adapter.run(name, timeout, runtime_env)
+                res = ProbeResult(name)
+                res.timed_out = rr.timed_out
+                if rr.trace_path and Path(rr.trace_path).exists():
+                    res.trace_text = Path(rr.trace_path).read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                    parse_trace(res.trace_text, res)
+                elif rr.timed_out:
+                    res.verdict = "TIMEOUT"
+                # Fall back to the DbgPrint mirror in the emulator log when the
+                # guest's file-channel trace is missing or truncated: it is the same
+                # trace delivered through the emulator's own synchronous logging, so
+                # it survives a D:\ file-I/O flake under load. Only adopt it when it
+                # carries a complete #result -- a mirror that is itself partial adds
+                # nothing and we let the retry/timeout path handle it.
+                if res.verdict in ("NOTRACE", "PARTIAL", "TIMEOUT"):
+                    mirror = dbgprint_trace(rr.log_path)
+                    if mirror.strip():
+                        mres = ProbeResult(name)
+                        parse_trace(mirror, mres)
+                        if mres.verdict not in ("NOTRACE", "PARTIAL"):
+                            mres.timed_out = rr.timed_out
+                            mres.trace_text = mirror
+                            res = mres
+                if attempt == 1 or res.verdict not in ("TIMEOUT", "NOTRACE", "PARTIAL"):
+                    golden_images_compare(suite_dir, args.emulator, res, args.update_golden, temp)
             if res.verdict not in ("TIMEOUT", "NOTRACE", "PARTIAL"):
                 break
             if attempt == 0:
@@ -783,8 +777,9 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
         if res.trace_text:
             keep_values = args.golden_values or probe_golden_mode(suite_dir, name) == "values"
             golden_compare(suite_dir, args.emulator, res, args.update_golden, keep_values)
-        golden_images_compare(suite_dir, args.emulator, res, args.update_golden)
-        status = res.verdict + (f" ({res.golden})" if res.golden not in ("-",) else "")
+        status = "FAIL" if res.verdict == "PASS" and not res.passed() else res.verdict
+        if res.golden != "-":
+            status += f" ({res.golden})"
         if res.image_fail:
             status += " IMGDIFF"
         print(status)
@@ -855,7 +850,17 @@ def cmd_gate(cfg: Config, args: argparse.Namespace) -> int:
     if build_dir:
         if not (Path(build_dir) / "build.ninja").exists():
             print(f"[gate] configuring emulator build ({build_dir}) ...", flush=True)
-            r = subprocess.run(["meson", "setup", build_dir], capture_output=True, text=True)
+            r = subprocess.run(
+                [
+                    "meson",
+                    "setup",
+                    build_dir,
+                    "--cross-file",
+                    str(repo_root() / "cross/i686-windows-clang.ini"),
+                ],
+                capture_output=True,
+                text=True,
+            )
             if r.returncode != 0:
                 print((r.stdout + r.stderr)[-2000:])
                 print("[gate] emulator configure FAILED")

@@ -18,7 +18,6 @@ timeout = 25
 build_dir = "build-min"
 capabilities = ["nv2a", "aci", "apu", "usb0", "xdk"]
 d_drive = "."
-kill_names = ["default.exe"]
 
 [kernelaudit]
 # Optional. If omitted, make_ref.py uses:

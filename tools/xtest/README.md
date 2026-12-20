@@ -38,15 +38,19 @@ alongside the normal run outputs. `--show-host-trace` prints that decoded stream
 - `paths.suite_dir` / `nxdk_dir` / `msys2_bash` — build toolchain locations.
 - `emulator.cxbx` — the built-in adapter: `exe`, `run_args` (with `{xbe}`/`{log}`),
   `timeout`, `d_drive` (where the guest `D:` maps, relative to the XBE dir),
-  `kill_names` (processes to kill if a run times out), and `build_dir` (the
+  and `build_dir` (the
   emulator's meson/ninja build directory, used by `gate`).
+
+Each attempt gets a separate temporary directory. On timeout, the runner
+stops its own launcher. Closing the launcher closes the guest job. Legacy
+`kill_names` settings are ignored.
 
 ## CI — the `gate` command
 
 `python xtest.py gate` is the one-command regression gate, wired into
 `.github/workflows/conformance.yml`:
 
-1. Configures the emulator build (`meson setup`, defaults) if `build_dir` has no
+1. Configures the emulator build (using the i686 Windows cross file) if `build_dir` has no
    `build.ninja`, then rebuilds it with ninja.
 2. Builds every probe XBE.
 3. Runs the full suite (`--all`, capability filter bypassed) against the target.

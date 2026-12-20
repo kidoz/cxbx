@@ -2,19 +2,8 @@
 # SPDX-License-Identifier: MIT
 """run_title - boot an arbitrary Xbox title in Cxbx, watch it, collect artifacts.
 
-The conformance runner (tools/xtest) only boots suite probes; bringing up a real
-game was an ad-hoc loop of `Start-Process` / `Start-Sleep` / a PrintWindow script
-/ `taskkill /IM default.exe`. That last step is a hazard: killing the guest *by
-image name* also kills any UNRELATED Cxbx session on the machine, and a
-half-killed guest leaves `%TEMP%\\default.exe` locked so the next launch -- or a
-`ninja` link of Cxbx.dll -- fails with "permission denied".
-
-This harness fixes both. It launches `cxbx.exe --run <xbe> --log`, finds the guest
-`default.exe` as the *child of this launcher* (by parent PID, never by name),
-captures periodic window screenshots and (optionally) the emulator's ground-truth
-backbuffer BMP dumps, and on exit kills only its own process tree
-(`taskkill /PID <launcher> /T`) and clears the leftover temp exe. Every run writes
-to its own timestamped directory -- nothing is overwritten.
+The launcher owns its guest in a Windows job. This harness stops only the
+launcher it started and collects frames from a private temporary directory.
 
     python tools/run_title.py "other/games/Arx Fatalis" --seconds 40 --shots 4
     python tools/run_title.py path/to/default.xbe --dump-frames --profile trace
@@ -32,6 +21,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +30,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nv2a_capture
 import tool_config
+from launch_temp import launch_directory
 
 GUEST_IMAGE = "default.exe"
 
@@ -240,34 +231,6 @@ def write_symbol_sidecar(outdir: Path, xbe: Path, logpath: Path, repo: Path) -> 
     return sidecar
 
 
-def temp_dir() -> Path:
-    return Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp")
-
-
-def clear_temp_exe(guest_image: str = GUEST_IMAGE, seconds: float = 3.0) -> None:
-    """Delete the leftover %TEMP%\\<guest exe> (retry through the lock)."""
-    p = temp_dir() / guest_image
-    deadline = time.time() + seconds
-    while p.exists() and time.time() < deadline:
-        try:
-            p.unlink()
-        except OSError:
-            time.sleep(0.1)
-
-
-def clear_dumps() -> None:
-    t = temp_dir()
-    for g in DUMP_GLOBS:
-        for m in t.glob(g):
-            try:
-                if m.is_dir():
-                    shutil.rmtree(m, ignore_errors=True)
-                else:
-                    m.unlink()
-            except OSError:
-                pass
-
-
 def child_guest_pid(parent_pid: int, guest_image: str = GUEST_IMAGE) -> int | None:
     """The guest exe spawned by our launcher, by PARENT PID (never by name
     alone -- so a concurrent unrelated Cxbx session is never touched). The
@@ -275,37 +238,22 @@ def child_guest_pid(parent_pid: int, guest_image: str = GUEST_IMAGE) -> int | No
     evoxdash.xbe -> evoxdash.exe)."""
     ps = (
         f'(Get-CimInstance Win32_Process -Filter "ParentProcessId={parent_pid}" '
-        f"| Where-Object {{ $_.Name -eq '{guest_image}' }} "
+        "| Where-Object { $_.Name -eq $env:CXBX_EXPECTED_IMAGE } "
         f"| Select-Object -First 1 -ExpandProperty ProcessId)"
     )
     try:
         r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=15
+            ["powershell", "-NoProfile", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=dict(os.environ, CXBX_EXPECTED_IMAGE=guest_image),
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except OSError, subprocess.SubprocessError:
         return None
     out = r.stdout.strip()
     return int(out) if out.isdigit() else None
-
-
-def pid_alive(pid: int) -> bool:
-    r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
-    return str(pid) in r.stdout
-
-
-def kill_tree(launcher_pid: int, guest_pid: int | None) -> None:
-    """Kill only our own processes, by PID. /T takes the launcher's child tree
-    (the guest); the explicit guest kill is a belt-and-suspenders backup."""
-    subprocess.run(
-        ["taskkill", "/PID", str(launcher_pid), "/T", "/F"], capture_output=True, text=True
-    )
-    if guest_pid:
-        subprocess.run(["taskkill", "/PID", str(guest_pid), "/F"], capture_output=True, text=True)
-    deadline = time.time() + 4.0
-    while time.time() < deadline:
-        if not (pid_alive(launcher_pid) or (guest_pid and pid_alive(guest_pid))):
-            break
-        time.sleep(0.15)
 
 
 def parse_capture_result(raw: str) -> dict[str, Any]:
@@ -382,9 +330,8 @@ def select_representative_shot(shots: list[dict[str, Any]]) -> dict[str, Any] | 
     )
 
 
-def collect_dumps(dest: Path) -> int:
+def collect_dumps(dest: Path, t: Path) -> int:
     """Copy this run's emulator BMP dumps out of %TEMP% into the run dir."""
-    t = temp_dir()
     n = 0
     for g in DUMP_GLOBS:
         for m in sorted(t.glob(g)):
@@ -505,9 +452,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=None, help="base output dir (default: tools/run)")
     ap.add_argument("--exe", default=None, help="cxbx.exe path (default: from tools/config.toml)")
     ap.add_argument(
-        "--keep-temp", action="store_true", help="don't pre-clean %%TEMP%%\\default.exe"
+        "--keep-temp", action="store_true", help="retain this run's private temporary directory"
     )
     args = ap.parse_args(argv)
+    with launch_directory("cxbx-title-", keep=args.keep_temp) as temp:
+        if args.keep_temp:
+            print(f"Retaining temporary output in {temp}")
+        return run_title(args, temp)
+
+
+def run_title(args: argparse.Namespace, temp: Path) -> int:
 
     repo = tool_config.repo_root()
     xbe = resolve_xbe(repo, args.target)
@@ -527,10 +481,10 @@ def main(argv: list[str] | None = None) -> int:
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = Path(args.out) if args.out else (repo / "tools" / "run")
-    outdir = base / f"{slugify(xbe.parent.name)}-{stamp}"
+    base.mkdir(parents=True, exist_ok=True)
+    outdir = Path(tempfile.mkdtemp(prefix=f"{slugify(xbe.parent.name)}-{stamp}-", dir=base))
     shots_dir = outdir / "shots"
     frames_dir = outdir / "frames"
-    outdir.mkdir(parents=True, exist_ok=True)
     shots_dir.mkdir(exist_ok=True)
     if args.dump_frames:
         frames_dir.mkdir(exist_ok=True)
@@ -567,10 +521,9 @@ def main(argv: list[str] | None = None) -> int:
         env["CXBX_NV2A_CAPTURE_FRAME"] = str(args.capture_pushbuffer)
 
     guest_image = xbe.stem + ".exe"
-    if not args.keep_temp:
-        clear_temp_exe(guest_image)
-    if args.dump_frames:
-        clear_dumps()
+    # Keep persistent title data at its usual location while isolating dumps.
+    env["CXBX_TITLE_DATA_ROOT"] = tempfile.gettempdir()
+    env["TEMP"] = env["TMP"] = str(temp)
 
     cmd = [str(exe), "--run", str(xbe), "--log", str(logpath)]
     print(f"run_title: {xbe.parent.name}")
@@ -587,70 +540,70 @@ def main(argv: list[str] | None = None) -> int:
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     started = time.time()
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
-    print(f"  launcher pid {p.pid}; locating guest child...")
+    try:
+        print(f"  launcher pid {p.pid}; locating guest child...")
 
-    guest: int | None = None
-    for _ in range(20):  # guest spawns after XBE->exe convert (~1-2s)
-        if p.poll() is not None:
-            break
-        guest = child_guest_pid(p.pid, guest_image)
-        if guest:
-            break
-        time.sleep(0.5)
-    print(f"  guest pid    {guest if guest else '(not found -- window shots disabled)'}")
-    if guest is None and p.poll() is not None:
-        print("  WARNING: the guest never started and the launcher already exited --")
-        print("           likely another Cxbx instance holds %TEMP%\\default.exe (only one")
-        print("           title runs at a time), or the launch errored. Check run.log.")
-
-    # Schedule shots evenly across the run; always sample near the end too.
-    shot_times: list[float] = []
-    if args.shots > 0:
-        step = args.seconds / (args.shots + 1)
-        shot_times = [step * (i + 1) for i in range(args.shots)]
-
-    shots: list[dict[str, Any]] = []
-    shots_taken, exited_early, stopped_on_visible = 0, False, False
-    for i, when in enumerate([*shot_times, args.seconds]):
-        remaining = when - (time.time() - started)
-        if remaining > 0:
-            time.sleep(remaining)
-        if p.poll() is not None:
-            exited_early = True
-            print(
-                f"  [{time.time() - started:4.0f}s] guest exited on its own (code {p.returncode})."
-            )
-            break
-        if i < len(shot_times):
-            png = shots_dir / f"shot{i + 1:03d}-t{int(when):03d}s.png"
-            capture = capture_window(helper, guest, png)
-            capture["at_seconds"] = round(time.time() - started, 3)
-            capture["path"] = str(png.relative_to(outdir))
-            shots.append(capture)
-            shots_taken += capture.get("saved", False)
-            if capture.get("saved", False):
-                detail = (
-                    f"{capture['source']} nonblack={capture['nonblack_fraction']:.3f} "
-                    f"colors={capture['sampled_colors']}"
-                )
-            else:
-                detail = capture["status"]
-            print(f"  [{time.time() - started:4.0f}s] shot -> {png.name}  ({detail})")
-            if args.until_visible and capture_is_visible(capture, args.visible_colors):
-                if capture_path is not None and not nv2a_capture_complete(capture_path):
-                    print(f"  [{time.time() - started:4.0f}s] visible frame; waiting for capture.")
-                    continue
-                stopped_on_visible = True
-                print(f"  [{time.time() - started:4.0f}s] visible-frame threshold reached.")
+        guest: int | None = None
+        for _ in range(20):  # guest spawns after XBE->exe convert (~1-2s)
+            if p.poll() is not None:
                 break
+            guest = child_guest_pid(p.pid, guest_image)
+            if guest:
+                break
+            time.sleep(0.5)
+        print(f"  guest pid    {guest if guest else '(not found -- window shots disabled)'}")
+        if guest is None and p.poll() is not None:
+            print("  WARNING: launcher exited before child discovery. Check run.log.")
 
-    alive = time.time() - started
-    if p.poll() is None:
-        print(f"  [{alive:4.0f}s] stopping (killing pid tree {p.pid})...")
-    kill_tree(p.pid, guest)
-    clear_temp_exe(guest_image)
+        # Schedule shots evenly across the run; always sample near the end too.
+        shot_times: list[float] = []
+        if args.shots > 0:
+            step = args.seconds / (args.shots + 1)
+            shot_times = [step * (i + 1) for i in range(args.shots)]
 
-    n_frames = collect_dumps(frames_dir) if args.dump_frames else 0
+        shots: list[dict[str, Any]] = []
+        shots_taken, exited_early, stopped_on_visible = 0, False, False
+        for i, when in enumerate([*shot_times, args.seconds]):
+            remaining = when - (time.time() - started)
+            if remaining > 0:
+                time.sleep(remaining)
+            if p.poll() is not None:
+                exited_early = True
+                print(f"  [{time.time() - started:4.0f}s] guest exited (code {p.returncode}).")
+                break
+            if i < len(shot_times):
+                png = shots_dir / f"shot{i + 1:03d}-t{int(when):03d}s.png"
+                capture = capture_window(helper, guest, png)
+                capture["at_seconds"] = round(time.time() - started, 3)
+                capture["path"] = str(png.relative_to(outdir))
+                shots.append(capture)
+                shots_taken += capture.get("saved", False)
+                if capture.get("saved", False):
+                    detail = (
+                        f"{capture['source']} nonblack={capture['nonblack_fraction']:.3f} "
+                        f"colors={capture['sampled_colors']}"
+                    )
+                else:
+                    detail = capture["status"]
+                print(f"  [{time.time() - started:4.0f}s] shot -> {png.name}  ({detail})")
+                if args.until_visible and capture_is_visible(capture, args.visible_colors):
+                    if capture_path is not None and not nv2a_capture_complete(capture_path):
+                        print(
+                            f"  [{time.time() - started:4.0f}s] visible frame; waiting for capture."
+                        )
+                        continue
+                    stopped_on_visible = True
+                    print(f"  [{time.time() - started:4.0f}s] visible-frame threshold reached.")
+                    break
+
+        alive = time.time() - started
+    finally:
+        if p.poll() is None:
+            print(f"Stopping launcher {p.pid} and its guest job...")
+            p.kill()
+            p.wait(timeout=5)
+
+    n_frames = collect_dumps(frames_dir, temp) if args.dump_frames else 0
     log_summary = summarize_log(logpath)
     symbols_path: Path | None = None
     if not args.no_symbols:
@@ -683,13 +636,15 @@ def main(argv: list[str] | None = None) -> int:
                 capture_summary["replay_error"] = str(error)
 
     if guest is None:
-        outcome = "guest never started (temp-exe contention or launch error)"
+        outcome = "guest process was not observed during child discovery"
     elif exited_early:
         outcome = f"guest exited on its own after {alive:.0f}s"
     elif stopped_on_visible:
         outcome = f"visible frame captured after {alive:.0f}s"
     else:
-        outcome = f"stopped after the {args.seconds:g}s timeout (guest still running)"
+        outcome = (
+            f"stopped after the {args.seconds:g}s timeout (guest was still running at the deadline)"
+        )
     summary = {
         "schema_version": 1,
         "title": xbe.parent.name,

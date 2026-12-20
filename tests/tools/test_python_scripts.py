@@ -30,6 +30,7 @@ import run_native_asan  # noqa: E402
 import run_vulkan_validation  # noqa: E402
 
 import capture_window  # noqa: E402
+import launch_temp  # noqa: E402
 import xdk_build  # noqa: E402
 import xtest  # noqa: E402
 
@@ -121,6 +122,53 @@ class ScriptTests(unittest.TestCase):
                     )
                 self.assertEqual(run.call_count, 1)
 
+    def test_mirrored_xdk_failure_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "run.log"
+            log.write_text(
+                "unrelated diagnostics\nXT| CHK  sample.flag expect=1 got=0 FAIL\n"
+                "XT| #result sample verdict=PASS checks=1 fail=0\n",
+                encoding="utf-8",
+            )
+            result = xtest.ProbeResult("sample")
+            xtest.parse_trace(xtest.dbgprint_trace(log), result)
+            self.assertEqual(result.fail_names, ["sample.flag"])
+            self.assertFalse(result.passed())
+
+    def test_launch_cleanup_retries_busy_guest(self) -> None:
+        remove = launch_temp.shutil.rmtree
+        attempts = 0
+
+        def remove_after_exit(path: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("guest still exiting")
+            remove(path)
+
+        with patch.object(launch_temp.shutil, "rmtree", side_effect=remove_after_exit):
+            with launch_temp.launch_directory("cxbx-test-") as directory:
+                (directory / "guest.exe").touch()
+        self.assertEqual(attempts, 2)
+        self.assertFalse(directory.exists())
+
+    def test_cxbx_timeout_stops_only_owned_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = {
+                "paths": {"suite_dir": temp},
+                "emulator": {"cxbx": {"exe": "launcher.exe", "run_args": ["{xbe}"]}},
+            }
+            with patch.object(xtest.subprocess, "Popen") as popen:
+                child = popen.return_value
+                child.wait.side_effect = [subprocess.TimeoutExpired("launcher.exe", 1), 1]
+                child.poll.return_value = None
+                result = xtest.CxbxAdapter(cfg).run("sample", 1)
+                self.assertTrue(result.timed_out)
+                self.assertIsNone(result.exit_code)
+                child.kill.assert_called_once_with()
+                self.assertEqual(child.wait.call_count, 2)
+                popen.assert_called_once()
+
     def test_probe_discovery_and_python_launch(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -139,6 +187,38 @@ class ScriptTests(unittest.TestCase):
                 self.assertFalse(
                     xtest.build_probe({"paths": {"suite_dir": str(root)}}, "example")[0]
                 )
+
+    def test_golden_mismatch_fails_console_and_junit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(io.StringIO()):
+            root = Path(temp)
+            result = xtest.ProbeResult("example")
+            result.trace_text = "#result example verdict=PASS checks=2 fail=0"
+            xtest.parse_trace(result.trace_text, result)
+            xtest.golden_compare(root, "cxbx", result, True, False)
+            self.assertTrue(xtest.print_report([result], "cxbx"))
+            result.trace_text = "#result example verdict=PASS checks=1 fail=0"
+            xtest.golden_compare(root, "cxbx", result, False, False)
+            self.assertFalse(xtest.print_report([result], "cxbx"))
+            with patch.object(xtest, "OUT_DIR", root):
+                xtest.write_junit([result], "cxbx")
+            report = xtest.ET.parse(root / "results.xml").getroot()
+            self.assertEqual(report.attrib["failures"], "1")
+            self.assertIsNotNone(report.find("testcase/failure"))
+
+    def test_custom_adapter_does_not_use_a_shell(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "probes/example/bin").mkdir(parents=True)
+            adapter = xtest.CustomAdapter({"paths": {"suite_dir": str(root)}}, "emu {xbe}")
+            with patch.object(xtest.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = 0
+                result = adapter.run("example", 5, None)
+            self.assertEqual(result.exit_code, 0)
+            args, kwargs = popen.call_args.args, popen.call_args.kwargs
+            self.assertEqual(len(args), 1)
+            self.assertIsInstance(args[0], str)
+            self.assertIn(str(root / "probes/example/bin/default.xbe"), args[0])
+            self.assertIs(kwargs["shell"], False)
 
     def test_png_channels_orientation_and_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
