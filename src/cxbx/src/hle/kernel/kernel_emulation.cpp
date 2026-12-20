@@ -13021,8 +13021,10 @@ XBSYSAPI EXPORTNUM(337) VOID NTAPI xboxkrnl::XcSHAFinal(UCHAR* pbSHAContext, UCH
 // ******************************************************************
 // * HalBootSMCVideoMode
 // ******************************************************************
-// TODO: Verify this!
-// XGetAVPack returns this exported boot value. Match the encoder capabilities
-// above: XC_AV_PACK_STANDARD is 6, while 1 advertises an HDTV pack and makes
-// titles request progressive modes that the standard encoder cannot supply.
+// XGetAVPack hands this value to titles unchanged, so it is an XC_AV_PACK_*
+// code. A console fills it in at boot from bit 2:0 of SMC register 4, where
+// 6 is the standard composite pack (0 SCART, 1 HDTV, 2 VGA, 3 RFU, 4 S-Video,
+// 7 none). Keep it at 6 to match the encoder emulated above: 1 advertises an
+// HDTV pack and makes titles request progressive modes that the standard
+// encoder cannot supply.
 XBSYSAPI EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = 6;
