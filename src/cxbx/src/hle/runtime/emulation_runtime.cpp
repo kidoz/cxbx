@@ -5319,16 +5319,21 @@ static bool EmuNv2aSetupSampler(
     }
 
     S->Pixels = new ULONG[S->Width * S->Height];
+    // Swizzled dimensions are powers of two. Interleaving their last
+    // coordinates yields disjoint masks, including for rectangular atlases.
+    // Advance only one axis at a time, as in XGSwizzleRect.
+    const ULONG XMask = EmuNv2aSwizzleTexelIndex(S->Width - 1, 0, S->LogW, S->LogH);
+    const ULONG YMask = EmuNv2aSwizzleTexelIndex(0, S->Height - 1, S->LogW, S->LogH);
+    ULONG V = 0;
     for(ULONG Y = 0; Y < S->Height; ++Y)
     {
+        ULONG U = 0;
         for(ULONG X = 0; X < S->Width; ++X)
         {
-            ULONG TexelIndex = S->Swizzled
-                                   ? EmuNv2aSwizzleTexelIndex(X, Y, S->LogW, S->LogH)
-                                   : Y * S->Width + X;
-            ULONG ByteOffset = S->Swizzled
-                                   ? TexelIndex * S->Bpp
-                                   : Y * S->SourcePitch + X * S->Bpp;
+            const ULONG ByteOffset = S->Swizzled
+                                         ? (U | V) * S->Bpp
+                                         : Y * S->SourcePitch + X * S->Bpp;
+            U = (U - XMask) & XMask;
             if(S->Kind == 5)
             {
                 S->Pixels[Y * S->Width + X] = ByteOffset;
@@ -5343,6 +5348,7 @@ static bool EmuNv2aSetupSampler(
                 S->Pixels[Y * S->Width + X] = EmuNv2aUnpackTexel(Raw, S->Kind);
             }
         }
+        V = (V - YMask) & YMask;
     }
     if(S->Kind == 5)
     {
