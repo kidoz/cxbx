@@ -6710,6 +6710,11 @@ struct EmuNativeTexture
     // compressed registered texture only (its container is captured once).
     const BYTE* pCompressedSource = nullptr;
     std::size_t CompressedSourceBytes = 0;
+
+    UINT StorageRows() const
+    {
+        return cxbx::d3d::HostTextureStorageRows(HostFormat, Height);
+    }
 };
 static std::vector<EmuNativeTexture> g_EmuNativeTextures;
 
@@ -6950,7 +6955,13 @@ static EmuNativeTexture* EmuNativeTextureEnsure(
     entry.Width = description.Width;
     entry.Height = description.Height;
     entry.HostFormat = static_cast<UINT>(description.Format);
-    entry.Pixels.resize(static_cast<std::size_t>(entry.Pitch) * entry.Height);
+    if(locked.pBits == nullptr || locked.Pitch <= 0 ||
+       entry.StorageRows() > SIZE_MAX / entry.Pitch)
+    {
+        pTexture8->UnlockRect(0);
+        return nullptr;
+    }
+    entry.Pixels.resize(static_cast<std::size_t>(entry.Pitch) * entry.StorageRows());
     memcpy(entry.Pixels.data(), locked.pBits, entry.Pixels.size());
     pTexture8->UnlockRect(0);
     g_EmuNativeTextures.push_back(std::move(entry));
@@ -6973,9 +6984,8 @@ static EmuNativeTexture* EmuNativeTextureAdopt(
     entry.Width = width;
     entry.Height = height;
     entry.HostFormat = hostFormat;
-    entry.Pixels.resize(static_cast<std::size_t>(pitch) * height);
-    memcpy(entry.Pixels.data(), pBits,
-           static_cast<std::size_t>(pitch) * height);
+    entry.Pixels.resize(static_cast<std::size_t>(pitch) * entry.StorageRows());
+    memcpy(entry.Pixels.data(), pBits, entry.Pixels.size());
     g_EmuNativeTextures.push_back(std::move(entry));
     return &g_EmuNativeTextures.back();
 }
@@ -7099,7 +7109,7 @@ static void EmuNativeTextureEnsureGuestFilled(
         return;
     }
     const UINT rowBytes = min(entry->Pitch, srcPitch);
-    for(UINT y = 0; y < entry->Height; ++y)
+    for(UINT y = 0; y < entry->StorageRows(); ++y)
     {
         memcpy(entry->Pixels.data() +
                    static_cast<std::size_t>(y) * entry->Pitch,
@@ -7237,7 +7247,7 @@ static void EmuCommitCopyTextureRows(XTL::IDirect3DBaseTexture8* pHostTexture,
     if(EmuNativeTexture* pNative = EmuNativeTextureFind(pHostTexture))
     {
         const UINT rowBytes = min(pNative->Pitch, static_cast<UINT>(dstPitch));
-        for(UINT y = 0; y < pNative->Height; ++y)
+        for(UINT y = 0; y < pNative->StorageRows(); ++y)
         {
             memcpy(static_cast<BYTE*>(pDstBits) +
                        static_cast<std::size_t>(y) * dstPitch,
@@ -7429,20 +7439,7 @@ static void EmuBakeHostTextureFromContainer(
         return;
     }
 
-    // Compressed containers hold block rows, not pixel rows.
-    UINT rows = containerHeight;
-    switch(containerFormat)
-    {
-        case 0x31545844: // DXT1
-        case 0x32545844: // DXT2
-        case 0x33545844: // DXT3
-        case 0x34545844: // DXT4
-        case 0x35545844: // DXT5
-            rows = (containerHeight + 3) / 4;
-            break;
-        default:
-            break;
-    }
+    UINT rows = cxbx::d3d::HostTextureStorageRows(containerFormat, containerHeight);
     const std::size_t availableRows = pixels.size() / containerPitch;
     if(rows > availableRows)
     {
@@ -7522,9 +7519,9 @@ static bool EmuServeTextureContainerFromLock(
 
     // The host texture lock bits must be fully readable before seeding; see
     // the surface container for why faulting probes are not viable.
-    if(!EmuSpanReadable(pLockedRect->pBits,
-                        static_cast<std::size_t>(pLockedRect->Pitch) *
-                            description.Height))
+    const UINT rows = cxbx::d3d::HostTextureStorageRows(description.Format, description.Height);
+    if(pLockedRect->Pitch <= 0 ||
+       !EmuSpanReadable(pLockedRect->pBits, static_cast<std::size_t>(pLockedRect->Pitch) * rows))
     {
         if(EmuSurfaceContainerTraceEnabled())
         {
@@ -7548,27 +7545,29 @@ static bool EmuServeTextureContainerFromLock(
         entry.Height = description.Height;
         entry.HostFormat = static_cast<UINT>(description.Format);
         entry.Pixels.resize(static_cast<std::size_t>(entry.Pitch) *
-                                entry.Height +
+                                rows +
                             EMU_SURFACE_CONTAINER_SLOP);
         g_EmuNativeTextures.push_back(std::move(entry));
         pNative = &g_EmuNativeTextures.back();
         freshlyClaimed = true;
     }
-    else if(pNative->Width != description.Width ||
+    else if(pNative->HostFormat != static_cast<UINT>(description.Format) ||
+            pNative->Width != description.Width ||
             pNative->Height != description.Height ||
             pNative->Pitch != static_cast<UINT>(pLockedRect->Pitch))
     {
+        pNative->HostFormat = static_cast<UINT>(description.Format);
         pNative->Width = description.Width;
         pNative->Height = description.Height;
         pNative->Pitch = static_cast<UINT>(pLockedRect->Pitch);
         pNative->Pixels.resize(static_cast<std::size_t>(pNative->Pitch) *
-                                   pNative->Height +
+                                   rows +
                                EMU_SURFACE_CONTAINER_SLOP);
     }
 
     if(!EmuSeedSurfaceContainerSafe(
            pNative->Pixels.data(), pNative->Pitch, pLockedRect->pBits,
-           pLockedRect->Pitch, pNative->Height,
+           pLockedRect->Pitch, rows,
            min(pNative->Pitch, static_cast<UINT>(pLockedRect->Pitch))))
     {
         if(EmuSurfaceContainerTraceEnabled())
@@ -7648,7 +7647,7 @@ static void EmuRefreshTextureContainerFromLock(
         return;
     }
     const UINT rowBytes = min(pNative->Pitch, static_cast<UINT>(pitch));
-    for(UINT y = 0; y < pNative->Height && y < height; ++y)
+    for(UINT y = 0; y < pNative->StorageRows() && y < height; ++y)
     {
         memcpy(pNative->Pixels.data() +
                    static_cast<std::size_t>(y) * pNative->Pitch,
@@ -8984,13 +8983,8 @@ static bool EmuHostTextureHasData(XTL::IDirect3DBaseTexture8* baseTexture)
             lockedTexture = true;
             const std::size_t pitch = static_cast<std::size_t>(
                 locked.Pitch < 0 ? -static_cast<std::int64_t>(locked.Pitch) : locked.Pitch);
-            const bool compressed = description.Format == XTL::D3DFMT_DXT1 ||
-                                    description.Format == XTL::D3DFMT_DXT2 ||
-                                    description.Format == XTL::D3DFMT_DXT3 ||
-                                    description.Format == XTL::D3DFMT_DXT4 ||
-                                    description.Format == XTL::D3DFMT_DXT5;
-            const std::size_t rowCount = compressed ? (description.Height + 3u) / 4u
-                                                    : description.Height;
+            const auto rowCount = cxbx::d3d::HostTextureStorageRows(
+                description.Format, description.Height);
             const std::size_t sampleCount = (std::min<std::size_t>)(rowCount, 32);
             const std::size_t bytesPerSample = (std::min<std::size_t>)(pitch, 256);
             const auto* bytes = static_cast<const BYTE*>(locked.pBits);

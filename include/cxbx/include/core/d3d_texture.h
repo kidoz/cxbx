@@ -21,6 +21,23 @@ inline std::uint32_t ResourceContentHash(
     return hash;
 }
 
+// D3D8 reports pixel height but a locked DXT pitch spans four scanlines.
+inline constexpr std::uint32_t HostTextureStorageRows(
+    std::uint32_t hostFormat, std::uint32_t height) noexcept
+{
+    switch(hostFormat)
+    {
+        case 0x31545844: // DXT1
+        case 0x32545844: // DXT2
+        case 0x33545844: // DXT3
+        case 0x34545844: // DXT4
+        case 0x35545844: // DXT5
+            return height / 4 + (height % 4 != 0);
+        default:
+            return height;
+    }
+}
+
 inline constexpr std::size_t CompressedTextureLevelSize(
     std::size_t width, std::size_t height, std::size_t bytesPerBlock) noexcept
 {

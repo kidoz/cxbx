@@ -69,7 +69,13 @@ int main()
         return 1;
     }
 
-    if(cxbx::d3d::CompressedTextureLevelSize(0, 4, 8) != 0 ||
+    if(cxbx::d3d::HostTextureStorageRows(0x31545844, 256) * 512 != 32768 ||
+       cxbx::d3d::HostTextureStorageRows(0x32545844, 0) != 0 ||
+       cxbx::d3d::HostTextureStorageRows(0x33545844, 1) != 1 ||
+       cxbx::d3d::HostTextureStorageRows(0x34545844, 4) != 1 ||
+       cxbx::d3d::HostTextureStorageRows(0x35545844, 5) != 2 ||
+       cxbx::d3d::HostTextureStorageRows(21, 256) != 256 ||
+       cxbx::d3d::CompressedTextureLevelSize(0, 4, 8) != 0 ||
        cxbx::d3d::CompressedTextureLevelSize(4, 0, 8) != 0 ||
        cxbx::d3d::CompressedTextureLevelSize(1, 2, 8) != 8 ||
        cxbx::d3d::CompressedTextureLevelSize(2, 2, 8) != 8 ||
