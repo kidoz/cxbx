@@ -1,11 +1,13 @@
 // ds_status -- DSOUND HLE buffer state-machine conformance: the GetStatus
-// playing/looping/stopped contract and the Lock/Unlock dynamic-write path.
+// playing/looping/stopped contract, DSBPLAY_FROMSTART, and the Lock/Unlock
+// dynamic-write path.
 //
 // ds_buffer covers the static-buffer cursor-advance-on-Play path; this probe
 // isolates the buffer *state* transitions titles query to drive their audio
-// logic (GetStatus before/after Play/Stop, looping vs non-looping), plus a
-// Lock/write/Unlock/re-Lock readback proving the host buffer persists
-// dynamically-written PCM (the streaming-audio primitive).
+// logic (GetStatus before/after Play/Stop, looping vs non-looping), where
+// Play(DSBPLAY_FROMSTART) starts, and a Lock/write/Unlock/re-Lock readback
+// proving the host buffer persists dynamically-written PCM (the
+// streaming-audio primitive).
 //
 // Every call runs genuine XDK 5849 dsound.lib code until the HLE patch
 // (direct or XRef-chained signature) redirects it to the host implementation.
@@ -82,8 +84,7 @@ void __cdecl main()
     xt_chk_u32("ds.status_after_stop", 0u, statusS & (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING));
 
     // --- Block D: non-looping play sets PLAYING only ----------------------
-    // The HLE Play wrapper accepts only DSBPLAY_LOOPING or 0; any other flag
-    // triggers EmuCleanup. Non-looping play is flags == 0.
+    // Non-looping play is flags == 0.
     hr = IDirectSoundBuffer_Play(pBuf, 0, 0, 0);
     xt_chk("ds.play_once_hr", 1, SUCCEEDED(hr));
 
@@ -129,6 +130,41 @@ void __cdecl main()
         xt_emitf("EV   ds.readback checked=%u mismatches=%d", check, mismatches);
         xt_chk("ds.readback_persisted", 0, mismatches);
         IDirectSoundBuffer_Unlock(pBuf, p1b, cb1b, p2b, cb2b);
+    }
+
+    // --- Block F: DSBPLAY_FROMSTART plays from the beginning ----------------
+    // "Play the buffer from the beginning, regardless of current position"
+    // (XDK dsound.h): the cursor is parked half-way through the buffer first.
+    hr = IDirectSoundBuffer_SetCurrentPosition(pBuf, BUF_BYTES / 2);
+    xt_chk("ds.fromstart_setpos_hr", 1, SUCCEEDED(hr));
+
+    hr = IDirectSoundBuffer_Play(pBuf, 0, 0, DSBPLAY_FROMSTART);
+    xt_chk("ds.fromstart_play_hr", 1, SUCCEEDED(hr));
+
+    // The voice takes a moment to be under way.
+    Sleep(50);
+
+    DWORD playF = 0xFFFFFFFF;
+    DWORD writeF = 0xFFFFFFFF;
+    hr = IDirectSoundBuffer_GetCurrentPosition(pBuf, &playF, &writeF);
+    xt_chk("ds.fromstart_pos_hr", 1, SUCCEEDED(hr));
+    xt_emitf("EV   ds.fromstart play=%u write=%u", playF, writeF);
+
+    // 50 ms of 22050 Hz 16-bit mono is 2205 bytes; a quarter of the buffer
+    // is 186 ms. From half-way the cursor would be past 3/4.
+    xt_chk("ds.fromstart_restarts", 1, playF < BUF_BYTES / 4);
+
+    hr = IDirectSoundBuffer_Stop(pBuf);
+    xt_chk("ds.fromstart_stop_hr", 1, SUCCEEDED(hr));
+
+    // A final release retires the wrapper and permits a fresh allocation.
+    xt_chk("ds.release_final", 0, IDirectSoundBuffer_Release(pBuf));
+    pBuf = NULL;
+    hr = IDirectSound_CreateSoundBuffer(pDS, &dsbd, &pBuf, NULL);
+    xt_chk("ds.recreate", 1, SUCCEEDED(hr) && pBuf != NULL);
+    if(SUCCEEDED(hr) && pBuf != NULL)
+    {
+        xt_chk("ds.release_again", 0, IDirectSoundBuffer_Release(pBuf));
     }
 
     xt_end_and_exit();
