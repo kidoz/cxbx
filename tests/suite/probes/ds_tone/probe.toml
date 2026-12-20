@@ -1,0 +1,78 @@
+# XDK-toolchain probe (see xdk_smoke): DSOUND HLE audio output -- what
+# reaches the speakers when a title sets a voice's pitch, mix-bin volumes,
+# mix-bin assignment and volume. The guest checks the calls; the runner
+# checks the sounds against a loopback recording of the run ([[audio_tone]],
+# see tests/suite/README.md, "Audio expectations").
+tags = ["xdk", "audio"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
+
+# One table per sound, in the order main.cpp plays them. Levels are relative
+# to `reference`; balance is right minus left in dB. The step with no mixbin
+# is silent and has no table. The reference is the half-amplitude sine (-9
+# dBFS) behind the 6 dB of headroom a 2D voice starts with.
+[[audio_tone]]
+name = "reference"
+hz = 1000.0
+db = [-17.0, -13.0]
+
+[[audio_tone]]
+name = "pitch_up"
+hz = 2000.0
+rel_to = "reference"
+rel_db = 0.0
+
+[[audio_tone]]
+name = "pitch_down"
+hz = 500.0
+rel_to = "reference"
+rel_db = 0.0
+
+[[audio_tone]]
+name = "mixbin_quiet"
+hz = 1000.0
+rel_to = "reference"
+rel_db = -20.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "left"
+hz = 1000.0
+rel_to = "reference"
+rel_db = 0.0
+balance_db = [-120.0, -20.0]
+
+[[audio_tone]]
+name = "right"
+hz = 1000.0
+rel_to = "reference"
+rel_db = 0.0
+balance_db = [20.0, 120.0]
+
+[[audio_tone]]
+name = "voice_volume"
+hz = 1000.0
+rel_to = "reference"
+rel_db = -10.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "stream"
+hz = 1000.0
+rel_to = "reference"
+rel_db = 0.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "stream_pitch"
+hz = 500.0
+rel_to = "reference"
+rel_db = 0.0
+
+[[audio_tone]]
+name = "stream_quiet"
+hz = 1000.0
+rel_to = "reference"
+rel_db = -20.0
