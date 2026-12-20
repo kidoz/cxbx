@@ -616,10 +616,29 @@ bool Run(const char* scenario)
         {
             return false;
         }
+        // Rebinding identical DXT data after an unbind must restore the
+        // stage. Changing the same source buffer must invalidate the image.
+        int dxtKey = 0;
+        constexpr unsigned int Dxt1 = 0x31545844;
+        std::array<std::uint16_t, 4> block = { 0xF800, 0, 0, 0 };
+        if(!vk::RendererSetTexture(0, &dxtKey, block.data(), 8, 4, 4, Dxt1) ||
+           !vk::RendererSetTexture(0, nullptr, nullptr, 0, 0, 0, 0) ||
+           !vk::RendererSetTexture(0, &dxtKey, block.data(), 8, 4, 4, Dxt1) ||
+           !Draw(200, 40, 0xFFFFFFFFu))
+        {
+            return false;
+        }
+        block[0] = 0x001F;
+        if(!vk::RendererSetTexture(0, &dxtKey, block.data(), 8, 4, 4, Dxt1) ||
+           !Draw(232, 40, 0xFFFFFFFFu) ||
+           !Pixel(208, 48, Red) || !Pixel(240, 48, Blue))
+        {
+            return false;
+        }
         // Keep a texture bound on stage 1 while cycling beyond the cache's
         // capacity on stage 0. Unbound stages must retain the white dummy.
         int pinnedKey = 0;
-        std::array<int, 60> keys = {};
+        std::array<int, 1032> keys = {};
         if(!vk::RendererSetTexture(1, &pinnedKey, &Green, 4, 1, 1, 21))
         {
             return false;
@@ -631,6 +650,11 @@ bool Run(const char* scenario)
             {
                 return false;
             }
+        }
+        if(vk::RendererRebindStageTexture(0, &keys.front()) ||
+           !vk::RendererRebindStageTexture(0, &keys.back()))
+        {
+            return false;
         }
         vk::RendererSetTextureOp(1, 0, 2); // SELECTARG1 = texture
         if(!Draw(136, 40, 0xFFFFFFFFu) || !Pixel(144, 48, Green))

@@ -43,7 +43,14 @@ constexpr unsigned int kNoTexCoord = 0xFFFFFFFFu;
 constexpr unsigned int kVertexStagingInitial = 256 * 1024;
 // uint16 indices: 512k indices per frame before the draw drops loudly.
 constexpr unsigned int kIndexStagingInitial = 256 * 1024;
-constexpr unsigned int kMaxTextures = 48;
+// Keep small 2D working sets resident without multiplying the space
+// reserved for large, cube or volume images. Evicting a live image drains
+// the command buffer. The extra slots hold at most 128 MiB of texels.
+constexpr unsigned int kGeneralTextureSlots = 48;
+constexpr unsigned int kSmallTextureBytes = 64 * 1024;
+constexpr unsigned int kMediumTextureBytes = 256 * 1024;
+constexpr unsigned int kMediumTextureEnd = kGeneralTextureSlots + 256;
+constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kMaxDescriptorSets = 512;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = 16;
@@ -73,6 +80,7 @@ struct RendererTexture
     void* key = nullptr;
     unsigned long long lastUse = 0;
     bool uploaded = false;
+    std::vector<std::uint8_t> source;
 };
 
 struct RendererState
@@ -1454,6 +1462,55 @@ void DestroyTextureEntry(RendererTexture* texture, bool unbind = true)
         vkFreeMemory(g_R.device, texture->memory, nullptr);
     }
     *texture = {};
+}
+
+// A stage binding outlives a batch. Only recycle unbound entries, and
+// drain recorded work before freeing an image referenced by that work.
+// Cubes and volumes always use the general pool.
+RendererTexture* AcquireTextureSlot(unsigned int stage, VkDeviceSize levelBytes = 0)
+{
+    g_R.stageTexture[stage] = nullptr;
+    unsigned int begin = 0;
+    unsigned int end = kGeneralTextureSlots;
+    if(levelBytes != 0 && levelBytes <= kSmallTextureBytes)
+    {
+        begin = kMediumTextureEnd;
+        end = kMaxTextures;
+    }
+    else if(levelBytes != 0 && levelBytes <= kMediumTextureBytes)
+    {
+        begin = kGeneralTextureSlots;
+        end = kMediumTextureEnd;
+    }
+
+    RendererTexture* oldest = nullptr;
+    for(unsigned int i = begin; i < end; ++i)
+    {
+        auto& candidate = g_R.textures[i];
+        if(candidate.image == VK_NULL_HANDLE)
+        {
+            return &candidate;
+        }
+        bool bound = false;
+        for(const auto* binding : g_R.stageTexture)
+        {
+            bound = bound || binding == &candidate;
+        }
+        if(!bound && (oldest == nullptr || candidate.lastUse < oldest->lastUse))
+        {
+            oldest = &candidate;
+        }
+    }
+    if(oldest != nullptr)
+    {
+        if(!SubmitFrame())
+        {
+            g_R.valid = false;
+            return nullptr;
+        }
+        DestroyTextureEntry(oldest);
+    }
+    return oldest;
 }
 
 // Destroys one render-target registry entry's Vulkan resources. Callers
@@ -3365,13 +3422,44 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     VkFormat format = VK_FORMAT_UNDEFINED;
     unsigned int bytesPerPixel =
         TextureFormatBytesPerPixel(hostFormat, &format);
+    RendererTexture* entry = nullptr;
+    for(unsigned int i = 0; i < kMaxTextures; ++i)
+    {
+        if(g_R.textures[i].key == key)
+        {
+            entry = &g_R.textures[i];
+            break;
+        }
+    }
+
+    // A guest may modify a texture in place without issuing a new lock.
+    // Compare the actual source on every bind. Only snapshot tightly packed
+    // levels up to 256 KiB, so padded rows never require reading past a lock.
+    const bool compressed = bytesPerPixel == 0;
+    const unsigned int rowBytes = compressed
+        ? ((width + 3) / 4) * (hostFormat == 0x31545844 ? 8u : 16u)
+        : width * bytesPerPixel;
+    const unsigned int rows = compressed ? (height + 3) / 4 : height;
+    const VkDeviceSize sourceSize = static_cast<VkDeviceSize>(rowBytes) * rows;
+    const bool cacheable = pitch == rowBytes && sourceSize > 0 &&
+                           sourceSize <= kMediumTextureBytes;
+    if(cacheable && entry != nullptr && entry->uploaded &&
+       !entry->cube && !entry->volume && entry->width == width &&
+       entry->height == height && entry->hostFormat == hostFormat &&
+       entry->source.size() == sourceSize &&
+       std::memcmp(entry->source.data(), pixels, entry->source.size()) == 0)
+    {
+        entry->lastUse = ++g_R.textureUseCounter;
+        g_R.stageTexture[stage] = entry;
+        return true;
+    }
+
     std::vector<std::uint32_t> decodedStorage;
     const void* uploadPixels = pixels;
     unsigned int uploadPitch = pitch;
-    if(bytesPerPixel == 0)
+    if(compressed)
     {
-        // Block-compressed uploads decode to RGBA at bind time (the cache
-        // key covers the format, so the decode runs once per texture).
+        // Decode only on a cache miss or a change to the compressed blocks.
         if(!DecodeDxtToBgra(hostFormat, pixels, pitch, width, height,
                             &decodedStorage))
         {
@@ -3459,55 +3547,25 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         return false;
     }
 
-    RendererTexture* entry = nullptr;
-    for(unsigned int i = 0; i < kMaxTextures; ++i)
-    {
-        if(g_R.textures[i].key == key)
-        {
-            entry = &g_R.textures[i];
-            break;
-        }
-    }
     if(entry != nullptr &&
        (entry->width != width || entry->height != height ||
-        entry->hostFormat != hostFormat))
+        entry->hostFormat != hostFormat || entry->cube || entry->volume))
     {
         if(!SubmitFrame())
         {
             g_R.valid = false;
             return false;
         }
-        DestroyTextureEntry(entry, false);
+        DestroyTextureEntry(entry);
+        entry = nullptr;
     }
     if(entry == nullptr)
     {
-        // A stage binding outlives a batch. Keep bound entries resident;
-        // evicting one would silently change another stage's texture.
-        g_R.stageTexture[stage] = nullptr;
-        for(auto& candidate : g_R.textures)
-        {
-            bool bound = false;
-            for(const auto* binding : g_R.stageTexture)
-            {
-                bound = bound || binding == &candidate;
-            }
-            if(!bound && (entry == nullptr || candidate.lastUse < entry->lastUse))
-            {
-                entry = &candidate;
-            }
-        }
+        const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * bytesPerPixel;
+        entry = AcquireTextureSlot(stage, size);
         if(entry == nullptr)
         {
             return false;
-        }
-        if(entry->image != VK_NULL_HANDLE)
-        {
-            if(!SubmitFrame())
-            {
-                g_R.valid = false;
-                return false;
-            }
-            DestroyTextureEntry(entry);
         }
     }
     if(entry->image == VK_NULL_HANDLE)
@@ -3662,6 +3720,15 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                          0, nullptr, 1, &toShader);
     g_R.textureCursor = uploadOffset + uploadBytes;
+    if(cacheable)
+    {
+        const auto* source = static_cast<const std::uint8_t*>(pixels);
+        entry->source.assign(source, source + static_cast<size_t>(sourceSize));
+    }
+    else
+    {
+        entry->source.clear();
+    }
     entry->uploaded = true;
     entry->lastUse = ++g_R.textureUseCounter;
     g_R.stageTexture[stage] = entry;
@@ -3724,31 +3791,10 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
     }
     if(entry == nullptr)
     {
-        g_R.stageTexture[stage] = nullptr;
-        for(auto& candidate : g_R.textures)
-        {
-            bool bound = false;
-            for(const auto* binding : g_R.stageTexture)
-            {
-                bound = bound || binding == &candidate;
-            }
-            if(!bound && (entry == nullptr || candidate.lastUse < entry->lastUse))
-            {
-                entry = &candidate;
-            }
-        }
+        entry = AcquireTextureSlot(stage);
         if(entry == nullptr)
         {
             return false;
-        }
-        if(entry->image != VK_NULL_HANDLE)
-        {
-            if(!SubmitFrame())
-            {
-                g_R.valid = false;
-                return false;
-            }
-            DestroyTextureEntry(entry);
         }
     }
     if(entry->image == VK_NULL_HANDLE)
@@ -3992,31 +4038,10 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
     }
     if(entry == nullptr)
     {
-        g_R.stageTexture[stage] = nullptr;
-        for(auto& candidate : g_R.textures)
-        {
-            bool bound = false;
-            for(const auto* binding : g_R.stageTexture)
-            {
-                bound = bound || binding == &candidate;
-            }
-            if(!bound && (entry == nullptr || candidate.lastUse < entry->lastUse))
-            {
-                entry = &candidate;
-            }
-        }
+        entry = AcquireTextureSlot(stage);
         if(entry == nullptr)
         {
             return false;
-        }
-        if(entry->image != VK_NULL_HANDLE)
-        {
-            if(!SubmitFrame())
-            {
-                g_R.valid = false;
-                return false;
-            }
-            DestroyTextureEntry(entry);
         }
     }
     if(entry->image == VK_NULL_HANDLE)
