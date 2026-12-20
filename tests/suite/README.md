@@ -194,6 +194,7 @@ after locking the backbuffer.
 | `kernel_trap`| kernel HLE (missing) | calling an unimplemented export is trapped, not crashed     |
 | `kernel_thread` | kernel HLE (threading) | `KeGetCurrentThread`, event lifecycle (`KeInitializeEvent`/`Set`/`Reset`), non-blocking `KeWaitForSingleObject`, `KeDelayExecutionThread`; documents the `PsCreateSystemThread` spawn gap (spawned threads get no Xbox FS selector on Cxbx) |
 | `kernel_pci` | kernel HLE (PCI) | `HalReadWritePCISpace` reads the boot-time PCI configuration space: identity, BARs, interrupt lines and steering of the chipset's functions, absent functions as all ones, byte/word lanes, odd lengths, register wrap, read-only identity, refused NULL and zero-length buffers |
+| `kernel_settings` | kernel HLE (settings) | `ExQueryNonVolatileSetting` and `ExSaveNonVolatileSetting` as the retail kernel answers them: every user and factory record with its registry type and size, the default console (North America, NTSC-M, English), buffer-too-small and unknown-index statuses, zero fill, the whole user, factory and encrypted sections with their checksums, saves that read back |
 | `gfx`        | graphics / video mem | framebuffer get/write/readback + FNV-1a fingerprint         |
 | `nv2a_pmc`   | NV2A PMC / RAMIN     | `PMC_BOOT_0` chip ID, `PMC_ENABLE`, RAMIN write/readback (0xFD MMIO) |
 | `nv2a_intr`  | NV2A interrupts      | `INTR_EN` latch, `PMC_INTR_0` aggregation, write-1-to-clear |
