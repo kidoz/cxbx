@@ -39,12 +39,12 @@ rel_to = "direct"
 rel_db = -10.0
 balance_db = 0.0
 
-# The buffer on the right speaker only.
+# SetMixBins keeps the buffer's -10 dB volume until SetVolume restores it.
 [[audio_tone]]
 name = "bus_right"
 hz = 1000.0
 rel_to = "direct"
-rel_db = 0.0
+rel_db = -10.0
 balance_db = [20.0, 120.0]
 
 # One octave up set on the buffer.
