@@ -16,6 +16,9 @@
 #include "xdk_xtrace.h"
 #include <xgraphics.h>
 
+extern "C" PVOID NTAPI MmAllocateContiguousMemory(ULONG bytes);
+extern "C" VOID NTAPI MmFreeContiguousMemory(PVOID address);
+
 static const D3DCOLOR COL_CLEAR = 0xFF202020;
 
 struct VERTEX
@@ -107,6 +110,28 @@ void __cdecl main()
            swizzled[swz(3, 1)] == linearPixels[17] &&
                swizzled[swz(5, 2)] == linearPixels[27] &&
                swizzled[swz(2, 1)] == 0);
+
+    // A P8 atlas upload through the CPU physical alias must also update
+    // the contiguous storage the GPU reads. Check every byte, including
+    // untouched texels outside the pitched subrectangle.
+    BYTE* atlas = (BYTE*)MmAllocateContiguousMemory(4096);
+    xt_chk("swz.atlas_alloc", 1, atlas != NULL);
+    if(atlas != NULL)
+    {
+        BYTE indices[64];
+        BYTE expected[64];
+        for(int i = 0; i < 64; ++i)
+            indices[i] = (BYTE)(i + 1);
+        memset(atlas, 0xFF, 64);
+        memset(expected, 0xFF, sizeof(expected));
+        for(int y = 0; y < 2; ++y)
+            for(int x = 0; x < 3; ++x)
+                expected[swz(3 + x, 1 + y)] = indices[(2 + y) * 8 + 1 + x];
+        BYTE* alias = (BYTE*)((DWORD)atlas | 0x80000000u);
+        XGSwizzleRect(indices, 8, &source, alias, 8, 8, &dest, 1);
+        xt_chk("swz.alias_rect", 1, memcmp(atlas, expected, sizeof(expected)) == 0);
+        MmFreeContiguousMemory(atlas);
+    }
 
     D3DLOCKED_RECT tlr;
     tlr.pBits = NULL;

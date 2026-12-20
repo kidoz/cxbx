@@ -66,6 +66,7 @@ namespace XTL
 #include "xg_emulation.h"
 }; // namespace XTL
 
+extern "C" BYTE* EmuResolvePhysicalHostSpan(ULONG Address, ULONG Size);
 extern "C" bool EmuWritePhysicalMapBytesFromHle(ULONG Address, const BYTE* Data, ULONG Size);
 
 static void EmuXGCopyToGuest(void* Destination, const void* Source, size_t Size)
@@ -251,6 +252,10 @@ VOID WINAPI XTL::EmuXGSwizzleRect(
         return;
     }
 
+    // Resolve a backed Xbox texture once per upload. An alias that spans
+    // allocations or shadow pages still needs translation at each write.
+    BYTE* const backing = EmuResolvePhysicalHostSpan(
+        reinterpret_cast<ULONG>(pDest), Width * Height * BytesPerPixel);
     const auto masks = EmuXGSwizzleMasks(Width, Height, 1);
     const DWORD firstU = EmuXGSpreadBits(dx, masks.x);
     DWORD v = EmuXGSpreadBits(dy, masks.y);
@@ -261,8 +266,16 @@ VOID WINAPI XTL::EmuXGSwizzleRect(
         DWORD u = firstU;
         for(DWORD x = 0; x < columns; ++x)
         {
-            auto* destination = static_cast<BYTE*>(pDest) + (u | v) * BytesPerPixel;
-            EmuXGCopyToGuest(destination, source + x * BytesPerPixel, BytesPerPixel);
+            const DWORD offset = (u | v) * BytesPerPixel;
+            const auto* pixel = source + x * BytesPerPixel;
+            if(backing != nullptr)
+            {
+                memcpy(backing + offset, pixel, BytesPerPixel);
+            }
+            else
+            {
+                EmuXGCopyToGuest(static_cast<BYTE*>(pDest) + offset, pixel, BytesPerPixel);
+            }
             u = (u - masks.x) & masks.x;
         }
         v = (v - masks.y) & masks.y;

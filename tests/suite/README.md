@@ -275,7 +275,7 @@ after locking the backbuffer.
 | `d3d_shader_lifecycle` | XDK 4627 D3D8 shaders | Create/set/delete pixel shader, repeated delete, and zero-handle safety |
 | `d3d_rendertarget` | XDK 4627 D3D8 surfaces | SetRenderTarget HLE interception, NULL-depth handling, and render/depth restoration |
 | `d3d_stencil_state` | XDK 4627 D3D8 state | StencilFail, variable-count constants, and immediate-mode HLE interception |
-| `d3d_tex_swizzle` | D3D8 HLE fidelity | checks Morton-order uploads, pitched subrectangles, tiled level readback and linear backbuffer descriptors |
+| `d3d_tex_swizzle` | D3D8 HLE fidelity | checks Morton-order uploads, pitched subrectangles, P8 writes through physical aliases, tiled level readback and linear backbuffer descriptors |
 | `d3d_debug` | XDK debug D3D8 | `d3d8d` HLE resolution, debug-marker state/reset, and `D3D__SingleStepPusher` idle barrier |
 | `d3d_perf` | XDK instrumented D3D8 | `d3d8i` HLE resolution, API counters/reset, PIX event nesting, and push-buffer accounting |
 | `d3d_pushbuffer` | XDK D3D8 command stream | push-buffer record/offset/replay, kick/idle, fences, display field, and pixel readback |
