@@ -73,6 +73,7 @@ namespace NtDll
 #include "hw/console_settings.h"
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
+#include "guest_file_path.h"
 #include "shared_runtime_state.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -267,6 +268,7 @@ static const NTSTATUS EmuStatusInsufficientResources = (NTSTATUS)0xC000009A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
 static const NTSTATUS EmuStatusAccessViolation = (NTSTATUS)0xC0000005;
+static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
 
 static NTSTATUS EmuNtStatusOf(cxbx::settings::SettingStatus status)
 {
@@ -388,6 +390,183 @@ static bool EmuIsReadableMemoryRange(const void* Address, SIZE_T Size)
     return true;
 }
 
+// Copies a NUL-terminated guest string into a bounded host buffer. Reads are
+// checked page by page, so an unterminated or truncated guest string fails
+// closed instead of reading past its mapping.
+static bool EmuCopyGuestCString(const char* Source, char* Destination, SIZE_T Capacity)
+{
+    if(Source == NULL || Destination == NULL || Capacity == 0)
+    {
+        return false;
+    }
+
+    Destination[0] = '\0';
+    SIZE_T Written = 0;
+    const char* Cursor = Source;
+    while(Written + 1 < Capacity)
+    {
+        MEMORY_BASIC_INFORMATION MemoryInfo;
+        if(VirtualQuery(Cursor, &MemoryInfo, sizeof(MemoryInfo)) != sizeof(MemoryInfo))
+        {
+            return false;
+        }
+        if(MemoryInfo.State != MEM_COMMIT ||
+           (MemoryInfo.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
+        {
+            return false;
+        }
+
+        const ULONG_PTR RegionStart = (ULONG_PTR)Cursor;
+        const ULONG_PTR RegionEnd = (ULONG_PTR)MemoryInfo.BaseAddress + MemoryInfo.RegionSize;
+        if(RegionEnd <= RegionStart)
+        {
+            return false;
+        }
+
+        const SIZE_T RegionBytes = (SIZE_T)(RegionEnd - RegionStart);
+        SIZE_T Limit = Capacity - 1 - Written;
+        if(RegionBytes < Limit)
+        {
+            Limit = RegionBytes;
+        }
+
+        for(SIZE_T i = 0; i < Limit; ++i)
+        {
+            const char Character = Cursor[i];
+            if(Character == '\0')
+            {
+                Destination[Written] = '\0';
+                return true;
+            }
+            Destination[Written++] = Character;
+        }
+
+        if(RegionBytes > Limit)
+        {
+            return false;
+        }
+
+        Cursor += Limit;
+    }
+
+    return false;
+}
+
+// Converts an already bounded narrow string into a terminated wide buffer.
+static bool EmuCopyAnsiToWide(const char* Source, wchar_t* Destination, SIZE_T Capacity)
+{
+    if(Source == NULL || Destination == NULL || Capacity == 0)
+    {
+        return false;
+    }
+
+    const SIZE_T SourceLength = strlen(Source);
+    if(SourceLength >= Capacity)
+    {
+        return false;
+    }
+
+    const SIZE_T Converted = mbstowcs(Destination, Source, Capacity);
+    if(Converted == (SIZE_T)-1 || Converted >= Capacity)
+    {
+        Destination[0] = L'\0';
+        return false;
+    }
+
+    Destination[Converted] = L'\0';
+    return true;
+}
+
+static bool EmuPathIsWithinRoot(const char* Path, DWORD PathLength, const char* Root, DWORD RootLength)
+{
+    while(RootLength > 1 && Root[RootLength - 1] == '\\')
+    {
+        --RootLength;
+    }
+
+    if(PathLength < RootLength || _strnicmp(Path, Root, RootLength) != 0)
+    {
+        return false;
+    }
+
+    return PathLength == RootLength || Path[RootLength] == '\\';
+}
+
+// A guest-supplied RootDirectory handle is usable only when it is one of the
+// emulator's known drive handles or a directory inside one of those roots.
+static bool EmuRootDirectoryIsAllowed(HANDLE RootDirectory)
+{
+    if(RootDirectory == NULL || RootDirectory == INVALID_HANDLE_VALUE)
+    {
+        return false;
+    }
+
+    const HANDLE KnownRoots[] = {
+        g_hCurDir, g_hTDrive, g_hUDrive, g_hZDrive, g_hXDrive, g_hYDrive
+    };
+    for(SIZE_T i = 0; i < sizeof(KnownRoots) / sizeof(KnownRoots[0]); ++i)
+    {
+        if(KnownRoots[i] != NULL && KnownRoots[i] != INVALID_HANDLE_VALUE &&
+           RootDirectory == KnownRoots[i])
+        {
+            return true;
+        }
+    }
+
+    char Candidate[2048];
+    const DWORD CandidateLength = GetFinalPathNameByHandleA(
+        RootDirectory, Candidate, sizeof(Candidate), FILE_NAME_NORMALIZED);
+    if(CandidateLength == 0 || CandidateLength >= sizeof(Candidate))
+    {
+        return false;
+    }
+
+    for(SIZE_T i = 0; i < sizeof(KnownRoots) / sizeof(KnownRoots[0]); ++i)
+    {
+        const HANDLE Root = KnownRoots[i];
+        if(Root == NULL || Root == INVALID_HANDLE_VALUE)
+        {
+            continue;
+        }
+
+        char RootPath[2048];
+        const DWORD RootLength = GetFinalPathNameByHandleA(
+            Root, RootPath, sizeof(RootPath), FILE_NAME_NORMALIZED);
+        if(RootLength == 0 || RootLength >= sizeof(RootPath))
+        {
+            continue;
+        }
+
+        if(EmuPathIsWithinRoot(Candidate, CandidateLength, RootPath, RootLength))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot Root)
+{
+    switch(Root)
+    {
+        case cxbx::kernel::GuestFileRoot::XbeDirectory:
+            return g_hCurDir;
+        case cxbx::kernel::GuestFileRoot::TData:
+            return g_hTDrive;
+        case cxbx::kernel::GuestFileRoot::UData:
+            return g_hUDrive;
+        case cxbx::kernel::GuestFileRoot::ZCache:
+            return g_hZDrive;
+        case cxbx::kernel::GuestFileRoot::XCache:
+            return g_hXDrive;
+        case cxbx::kernel::GuestFileRoot::YCache:
+            return g_hYDrive;
+        default:
+            return NULL;
+    }
+}
+
 typedef int(__cdecl* EmuGuestExceptionHandler)(PEXCEPTION_RECORD ExceptionRecord, void* EstablisherFrame, PCONTEXT ContextRecord, void* DispatcherContext);
 
 static bool EmuRaiseGuestExceptionRecord(PEXCEPTION_RECORD ExceptionRecord, ULONG GuestEip, ULONG GuestEsp, ULONG GuestEbp)
@@ -442,15 +621,29 @@ static bool EmuRaiseGuestException(NTSTATUS Status, ULONG GuestEip, ULONG GuestE
 
 static bool EmuObjectStringToStdString(xboxkrnl::PSTRING ObjectName, std::string* Value)
 {
-    if(ObjectName == NULL || Value == NULL || ObjectName->Buffer == NULL)
+    if(ObjectName == NULL || Value == NULL ||
+       !EmuIsReadableMemoryRange(ObjectName, sizeof(*ObjectName)) ||
+       ObjectName->Buffer == NULL)
+    {
         return false;
+    }
 
     size_t Length = ObjectName->Length;
     if(Length == 0)
-        Length = strlen(ObjectName->Buffer);
+    {
+        char Buffer[cxbx::kernel::GuestFilePathCapacity] = {};
+        if(!EmuCopyGuestCString(ObjectName->Buffer, Buffer, sizeof(Buffer)))
+        {
+            return false;
+        }
+        Value->assign(Buffer);
+        return !Value->empty();
+    }
 
-    if(Length == 0)
+    if(Length > 4096 || !EmuIsReadableMemoryRange(ObjectName->Buffer, Length))
+    {
         return false;
+    }
 
     Value->assign(ObjectName->Buffer, Length);
     return true;
@@ -933,17 +1126,6 @@ static NTSTATUS EmuOpenHandleForObject(PVOID Object, HANDLE* Handle)
 static bool EmuObjectAttributesName(xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes, std::string* Name)
 {
     return ObjectAttributes != NULL && EmuObjectStringToStdString(ObjectAttributes->ObjectName, Name);
-}
-
-static bool EmuObjectAttributesToHostPath(xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes, std::string* Path)
-{
-    if(!EmuObjectAttributesName(ObjectAttributes, Path))
-        return false;
-
-    if(Path->compare(0, 4, "\\??\\") == 0)
-        Path->erase(0, 4);
-
-    return !Path->empty();
 }
 
 extern "C" BOOLEAN NTAPI EmuMmIsAddressValid(PVOID VirtualAddress)
@@ -7971,7 +8153,7 @@ XBSYSAPI EXPORTNUM(66) NTSTATUS NTAPI xboxkrnl::IoCreateFile(
                "   CreateOptions       : 0x%.08X\n"
                "   Options             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, ObjectAttributes->ObjectName->Buffer,
+               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, "<counted name>",
                IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, Disposition, CreateOptions, Options);
     }
 #endif
@@ -10132,7 +10314,22 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    char* szBuffer = (ObjectAttributes != 0) ? ObjectAttributes->ObjectName->Buffer : 0;
+    char szObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
+    xboxkrnl::OBJECT_ATTRIBUTES Attributes = {};
+    bool HasObjectName = false;
+    if(ObjectAttributes != NULL &&
+       EmuIsReadableMemoryRange(ObjectAttributes, sizeof(*ObjectAttributes)))
+    {
+        xboxkrnl::PSTRING ObjectName = ObjectAttributes->ObjectName;
+        if(ObjectName != NULL &&
+           EmuIsReadableMemoryRange(ObjectName, sizeof(*ObjectName)) &&
+           ObjectName->Buffer != NULL &&
+           EmuCopyGuestCString(ObjectName->Buffer, szObjectName, sizeof(szObjectName)))
+        {
+            Attributes = *ObjectAttributes;
+            HasObjectName = true;
+        }
+    }
 
 // ******************************************************************
 // * debug trace
@@ -10146,12 +10343,14 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
                "   EventType           : 0x%.08X\n"
                "   InitialState        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), EventHandle, ObjectAttributes, szBuffer,
+               GetCurrentThreadId(), EventHandle, ObjectAttributes,
+               HasObjectName ? szObjectName : "",
                EventType, InitialState);
     }
 #endif
 
-    wchar_t wszObjectName[160];
+    wchar_t wszObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
+    bool HasNameAttributes = false;
 
     NtDll::UNICODE_STRING NtUnicodeString;
     NtDll::OBJECT_ATTRIBUTES NtObjAttr;
@@ -10159,19 +10358,18 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
     // ******************************************************************
     // * Initialize Object Attributes
     // ******************************************************************
-    if(szBuffer != 0)
+    if(HasObjectName &&
+       EmuCopyAnsiToWide(szObjectName, wszObjectName, sizeof(wszObjectName) / sizeof(wszObjectName[0])))
     {
-        mbstowcs(wszObjectName, szBuffer, 160);
-
         NtDll::RtlInitUnicodeString(&NtUnicodeString, wszObjectName);
-
-        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, ObjectAttributes->Attributes, ObjectAttributes->RootDirectory, NULL);
+        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, Attributes.Attributes, Attributes.RootDirectory, NULL);
+        HasNameAttributes = true;
     }
 
     // ******************************************************************
     // * Redirect to NtCreateEvent
     // ******************************************************************
-    NTSTATUS ret = NtDll::NtCreateEvent(EventHandle, EVENT_ALL_ACCESS, (szBuffer != 0) ? &NtObjAttr : 0, (NtDll::EVENT_TYPE)EventType, InitialState);
+    NTSTATUS ret = NtDll::NtCreateEvent(EventHandle, EVENT_ALL_ACCESS, HasNameAttributes ? &NtObjAttr : 0, (NtDll::EVENT_TYPE)EventType, InitialState);
     if(FAILED(ret) && EventHandle != NULL)
     {
         *EventHandle = CreateEvent(NULL, EventType == NotificationEvent, InitialState, NULL);
@@ -10183,7 +10381,7 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
         printf("SYNC| create-event tid=0x%lX handle=0x%X type=%u initial=%u name=\"%s\" caller=0x%08lX status=0x%08lX\n",
                GetCurrentThreadId(), EventHandle != NULL ? (uint32)(uintptr_t)*EventHandle : 0,
                (unsigned)EventType, (unsigned)InitialState,
-               szBuffer != 0 ? szBuffer : "", (ULONG)(uintptr_t)_ReturnAddress(), (ULONG)ret);
+               HasObjectName ? szObjectName : "", (ULONG)(uintptr_t)_ReturnAddress(), (ULONG)ret);
         fflush(stdout);
     }
 
@@ -10285,6 +10483,63 @@ static HANDLE EmuCreateBlankPartitionHandle()
     return File;
 }
 
+static bool CopyGuestFileName(xboxkrnl::PSTRING name, char* output, SIZE_T capacity)
+{
+    if(!name || !EmuIsReadableMemoryRange(name, sizeof(*name)))
+    {
+        return false;
+    }
+    const auto value = *name;
+    if(!value.Buffer || value.Length >= capacity || value.Length > value.MaximumLength ||
+       (value.Length && !EmuIsReadableMemoryRange(value.Buffer, value.Length)))
+    {
+        return false;
+    }
+    return cxbx::kernel::CopyFileName(value.Buffer, value.Length, value.MaximumLength, output, capacity);
+}
+
+// Native pointers refer to this request's storage until the NT call returns.
+struct GuestFileRequest
+{
+    char guest[cxbx::kernel::GuestFilePathCapacity]{};
+    char relative[cxbx::kernel::GuestFilePathCapacity]{};
+    wchar_t wide[cxbx::kernel::GuestFilePathCapacity]{};
+    cxbx::kernel::GuestFilePathTranslation translation{};
+    NtDll::UNICODE_STRING name{};
+    NtDll::OBJECT_ATTRIBUTES native{};
+
+    NTSTATUS Resolve(xboxkrnl::POBJECT_ATTRIBUTES source, bool allowWildcard)
+    {
+        if(!source || !EmuIsReadableMemoryRange(source, sizeof(*source)))
+        {
+            return EmuStatusObjectNameInvalid;
+        }
+        const auto attributes = *source;
+        if(!CopyGuestFileName(attributes.ObjectName, guest, sizeof(guest)))
+        {
+            return EmuStatusObjectNameInvalid;
+        }
+        translation = cxbx::kernel::TranslateGuestFilePath(guest, relative, sizeof(relative));
+        if(!translation.valid || (!allowWildcard && translation.wildcard_truncated) ||
+           !EmuCopyAnsiToWide(relative, wide, cxbx::kernel::GuestFilePathCapacity))
+        {
+            return EmuStatusObjectNameInvalid;
+        }
+        HANDLE root = attributes.RootDirectory ? attributes.RootDirectory : g_hCurDir;
+        if(translation.root != cxbx::kernel::GuestFileRoot::None)
+        {
+            root = EmuHandleForGuestRoot(translation.root);
+        }
+        if(!EmuRootDirectoryIsAllowed(root))
+        {
+            return EmuStatusAccessDenied;
+        }
+        NtDll::RtlInitUnicodeString(&name, wide);
+        InitializeObjectAttributes(&native, &name, attributes.Attributes, root, NULL);
+        return STATUS_SUCCESS;
+    }
+};
+
 // ******************************************************************
 // * 0x00BE - NtCreateFile
 // ******************************************************************
@@ -10300,6 +10555,32 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     IN ULONG CreateOptions)
 {
     EmuSwapFS(); // Win2k/XP FS
+
+    GuestFileRequest request;
+    const auto pathStatus = request.Resolve(ObjectAttributes, true);
+    if(pathStatus != STATUS_SUCCESS)
+    {
+        EmuSwapFS();
+        return pathStatus;
+    }
+    const auto& szGuestPath = request.guest;
+    const auto& szBuffer = request.relative;
+    const auto& Translation = request.translation;
+    HANDLE RootDirectory = request.native.RootDirectory;
+    auto& NtObjAttr = request.native;
+
+    if(FileHandle != NULL && !EmuIsWritableMemoryRange(FileHandle, sizeof(*FileHandle)))
+    {
+        printf("EmuKrnl (0x%X): NtCreateFile rejected an unwritable FileHandle pointer.\n", GetCurrentThreadId());
+        EmuSwapFS(); // Xbox FS
+        return EmuStatusAccessViolation;
+    }
+    if(IoStatusBlock != NULL && !EmuIsWritableMemoryRange(IoStatusBlock, sizeof(*IoStatusBlock)))
+    {
+        printf("EmuKrnl (0x%X): NtCreateFile rejected an unwritable IoStatusBlock pointer.\n", GetCurrentThreadId());
+        EmuSwapFS(); // Xbox FS
+        return EmuStatusAccessViolation;
+    }
 
 // ******************************************************************
 // * debug trace
@@ -10318,266 +10599,57 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
                "   CreateDisposition   : 0x%.08X\n"
                "   CreateOptions       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, ObjectAttributes->ObjectName->Buffer,
+               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, szGuestPath,
                IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions);
     }
 #endif
 
-    char ReplaceChar = '\0';
-    int ReplaceIndex = -1;
-
-    // Reject a malformed OBJECT_ATTRIBUTES instead of dereferencing a null/garbage
-    // ObjectName->Buffer: a title (or a soft-mod launcher running post-reboot) can
-    // pass one, and the path parsing below would crash the emulator on it.
-    if(ObjectAttributes == NULL || ObjectAttributes->ObjectName == NULL ||
-       ObjectAttributes->ObjectName->Buffer == NULL ||
-       IsBadReadPtr(ObjectAttributes->ObjectName->Buffer, 4))
-    {
-        printf("EmuKrnl (0x%X): NtCreateFile rejected malformed ObjectAttributes.\n", GetCurrentThreadId());
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusObjectNameInvalid;
-    }
-
-    char* szBuffer = ObjectAttributes->ObjectName->Buffer;
-    char* szOriginalBuffer = szBuffer;
-
-    if(std::strncmp(szBuffer, "\\??\\", 4) == 0)
-        szBuffer += 4;
-
-    // ******************************************************************
-    // * D:\ should map to current directory
-    // ******************************************************************
-    if((szBuffer[0] == 'D' || szBuffer[0] == 'd') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hCurDir;
-
 #ifdef _DEBUG_TRACE
+    if(Translation.root != cxbx::kernel::GuestFileRoot::None)
+    {
         printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$XbePath\\%s\"\n", szBuffer);
+        printf("  Org:\"%s\"\n", szGuestPath);
+        printf("  New:\"%s\"\n", szBuffer);
+    }
 #endif
-    }
-    else if((szBuffer[0] == 'E' || szBuffer[0] == 'e') && szBuffer[1] == ':' && szBuffer[2] == '\\')
+
+    if(Translation.is_partition_root && FileHandle != NULL)
     {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hCurDir;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$XbePath\\%s\"\n", szBuffer);
-#endif
-    }
-    else if((szBuffer[0] == 'T' || szBuffer[0] == 't') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hTDrive;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$CxbxPath\\TDATA\\%s\"\n", szBuffer);
-#endif
-    }
-    else if((szBuffer[0] == 'U' || szBuffer[0] == 'u') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hUDrive;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$CxbxPath\\UDATA\\%s\"\n", szBuffer);
-#endif
-    }
-    else if((szBuffer[0] == 'Z' || szBuffer[0] == 'z') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hZDrive;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$CxbxPath\\CxbxCache\\%s\"\n", szBuffer);
-#endif
-    }
-    // ******************************************************************
-    // * X: and Y: are per-title cache partitions like Z:. Each maps to its
-    // * own initially-empty host directory -- NOT the XBE directory, whose
-    // * entries would otherwise leak into a title's cache/save-container
-    // * scan (Samurai Shodown V retries its save-device enumeration forever
-    // * when x:\ shows the XBE dir's "data" folder without a SaveMeta.xbx).
-    // ******************************************************************
-    else if((szBuffer[0] == 'X' || szBuffer[0] == 'x') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hXDrive;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$CxbxPath\\CxbxCacheX\\%s\"\n", szBuffer);
-#endif
-    }
-    else if((szBuffer[0] == 'Y' || szBuffer[0] == 'y') && szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hYDrive;
-
-#ifdef _DEBUG_TRACE
-        printf("EmuKrnl (0x%X): NtCreateFile Corrected path...\n", GetCurrentThreadId());
-        printf("  Org:\"%s\"\n", szOriginalBuffer);
-        printf("  New:\"$CxbxPath\\CxbxCacheY\\%s\"\n", szBuffer);
-#endif
-    }
-    // ******************************************************************
-    // * Any other DOS drive letter (Q:, C:, F:, G:, ...) maps to the XBE
-    // * directory as well. Drive letters are title-created \?? symlinks on
-    // * hardware -- dashboards lean on them heavily (EvolutionX symlinks its
-    // * home partition to Q: and reads q:\evox.ini before anything else; its
-    // * menu entries use C:/F:/G:). No preset host directory models those
-    // * partitions, and passing the raw name to the host fails with
-    // * STATUS_INVALID_HANDLE, so treat them all like E: above.
-    // ******************************************************************
-    else if(((szBuffer[0] >= 'A' && szBuffer[0] <= 'Z') ||
-             (szBuffer[0] >= 'a' && szBuffer[0] <= 'z')) &&
-            szBuffer[1] == ':' && szBuffer[2] == '\\')
-    {
-        const char DriveLetter = szBuffer[0];
-        szBuffer += 3;
-
-        ObjectAttributes->RootDirectory = g_hCurDir;
-
-        printf("EmuKrnl (0x%X): NtCreateFile mapped drive %c: to the XBE dir: \"%s\"\n",
-               GetCurrentThreadId(), DriveLetter, szBuffer);
-    }
-    // ******************************************************************
-    // * \Device\Harddisk0\PartitionN should map to the XBE directory too,
-    // * so titles that open the raw hard-disk partition (e.g. NestopiaX's ROM
-    // * browser enumerating the disk) find their content instead of failing
-    // * with ACCESS_DENIED and stalling before the UI ever renders.
-    // ******************************************************************
-    else if(_strnicmp(szBuffer, "\\Device\\Harddisk0\\Partition", 27) == 0 &&
-            szBuffer[27] >= '0' && szBuffer[27] <= '9')
-    {
-        const char PartitionNumber = szBuffer[27];
-        szBuffer += 28; // skip "\Device\Harddisk0\PartitionN"
-        while(szBuffer[0] == '\\')
-            szBuffer += 1; // skip separator(s) to leave a relative path
-
-        // The retail dashboard provides E:\CACHE. Keep title cache files isolated
-        // under CxbxCache while preserving the existing mapping for other paths.
-        ObjectAttributes->RootDirectory =
-            (PartitionNumber == '1' && _strnicmp(szBuffer, "CACHE\\", 6) == 0) ? g_hZDrive : g_hCurDir;
-
-        printf("EmuKrnl (0x%X): NtCreateFile mapped hard-disk partition to %s: \"%s\"\n",
-               GetCurrentThreadId(), ObjectAttributes->RootDirectory == g_hZDrive ? "title cache" : "XBE dir",
-               szBuffer);
-
-        if(szBuffer[0] == '\0' && FileHandle != NULL)
+        HANDLE Partition = EmuCreateBlankPartitionHandle();
+        if(Partition != NULL)
         {
-            HANDLE Partition = EmuCreateBlankPartitionHandle();
-            if(Partition != NULL)
+            *FileHandle = Partition;
+            if(IoStatusBlock != NULL)
             {
-                *FileHandle = Partition;
-                if(IoStatusBlock != NULL)
-                {
-                    IoStatusBlock->u1.Status = STATUS_SUCCESS;
-                    IoStatusBlock->Information = (xboxkrnl::ULONG_PTR)(::ULONG_PTR)1; // FILE_OPENED
-                }
-
-                printf("EmuKrnl (0x%X): NtCreateFile created blank backing for partition root.\n",
-                       GetCurrentThreadId());
-                EmuSwapFS(); // Xbox FS
-                return STATUS_SUCCESS;
+                IoStatusBlock->u1.Status = STATUS_SUCCESS;
+                IoStatusBlock->Information = (xboxkrnl::ULONG_PTR)(::ULONG_PTR)1; // FILE_OPENED
             }
+
+            printf("EmuKrnl (0x%X): NtCreateFile created blank backing for partition root.\n",
+                   GetCurrentThreadId());
+            EmuSwapFS(); // Xbox FS
+            return STATUS_SUCCESS;
         }
     }
-
-    // ******************************************************************
-    // * Wildcards: a search pattern names the DIRECTORY to open, so cut the
-    // * path at the separator before the FIRST wildcard component.
-    // *
-    // * The previous scan tracked the LAST '*' instead, which mangled any
-    // * two-wildcard pattern: "bios\*.*" became "bios\*" (not a valid object
-    // * name -- STATUS_OBJECT_NAME_INVALID) rather than "bios". EvolutionX
-    // * enumerates "bios\*.*" and "skin\*.*" to build its menus and got
-    // * nothing back. A single-wildcard pattern ("trainers\*.etm") happened
-    // * to land on the separator and worked, which is why this survived.
-    // ******************************************************************
-    {
-        int FirstWildcard = -1;
-        for(int v = 0; szBuffer[v] != '\0'; v++)
-        {
-            if(szBuffer[v] == '*' || szBuffer[v] == '?')
-            {
-                FirstWildcard = v;
-                break;
-            }
-        }
-
-        if(FirstWildcard >= 0)
-        {
-            // Back up to the separator that ends the directory part; a pattern
-            // with no separator ("*.*") refers to the root itself, which the
-            // RootDirectory handle already denotes.
-            ReplaceIndex = FirstWildcard;
-            while(ReplaceIndex > 0 && szBuffer[ReplaceIndex - 1] != '\\')
-                ReplaceIndex--;
-            if(ReplaceIndex > 0)
-                ReplaceIndex--; // land ON the separator
-
-            // Note: Hack: Not thread safe (if problems occur, create a temp buffer)
-            ReplaceChar = szBuffer[ReplaceIndex];
-            szBuffer[ReplaceIndex] = '\0';
-        }
-    }
-
-    wchar_t wszObjectName[160];
-
-    NtDll::UNICODE_STRING NtUnicodeString;
-    NtDll::OBJECT_ATTRIBUTES NtObjAttr;
 
     // A trailing separator ("dir\") asserts directory-ness on the Xbox kernel,
     // but on the host it makes NtCreateFile report OBJECT_NAME_COLLISION for a
     // name whose final component does not exist, so a FILE_CREATE bootstrap of
-    // a missing cache directory can never succeed. Strip it for the host call
-    // (and force directory semantics, which is what the separator asserted).
-    // Titles bootstrap their cache partitions exactly this way (Arx Fatalis:
-    // FILE_CREATE "Z:\ARXTEMPDATA\").
+    // a missing cache directory can never succeed. The translator already
+    // removed the separator; force directory semantics, which is what the
+    // separator asserted. Titles bootstrap their cache partitions this way
+    // (Arx Fatalis: FILE_CREATE "Z:\ARXTEMPDATA\").
     bool TrailingSeparatorStripped = false;
-    size_t NameLength = strlen(szBuffer);
-    if(ReplaceIndex == -1 && NameLength >= 2 && szBuffer[NameLength - 1] == '\\'
-       && (CreateOptions & FILE_NON_DIRECTORY_FILE) == 0)
+    const size_t NameLength = strlen(szBuffer);
+    if(Translation.trailing_separator && (CreateOptions & FILE_NON_DIRECTORY_FILE) == 0)
     {
-        NameLength--;
         TrailingSeparatorStripped = true;
     }
 
     ULONG HostCreateOptions = CreateOptions;
     if(TrailingSeparatorStripped && (HostCreateOptions & FILE_DIRECTORY_FILE) == 0)
-        HostCreateOptions |= FILE_DIRECTORY_FILE;
-
-    // ******************************************************************
-    // * Initialize Object Attributes
-    // ******************************************************************
     {
-        char szHostName[160];
-        strncpy(szHostName, szBuffer, NameLength);
-        szHostName[NameLength] = '\0';
-        mbstowcs(wszObjectName, szHostName, 160);
-
-        NtDll::RtlInitUnicodeString(&NtUnicodeString, wszObjectName);
-
-        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, ObjectAttributes->Attributes, ObjectAttributes->RootDirectory, NULL);
+        HostCreateOptions |= FILE_DIRECTORY_FILE;
     }
 
     // ******************************************************************
@@ -10585,7 +10657,9 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     // ******************************************************************
     ACCESS_MASK NtDesiredAccess = DesiredAccess;
     if((CreateOptions & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) != 0)
+    {
         NtDesiredAccess |= SYNCHRONIZE;
+    }
 
     NTSTATUS ret = NtDll::NtCreateFile(
         FileHandle, NtDesiredAccess, &NtObjAttr, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock,
@@ -10610,30 +10684,43 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     if(TrailingSeparatorStripped
        && ret == STATUS_OBJECT_NAME_COLLISION
        && CreateDisposition == FILE_CREATE
-       && ObjectAttributes->RootDirectory != NULL)
+       && RootDirectory != NULL)
     {
-        char szHostPath[512];
+        char szHostPath[1024];
         DWORD HostPathLength = GetFinalPathNameByHandleA(
-            ObjectAttributes->RootDirectory, szHostPath, sizeof(szHostPath) - 2, FILE_NAME_NORMALIZED);
+            RootDirectory, szHostPath, sizeof(szHostPath) - 2, FILE_NAME_NORMALIZED);
         if(HostPathLength > 0 && HostPathLength < sizeof(szHostPath) - 2)
         {
             if(szHostPath[HostPathLength - 1] != '\\')
-                szHostPath[HostPathLength++] = '\\';
-            strncpy(szHostPath + HostPathLength, szBuffer, NameLength);
-            szHostPath[HostPathLength + NameLength] = '\0';
-
-            if(RemoveDirectoryA(szHostPath))
             {
-                ret = NtDll::NtCreateFile(
-                    FileHandle, NtDesiredAccess, &NtObjAttr, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock,
-                    (NtDll::LARGE_INTEGER*)AllocationSize, FileAttributes, ShareAccess,
-                    CreateDisposition, HostCreateOptions, NULL, NULL);
-
-                if(ret == STATUS_SUCCESS && FileHandle != NULL)
+                if(HostPathLength + 1 < sizeof(szHostPath) - 1)
                 {
-                    EmuSetUnbufferedFileHandle(
-                        *FileHandle,
-                        (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
+                    szHostPath[HostPathLength++] = '\\';
+                }
+                else
+                {
+                    HostPathLength = 0;
+                }
+            }
+
+            if(HostPathLength > 0 && NameLength < sizeof(szHostPath) - HostPathLength)
+            {
+                memcpy(szHostPath + HostPathLength, szBuffer, NameLength);
+                szHostPath[HostPathLength + NameLength] = '\0';
+
+                if(RemoveDirectoryA(szHostPath))
+                {
+                    ret = NtDll::NtCreateFile(
+                        FileHandle, NtDesiredAccess, &NtObjAttr, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock,
+                        (NtDll::LARGE_INTEGER*)AllocationSize, FileAttributes, ShareAccess,
+                        CreateDisposition, HostCreateOptions, NULL, NULL);
+
+                    if(ret == STATUS_SUCCESS && FileHandle != NULL)
+                    {
+                        EmuSetUnbufferedFileHandle(
+                            *FileHandle,
+                            (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
+                    }
                 }
             }
         }
@@ -10643,22 +10730,17 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     {
         EmuWarning("NtCreateFile Failed (0x%.08X)", ret);
         printf("EmuKrnl (0x%X): NtCreateFile failed path=\"%s\" translated=\"%s\" status=0x%.08X\n",
-               (uint32)GetCurrentThreadId(), szOriginalBuffer, szBuffer, (uint32)ret);
+               (uint32)GetCurrentThreadId(), szGuestPath, szBuffer, (uint32)ret);
     }
 
     if(EmuFileIoTraceEnabled())
     {
         printf("FIO| open tid=0x%X path=\"%s\" access=0x%.08X disp=0x%X opts=0x%X status=0x%.08X handle=0x%X\n",
-               (uint32)GetCurrentThreadId(), szOriginalBuffer, (uint32)DesiredAccess,
+               (uint32)GetCurrentThreadId(), szGuestPath, (uint32)DesiredAccess,
                (uint32)CreateDisposition, (uint32)CreateOptions, (uint32)ret,
-               FAILED(ret) ? 0 : (uint32)*FileHandle);
+               (FAILED(ret) || FileHandle == NULL) ? 0 : (uint32)*FileHandle);
     }
 
-    // ******************************************************************
-    // * Restore original buffer
-    // ******************************************************************
-    if(ReplaceIndex != -1)
-        szBuffer[ReplaceIndex] = ReplaceChar;
 
     // NOTE: We can map this to IoCreateFile once implemented (if ever necessary)
     //       xboxkrnl::IoCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, 0);
@@ -10693,9 +10775,25 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     }
 #endif
 
-    char* szBuffer = (ObjectAttributes != 0) ? ObjectAttributes->ObjectName->Buffer : 0;
+    char szObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
+    xboxkrnl::OBJECT_ATTRIBUTES Attributes = {};
+    bool HasObjectName = false;
+    if(ObjectAttributes != NULL &&
+       EmuIsReadableMemoryRange(ObjectAttributes, sizeof(*ObjectAttributes)))
+    {
+        xboxkrnl::PSTRING ObjectName = ObjectAttributes->ObjectName;
+        if(ObjectName != NULL &&
+           EmuIsReadableMemoryRange(ObjectName, sizeof(*ObjectName)) &&
+           ObjectName->Buffer != NULL &&
+           EmuCopyGuestCString(ObjectName->Buffer, szObjectName, sizeof(szObjectName)))
+        {
+            Attributes = *ObjectAttributes;
+            HasObjectName = true;
+        }
+    }
 
-    wchar_t wszObjectName[160];
+    wchar_t wszObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
+    bool HasNameAttributes = false;
 
     NtDll::UNICODE_STRING NtUnicodeString;
     NtDll::OBJECT_ATTRIBUTES NtObjAttr;
@@ -10703,16 +10801,15 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     // ******************************************************************
     // * Initialize Object Attributes
     // ******************************************************************
-    if(szBuffer != 0)
+    if(HasObjectName &&
+       EmuCopyAnsiToWide(szObjectName, wszObjectName, sizeof(wszObjectName) / sizeof(wszObjectName[0])))
     {
-        mbstowcs(wszObjectName, szBuffer, 160);
-
         NtDll::RtlInitUnicodeString(&NtUnicodeString, wszObjectName);
-
-        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, ObjectAttributes->Attributes, ObjectAttributes->RootDirectory, NULL);
+        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, Attributes.Attributes, Attributes.RootDirectory, NULL);
+        HasNameAttributes = true;
     }
 
-    NTSTATUS ret = NtDll::NtCreateMutant(MutantHandle, MUTANT_ALL_ACCESS, (szBuffer != 0) ? &NtObjAttr : 0, InitialOwner);
+    NTSTATUS ret = NtDll::NtCreateMutant(MutantHandle, MUTANT_ALL_ACCESS, HasNameAttributes ? &NtObjAttr : 0, InitialOwner);
     if(FAILED(ret) && MutantHandle != NULL)
     {
         *MutantHandle = CreateMutex(NULL, InitialOwner, NULL);
@@ -10793,22 +10890,16 @@ extern "C" NTSTATUS NTAPI EmuNtDeleteFile(IN xboxkrnl::POBJECT_ATTRIBUTES Object
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    std::string Path;
-    NTSTATUS Status = EmuStatusObjectNameInvalid;
-    if(EmuObjectAttributesToHostPath(ObjectAttributes, &Path))
+    GuestFileRequest request;
+    NTSTATUS status = request.Resolve(ObjectAttributes, false);
+    if(status == STATUS_SUCCESS)
     {
-        if(DeleteFileA(Path.c_str()))
-            Status = STATUS_SUCCESS;
-        else
-            Status = (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND) ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_UNSUCCESSFUL;
+        status = request.relative[0] && NtDll::NtDeleteFile
+                     ? NtDll::NtDeleteFile(&request.native)
+                     : EmuStatusObjectNameInvalid;
     }
-
-    printf("EmuKrnl (0x%lX): NtDeleteFile path=\"%s\" status=0x%.08lX.\n",
-           GetCurrentThreadId(), Path.c_str(), Status);
-
-    EmuSwapFS(); // Xbox FS
-
-    return Status;
+    EmuSwapFS();
+    return status;
 }
 
 static void EmuCompleteIoStatus(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, ::ULONG_PTR Information)
@@ -11153,7 +11244,7 @@ XBSYSAPI EXPORTNUM(202) NTSTATUS NTAPI xboxkrnl::NtOpenFile(
                "   ShareAccess         : 0x%.08X\n"
                "   CreateOptions       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, ObjectAttributes->ObjectName->Buffer,
+               GetCurrentThreadId(), FileHandle, DesiredAccess, ObjectAttributes, "<counted name>",
                IoStatusBlock, ShareAccess, OpenOptions);
         EmuSwapFS(); // Xbox FS
     }
@@ -11208,6 +11299,14 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 {
     EmuSwapFS(); // Win2k/XP FS
 
+    char szFileMask[cxbx::kernel::GuestFilePathCapacity] = {};
+    const bool HasFileMask = FileMask != nullptr;
+    if(HasFileMask && !CopyGuestFileName(FileMask, szFileMask, sizeof(szFileMask)))
+    {
+        EmuSwapFS();
+        return EmuStatusObjectNameInvalid;
+    }
+
 // ******************************************************************
 // * debug trace
 // ******************************************************************
@@ -11228,7 +11327,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
                ");\n",
                GetCurrentThreadId(), FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
                FileInformation, Length, FileInformationClass, FileMask,
-               (FileMask != 0) ? FileMask->Buffer : "", RestartScan);
+               HasFileMask ? szFileMask : "", RestartScan);
     }
 #endif
 
@@ -11237,23 +11336,34 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
     if(FileInformationClass != 1) // Due to unicode->string conversion
         EmuCleanup("Unsupported FileInformationClass");
 
+    if(FileInformation == NULL)
+    {
+        EmuSwapFS(); // Xbox FS
+        return EmuStatusInvalidParameter;
+    }
+
     NtDll::UNICODE_STRING NtFileMask;
 
-    wchar_t wszObjectName[160];
+    wchar_t wszObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
 
     // ******************************************************************
     // * Initialize FileMask
     // ******************************************************************
+    if(!EmuCopyAnsiToWide(HasFileMask ? szFileMask : "", wszObjectName,
+                          sizeof(wszObjectName) / sizeof(wszObjectName[0])))
     {
-        if(FileMask != 0)
-            mbstowcs(wszObjectName, FileMask->Buffer, 160);
-        else
-            mbstowcs(wszObjectName, "", 160);
-
-        NtDll::RtlInitUnicodeString(&NtFileMask, wszObjectName);
+        EmuSwapFS(); // Xbox FS
+        return EmuStatusObjectNameInvalid;
     }
 
+    NtDll::RtlInitUnicodeString(&NtFileMask, wszObjectName);
+
     NtDll::FILE_DIRECTORY_INFORMATION* FileDirInfo = (NtDll::FILE_DIRECTORY_INFORMATION*)malloc(0x40 + 160 * 2);
+    if(FileDirInfo == NULL)
+    {
+        EmuSwapFS(); // Xbox FS
+        return EmuStatusInsufficientResources;
+    }
 
     char* mbstr = FileInformation->FileName;
     wchar_t* wcstr = FileDirInfo->FileName;
@@ -11295,7 +11405,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
     {
         printf("FIO| querydir tid=0x%X handle=0x%X mask=\"%s\" class=%u restart=%u status=0x%.08X name=\"%s\"\n",
                (uint32)GetCurrentThreadId(), (uint32)FileHandle,
-               (FileMask != 0) ? FileMask->Buffer : "", (uint32)FileInformationClass,
+               HasFileMask ? szFileMask : "", (uint32)FileInformationClass,
                (uint32)RestartScan, (uint32)ret, FAILED(ret) ? "" : FileInformation->FileName);
     }
 
@@ -11316,43 +11426,14 @@ XBSYSAPI EXPORTNUM(210) NTSTATUS NTAPI xboxkrnl::NtQueryFullAttributesFile(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
+    GuestFileRequest request;
+    NTSTATUS status = request.Resolve(ObjectAttributes, false);
+    if(status == STATUS_SUCCESS)
     {
-        printf("EmuKrnl (0x%X): NtQueryFullAttributesFile\n"
-               "(\n"
-               "   ObjectAttributes    : 0x%.08X (%s)\n"
-               "   Attributes          : 0x%.08X\n"
-               ");\n",
-               GetCurrentThreadId(), ObjectAttributes, ObjectAttributes->ObjectName->Buffer, Attributes);
+        status = NtDll::NtQueryFullAttributesFile(&request.native, Attributes);
     }
-#endif
-
-    char* szBuffer = ObjectAttributes->ObjectName->Buffer;
-
-    wchar_t wszObjectName[160];
-
-    NtDll::UNICODE_STRING NtUnicodeString;
-    NtDll::OBJECT_ATTRIBUTES NtObjAttr;
-
-    // ******************************************************************
-    // * Initialize Object Attributes
-    // ******************************************************************
-    {
-        mbstowcs(wszObjectName, szBuffer, 160);
-
-        NtDll::RtlInitUnicodeString(&NtUnicodeString, wszObjectName);
-
-        InitializeObjectAttributes(&NtObjAttr, &NtUnicodeString, ObjectAttributes->Attributes, ObjectAttributes->RootDirectory, NULL);
-    }
-
-    NTSTATUS ret = NtDll::NtQueryFullAttributesFile(&NtObjAttr, Attributes);
-
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
+    EmuSwapFS();
+    return status;
 }
 
 // ******************************************************************

@@ -829,6 +829,8 @@ extern "C"
     extern FPTR_NtQueryVolumeInformationFile NtQueryVolumeInformationFile;
     extern FPTR_NtCreateEvent NtCreateEvent;
     extern FPTR_NtCreateMutant NtCreateMutant;
+    using FPTR_NtDeleteFile = NTSTATUS(NTAPI*)(POBJECT_ATTRIBUTES);
+    extern FPTR_NtDeleteFile NtDeleteFile;
     extern FPTR_NtCreateFile NtCreateFile;
     extern FPTR_NtReadFile NtReadFile;
     extern FPTR_NtWriteFile NtWriteFile;

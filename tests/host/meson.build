@@ -127,6 +127,14 @@ host_pci_config_space_test = executable(
   install : false,
 )
 
+# Guest file-path translation and containment for NtCreateFile.
+host_guest_file_path_test = executable(
+  'host_guest_file_path_test',
+  'guest_file_path.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+  install : false,
+)
+
 # The console's non-volatile settings store behind ExQueryNonVolatileSetting
 # and ExSaveNonVolatileSetting.
 host_console_settings_test = executable(
@@ -147,6 +155,13 @@ if build_host_asan
   test(
     'host-pci-config-space',
     host_pci_config_space_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
+  test(
+    'host-guest-file-path',
+    host_guest_file_path_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -415,6 +430,7 @@ if build_host_asan
 else
   test('host-yuy2-conversion', host_yuy2_test)
   test('host-pci-config-space', host_pci_config_space_test)
+  test('host-guest-file-path', host_guest_file_path_test)
   test('host-console-settings', host_console_settings_test)
   test('host-nv2a-device-state', host_nv2a_device_state_test)
   test('host-nv2a-pfifo', host_nv2a_pfifo_test)
