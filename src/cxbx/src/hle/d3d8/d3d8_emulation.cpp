@@ -6455,7 +6455,8 @@ struct EmuSwizzledTextureInfo
     DWORD dwWidth;
     DWORD dwHeight;
     bool bLockPathUsed;   // a LockRect wrapper wrote this texture: trust it
-    bool bGuestCommitted; // the one-shot Data-pointer upload already ran
+    bool bGuestCommitted; // the Data-pointer upload already ran
+    bool bTiledGuestLevel = false; // level zero was written through its tiled surface
 };
 
 static std::vector<EmuSwizzledTextureInfo> g_EmuSwizzledTextures;
@@ -8010,6 +8011,8 @@ static const EmuSwizzledSurfaceLink* EmuFindSwizzledSurfaceLink(
     return nullptr;
 }
 
+static void EmuCommitSwizzledTexture(XTL::IDirect3DBaseTexture8* pBaseTexture);
+
 // CopyRects (or any host blit) into a texture's level surface updates the
 // host texture behind the container's back. Bake the capture into the host
 // texture and drop it so the bind pull falls back to the authoritative host
@@ -8029,6 +8032,15 @@ static void EmuInvalidateTextureContainerForSurface(
     if(EmuFindTextureContainerLockByHost(pLink->pHostTexture) != nullptr)
     {
         return;
+    }
+    if(pLink->dwLevel == 0)
+    {
+        if(auto* info = EmuFindSwizzledTexture(pLink->pHostTexture);
+           info != nullptr && info->bTiledGuestLevel)
+        {
+            EmuCommitSwizzledTexture(pLink->pHostTexture);
+            info->bTiledGuestLevel = false;
+        }
     }
     EmuBakeHostTextureFromContainer(pLink->pHostTexture);
     EmuForgetTextureContainerState(pLink->pHostTexture);
@@ -8271,6 +8283,34 @@ static void EmuCommitSwizzledTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
     }
 
     info->dwDirtyLevels = 0;
+}
+
+// A full tiled write to a swizzled level and a subsequent read through
+// either interface share the texture's Morton-order storage. Converting
+// that storage to host rows is deferred until the next sampling operation.
+static bool EmuMapTiledGuestLevel(XTL::IDirect3DBaseTexture8* texture,
+                                  DWORD data, XTL::D3DLOCKED_RECT* locked, bool readOnly)
+{
+    auto* info = EmuFindSwizzledTexture(texture);
+    if(info == nullptr || info->pGuestData == nullptr || locked == nullptr ||
+       reinterpret_cast<DWORD>(info->pGuestData) != data ||
+       info->bLockPathUsed || (readOnly && !info->bTiledGuestLevel))
+    {
+        return false;
+    }
+    const auto pitch = static_cast<std::uint64_t>(info->dwWidth) * info->dwBPP;
+    if(pitch == 0 || info->dwHeight == 0 || pitch > info->dwGuestSize / info->dwHeight)
+    {
+        return false;
+    }
+    if(!readOnly)
+    {
+        info->bTiledGuestLevel = true;
+        info->bGuestCommitted = false;
+    }
+    locked->Pitch = static_cast<LONG>(pitch);
+    locked->pBits = info->pGuestData;
+    return true;
 }
 
 // ******************************************************************
@@ -12918,6 +12958,14 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
 
         if(Flags & EMU_D3DLOCK_TILED)
         {
+            const auto* link = EmuFindSwizzledSurfaceLink(pSurface8);
+            if(pRect == nullptr && link != nullptr && link->dwLevel == 0 &&
+               EmuMapTiledGuestLevel(link->pHostTexture, pThis->Data, pLockedRect,
+                                     (Flags & EMU_D3DLOCK_READONLY) != 0))
+            {
+                EmuSwapFS();
+                return D3D_OK;
+            }
             hRet = EmuLockTiledSurface(pThis, pLockedRect, pRect, Flags);
             if(FAILED(hRet))
                 printf("*Warning* D3DLOCK_TILED failed, falling back to linear LockRect\n");
@@ -13195,6 +13243,13 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
 
     if(Flags & !(0x80 | 0x40))
         EmuCleanup("EmuIDirect3DTexture8_LockRect: Unknown Flags! (0x%.08X)", Flags);
+
+    if(Level == 0 && pRect == nullptr && (Flags & EMU_D3DLOCK_READONLY) != 0 &&
+       EmuMapTiledGuestLevel(pTexture8, pThis->Data, pLockedRect, true))
+    {
+        EmuSwapFS();
+        return D3D_OK;
+    }
 
     // Commit any pending Morton-order write before releasing its lock.
     EmuCommitSwizzledTexture(pTexture8);

@@ -39,6 +39,8 @@
 
 #include <windows.h>
 
+#include <bit>
+#include <cstdint>
 #include <vector>
 
 #include "emulation_runtime.h"
@@ -120,6 +122,55 @@ PVOID WINAPI XTL::EmuXGIsSwizzledFormat(
     return FALSE;
 }
 
+// Interleave only the bits present in each dimension. For a non-square
+// texture the longer axis owns the remaining high bits.
+struct SwizzleMasks
+{
+    DWORD x = 0;
+    DWORD y = 0;
+    DWORD z = 0;
+};
+
+static SwizzleMasks EmuXGSwizzleMasks(DWORD width, DWORD height, DWORD depth)
+{
+    SwizzleMasks masks;
+    DWORD output = 1;
+    for(DWORD bit = 1; bit != 0 && (bit < width || bit < height || bit < depth); bit <<= 1)
+    {
+        if(bit < width)
+        {
+            masks.x |= output;
+            output <<= 1;
+        }
+        if(bit < height)
+        {
+            masks.y |= output;
+            output <<= 1;
+        }
+        if(bit < depth)
+        {
+            masks.z |= output;
+            output <<= 1;
+        }
+    }
+    return masks;
+}
+
+static DWORD EmuXGSpreadBits(DWORD value, DWORD mask)
+{
+    DWORD result = 0;
+    while(mask != 0)
+    {
+        if(value & 1)
+        {
+            result |= mask & (0u - mask);
+        }
+        mask &= mask - 1;
+        value >>= 1;
+    }
+    return result;
+}
+
 // ******************************************************************
 // * func: EmuXGSwizzleRect
 // ******************************************************************
@@ -171,54 +222,50 @@ VOID WINAPI XTL::EmuXGSwizzleRect(
     }
 #endif
 
-    const LONG sourceLeft = (pRect != NULL) ? pRect->left : 0;
-    const LONG sourceTop = (pRect != NULL) ? pRect->top : 0;
-    LONG copyWidth = (pRect != NULL) ? pRect->right - pRect->left
-                                     : static_cast<LONG>(Width);
-    LONG copyHeight = (pRect != NULL) ? pRect->bottom - pRect->top
-                                      : static_cast<LONG>(Height);
-    const LONG destinationLeft = (pPoint != NULL) ? pPoint->x : 0;
-    const LONG destinationTop = (pPoint != NULL) ? pPoint->y : 0;
-
-    if(pSource == nullptr || pDest == nullptr || sourceLeft < 0 || sourceTop < 0 ||
-       destinationLeft < 0 || destinationTop < 0 || copyWidth <= 0 ||
-       copyHeight <= 0 || destinationLeft >= static_cast<LONG>(Width) ||
-       destinationTop >= static_cast<LONG>(Height) || BytesPerPixel == 0)
+    const LONG left = pRect ? pRect->left : 0;
+    const LONG top = pRect ? pRect->top : 0;
+    const LONG dx = pPoint ? pPoint->x : 0;
+    const LONG dy = pPoint ? pPoint->y : 0;
+    if(!pSource || !pDest || !std::has_single_bit(Width) || !std::has_single_bit(Height) ||
+       left < 0 || top < 0 || dx < 0 || dy < 0 ||
+       static_cast<DWORD>(dx) >= Width || static_cast<DWORD>(dy) >= Height ||
+       (pRect && (pRect->right <= left || pRect->bottom <= top)) ||
+       BytesPerPixel == 0 || Width > MAXDWORD / Height / BytesPerPixel)
     {
-        EmuSwapFS(); // Xbox FS
+        EmuSwapFS();
         return;
     }
 
-    if(destinationLeft + copyWidth > static_cast<LONG>(Width))
+    const DWORD requestedWidth = pRect ? static_cast<DWORD>(pRect->right - left) : Width;
+    const DWORD requestedHeight = pRect ? static_cast<DWORD>(pRect->bottom - top) : Height;
+    const DWORD columns = min(requestedWidth, Width - dx);
+    const DWORD rows = min(requestedHeight, Height - dy);
+    const std::uint64_t rowEnd = (static_cast<std::uint64_t>(left) + columns) * BytesPerPixel;
+    const std::uint64_t stride = Pitch ? Pitch : rowEnd;
+    if(rowEnd > stride || stride > MAXDWORD ||
+       (static_cast<std::uint64_t>(top) + rows - 1) * stride + rowEnd >
+           MAXDWORD - reinterpret_cast<std::uintptr_t>(pSource) ||
+       Width * Height * BytesPerPixel > MAXDWORD - reinterpret_cast<std::uintptr_t>(pDest))
     {
-        copyWidth = static_cast<LONG>(Width) - destinationLeft;
-    }
-    if(destinationTop + copyHeight > static_cast<LONG>(Height))
-    {
-        copyHeight = static_cast<LONG>(Height) - destinationTop;
+        EmuSwapFS();
+        return;
     }
 
-    // Host D3D textures expose linear LockRect storage. XGSwizzleRect normally
-    // produces Xbox Morton-order bytes, but the HLE hook must translate that
-    // result into the host representation instead. Copy the selected source
-    // rectangle into the packed linear destination and preserve the physical
-    // map fallback used when the destination is guest-visible memory.
-    const DWORD sourcePitch =
-        Pitch != 0 ? Pitch : static_cast<DWORD>(copyWidth) * BytesPerPixel;
-    const DWORD destinationPitch = Width * BytesPerPixel;
-    const std::size_t rowBytes =
-        static_cast<std::size_t>(copyWidth) * BytesPerPixel;
-    for(LONG y = 0; y < copyHeight; ++y)
+    const auto masks = EmuXGSwizzleMasks(Width, Height, 1);
+    const DWORD firstU = EmuXGSpreadBits(dx, masks.x);
+    DWORD v = EmuXGSpreadBits(dy, masks.y);
+    for(DWORD y = 0; y < rows; ++y)
     {
-        BYTE* destination =
-            static_cast<BYTE*>(pDest) +
-            static_cast<std::size_t>(destinationTop + y) * destinationPitch +
-            static_cast<std::size_t>(destinationLeft) * BytesPerPixel;
-        const BYTE* source =
-            static_cast<const BYTE*>(pSource) +
-            static_cast<std::size_t>(sourceTop + y) * sourcePitch +
-            static_cast<std::size_t>(sourceLeft) * BytesPerPixel;
-        EmuXGCopyToGuest(destination, source, rowBytes);
+        const auto* source = static_cast<const BYTE*>(pSource) +
+                             (top + y) * static_cast<DWORD>(stride) + left * BytesPerPixel;
+        DWORD u = firstU;
+        for(DWORD x = 0; x < columns; ++x)
+        {
+            auto* destination = static_cast<BYTE*>(pDest) + (u | v) * BytesPerPixel;
+            EmuXGCopyToGuest(destination, source + x * BytesPerPixel, BytesPerPixel);
+            u = (u - masks.x) & masks.x;
+        }
+        v = (v - masks.y) & masks.y;
     }
 
     EmuSwapFS(); // Xbox FS
@@ -240,79 +287,8 @@ VOID WINAPI XTL::EmuXGUnswizzleRect(
     POINT poDst,
     DWORD dwBPP)
 {
-    DWORD dwOffsetU = 0, dwMaskU = 0;
-    DWORD dwOffsetV = 0, dwMaskV = 0;
-    DWORD dwOffsetW = 0, dwMaskW = 0;
-
-    DWORD i = 1;
-    DWORD j = 1;
-
-    while((i < dwWidth) || (i < dwHeight) || (i < dwDepth))
-    {
-        if(i < dwWidth)
-        {
-            dwMaskU |= j;
-            j <<= 1;
-        }
-
-        if(i < dwHeight)
-        {
-            dwMaskV |= j;
-            j <<= 1;
-        }
-
-        if(i < dwDepth)
-        {
-            dwMaskW |= j;
-            j <<= 1;
-        }
-
-        i <<= 1;
-    }
-
-    DWORD dwSU = 0;
-    DWORD dwSV = 0;
-    DWORD dwSW = 0;
-    DWORD dwMaskMax = 0;
-
-    // get the biggest mask
-    if(dwMaskU > dwMaskV)
-        dwMaskMax = dwMaskU;
-    else
-        dwMaskMax = dwMaskV;
-    if(dwMaskW > dwMaskMax)
-        dwMaskMax = dwMaskW;
-
-    for(i = 1; i <= dwMaskMax; i <<= 1)
-    {
-        if(i <= dwMaskU)
-        {
-            if(dwMaskU & i)
-                dwSU |= (dwOffsetU & i);
-            else
-                dwOffsetU <<= 1;
-        }
-
-        if(i <= dwMaskV)
-        {
-            if(dwMaskV & i)
-                dwSV |= (dwOffsetV & i);
-            else
-                dwOffsetV <<= 1;
-        }
-
-        if(i <= dwMaskW)
-        {
-            if(dwMaskW & i)
-                dwSW |= (dwOffsetW & i);
-            else
-                dwOffsetW <<= 1;
-        }
-    }
-
-    DWORD dwW = dwSW;
-    DWORD dwV = dwSV;
-    DWORD dwU = dwSU;
+    const auto masks = EmuXGSwizzleMasks(dwWidth, dwHeight, dwDepth);
+    DWORD dwW = 0;
 
     // A title can register a texture whose declared dimensions imply more
     // swizzled source bytes than its actual data buffer holds; the Morton walk
@@ -326,23 +302,23 @@ VOID WINAPI XTL::EmuXGUnswizzleRect(
     {
         for(DWORD z = 0; z < dwDepth; z++)
         {
-            dwV = dwSV;
+            DWORD dwV = 0;
 
             for(DWORD y = 0; y < dwHeight; y++)
             {
-                dwU = dwSU;
+                DWORD dwU = 0;
 
                 for(DWORD x = 0; x < dwWidth; x++)
                 {
                     memcpy(pDstBuff, &((BYTE*)pSrcBuff)[(dwU | dwV | dwW) * dwBPP], dwBPP);
                     pDstBuff = (PVOID)(((DWORD)pDstBuff) + dwBPP);
 
-                    dwU = (dwU - dwMaskU) & dwMaskU;
+                    dwU = (dwU - masks.x) & masks.x;
                 }
                 pDstBuff = (PVOID)(((DWORD)pDstBuff) + (dwPitch - dwWidth * dwBPP));
-                dwV = (dwV - dwMaskV) & dwMaskV;
+                dwV = (dwV - masks.y) & masks.y;
             }
-            dwW = (dwW - dwMaskW) & dwMaskW;
+            dwW = (dwW - masks.z) & masks.z;
         }
     }
     __except(EXCEPTION_EXECUTE_HANDLER)

@@ -14,6 +14,7 @@
 // 2x2-block corner texels linear and correct agree; sample points below are
 // chosen where they differ.)
 #include "xdk_xtrace.h"
+#include <xgraphics.h>
 
 static const D3DCOLOR COL_CLEAR = 0xFF202020;
 
@@ -63,7 +64,7 @@ void __cdecl main()
     ZeroMemory(&d3dpp, sizeof(d3dpp));
     d3dpp.BackBufferWidth = 640;
     d3dpp.BackBufferHeight = 480;
-    d3dpp.BackBufferFormat = D3DFMT_X8R8G8B8;
+    d3dpp.BackBufferFormat = D3DFMT_LIN_X8R8G8B8;
     d3dpp.BackBufferCount = 1;
     d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
 
@@ -87,6 +88,25 @@ void __cdecl main()
     for(int y = 0; y < 8; y++)
         for(int x = 0; x < 8; x++)
             g_upload[swz(x, y)] = texel_color(x, y);
+
+    // Match XG's output against independently interleaved addresses.
+    DWORD linearPixels[64];
+    DWORD swizzled[64];
+    for(int i = 0; i < 64; ++i)
+        linearPixels[i] = texel_color(i % 8, i / 8);
+    memset(swizzled, 0, sizeof(swizzled));
+    XGSwizzleRect(linearPixels, 0, NULL, swizzled, 8, 8, NULL, 4);
+    xt_chk("swz.xg_full", 1, memcmp(swizzled, g_upload, sizeof(g_upload)) == 0);
+
+    // Non-square destination, pitched source and an untouched control.
+    RECT source = { 1, 2, 4, 4 };
+    POINT dest = { 3, 1 };
+    memset(swizzled, 0, sizeof(swizzled));
+    XGSwizzleRect(linearPixels, 32, &source, swizzled, 8, 4, &dest, 4);
+    xt_chk("swz.xg_rect", 1,
+           swizzled[swz(3, 1)] == linearPixels[17] &&
+               swizzled[swz(5, 2)] == linearPixels[27] &&
+               swizzled[swz(2, 1)] == 0);
 
     D3DLOCKED_RECT tlr;
     tlr.pBits = NULL;
@@ -122,6 +142,27 @@ void __cdecl main()
     xt_chk_u32("d3d.surface_desc_width", 8, surfaceDesc.Width);
     xt_chk_u32("d3d.surface_desc_height", 8, surfaceDesc.Height);
 
+    // A thumbnail conversion writes a tiled level, then reads the same
+    // Morton data through the parent texture and through the level again.
+    if(pSurface != NULL)
+    {
+        D3DLOCKED_RECT write = { 0 };
+        D3DSurface_LockRect(pSurface, &write, NULL, D3DLOCK_TILED);
+        xt_chk("swz.tiled_write", 1, write.pBits != NULL);
+        if(write.pBits != NULL)
+        {
+            memcpy(write.pBits, g_upload, sizeof(g_upload));
+            D3DLOCKED_RECT read = { 0 };
+            D3DTexture_LockRect(pSurfaceTex, 0, &read, NULL, D3DLOCK_READONLY);
+            xt_chk("swz.tiled_texture_read", 1,
+                   read.pBits != NULL && memcmp(read.pBits, g_upload, sizeof(g_upload)) == 0);
+            read.pBits = NULL;
+            D3DSurface_LockRect(pSurface, &read, NULL, D3DLOCK_TILED | D3DLOCK_READONLY);
+            xt_chk("swz.tiled_surface_read", 1,
+                   read.pBits != NULL && memcmp(read.pBits, g_upload, sizeof(g_upload)) == 0);
+        }
+    }
+
     D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET, COL_CLEAR, 1.0f, 0);
     D3DDevice_SetRenderState_CullMode(D3DCULL_NONE);
     D3DDevice_SetTexture(0, pTex);
@@ -142,6 +183,12 @@ void __cdecl main()
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
     if(pBB != NULL)
     {
+        D3DSURFACE_DESC backDesc;
+        memset(&backDesc, 0, sizeof(backDesc));
+        D3DSurface_GetDesc(pBB, &backDesc);
+        xt_chk_u32("swz.back_width", 640, backDesc.Width);
+        xt_chk_u32("swz.back_height", 480, backDesc.Height);
+        xt_chk_u32("swz.back_format", D3DFMT_LIN_X8R8G8B8, backDesc.Format);
         D3DLOCKED_RECT lr;
         lr.pBits = NULL;
         D3DSurface_LockRect(pBB, &lr, NULL, D3DLOCK_READONLY);
