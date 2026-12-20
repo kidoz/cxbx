@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe ds_routing
+#result ds_routing verdict=PASS checks=74 fail=0

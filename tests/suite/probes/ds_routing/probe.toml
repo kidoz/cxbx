@@ -1,0 +1,82 @@
+# XDK-toolchain probe (see xdk_smoke): DSOUND HLE output-buffer routing -- a
+# voice routed into a DSBCAPS_MIXIN buffer with SetOutputBuffer is heard
+# through that buffer: on its mixbins, at its mixbin volumes and its SetVolume,
+# at the pitch set on it. The guest checks the assignment GetVoiceProperties
+# reports and the pitch; the runner checks the sounds against a loopback
+# recording of the run ([[audio_tone]], see tests/suite/README.md, "Audio
+# expectations").
+tags = ["xdk", "audio"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
+
+# One table per sound, in the order main.cpp plays them. Levels are relative
+# to `direct`; balance is right minus left in dB. The two silent steps (a
+# source and then a stream un-routed off the input mixbin alone) have no
+# table, and the step with both the voice's own mixbins and the input mixbin
+# is not played. `direct` is the half-amplitude sine (-9 dBFS) behind the 6 dB
+# of headroom a 2D voice starts with. Routing by itself is inaudible: a mono
+# channel keeps its whole power and the buffer sits at volume 0 on both
+# speakers.
+[[audio_tone]]
+name = "direct"
+hz = 1000.0
+db = [-17.0, -13.0]
+
+[[audio_tone]]
+name = "routed"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
+balance_db = 0.0
+
+# The buffer's SetVolume.
+[[audio_tone]]
+name = "bus_quiet"
+hz = 1000.0
+rel_to = "direct"
+rel_db = -10.0
+balance_db = 0.0
+
+# The buffer on the right speaker only.
+[[audio_tone]]
+name = "bus_right"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
+balance_db = [20.0, 120.0]
+
+# One octave up set on the buffer.
+[[audio_tone]]
+name = "bus_pitch"
+hz = 2000.0
+rel_to = "direct"
+rel_db = 0.0
+
+# Un-routed: the mixbins set while routed are what is left.
+[[audio_tone]]
+name = "unrouted"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "direct_again"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "stream"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
+
+[[audio_tone]]
+name = "stream_routed"
+hz = 1000.0
+rel_to = "direct"
+rel_db = 0.0
