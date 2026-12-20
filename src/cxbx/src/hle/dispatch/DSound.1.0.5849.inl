@@ -1993,6 +1993,11 @@ SOOVPA<13> CDirectSoundStream_Set3DVoiceData_1_0_5849 =
     }
 };
 
+// Both notification signatures also match retail 5849. The 5659 table
+// defines them later in hle_database.cpp's include order.
+extern SOOVPA<13> CDirectSoundBuffer_SetNotificationPositions_1_0_5659;
+extern SOOVPA<14> IDirectSoundBuffer_SetNotificationPositions_1_0_5659;
+
 OOVPATable DSound_1_0_5849[] =
 {
     // DirectSoundCreate
@@ -2756,6 +2761,21 @@ OOVPATable DSound_1_0_5849[] =
         XTL::EmuXAudioDownloadEffectsImage,
         #ifdef _DEBUG_TRACE
         "EmuXAudioDownloadEffectsImage"
+        #endif
+    },
+    // CDirectSoundBuffer::SetNotificationPositions (XREF save)
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetNotificationPositions_1_0_5659, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetNotificationPositions (XREF)"
+        #endif
+    },
+    // IDirectSoundBuffer::SetNotificationPositions
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetNotificationPositions_1_0_5659,
+        XTL::EmuIDirectSoundBuffer8_SetNotificationPositions,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetNotificationPositions"
         #endif
     },
     // DirectSoundUseFullHRTF

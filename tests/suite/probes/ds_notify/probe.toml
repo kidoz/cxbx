@@ -1,0 +1,6 @@
+# Static buffer notifications for position, stop, looping and removal.
+tags = ["xdk"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"

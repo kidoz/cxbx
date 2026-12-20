@@ -280,6 +280,7 @@ after locking the backbuffer.
 | `d3d_perf` | XDK instrumented D3D8 | `d3d8i` HLE resolution, API counters/reset, PIX event nesting, and push-buffer accounting |
 | `d3d_pushbuffer` | XDK D3D8 command stream | push-buffer record/offset/replay, kick/idle, fences, display field, and pixel readback |
 | `ds_buffer`  | DSOUND HLE (host audio) | create → PCM upload → Play → play cursor advances in real time → Stop |
+| `ds_notify` | DSOUND HLE (position notifications) | Cursor and stop events on a static buffer, including natural completion, explicit stop, repeated loop crossings and removal of the notification array |
 | `ds_status`  | DSOUND HLE (buffer state) | GetStatus state machine (stopped → PLAYING+LOOPING → stopped → PLAYING-only), `Play(DSBPLAY_FROMSTART)` restarts from the beginning wherever the cursor was, Lock/Unlock write-readback, final release and buffer recreation |
 | `ds_stream`  | DSOUND HLE (stream packets) | XDK 4627 queue → pending → host playback completion/callback → flush → release lifecycle |
 | `ds_mixin_buffer` | DSOUND HLE (submix buffers) | buffers created with `DSBCAPS_MIXIN`/`FXIN`: creation, format-less descriptors, reference lifetime |

@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe ds_notify
+#result ds_notify verdict=PASS checks=28 fail=0
