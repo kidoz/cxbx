@@ -4378,6 +4378,11 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetBackBuffer2(
     if(FAILED(hRet))
         EmuCleanup("Unable to retrieve back buffer");
 
+    // GetDesc validates host interfaces before using them. A backbuffer
+    // returned by the device is just as live as a texture level surface.
+    EmuRememberHostResource(pBackBuffer->EmuSurface8);
+    pBackBuffer->Common = X_D3DCOMMON_TYPE_SURFACE | 1;
+
     EmuSwapFS(); // Xbox FS
 
     return pBackBuffer;
@@ -12391,6 +12396,24 @@ BOOL WINAPI XTL::EmuIDirect3DResource8_IsBusy(
     return FALSE;
 }
 
+// The host format does not encode the Xbox memory layout. Colour
+// targets are read back as pitched rows, including non-power-of-two
+// backbuffers. Reporting a Morton format makes D3DX unswizzle those rows.
+static XTL::X_D3DFORMAT EmuSurfaceXboxFormat(const XTL::D3DSURFACE_DESC& desc)
+{
+    if((desc.Usage & D3DUSAGE_RENDERTARGET) != 0)
+    {
+        switch(desc.Format)
+        {
+            case XTL::D3DFMT_R5G6B5: return 0x11;
+            case XTL::D3DFMT_A8R8G8B8: return 0x12;
+            case XTL::D3DFMT_X8R8G8B8: return 0x1E;
+            default: break;
+        }
+    }
+    return XTL::EmuPC2XB_D3DFormat(desc.Format);
+}
+
 // ******************************************************************
 // * func: EmuGet2DSurfaceDesc
 // ******************************************************************
@@ -12442,7 +12465,7 @@ VOID WINAPI XTL::EmuGet2DSurfaceDesc(
     // ******************************************************************
     {
         // Convert Format (PC->Xbox)
-        pDesc->Format = EmuPC2XB_D3DFormat(SurfaceDesc.Format);
+        pDesc->Format = EmuSurfaceXboxFormat(SurfaceDesc);
         pDesc->Type = SurfaceDesc.Type;
 
         if(pDesc->Type > 7)
@@ -12645,7 +12668,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_GetDesc(
         // ******************************************************************
         {
             // Convert Format (PC->Xbox)
-            pDesc->Format = EmuPC2XB_D3DFormat(SurfaceDesc.Format);
+            pDesc->Format = EmuSurfaceXboxFormat(SurfaceDesc);
             pDesc->Type = SurfaceDesc.Type;
 
             if(pDesc->Type > 7)
