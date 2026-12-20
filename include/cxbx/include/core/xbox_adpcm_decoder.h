@@ -8,7 +8,8 @@
 namespace cxbx::audio
 {
 constexpr std::size_t kXboxAdpcmEncodedBytesPerChannelBlock = 36;
-constexpr std::size_t kXboxAdpcmSamplesPerBlock = 65;
+// The predictor is frame zero. The 63 deltas leave one padding nibble.
+constexpr std::size_t kXboxAdpcmSamplesPerBlock = 64;
 
 [[nodiscard]] std::size_t XboxAdpcmEncodedBlockBytes(
     std::size_t channels) noexcept;
