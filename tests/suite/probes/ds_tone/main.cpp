@@ -16,9 +16,10 @@
 // on both front speakers by default, and a voice on no mixbin at all is
 // silent.
 //
-// Every sound below is the same 1000 Hz sine at half amplitude, 400 ms long
-// and 400 ms apart: the recording is split on those gaps and matched to the
-// tables in order, so the silent step has no table. SetFrequency is the same
+// The PCM sounds use a 1000 Hz sine at half amplitude, 400 ms long and
+// 400 ms apart. A final ADPCM tone checks a stream format change. The
+// recording is split on the gaps and matched to the tables in order, so
+// the silent step has no table. SetFrequency is the same
 // call as SetPitch on Xbox and is left out: its 5849 entry point is not
 // hooked.
 #include "xdk_xtrace.h"
@@ -106,12 +107,10 @@ static LONG reported_pitch(LPDIRECTSOUNDBUFFER pBuffer)
 
 static void submit(LPDIRECTSOUNDSTREAM pStream, DWORD index)
 {
-    DWORD completed = 0xFFFFFFFF;
     XMEDIAPACKET packet;
     ZeroMemory(&packet, sizeof(packet));
     packet.pvBuffer = g_packets[index];
     packet.dwMaxSize = sizeof(g_packets[index]);
-    packet.pdwCompletedSize = &completed;
     packet.pdwStatus = &g_status[index];
     packet.pContext = (LPVOID)index;
     IDirectSoundStream_Process(pStream, &packet, NULL);
@@ -152,7 +151,8 @@ void __cdecl main()
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetVolume) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_GetVoiceProperties) &&
                        xt_is_hle_patched((const void*)IDirectSoundStream_SetPitch) &&
-                       xt_is_hle_patched((const void*)IDirectSoundStream_SetVolume);
+                       xt_is_hle_patched((const void*)IDirectSoundStream_SetVolume) &&
+                       xt_is_hle_patched((const void*)IDirectSoundStream_SetFormat);
     xt_chk("tone.entry_points_hooked", 1, hooked);
     if(!hooked)
     {
@@ -288,6 +288,53 @@ void __cdecl main()
     hr = IDirectSoundStream_SetVolume(pStream, -2000);
     xt_chk("tone.stream_volume_hr", 1, hr == DS_OK);
     stream_sound(pStream);
+
+    // XACT creates a PCM stream, then selects the wave bank entry's format.
+    // Zero nibbles at step index zero hold the predictor for all 64 frames.
+    // Eight blocks per cycle at 48 kHz give a 93.75 Hz staircase sine.
+    XBOXADPCMWAVEFORMAT adpcm;
+    ZeroMemory(&adpcm, sizeof(adpcm));
+    adpcm.wfx.wFormatTag = WAVE_FORMAT_XBOX_ADPCM;
+    adpcm.wfx.nChannels = 2;
+    adpcm.wfx.nSamplesPerSec = 48000;
+    adpcm.wfx.nBlockAlign = 72;
+    adpcm.wfx.nAvgBytesPerSec = 54000;
+    adpcm.wfx.wBitsPerSample = 4;
+    adpcm.wfx.cbSize = sizeof(WORD);
+    adpcm.wSamplesPerBlock = 64;
+    hr = IDirectSoundStream_Pause(pStream, DSSTREAMPAUSE_PAUSE);
+    xt_chk("tone.adpcm_pause", 1, hr == DS_OK);
+    hr = IDirectSoundStream_SetFormat(pStream, &adpcm.wfx);
+    xt_chk("tone.adpcm_format", 1, hr == DS_OK);
+    XMEDIAINFO info;
+    ZeroMemory(&info, sizeof(info));
+    hr = pStream->GetInfo(&info);
+    xt_chk("tone.adpcm_block_size", 1, SUCCEEDED(hr) && info.dwInputSize == 72);
+    static SHORT blocks[320][36];
+    for(DWORD block = 0; block < 320; ++block)
+    {
+        const SHORT sample = (SHORT)(16384.0 * sin(2.0 * 3.14159265358979323846 * block / 8.0));
+        blocks[block][0] = blocks[block][2] = sample;
+    }
+    IDirectSoundStream_SetVolume(pStream, 0);
+    DWORD completed = 0;
+    XMEDIAPACKET packet;
+    ZeroMemory(&packet, sizeof(packet));
+    packet.pvBuffer = blocks;
+    packet.dwMaxSize = sizeof(blocks);
+    packet.pdwCompletedSize = &completed;
+    packet.pdwStatus = &g_status[0];
+    hr = IDirectSoundStream_Process(pStream, &packet, NULL);
+    xt_chk("tone.adpcm_accepted", 1, SUCCEEDED(hr));
+    DWORD status = 0;
+    hr = pStream->GetStatus(&status);
+    xt_chk("tone.adpcm_still_paused", 1, SUCCEEDED(hr) && (status & DSSTREAMSTATUS_PAUSED) != 0);
+    hr = IDirectSoundStream_Pause(pStream, DSSTREAMPAUSE_RESUME);
+    xt_chk("tone.adpcm_resume", 1, hr == DS_OK);
+    pump(650);
+    xt_chk_u32("tone.adpcm_completed", sizeof(blocks), completed);
+    xt_chk_u32("tone.adpcm_status", (DWORD)XMEDIAPACKET_STATUS_SUCCESS, g_status[0]);
+    IDirectSoundStream_Flush(pStream);
 
     xt_chk("tone.stream_release_hr", 1, SUCCEEDED(IDirectSoundStream_Release(pStream)));
     pDS->Release();

@@ -139,14 +139,16 @@ static bool CacheStaticBufferFormat(XTL::X_CDirectSoundBuffer* buffer,
     return true;
 }
 
-static bool ConfigureStaticHostFormat(const WAVEFORMATEX* guestFormat,
-                                      WAVEFORMATEX& hostFormat)
+static bool ConfigureAdpcmHostFormat(const WAVEFORMATEX* guestFormat,
+                                     WAVEFORMATEX& hostFormat)
 {
     if(guestFormat == NULL || guestFormat->wFormatTag != kWaveFormatXboxAdpcm)
+    {
         return false;
+    }
 
-    if(guestFormat->nChannels == 0 || guestFormat->nChannels > 2 ||
-       guestFormat->nBlockAlign != guestFormat->nChannels * 36)
+    const auto blockBytes = cxbx::audio::XboxAdpcmEncodedBlockBytes(guestFormat->nChannels);
+    if(blockBytes == 0 || guestFormat->nBlockAlign != blockBytes)
     {
         return false;
     }
@@ -387,7 +389,7 @@ struct XTL::X_DSoundStreamState
 {
     X_CDirectSoundStream* Owner;
     IDirectSoundBuffer* HostBuffer;
-    WAVEFORMATEX* Format;
+    WAVEFORMATEX Format;
     WAVEFORMATEX HostFormat;
     X_LPFNXMEDIAOBJECTCALLBACK Callback;
     LPVOID CallbackContext;
@@ -784,31 +786,6 @@ XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
     return result;
 }
 
-bool ConfigureHostStreamFormat(XTL::X_DSoundStreamState* state)
-{
-    state->HostFormat = *state->Format;
-    if(state->Format->wFormatTag != WAVE_FORMAT_PCM ||
-       state->Format->nChannels <= 2)
-    {
-        return true;
-    }
-
-    if(state->Format->wBitsPerSample != 16 ||
-       !cxbx::audio::CanDownmixPcm16ToStereo(state->Format->nChannels) ||
-       state->Format->nBlockAlign != state->Format->nChannels * sizeof(int16_t))
-    {
-        return false;
-    }
-
-    state->HostFormat.nChannels = 2;
-    state->HostFormat.nBlockAlign = 2 * sizeof(int16_t);
-    state->HostFormat.nAvgBytesPerSec =
-        state->HostFormat.nSamplesPerSec * state->HostFormat.nBlockAlign;
-    state->HostFormat.cbSize = 0;
-    state->DownmixPcmToStereo = true;
-    return true;
-}
-
 // Whether the device just made plays: a buffer of silence is started and
 // stopped at once. On a host whose audio endpoint is gone the device and
 // its buffers are made without complaint, and playing them is what fails.
@@ -1068,7 +1045,7 @@ void ClearStreamBuffer(XTL::X_DSoundStreamState* state)
         return;
     }
 
-    const int silence = state->Format->wBitsPerSample == 8 ? 0x80 : 0x00;
+    const int silence = state->HostFormat.wBitsPerSample == 8 ? 0x80 : 0x00;
     if(first != NULL)
     {
         std::memset(first, silence, firstSize);
@@ -1260,7 +1237,6 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
     }
 
     DeleteCriticalSection(&state->Lock);
-    delete[] reinterpret_cast<BYTE*>(state->Format);
     delete[] state->Packets;
     delete state;
     delete stream;
@@ -1277,6 +1253,88 @@ ULONG ReleaseStreamReference(XTL::X_CDirectSoundStream* stream)
     return count > 0 ? static_cast<ULONG>(count) : 0;
 }
 
+// A secondary DirectSound buffer has a fixed format. XACT creates a PCM
+// stream and selects the wave bank format later, often while paused. Keep
+// the old buffer until its replacement is ready and never reinterpret
+// packets that are still in flight.
+HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state, DWORD flags,
+                              const WAVEFORMATEX* format)
+{
+    if(state->PacketCount != 0)
+    {
+        return DSERR_INVALIDCALL;
+    }
+    if(format == nullptr || IsBadReadPtr(format, sizeof(*format)) ||
+       format->cbSize > 256 || IsBadReadPtr(format, sizeof(*format) + format->cbSize))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+
+    WAVEFORMATEX hostFormat = *format;
+    const bool adpcm = format->wFormatTag == kWaveFormatXboxAdpcm;
+    const bool downmix = format->wFormatTag == WAVE_FORMAT_PCM && format->nChannels > 2;
+    if(adpcm)
+    {
+        if(!ConfigureAdpcmHostFormat(format, hostFormat))
+        {
+            return DSERR_BADFORMAT;
+        }
+    }
+    else if(downmix)
+    {
+        if(format->wBitsPerSample != 16 ||
+           !cxbx::audio::CanDownmixPcm16ToStereo(format->nChannels) ||
+           format->nBlockAlign != format->nChannels * sizeof(int16_t))
+        {
+            return DSERR_BADFORMAT;
+        }
+        hostFormat.nChannels = 2;
+        hostFormat.nBlockAlign = 2 * sizeof(int16_t);
+        hostFormat.nAvgBytesPerSec = hostFormat.nSamplesPerSec * hostFormat.nBlockAlign;
+        hostFormat.cbSize = 0;
+    }
+
+    // Size and wrap the ring in decoded units. Leave room for the same
+    // packet queue when XACT switches to a lower sample rate.
+    const DWORD alignment = adpcm ? cxbx::audio::XboxAdpcmDecodedBlockBytes(format->nChannels)
+                                  : hostFormat.nBlockAlign;
+    if(alignment == 0)
+    {
+        return DSERR_BADFORMAT;
+    }
+    uint64_t desiredBytes = static_cast<uint64_t>(hostFormat.nAvgBytesPerSec) * 2;
+    desiredBytes = max(desiredBytes, kStreamBufferMinimumBytes);
+    desiredBytes = max(desiredBytes, state->BufferBytes);
+    desiredBytes = min(desiredBytes, kStreamBufferMaximumBytes);
+
+    XTL::DSBUFFERDESC descriptor = {};
+    descriptor.dwSize = sizeof(descriptor);
+    descriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY |
+                         DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
+    descriptor.dwBufferBytes = static_cast<DWORD>(desiredBytes) / alignment * alignment;
+    // Pass the full extension to DirectSound for unconverted formats.
+    descriptor.lpwfxFormat = adpcm || downmix ? &hostFormat : const_cast<WAVEFORMATEX*>(format);
+    XTL::IDirectSoundBuffer* replacement = nullptr;
+    const HRESULT result = CreateVoiceBuffer(descriptor, flags, &replacement);
+    if(FAILED(result))
+    {
+        return result;
+    }
+
+    if(state->HostBuffer != nullptr)
+    {
+        state->HostBuffer->Stop();
+        state->HostBuffer->Release();
+    }
+    state->Format = *format;
+    state->HostFormat = hostFormat;
+    state->DownmixPcmToStereo = downmix;
+    state->HostBuffer = replacement;
+    state->BufferBytes = descriptor.dwBufferBytes;
+    ResetStoppedStream(state);
+    return DS_OK;
+}
+
 HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSoundStream** streamOut)
 {
     if(streamOut == NULL || IsBadWritePtr(streamOut, sizeof(*streamOut)))
@@ -1288,12 +1346,6 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     if(descriptor == NULL || IsBadReadPtr(descriptor, sizeof(*descriptor)) ||
        descriptor->lpwfxFormat == NULL ||
        IsBadReadPtr(descriptor->lpwfxFormat, sizeof(WAVEFORMATEX)))
-    {
-        return E_INVALIDARG;
-    }
-    const size_t formatBytes = sizeof(WAVEFORMATEX) + descriptor->lpwfxFormat->cbSize;
-    if(formatBytes > sizeof(WAVEFORMATEX) + 256 ||
-       IsBadReadPtr(descriptor->lpwfxFormat, formatBytes))
     {
         return E_INVALIDARG;
     }
@@ -1314,75 +1366,37 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
 
     XTL::X_CDirectSoundStream* stream = new(std::nothrow) XTL::X_CDirectSoundStream();
     XTL::X_DSoundStreamState* state = new(std::nothrow) XTL::X_DSoundStreamState();
-    BYTE* formatStorage = new(std::nothrow) BYTE[formatBytes];
     StreamPacket* packets = new(std::nothrow) StreamPacket[packetCapacity];
-    if(stream == NULL || state == NULL || formatStorage == NULL || packets == NULL)
+    if(stream == NULL || state == NULL || packets == NULL)
     {
         delete stream;
         delete state;
-        delete[] formatStorage;
         delete[] packets;
         return E_OUTOFMEMORY;
     }
 
     std::memset(state, 0, sizeof(*state));
     std::memset(packets, 0, sizeof(*packets) * packetCapacity);
-    std::memcpy(formatStorage, descriptor->lpwfxFormat, formatBytes);
 
     state->Owner = stream;
-    state->Format = reinterpret_cast<WAVEFORMATEX*>(formatStorage);
     state->Callback = descriptor->lpfnCallback;
     state->CallbackContext = descriptor->lpvContext;
     state->Packets = packets;
     state->PacketCapacity = packetCapacity;
-    if(!ConfigureHostStreamFormat(state))
-    {
-        delete stream;
-        delete state;
-        delete[] formatStorage;
-        delete[] packets;
-        return DSERR_BADFORMAT;
-    }
-    InitializeCriticalSection(&state->Lock);
-
-    uint64_t desiredBytes =
-        static_cast<uint64_t>(state->HostFormat.nAvgBytesPerSec) * 2;
-    if(desiredBytes < kStreamBufferMinimumBytes)
-    {
-        desiredBytes = kStreamBufferMinimumBytes;
-    }
-    if(desiredBytes > kStreamBufferMaximumBytes)
-    {
-        desiredBytes = kStreamBufferMaximumBytes;
-    }
-
-    const DWORD blockAlign =
-        state->HostFormat.nBlockAlign == 0 ? 1 : state->HostFormat.nBlockAlign;
-    state->BufferBytes = static_cast<DWORD>(desiredBytes) / blockAlign * blockAlign;
-
-    XTL::DSBUFFERDESC hostDescriptor = {};
-    hostDescriptor.dwSize = sizeof(hostDescriptor);
-    hostDescriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY | DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
-    hostDescriptor.dwBufferBytes = state->BufferBytes;
-    hostDescriptor.lpwfxFormat = &state->HostFormat;
-
-    result = CreateVoiceBuffer(hostDescriptor, descriptor->dwFlags, &state->HostBuffer);
+    result = ConfigureStreamBuffer(state, descriptor->dwFlags, descriptor->lpwfxFormat);
     if(FAILED(result))
     {
-        DeleteCriticalSection(&state->Lock);
         delete stream;
         delete state;
-        delete[] formatStorage;
         delete[] packets;
         return result;
     }
 
-    ClearStreamBuffer(state);
+    InitializeCriticalSection(&state->Lock);
     stream->EmuState = state;
     stream->EmuMixBins.flags = descriptor->dwFlags;
-    stream->EmuMixBins.channels = descriptor->lpwfxFormat->nChannels;
-    stream->EmuMixBins.pitch =
-        cxbx::audio::CalculatePitch(descriptor->lpwfxFormat->nSamplesPerSec);
+    stream->EmuMixBins.channels = state->Format.nChannels;
+    stream->EmuMixBins.pitch = cxbx::audio::CalculatePitch(state->Format.nSamplesPerSec);
     stream->EmuMixBins.headroom = cxbx::audio::DefaultHeadroom(descriptor->dwFlags);
     AssignMixBins(&stream->EmuMixBins, descriptor->lpMixBins);
     ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
@@ -1392,8 +1406,8 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     if(state->DownmixPcmToStereo)
     {
         printf("EmuDSound: downmixing %u-channel PCM stream to stereo (%lu Hz)\n",
-               state->Format->nChannels,
-               state->Format->nSamplesPerSec);
+               state->Format.nChannels,
+               state->Format.nSamplesPerSec);
     }
 
     return DS_OK;
@@ -1628,7 +1642,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         DSBufferDesc.lpwfxFormat = pdsbd->lpwfxFormat;
         if(pdsbd->lpwfxFormat != NULL && pdsbd->lpwfxFormat->wFormatTag == kWaveFormatXboxAdpcm)
         {
-            if(!ConfigureStaticHostFormat(pdsbd->lpwfxFormat, hostFormat))
+            if(!ConfigureAdpcmHostFormat(pdsbd->lpwfxFormat, hostFormat))
             {
                 return DSERR_BADFORMAT;
             }
@@ -1970,6 +1984,84 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_Release(X_CDirectSoundStream* pThis)
     return count;
 }
 
+// Host cursor positions are decoded bytes. Guest packet sizes and completion
+// counts stay in the original encoding. The ring and each write start on a
+// complete block, so even a wrapping write splits at a block boundary.
+static HRESULT WriteStreamPacketLocked(XTL::X_DSoundStreamState* state,
+                                       const XTL::X_XMEDIAPACKET& packet,
+                                       DWORD& hostBytes)
+{
+    const auto& format = state->Format;
+    const bool adpcm = format.wFormatTag == kWaveFormatXboxAdpcm;
+    const DWORD guestBlock = format.nBlockAlign;
+    const DWORD hostBlock = adpcm ? cxbx::audio::XboxAdpcmDecodedBlockBytes(format.nChannels)
+                                  : state->HostFormat.nBlockAlign;
+    if(guestBlock == 0 || hostBlock == 0 || packet.dwMaxSize == 0 ||
+       packet.dwMaxSize % guestBlock != 0)
+    {
+        return E_INVALIDARG;
+    }
+
+    const uint64_t bytes = static_cast<uint64_t>(packet.dwMaxSize / guestBlock) * hostBlock;
+    const uint64_t bufferedBytes = state->WrittenBytes - state->PlayedBytes;
+    if(state->PacketCount >= state->PacketCapacity || bytes > state->BufferBytes ||
+       bufferedBytes + bytes > state->BufferBytes)
+    {
+        return DSERR_OUTOFMEMORY;
+    }
+
+    hostBytes = static_cast<DWORD>(bytes);
+    const DWORD offset = static_cast<DWORD>(state->WrittenBytes % state->BufferBytes);
+    LPVOID first = nullptr;
+    LPVOID second = nullptr;
+    DWORD firstSize = 0;
+    DWORD secondSize = 0;
+    const HRESULT result = state->HostBuffer->Lock(
+        offset, hostBytes, &first, &firstSize, &second, &secondSize, 0);
+    if(FAILED(result))
+    {
+        return result;
+    }
+
+    const auto* source = static_cast<const BYTE*>(packet.pvBuffer);
+    const auto writeRegion = [&](LPVOID region, DWORD size)
+    {
+        if(size == 0)
+        {
+            return true;
+        }
+        if(region == nullptr || size % hostBlock != 0)
+        {
+            return false;
+        }
+        auto* destination = static_cast<BYTE*>(region);
+        const DWORD blocks = size / hostBlock;
+        const DWORD sourceBytes = blocks * guestBlock;
+        if(adpcm)
+        {
+            if(!cxbx::audio::DecodeXboxAdpcm(source, sourceBytes, format.nChannels,
+                                             destination, size))
+            {
+                return false;
+            }
+        }
+        else if(state->DownmixPcmToStereo)
+        {
+            cxbx::audio::DownmixPcm16ToStereo(source, blocks, format.nChannels, destination);
+        }
+        else
+        {
+            std::memcpy(destination, source, size);
+        }
+        source += sourceBytes;
+        return true;
+    };
+    const bool written = firstSize <= hostBytes && secondSize == hostBytes - firstSize &&
+                         writeRegion(first, firstSize) && writeRegion(second, secondSize);
+    const HRESULT unlocked = state->HostBuffer->Unlock(first, firstSize, second, secondSize);
+    return written ? unlocked : DSERR_BADFORMAT;
+}
+
 // ******************************************************************
 // * func: EmuCDirectSoundStream_Process
 // ******************************************************************
@@ -2006,130 +2098,49 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
     X_DSoundStreamState* state = stream->EmuState;
     PumpStream(state);
 
-    DWORD hostPacketBytes = pInputBuffer->dwMaxSize;
-    if(state->DownmixPcmToStereo)
-    {
-        const DWORD sourceBlockAlign = state->Format->nBlockAlign;
-        if(sourceBlockAlign == 0 || pInputBuffer->dwMaxSize % sourceBlockAlign != 0)
-        {
-            ReleaseStreamReference(stream);
-            EmuSwapFS(); // Xbox FS
-            return E_INVALIDARG;
-        }
-
-        const uint64_t frameCount = pInputBuffer->dwMaxSize / sourceBlockAlign;
-        const uint64_t convertedBytes =
-            frameCount * state->HostFormat.nBlockAlign;
-        if(convertedBytes > MAXDWORD)
-        {
-            ReleaseStreamReference(stream);
-            EmuSwapFS(); // Xbox FS
-            return E_INVALIDARG;
-        }
-        hostPacketBytes = static_cast<DWORD>(convertedBytes);
-    }
-
-    HRESULT hRet = DS_OK;
     EnterCriticalSection(&state->Lock);
-
-    const uint64_t bufferedBytes = state->WrittenBytes - state->PlayedBytes;
-    if(state->PacketCount >= state->PacketCapacity ||
-       hostPacketBytes > state->BufferBytes ||
-       bufferedBytes + hostPacketBytes > state->BufferBytes)
+    DWORD hostPacketBytes = 0;
+    HRESULT hRet = WriteStreamPacketLocked(state, *pInputBuffer, hostPacketBytes);
+    if(SUCCEEDED(hRet))
     {
-        hRet = DSERR_OUTOFMEMORY;
-    }
-    else
-    {
-        LPVOID first = NULL;
-        LPVOID second = NULL;
-        DWORD firstSize = 0;
-        DWORD secondSize = 0;
-        const DWORD writeOffset = static_cast<DWORD>(state->WrittenBytes % state->BufferBytes);
+        const DWORD packetIndex = (state->PacketHead + state->PacketCount) % state->PacketCapacity;
+        StreamPacket& packet = state->Packets[packetIndex];
+        packet.CompletedSize = pInputBuffer->pdwCompletedSize;
+        packet.Status = pInputBuffer->pdwStatus;
+        packet.CompletionEvent = state->Callback == NULL ? pInputBuffer->hCompletionEvent : NULL;
+        packet.Context = state->Callback != NULL ? pInputBuffer->pContext : NULL;
+        packet.Size = pInputBuffer->dwMaxSize;
+        state->WrittenBytes += hostPacketBytes;
+        packet.EndPosition = state->WrittenBytes;
+        state->PacketCount++;
 
-        hRet = state->HostBuffer->Lock(
-            writeOffset,
-            hostPacketBytes,
-            &first,
-            &firstSize,
-            &second,
-            &secondSize,
-            0);
-        if(SUCCEEDED(hRet))
+        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
         {
-            const BYTE* source = static_cast<const BYTE*>(pInputBuffer->pvBuffer);
-            if(state->DownmixPcmToStereo)
-            {
-                const DWORD hostBlockAlign = state->HostFormat.nBlockAlign;
-                const DWORD firstFrames = firstSize / hostBlockAlign;
-                cxbx::audio::DownmixPcm16ToStereo(source,
-                                                  firstFrames,
-                                                  state->Format->nChannels,
-                                                  static_cast<BYTE*>(first));
-                if(second != NULL && secondSize != 0)
-                {
-                    const DWORD sourceOffset =
-                        firstFrames * state->Format->nBlockAlign;
-                    cxbx::audio::DownmixPcm16ToStereo(
-                        source + sourceOffset,
-                        secondSize / hostBlockAlign,
-                        state->Format->nChannels,
-                        static_cast<BYTE*>(second));
-                }
-            }
-            else
-            {
-                std::memcpy(first, source, firstSize);
-                if(second != NULL && secondSize != 0)
-                {
-                    std::memcpy(second, source + firstSize, secondSize);
-                }
-            }
-
-            hRet = state->HostBuffer->Unlock(first, firstSize, second, secondSize);
+            cxbx::trace::RecordBinary(cxbx::trace::Event::AudioPacketQueued,
+                                      pInputBuffer->dwMaxSize);
         }
 
-        if(SUCCEEDED(hRet))
+        if(packet.CompletedSize != NULL)
         {
-            const DWORD packetIndex = (state->PacketHead + state->PacketCount) % state->PacketCapacity;
-            StreamPacket& packet = state->Packets[packetIndex];
-            packet.CompletedSize = pInputBuffer->pdwCompletedSize;
-            packet.Status = pInputBuffer->pdwStatus;
-            packet.CompletionEvent = state->Callback == NULL ? pInputBuffer->hCompletionEvent : NULL;
-            packet.Context = state->Callback != NULL ? pInputBuffer->pContext : NULL;
-            packet.Size = pInputBuffer->dwMaxSize;
-            state->WrittenBytes += hostPacketBytes;
-            packet.EndPosition = state->WrittenBytes;
-            state->PacketCount++;
+            *packet.CompletedSize = 0;
+        }
+        if(packet.Status != NULL)
+        {
+            *packet.Status = kXMediaPacketStatusPending;
+        }
 
-            if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-            {
-                cxbx::trace::RecordBinary(cxbx::trace::Event::AudioPacketQueued,
-                                          pInputBuffer->dwMaxSize);
-            }
+        if(!state->Playing && !state->Paused)
+        {
+            hRet = StartStreamPlaybackLocked(state);
+        }
 
-            if(packet.CompletedSize != NULL)
-            {
-                *packet.CompletedSize = 0;
-            }
+        if(FAILED(hRet))
+        {
+            state->PacketCount--;
+            state->WrittenBytes -= hostPacketBytes;
             if(packet.Status != NULL)
             {
-                *packet.Status = kXMediaPacketStatusPending;
-            }
-
-            if(!state->Playing && !state->Paused)
-            {
-                hRet = StartStreamPlaybackLocked(state);
-            }
-
-            if(FAILED(hRet))
-            {
-                state->PacketCount--;
-                state->WrittenBytes -= hostPacketBytes;
-                if(packet.Status != NULL)
-                {
-                    *packet.Status = kXMediaPacketStatusFailure;
-                }
+                *packet.Status = kXMediaPacketStatusFailure;
             }
         }
     }
@@ -2157,7 +2168,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_GetInfo(
 
     X_DSoundStreamState* state = stream->EmuState;
     pInfo->dwFlags = 0x00000004;
-    pInfo->dwInputSize = state->Format->nBlockAlign;
+    EnterCriticalSection(&state->Lock);
+    pInfo->dwInputSize = state->Format.nBlockAlign;
+    LeaveCriticalSection(&state->Lock);
     pInfo->dwOutputSize = 0;
     pInfo->dwMaxLookahead = 0;
 
@@ -2829,7 +2842,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetFrequency(
         hRet = SetVoicePitch(
             &stream->EmuMixBins,
             cxbx::audio::CalculatePitch(dwFrequency != 0 ? dwFrequency
-                                                         : state->Format->nSamplesPerSec));
+                                                         : state->Format.nSamplesPerSec));
         ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
         LeaveCriticalSection(&state->Lock);
     }
@@ -3279,7 +3292,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     {
         const std::size_t decodedBytes = cxbx::audio::XboxAdpcmDecodedBytes(
             dwBufferBytes, guestFormat->nChannels);
-        if(!ConfigureStaticHostFormat(guestFormat, hostFormat) || decodedBytes == 0 ||
+        if(!ConfigureAdpcmHostFormat(guestFormat, hostFormat) || decodedBytes == 0 ||
            decodedBytes > MAXDWORD || pvBufferData == NULL ||
            IsBadReadPtr(pvBufferData, dwBufferBytes))
         {
@@ -4735,10 +4748,6 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
     printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetFormat(0x%.08X, 0x%.08X);\n", GetCurrentThreadId(), pThis, pWaveFormat);
 #endif
 
-    // The host stream buffer keeps the format selected at creation; accept
-    // the Xbox format update (same policy as the buffer SetFormat above).
-    // On Xbox the call also resets the mix-bin assignment and the pitch for
-    // the new format.
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(pWaveFormat != NULL && !IsBadReadPtr(pWaveFormat, sizeof(WAVEFORMATEX)))
     {
@@ -4748,10 +4757,14 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
             EnterCriticalSection(&state->Lock);
-            hRet = ResetMixBinsForFormat(&stream->EmuMixBins, pWaveFormat);
-            stream->EmuMixBins.pitch =
-                cxbx::audio::CalculatePitch(pWaveFormat->nSamplesPerSec);
-            ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+            hRet = ConfigureStreamBuffer(state, stream->EmuMixBins.flags, pWaveFormat);
+            if(SUCCEEDED(hRet))
+            {
+                hRet = ResetMixBinsForFormat(&stream->EmuMixBins, pWaveFormat);
+                stream->EmuMixBins.pitch =
+                    cxbx::audio::CalculatePitch(state->Format.nSamplesPerSec);
+                ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+            }
             LeaveCriticalSection(&state->Lock);
         }
     }

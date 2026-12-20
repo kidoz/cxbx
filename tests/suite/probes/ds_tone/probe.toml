@@ -76,3 +76,11 @@ name = "stream_quiet"
 hz = 1000.0
 rel_to = "reference"
 rel_db = -20.0
+
+[[audio_tone]]
+name = "stream_adpcm"
+hz = 93.75
+hz_tol = 0.01
+rel_to = "reference"
+rel_db = -0.22
+balance_db = 0.0
