@@ -4,16 +4,21 @@
 //  implementation based on the on-disc format spec.
 //
 #include "xiso.h"
+#include "atomic_output.h"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -148,13 +153,9 @@ XisoResult xiso_open(const std::string& path, XisoImage& out)
     // Corruption check: skip unused gap, read tail magic.
     out.ifs.seekg(XISO_UNUSED_SIZE, std::ios::cur);
     std::array<char, XISO_HEADER_DATA_LEN> tail{};
-    if(read_exact(out.ifs, tail.data(), tail.size()))
+    if(!read_exact(out.ifs, tail.data(), tail.size()) || tail != magic)
     {
-        if(std::memcmp(tail.data(), XISO_HEADER_DATA, XISO_HEADER_DATA_LEN) != 0)
-        {
-            if(g_verbose)
-                std::cerr << "xiso: warning: tail magic mismatch (image may be corrupt)\n";
-        }
+        return { false, "missing or invalid XDFS trailer" };
     }
 
     if(g_verbose)
@@ -172,15 +173,69 @@ XisoResult xiso_open(const std::string& path, XisoImage& out)
 // ******************************************************************
 using VisitFn = std::function<void(const xiso_entry&, const std::string&, int)>;
 
-static void walk(const XisoImage& img, std::uint32_t dir_sector,
-                 std::uint32_t dir_size, const std::string& base_path,
-                 int depth, const VisitFn& visit)
+namespace
 {
+constexpr int kMaxDirectoryDepth = 64;
+
+bool IsSafeEntryName(const std::string& name)
+{
+    if(name.empty() || name == "." || name == "..")
+    {
+        return false;
+    }
+
+    for(const unsigned char character : name)
+    {
+        if(character < 0x20 || character == 0x7F)
+        {
+            return false;
+        }
+        switch(character)
+        {
+            case '\\':
+            case '/':
+            case ':':
+            case '*':
+            case '?':
+            case '"':
+            case '<':
+            case '>':
+            case '|':
+                return false;
+            default:
+                break;
+        }
+    }
+
+    return name.back() != '.' && name.back() != ' ';
+}
+} // namespace
+
+using VisitedDirectories = std::set<std::pair<std::uint32_t, std::uint32_t>>;
+
+static bool walk(const XisoImage& img, std::uint32_t dir_sector,
+                 std::uint32_t dir_size, const std::string& base_path,
+                 int depth, const VisitFn& visit,
+                 VisitedDirectories& visited_directories)
+{
+    if(depth > kMaxDirectoryDepth)
+    {
+        std::cerr << "xiso: directory nesting limit reached at sector " << dir_sector << "\n";
+        return false;
+    }
+
+    const auto directory_key = std::make_pair(dir_sector, dir_size);
+    if(!visited_directories.insert(directory_key).second)
+    {
+        std::cerr << "xiso: skipping cyclic directory at sector " << dir_sector << "\n";
+        return false;
+    }
+
     auto buf = read_dirtable(img, dir_sector, dir_size);
     if(buf.empty())
     {
         std::cerr << "xiso: failed to read directory table at sector " << dir_sector << "\n";
-        return;
+        return false;
     }
 
     // Empty directory: the entire directory table is 0xFF padding. A real
@@ -188,7 +243,10 @@ static void walk(const XisoImage& img, std::uint32_t dir_sector,
     // check the attributes byte instead: if it's 0xFF (pad), the slot is
     // unused and the directory is empty.
     if(dir_size == 0 || buf[12] == XISO_PAD_BYTE)
-        return;
+    {
+        return true;
+    }
+    buf.resize(dir_size);
 
     // Iterative in-order tree walk via an explicit stack.
     struct Frame
@@ -197,19 +255,43 @@ static void walk(const XisoImage& img, std::uint32_t dir_sector,
     };
     std::vector<Frame> stack;
     stack.push_back({ 0 });
+    std::vector<std::uint8_t> visited_offsets(buf.size(), 0);
 
     while(!stack.empty())
     {
         std::uint32_t off = stack.back().off;
         stack.pop_back();
-        if(off + XISO_FILENAME_OFFSET > buf.size())
-            continue;
+        if(off + XISO_FILENAME_OFFSET > buf.size() || visited_offsets[off] != 0)
+        {
+            return false;
+        }
+        visited_offsets[off] = 1;
 
         auto [l, r] = read_lr(buf, off);
 
         xiso_entry e;
         if(!parse_record(buf, off, e))
-            continue;
+        {
+            return false;
+        }
+
+        // Push children (right first → left processed first).
+        if(r != XISO_NULL_CHILD && r != XISO_PAD_SHORT)
+        {
+            std::uint32_t child = static_cast<std::uint32_t>(r) * XISO_DWORD_SIZE;
+            stack.push_back({ child });
+        }
+        if(l != XISO_NULL_CHILD && l != XISO_PAD_SHORT)
+        {
+            std::uint32_t child = static_cast<std::uint32_t>(l) * XISO_DWORD_SIZE;
+            stack.push_back({ child });
+        }
+
+        if(!IsSafeEntryName(e.name))
+        {
+            std::cerr << "xiso: skipping unsafe entry name\n";
+            return false;
+        }
 
         std::string child_path = base_path.empty()
                                      ? "\\" + e.name
@@ -219,23 +301,13 @@ static void walk(const XisoImage& img, std::uint32_t dir_sector,
         visit(e, child_path, depth);
 
         // Recurse into subdirectory.
-        if(e.is_dir() && e.file_size > 0)
-            walk(img, e.start_sector, e.file_size, child_path, depth + 1, visit);
-
-        // Push children (right first → left processed first).
-        if(r != XISO_NULL_CHILD && r != XISO_PAD_SHORT)
+        if(e.is_dir() && e.file_size > 0 &&
+           !walk(img, e.start_sector, e.file_size, child_path, depth + 1, visit, visited_directories))
         {
-            std::uint32_t child = static_cast<std::uint32_t>(r) * XISO_DWORD_SIZE;
-            if(child < buf.size())
-                stack.push_back({ child });
-        }
-        if(l != XISO_NULL_CHILD && l != XISO_PAD_SHORT)
-        {
-            std::uint32_t child = static_cast<std::uint32_t>(l) * XISO_DWORD_SIZE;
-            if(child < buf.size())
-                stack.push_back({ child });
+            return false;
         }
     }
+    return true;
 }
 
 // ******************************************************************
@@ -246,8 +318,9 @@ XisoResult xiso_list(const XisoImage& img)
     std::cout << "listing " << img.path << ":\n\n";
     std::uint32_t files = 0;
     std::uint64_t bytes = 0;
+    VisitedDirectories visited_directories;
 
-    walk(img, img.root_dir_sector, img.root_dir_size, "", 0,
+    const bool complete = walk(img, img.root_dir_sector, img.root_dir_size, "", 0,
          [&](const xiso_entry& e, const std::string& path, int)
          {
              // path already contains the full "\dir\subdir\name".
@@ -259,7 +332,12 @@ XisoResult xiso_list(const XisoImage& img)
                  files++;
                  bytes += e.file_size;
              }
-         });
+         },
+         visited_directories);
+    if(!complete)
+    {
+        return { false, "invalid directory tree" };
+    }
 
     std::cout << "\n"
               << files << " files in " << img.path
@@ -274,7 +352,7 @@ XisoResult xiso_info(const XisoImage& img)
 {
     std::uint64_t root_off = static_cast<std::uint64_t>(img.root_dir_sector) * XISO_SECTOR_SIZE;
     std::uint64_t filetime = rd_le32(img.file_time) |
-                             (static_cast<std::uint64_t>(rd_le32(img.file_time + 4)) << 32);
+                             (static_cast<std::uint64_t>(rd_le32(img.file_time + 4)) << 32u);
 
     std::cout << "XISO image: " << img.path << "\n";
     std::cout << "  XGD partition offset : 0x" << std::hex << img.base_offset << std::dec << "\n";
@@ -293,96 +371,122 @@ XisoResult xiso_info(const XisoImage& img)
 // ******************************************************************
 // * xiso_verify
 // ******************************************************************
-XisoResult xiso_verify(const XisoImage& img)
+// Verification and extraction read the same payloads. A file is counted only
+// after the entire extent has been read and any output has been published.
+static XisoResult read_files(const XisoImage& img, const fs::path* destination)
 {
-    std::cout << "verifying " << img.path << "...\n";
-    std::uint32_t files = 0;
-    std::uint64_t bytes = 0;
+    XisoResult result;
+    std::vector<char> buffer(RW_BUF_SIZE);
+    VisitedDirectories visited;
+    const bool complete = walk(img, img.root_dir_sector, img.root_dir_size, "", 0,
+        [&](const xiso_entry& entry, const std::string& path, int)
+        {
+            if(!result.ok)
+            {
+                return;
+            }
+            fs::path host;
+            if(destination != nullptr)
+            {
+                std::string relative = path.substr(1);
+                std::replace(relative.begin(), relative.end(), '\\', '/');
+                host = (*destination / relative).lexically_normal();
+                std::error_code error;
+                // walk visits parents first. Create only the current level
+                // after confirming its parent is still the expected directory.
+                const auto parentPath = host.parent_path();
+                const auto resolved = fs::canonical(parentPath, error);
+                if(!error && resolved == parentPath && entry.is_dir())
+                {
+                    fs::create_directory(host, error);
+                }
+                if(error || resolved != parentPath ||
+                   (entry.is_dir() && (fs::canonical(host, error) != host || error)))
+                {
+                    result = { false, "unusable or redirected directory for " + path };
+                    return;
+                }
+            }
+            if(entry.is_dir())
+            {
+                return;
+            }
 
-    walk(img, img.root_dir_sector, img.root_dir_size, "", 0,
-         [&](const xiso_entry& e, const std::string&, int)
-         {
-             if(!e.is_dir())
-             {
-                 files++;
-                 bytes += e.file_size;
-             }
-         });
-
-    std::cout << "  " << files << " files, " << bytes << " bytes total\n";
-    return { true, "", files, bytes };
+            std::unique_ptr<cxbx::core::AtomicOutput> output;
+            if(destination != nullptr)
+            {
+                output = std::make_unique<cxbx::core::AtomicOutput>(host);
+                if(!output->Stream())
+                {
+                    result = { false, "cannot create " + path };
+                    return;
+                }
+            }
+            img.seek(static_cast<std::uint64_t>(entry.start_sector) * XISO_SECTOR_SIZE);
+            std::uint32_t remaining = entry.file_size;
+            while(remaining > 0)
+            {
+                const auto chunk = std::min(remaining, static_cast<std::uint32_t>(buffer.size()));
+                if(!read_exact(img.ifs, buffer.data(), chunk))
+                {
+                    result = { false, "short read on " + path };
+                    return;
+                }
+                if(output && std::fwrite(buffer.data(), 1, chunk, output->Stream()) != chunk)
+                {
+                    result = { false, "short write on " + path };
+                    return;
+                }
+                remaining -= chunk;
+            }
+            if(output && !output->Commit())
+            {
+                result = { false, "cannot publish " + path };
+                return;
+            }
+            ++result.files;
+            result.bytes += entry.file_size;
+            if(g_verbose)
+            {
+                std::cerr << "  " << path << " (" << entry.file_size << " bytes)\n";
+            }
+        }, visited);
+    if(!complete && result.ok)
+    {
+        return { false, "invalid directory tree" };
+    }
+    return result;
 }
 
-// ******************************************************************
-// * xiso_extract
-// ******************************************************************
+XisoResult xiso_verify(const XisoImage& img)
+{
+    auto result = read_files(img, nullptr);
+    if(result.ok)
+    {
+        std::cout << result.files << " files, " << result.bytes << " bytes verified\n";
+    }
+    return result;
+}
+
 XisoResult xiso_extract(const XisoImage& img, const std::string& dest_dir)
 {
-    fs::create_directories(dest_dir);
-    std::cerr << "xiso: extracting " << img.path << " to " << dest_dir << "\n";
-
-    std::uint32_t files = 0;
-    std::uint64_t bytes = 0;
-    std::vector<char> buf(RW_BUF_SIZE);
-
-    walk(img, img.root_dir_sector, img.root_dir_size, "", 0,
-         [&](const xiso_entry& e, const std::string& path, int)
-         {
-             // path starts with '\'; build host path = dest_dir + path (with / separators).
-             std::string rel = path;
-             // Replace backslashes with the platform separator.
-             std::replace(rel.begin(), rel.end(), '\\',
-                          static_cast<char>(fs::path::preferred_separator));
-             fs::path host = fs::path(dest_dir) / rel.substr(1); // strip leading '\'
-
-             if(e.is_dir())
-             {
-                 fs::create_directories(host);
-                 return;
-             }
-
-             // Path-traversal safety: reject any ".." component.
-             for(const auto& part : host)
-             {
-                 if(part == "..")
-                 {
-                     std::cerr << "xiso: skipping unsafe path " << path << "\n";
-                     return;
-                 }
-             }
-
-             fs::create_directories(host.parent_path());
-
-             img.seek(static_cast<std::uint64_t>(e.start_sector) * XISO_SECTOR_SIZE);
-             std::ofstream out(host, std::ios::binary);
-             if(!out)
-             {
-                 std::cerr << "xiso: cannot create " << host << "\n";
-                 return;
-             }
-
-             std::uint32_t remaining = e.file_size;
-             while(remaining > 0)
-             {
-                 std::uint32_t chunk = std::min(static_cast<std::uint32_t>(RW_BUF_SIZE), remaining);
-                 img.ifs.read(buf.data(), chunk);
-                 auto got = static_cast<std::uint32_t>(img.ifs.gcount());
-                 if(got < chunk)
-                     std::cerr << "xiso: short read on " << path << "\n";
-                 out.write(buf.data(), got);
-                 remaining -= got;
-                 if(got == 0)
-                     break;
-             }
-
-             files++;
-             bytes += e.file_size;
-             if(g_verbose)
-                 std::cerr << "  " << path << " (" << e.file_size << " bytes)\n";
-         });
-
-    std::cerr << "xiso: extracted " << files << " files (" << bytes << " bytes)\n";
-    return { true, "", files, bytes };
+    std::error_code error;
+    fs::create_directories(dest_dir, error);
+    if(error)
+    {
+        return { false, "cannot create destination directory" };
+    }
+    const auto root = fs::canonical(dest_dir, error);
+    if(error)
+    {
+        return { false, "cannot resolve destination directory" };
+    }
+    auto result = read_files(img, &root);
+    if(result.ok)
+    {
+        std::cerr << "xiso: extracted " << result.files << " files (" << result.bytes << " bytes)\n";
+    }
+    return result;
 }
 
 // ==================================================================
@@ -583,7 +687,10 @@ static void write_files(const fs::path& base, const BuildNode& node,
                 in.read(buf.data(), chunk);
                 auto got = static_cast<std::uint32_t>(in.gcount());
                 if(got < chunk)
-                    std::memset(buf.data() + got, XISO_PAD_BYTE, chunk - got);
+                {
+                    out.setstate(std::ios::failbit);
+                    return;
+                }
 
                 // Media-enable patch.
                 if(is_xbe && !no_media_enable && chunk >= XISO_MEDIA_ENABLE_LEN)
@@ -771,6 +878,10 @@ XisoResult xiso_create(const std::string& src_dir, const std::string& out_name,
 
     write_iso9660_stub(out);
     out.close();
+    if(!out)
+    {
+        return { false, "cannot complete " + out_path.string() };
+    }
 
     std::cerr << "xiso: created " << out_path << "\n";
     return { true };
@@ -803,7 +914,7 @@ void xiso_print_usage(std::ostream& os)
 // ******************************************************************
 // * main
 // ******************************************************************
-int main(int argc, char* argv[])
+static int run(int argc, char* argv[])
 {
     char mode = 0;
     std::string dest_dir = ".";
@@ -886,6 +997,15 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    const auto report = [](const XisoResult& result)
+    {
+        if(!result.ok)
+        {
+            std::cerr << "xiso: " << result.message << "\n";
+            return 1;
+        }
+        return 0;
+    };
     switch(mode)
     {
         case 'l':
@@ -897,8 +1017,8 @@ int main(int argc, char* argv[])
                 std::cerr << "xiso: " << r.message << "\n";
                 return 1;
             }
-            xiso_list(img);
-            return 0;
+            r = xiso_list(img);
+            return report(r);
         }
         case 'x':
         {
@@ -910,12 +1030,12 @@ int main(int argc, char* argv[])
                 return 1;
             }
             r = xiso_extract(img, dest_dir);
-            return r.ok ? 0 : 1;
+            return report(r);
         }
         case 'c':
         {
             auto r = xiso_create(positional, create_name, no_media_enable);
-            return r.ok ? 0 : 1;
+            return report(r);
         }
         case 'i':
         {
@@ -938,9 +1058,26 @@ int main(int argc, char* argv[])
                 std::cerr << "xiso: " << r.message << "\n";
                 return 1;
             }
-            xiso_verify(img);
-            return 0;
+            return report(xiso_verify(img));
         }
+        default:
+            return 1;
     }
-    return 0;
+}
+
+int main(int argc, char* argv[])
+{
+    try
+    {
+        return run(argc, argv);
+    }
+    catch(const std::exception& error)
+    {
+        std::fprintf(stderr, "xiso: %s\n", error.what());
+    }
+    catch(...)
+    {
+        std::fputs("xiso: unexpected error\n", stderr);
+    }
+    return 1;
 }

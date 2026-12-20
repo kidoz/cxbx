@@ -3,4 +3,5 @@
 # disc images. C++20, no dependencies on the emulator or open-xdk trees.
 executable('xiso',
   'xiso.cpp',
+  include_directories : include_directories('../../include/common'),
 )
