@@ -1,0 +1,684 @@
+#include "win32/null_audio.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <cstring>
+#include <memory>
+
+namespace
+{
+using cxbx::audio::kNullAudioNotifyStop;
+using cxbx::audio::NullAudioBuffer;
+using cxbx::audio::NullAudioLockEntireBuffer;
+using cxbx::audio::NullAudioLockFromWriteCursor;
+using cxbx::audio::NullAudioNotification;
+
+// A buffer of 1000 bytes, 1000 bytes a second, 4 bytes to a frame: a byte a
+// millisecond, a cursor on a 4 ms boundary.
+constexpr std::uint32_t kBufferBytes = 1000;
+
+std::uint64_t g_Now = 0;
+
+std::uint64_t FakeClock() noexcept
+{
+    return g_Now;
+}
+
+// A manual-reset event that starts reset.
+struct Event
+{
+    Event() : handle(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    {
+    }
+
+    ~Event()
+    {
+        if(handle != nullptr)
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    Event(const Event&) = delete;
+    Event& operator=(const Event&) = delete;
+
+    [[nodiscard]] bool Set() const noexcept
+    {
+        return WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+    }
+
+    void Reset() const noexcept
+    {
+        ResetEvent(handle);
+    }
+
+    HANDLE handle;
+};
+
+std::uint64_t Milliseconds(std::uint64_t count) noexcept
+{
+    return count * 10000;
+}
+
+// Sets the position to the start, which a buffer always takes.
+void ToStart(NullAudioBuffer& buffer) noexcept
+{
+    static_cast<void>(buffer.SetPosition(0));
+}
+
+bool PositionIs(const NullAudioBuffer& buffer, std::uint32_t play, std::uint32_t write)
+{
+    std::uint32_t gotPlay = 1;
+    std::uint32_t gotWrite = 1;
+    buffer.GetPosition(gotPlay, gotWrite);
+    return gotPlay == play && gotWrite == write;
+}
+
+// A lock that succeeds: the first part at `firstOffset` from the memory,
+// the second (if any) at its start.
+bool LockIs(NullAudioBuffer& buffer, std::uint32_t offset, std::uint32_t bytes,
+            std::uint32_t flags, const std::uint8_t* base, std::uint32_t firstOffset,
+            std::uint32_t firstBytes, std::uint32_t secondBytes)
+{
+    std::uint8_t* first = nullptr;
+    std::uint32_t gotFirstBytes = 0;
+    std::uint8_t* second = nullptr;
+    std::uint32_t gotSecondBytes = 0;
+    if(!buffer.Lock(offset, bytes, flags, first, gotFirstBytes, second, gotSecondBytes))
+    {
+        return false;
+    }
+
+    return gotFirstBytes == firstBytes && first == base + firstOffset &&
+           gotSecondBytes == secondBytes &&
+           (secondBytes == 0 ? second == nullptr : second == base);
+}
+} // namespace
+
+int main()
+{
+    NullAudioBuffer::SetClock(FakeClock);
+    NullAudioBuffer::SetNotificationTimerEnabled(false);
+
+    Event quarter;
+    Event half;
+    Event stop;
+    Event lap;
+    Event late;
+    Event brief;
+    Event briefStop;
+    Event kept;
+    Event otherQuarter;
+    Event otherStop;
+    Event liveHalf;
+    Event liveStop;
+    if(quarter.handle == nullptr || half.handle == nullptr || stop.handle == nullptr ||
+       lap.handle == nullptr || late.handle == nullptr || brief.handle == nullptr ||
+       briefStop.handle == nullptr || kept.handle == nullptr || otherQuarter.handle == nullptr ||
+       otherStop.handle == nullptr || liveHalf.handle == nullptr || liveStop.handle == nullptr)
+    {
+        return 1;
+    }
+
+    // A buffer with less than a frame, nothing at all to play or no frame
+    // cannot be had.
+    if(NullAudioBuffer::Create(0, 1000, 4) != nullptr ||
+       NullAudioBuffer::Create(3, 1000, 4) != nullptr ||
+       NullAudioBuffer::Create(kBufferBytes, 0, 4) != nullptr ||
+       NullAudioBuffer::Create(kBufferBytes, 1000, 0) != nullptr)
+    {
+        return 2;
+    }
+
+    // A size that is not a whole number of frames is memory to lock and
+    // fill as it is; the cursor stops at the last whole frame.
+    {
+        std::unique_ptr<NullAudioBuffer> ragged = NullAudioBuffer::Create(kBufferBytes + 2, 1000, 4);
+        if(ragged == nullptr || ragged->Bytes() != kBufferBytes + 2)
+        {
+            return 2;
+        }
+
+        std::uint8_t* first = nullptr;
+        std::uint32_t firstBytes = 0;
+        std::uint8_t* second = nullptr;
+        std::uint32_t secondBytes = 0;
+        g_Now = Milliseconds(1000);
+        ragged->Play(false);
+        g_Now += Milliseconds(1200);
+        std::uint32_t play = 1;
+        std::uint32_t write = 1;
+        ragged->GetPosition(play, write);
+        if(!ragged->Lock(0, 0, NullAudioLockEntireBuffer, first, firstBytes, second, secondBytes) ||
+           firstBytes != kBufferBytes + 2 || second != nullptr || play != kBufferBytes ||
+           write != kBufferBytes || ragged->IsPlaying())
+        {
+            return 2;
+        }
+    }
+
+    std::unique_ptr<NullAudioBuffer> buffer = NullAudioBuffer::Create(kBufferBytes, 1000, 4);
+    if(buffer == nullptr || buffer->Bytes() != kBufferBytes)
+    {
+        return 3;
+    }
+
+    // The whole buffer is one part, from the start of the memory.
+    std::uint8_t* base = nullptr;
+    std::uint32_t firstBytes = 0;
+    std::uint8_t* second = nullptr;
+    std::uint32_t secondBytes = 0;
+    if(!buffer->Lock(0, kBufferBytes, 0, base, firstBytes, second, secondBytes) ||
+       base == nullptr || firstBytes != kBufferBytes || second != nullptr || secondBytes != 0)
+    {
+        return 4;
+    }
+
+    if(!LockIs(*buffer, 100, 200, 0, base, 100, 200, 0))
+    {
+        return 5;
+    }
+
+    // A region that runs past the end comes in two parts.
+    if(!LockIs(*buffer, 900, 200, 0, base, 900, 100, 100))
+    {
+        return 6;
+    }
+
+    if(!LockIs(*buffer, 500, 7, NullAudioLockEntireBuffer, base, 0, kBufferBytes, 0))
+    {
+        return 7;
+    }
+
+    // A region of nothing, or one that does not fit, is refused and leaves
+    // the parts alone.
+    {
+        std::uint8_t* first = base;
+        std::uint32_t gotFirstBytes = 1;
+        std::uint8_t* gotSecond = base;
+        std::uint32_t gotSecondBytes = 1;
+        const std::uint32_t refused[3][2] = {
+            { 100, 0 },
+            { 0, kBufferBytes + 4 },
+            { kBufferBytes, 4 },
+        };
+        for(const auto& region : refused)
+        {
+            if(buffer->Lock(region[0], region[1], 0, first, gotFirstBytes, gotSecond,
+                            gotSecondBytes))
+            {
+                return 8;
+            }
+        }
+
+        if(first != base || gotFirstBytes != 1 || gotSecond != base || gotSecondBytes != 1)
+        {
+            return 8;
+        }
+    }
+
+    // The memory keeps what is written to it.
+    std::uint8_t* first = nullptr;
+    if(!buffer->Lock(100, 200, 0, first, firstBytes, second, secondBytes))
+    {
+        return 9;
+    }
+
+    std::memset(first, 0x5A, 200);
+    if(!buffer->Lock(250, 10, 0, first, firstBytes, second, secondBytes))
+    {
+        return 9;
+    }
+
+    for(std::uint32_t i = 0; i < 10; ++i)
+    {
+        if(first[i] != 0x5A)
+        {
+            return 9;
+        }
+    }
+
+    // From the write cursor of a buffer that does not play.
+    if(!buffer->SetPosition(300) ||
+       !LockIs(*buffer, 0, 200, NullAudioLockFromWriteCursor, base, 300, 200, 0))
+    {
+        return 10;
+    }
+
+    // The cursor advances by the clock; the write cursor runs ahead of it.
+    g_Now = Milliseconds(5000);
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    if(!PositionIs(*buffer, 100, 108) || !buffer->IsPlaying())
+    {
+        return 11;
+    }
+
+    // On a frame boundary.
+    g_Now += Milliseconds(2);
+    if(!PositionIs(*buffer, 100, 108))
+    {
+        return 12;
+    }
+
+    g_Now += Milliseconds(250);
+    if(!PositionIs(*buffer, 352, 360))
+    {
+        return 12;
+    }
+
+    if(!LockIs(*buffer, 0, 200, NullAudioLockFromWriteCursor, base, 360, 200, 0))
+    {
+        return 13;
+    }
+
+    // A buffer that does not loop ends at its end, and stays there: played
+    // again, it stays finished.
+    g_Now = Milliseconds(6000);
+    if(!PositionIs(*buffer, kBufferBytes, kBufferBytes) || buffer->IsPlaying())
+    {
+        return 14;
+    }
+
+    g_Now += Milliseconds(500);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    if(buffer->IsPlaying() || !PositionIs(*buffer, kBufferBytes, kBufferBytes))
+    {
+        return 14;
+    }
+
+    // Played looping, it starts over.
+    buffer->Play(true);
+    g_Now += Milliseconds(1234);
+    if(!PositionIs(*buffer, 232, 240) || !buffer->IsPlaying())
+    {
+        return 15;
+    }
+
+    // Played again while it plays, the new looping applies.
+    buffer->Play(false);
+    g_Now += Milliseconds(1000);
+    if(buffer->IsPlaying() || !PositionIs(*buffer, kBufferBytes, kBufferBytes))
+    {
+        return 16;
+    }
+
+    // Stopped, the cursor stays, and a later play goes on from there.
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(252);
+    buffer->Stop();
+    if(!PositionIs(*buffer, 252, 252) || buffer->IsPlaying())
+    {
+        return 17;
+    }
+
+    g_Now += Milliseconds(500);
+    if(!PositionIs(*buffer, 252, 252))
+    {
+        return 17;
+    }
+
+    buffer->Play(false);
+    g_Now += Milliseconds(248);
+    if(!PositionIs(*buffer, 500, 508) || !buffer->IsPlaying())
+    {
+        return 17;
+    }
+
+    buffer->Stop();
+
+    // The position is set on a frame boundary; past the end it is refused.
+    if(!buffer->SetPosition(602) || !PositionIs(*buffer, 600, 600))
+    {
+        return 18;
+    }
+
+    if(buffer->SetPosition(kBufferBytes) || buffer->SetPosition(0xFFFFFFFFu))
+    {
+        return 18;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    if(!buffer->SetPosition(800))
+    {
+        return 18;
+    }
+
+    g_Now += Milliseconds(100);
+    if(!PositionIs(*buffer, 900, 908))
+    {
+        return 18;
+    }
+
+    buffer->Stop();
+
+    // The frequency scales the cursor, from when it is set.
+    ToStart(*buffer);
+    buffer->SetFrequency(1000, 1000);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    if(!PositionIs(*buffer, 100, 108))
+    {
+        return 19;
+    }
+
+    buffer->SetFrequency(2000, 1000);
+    g_Now += Milliseconds(100);
+    if(!PositionIs(*buffer, 300, 308))
+    {
+        return 19;
+    }
+
+    buffer->SetFrequency(500, 1000);
+    g_Now += Milliseconds(100);
+    if(!PositionIs(*buffer, 348, 356))
+    {
+        return 19;
+    }
+
+    buffer->Stop();
+
+    // The notifications fire as the cursor passes them, and the stop
+    // notification when the buffer ends.
+    NullAudioNotification notifications[3] = {
+        { 250, quarter.handle },
+        { 500, half.handle },
+        { kNullAudioNotifyStop, stop.handle },
+    };
+    if(!buffer->SetNotifications(notifications, 3))
+    {
+        return 20;
+    }
+
+    buffer->SetFrequency(1000, 1000);
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(300);
+    buffer->Poll();
+    if(!quarter.Set() || half.Set() || stop.Set())
+    {
+        return 21;
+    }
+
+    g_Now += Milliseconds(300);
+    buffer->Poll();
+    if(!half.Set() || stop.Set())
+    {
+        return 22;
+    }
+
+    g_Now += Milliseconds(600);
+    buffer->Poll();
+    if(!stop.Set() || buffer->IsPlaying())
+    {
+        return 23;
+    }
+
+    // Stop fires the stop notification at once.
+    stop.Reset();
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    buffer->Stop();
+    if(!stop.Set())
+    {
+        return 24;
+    }
+
+    // Also when no poll came between the play and the stop.
+    stop.Reset();
+    buffer->Play(false);
+    buffer->Stop();
+    if(!stop.Set())
+    {
+        return 25;
+    }
+
+    // A looping buffer fires the same notification on every pass.
+    const NullAudioNotification lapNotification[1] = { { 900, lap.handle } };
+    if(!buffer->SetNotifications(lapNotification, 1))
+    {
+        return 26;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(true);
+    g_Now += Milliseconds(950);
+    buffer->Poll();
+    if(!lap.Set())
+    {
+        return 27;
+    }
+
+    lap.Reset();
+    g_Now += Milliseconds(900);
+    buffer->Poll();
+    if(lap.Set())
+    {
+        return 28;
+    }
+
+    g_Now += Milliseconds(100);
+    buffer->Poll();
+    if(!lap.Set())
+    {
+        return 29;
+    }
+
+    buffer->Stop();
+
+    // The timer can observe exactly the same cursor after one or more laps.
+    auto shortLoop = NullAudioBuffer::Create(1920, 192000, 4);
+    const NullAudioNotification midpoint{ 960, lap.handle };
+    if(!shortLoop || !shortLoop->SetNotifications(&midpoint, 1))
+    {
+        return 81;
+    }
+    shortLoop->Play(true);
+    for(const auto elapsed : { 10u, 20u })
+    {
+        lap.Reset();
+        g_Now += Milliseconds(elapsed);
+        shortLoop->Poll();
+        if(!lap.Set())
+        {
+            return 82;
+        }
+    }
+    lap.Reset();
+    shortLoop->Poll();
+    if(lap.Set())
+    {
+        return 83;
+    }
+    shortLoop.reset();
+
+    // Nothing passed before the notifications stood is fired: this one is
+    // already behind the cursor.
+    const NullAudioNotification lateNotification[1] = { { 400, late.handle } };
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(500);
+    if(!buffer->SetNotifications(lateNotification, 1))
+    {
+        return 30;
+    }
+
+    g_Now += Milliseconds(100);
+    buffer->Poll();
+    if(late.Set())
+    {
+        return 31;
+    }
+
+    buffer->Stop();
+
+    // A buffer that ends before any poll still fires what was passed.
+    const NullAudioNotification briefNotifications[2] = {
+        { 250, brief.handle },
+        { kNullAudioNotifyStop, briefStop.handle },
+    };
+    if(!buffer->SetNotifications(briefNotifications, 2))
+    {
+        return 32;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(1200);
+    buffer->Poll();
+    if(!brief.Set() || !briefStop.Set())
+    {
+        return 33;
+    }
+
+    // Stopped after it ended, and still before any poll: the stop fires all
+    // the same.
+    brief.Reset();
+    briefStop.Reset();
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(1200);
+    buffer->Stop();
+    if(!briefStop.Set() || !brief.Set())
+    {
+        return 34;
+    }
+
+    // Removed, nothing fires any more.
+    brief.Reset();
+    briefStop.Reset();
+    if(!buffer->SetNotifications(nullptr, 0))
+    {
+        return 35;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(100);
+    buffer->Stop();
+    buffer->Poll();
+    if(brief.Set() || briefStop.Set())
+    {
+        return 36;
+    }
+
+    // An event that cannot be duplicated fails the call, and what stood
+    // still stands.
+    const NullAudioNotification keptNotification[1] = { { 250, kept.handle } };
+    if(!buffer->SetNotifications(keptNotification, 1))
+    {
+        return 37;
+    }
+
+    const NullAudioNotification broken[1] = { { 500, nullptr } };
+    if(buffer->SetNotifications(broken, 1))
+    {
+        return 38;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(300);
+    buffer->Poll();
+    if(!kept.Set())
+    {
+        return 39;
+    }
+
+    buffer->Stop();
+
+    // Every buffer that has notifications is polled.
+    std::unique_ptr<NullAudioBuffer> other = NullAudioBuffer::Create(kBufferBytes, 1000, 4);
+    if(other == nullptr)
+    {
+        return 40;
+    }
+
+    const NullAudioNotification otherNotifications[2] = {
+        { 250, otherQuarter.handle },
+        { kNullAudioNotifyStop, otherStop.handle },
+    };
+    kept.Reset();
+    if(!buffer->SetNotifications(keptNotification, 1) ||
+       !other->SetNotifications(otherNotifications, 2))
+    {
+        return 41;
+    }
+
+    ToStart(*buffer);
+    buffer->Play(false);
+    ToStart(*other);
+    other->Play(false);
+    g_Now += Milliseconds(300);
+    NullAudioBuffer::PollAll();
+    if(!kept.Set() || !otherQuarter.Set() || otherStop.Set())
+    {
+        return 42;
+    }
+
+    g_Now += Milliseconds(800);
+    NullAudioBuffer::PollAll();
+    if(!otherStop.Set())
+    {
+        return 43;
+    }
+
+    // A buffer that goes is polled no more; the rest still are.
+    otherStop.Reset();
+    otherQuarter.Reset();
+    ToStart(*other);
+    other->Play(false);
+    other.reset();
+    kept.Reset();
+    ToStart(*buffer);
+    buffer->Play(false);
+    g_Now += Milliseconds(300);
+    NullAudioBuffer::PollAll();
+    if(!kept.Set() || otherStop.Set())
+    {
+        return 44;
+    }
+
+    buffer->Stop();
+    buffer.reset();
+
+    // On the real clock, the timer delivers the notifications.
+    NullAudioBuffer::SetClock(nullptr);
+    NullAudioBuffer::SetNotificationTimerEnabled(true);
+    {
+        std::unique_ptr<NullAudioBuffer> live = NullAudioBuffer::Create(200, 1000, 4);
+        if(live == nullptr)
+        {
+            return 45;
+        }
+
+        const NullAudioNotification liveNotifications[2] = {
+            { 100, liveHalf.handle },
+            { kNullAudioNotifyStop, liveStop.handle },
+        };
+        if(!live->SetNotifications(liveNotifications, 2))
+        {
+            return 45;
+        }
+
+        live->Play(false);
+        if(WaitForSingleObject(liveHalf.handle, 5000) != WAIT_OBJECT_0)
+        {
+            return 46;
+        }
+
+        if(WaitForSingleObject(liveStop.handle, 5000) != WAIT_OBJECT_0)
+        {
+            return 47;
+        }
+    }
+
+    return 0;
+}

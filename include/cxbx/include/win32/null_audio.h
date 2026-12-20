@@ -1,0 +1,116 @@
+// A sound buffer that plays nothing: what the emulator has of a host buffer
+// on a machine with no usable audio endpoint. A title's audio logic needs
+// more of a buffer than sound: memory it can lock and fill, a play cursor
+// that advances at the buffer's rate, a status, and position notifications.
+// This part has no interface types and is unit-tested on the host; the HLE
+// wraps it in the host DirectSound interfaces.
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+namespace cxbx::audio
+{
+struct NullAudioState;
+
+// DSBLOCK_*.
+enum NullAudioLock : std::uint32_t
+{
+    NullAudioLockFromWriteCursor = 0x00000001,
+    NullAudioLockEntireBuffer = 0x00000002
+};
+
+// DSBPN_OFFSETSTOP, the notification that fires when the buffer stops: at
+// the end of a non-looping buffer, or on Stop.
+inline constexpr std::uint32_t kNullAudioNotifyStop = 0xFFFFFFFFu;
+
+// Upper bound on notification positions a buffer accepts. DirectSound titles
+// use a handful; the cap keeps guest-controlled counts bounded.
+inline constexpr std::uint32_t kNullAudioMaxNotifications = 1024;
+
+struct NullAudioNotification
+{
+    std::uint32_t position;
+
+    // A host event. The buffer keeps a handle of its own to the event while
+    // the notification stands, so a title closing its handle leaves the
+    // notification armed.
+    void* event;
+};
+
+// Time in hundred-nanosecond units. The performance counter is the clock;
+// a test installs its own.
+using NullAudioClock = std::uint64_t (*)();
+
+class NullAudioBuffer final
+{
+  public:
+    // `bytes` of memory, played at `bytesPerSecond`; the cursor stays on
+    // `blockAlign` boundaries, within the whole frames. Null when there is
+    // less than one frame, nothing to play, no frame, or the memory cannot
+    // be had.
+    [[nodiscard]] static std::unique_ptr<NullAudioBuffer> Create(
+        std::uint32_t bytes, std::uint32_t bytesPerSecond,
+        std::uint32_t blockAlign) noexcept;
+
+    NullAudioBuffer(const NullAudioBuffer&) = delete;
+    NullAudioBuffer& operator=(const NullAudioBuffer&) = delete;
+    ~NullAudioBuffer();
+
+    [[nodiscard]] std::uint32_t Bytes() const noexcept;
+
+    // IDirectSoundBuffer::Lock: the bytes from `offset`, in two parts when
+    // the region wraps. From the write cursor, or the whole buffer, by the
+    // flags. False when the region does not fit the buffer; the parts are
+    // then left alone.
+    [[nodiscard]] bool Lock(std::uint32_t offset, std::uint32_t bytes,
+                            std::uint32_t flags, std::uint8_t*& first,
+                            std::uint32_t& firstBytes, std::uint8_t*& second,
+                            std::uint32_t& secondBytes) noexcept;
+
+    // IDirectSoundBuffer::Play, from where the cursor is. A buffer that is
+    // already playing goes on, taking the new `looping`. One that ran to its
+    // end starts over when it is to loop, and stays finished otherwise.
+    void Play(bool looping) noexcept;
+
+    // IDirectSoundBuffer::Stop: the cursor stays where it is, a later Play
+    // goes on from there, and the stop notification fires.
+    void Stop() noexcept;
+
+    // IDirectSoundBuffer::SetCurrentPosition. False past the end of the
+    // buffer.
+    [[nodiscard]] bool SetPosition(std::uint32_t position) noexcept;
+
+    // IDirectSoundBuffer::GetCurrentPosition. The write cursor runs a
+    // little ahead of the play cursor while the buffer plays.
+    void GetPosition(std::uint32_t& play, std::uint32_t& write) const noexcept;
+
+    [[nodiscard]] bool IsPlaying() const noexcept;
+
+    // IDirectSoundBuffer::SetFrequency: the cursor advances at the format's
+    // rate, scaled by `frequency`.
+    void SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept;
+
+    // IDirectSoundNotify::SetNotificationPositions: none when `count` is
+    // zero. False when an event cannot be duplicated.
+    [[nodiscard]] bool SetNotifications(const NullAudioNotification* notifications,
+                                        std::uint32_t count);
+
+    // Fires the notifications whose position the cursor has passed since
+    // the last poll. A timer polls every buffer that has notifications
+    // every few milliseconds.
+    void Poll() noexcept;
+    static void PollAll() noexcept;
+
+    static void SetClock(NullAudioClock clock) noexcept;
+
+    // Off in a test, which polls by hand.
+    static void SetNotificationTimerEnabled(bool enabled) noexcept;
+
+  private:
+    explicit NullAudioBuffer(std::unique_ptr<NullAudioState> state) noexcept;
+
+    std::unique_ptr<NullAudioState> state_;
+};
+} // namespace cxbx::audio

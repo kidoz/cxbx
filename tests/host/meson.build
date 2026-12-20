@@ -367,6 +367,32 @@ if build_host_asan
     suite : 'sanitizer',
   )
 
+  host_dsound_voice_model_test = executable(
+    'host_dsound_voice_model_test',
+    'dsound_voice_model.cpp',
+    dependencies : cxbx_dsound_voice_model_dep,
+  )
+
+  test(
+    'host-dsound-voice-model',
+    host_dsound_voice_model_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
+  host_null_audio_test = executable(
+    'host_null_audio_test',
+    'null_audio.cpp',
+    dependencies : cxbx_null_audio_dep,
+  )
+
+  test(
+    'host-null-audio',
+    host_null_audio_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
   host_vsh_recompiler_test = executable(
     'host_vsh_recompiler_test',
     'vsh_recompiler.cpp',
@@ -518,6 +544,38 @@ host_xbox_adpcm_test = executable(
 )
 
 test('host-xbox-adpcm', host_xbox_adpcm_test)
+
+host_dsound_voice_model_test = executable(
+  'host_dsound_voice_model_test',
+  'dsound_voice_model.cpp',
+  dependencies : cxbx_dsound_voice_model_dep,
+)
+
+test('host-dsound-voice-model', host_dsound_voice_model_test)
+
+host_null_audio_test = executable(
+  'host_null_audio_test',
+  'null_audio.cpp',
+  dependencies : cxbx_null_audio_dep,
+)
+
+test('host-null-audio', host_null_audio_test)
+
+host_dsound_null_host_test = executable(
+  'host_dsound_null_host_test',
+  'dsound_null_host.cpp',
+  dependencies : cxbx_dsound_null_host_dep,
+  include_directories : [
+    cxbx_krnl_inc,
+    cxbx_dxsdk_inc,
+    cxbx_win32_inc,
+    cxbx_public_inc,
+    include_directories('../../src/cxbx/src/hle/audio'),
+  ],
+  install : false,
+)
+
+test('host-dsound-null-host', host_dsound_null_host_test)
 
 host_vsh_recompiler_test = executable(
   'host_vsh_recompiler_test',

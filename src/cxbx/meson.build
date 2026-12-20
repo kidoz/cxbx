@@ -103,6 +103,28 @@ cxbx_xbox_adpcm_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_dsound_voice_model = static_library(
+  'cxbx_dsound_voice_model',
+  'src/core/dsound_voice_model.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_dsound_voice_model_dep = declare_dependency(
+  link_with : cxbx_dsound_voice_model,
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_null_audio = static_library(
+  'cxbx_null_audio',
+  'src/platform/win32/null_audio.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_null_audio_dep = declare_dependency(
+  link_with : cxbx_null_audio,
+  include_directories : cxbx_public_inc,
+)
+
 cxbx_yuy2 = static_library(
   'cxbx_yuy2',
   'src/core/yuy2_converter.cpp',
@@ -152,6 +174,32 @@ cxbx_vsh_host_dep = declare_dependency(
 if build_host_asan
   subdir_done()
 endif
+
+# The DirectSound adapter consumes 32-bit Xbox ABI structures. Keep the
+# platform buffer and voice model above the native sanitizer boundary.
+cxbx_dsound_null_host = static_library(
+  'cxbx_dsound_null_host',
+  'src/hle/audio/dsound_null_host.cpp',
+  include_directories : [
+    openxdk_inc,
+    cxbx_public_inc,
+    cxbx_krnl_inc,
+    cxbx_dxsdk_inc,
+    cxbx_win32_inc,
+  ],
+  dependencies : cxbx_null_audio_dep,
+  cpp_args : [
+    '-D_CXBXKRNL_INTERNAL',
+    '-DXBOXKRNL_NO_EXTERN_C',
+    '-Wno-c++11-narrowing',
+  ],
+)
+
+cxbx_dsound_null_host_dep = declare_dependency(
+  link_with : cxbx_dsound_null_host,
+  dependencies : cxbx_null_audio_dep.partial_dependency(links : true),
+  link_args : '-ldxguid',
+)
 
 cxbx_core = static_library(
   'cxbx_core',
@@ -315,6 +363,9 @@ cxbx_hle_audio = static_library(
     cxbx_pcm_dep,
     cxbx_trace_dep,
     cxbx_xbox_adpcm_dep,
+    cxbx_dsound_voice_model_dep,
+    cxbx_null_audio_dep,
+    cxbx_dsound_null_host_dep,
   ],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -330,6 +381,9 @@ cxbx_hle_audio_dep = declare_dependency(
     cxbx_pcm_dep.partial_dependency(links : true),
     cxbx_trace_dep.partial_dependency(links : true),
     cxbx_xbox_adpcm_dep.partial_dependency(links : true),
+    cxbx_dsound_voice_model_dep.partial_dependency(links : true),
+    cxbx_null_audio_dep.partial_dependency(links : true),
+    cxbx_dsound_null_host_dep.partial_dependency(links : true, link_args : true),
   ],
   link_args : '-ldsound',
 )

@@ -1,0 +1,198 @@
+﻿// Host test for the null DirectSound COM device: interface, buffer lifecycle,
+// format round-trip, lock/play state, and notification parameter validation.
+#include "emulation_runtime.h"
+#include "win32/null_audio.h"
+
+namespace XTL
+{
+#include "dsound_emulation.h"
+#include "dsound_null_host.h"
+} // namespace XTL
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+
+namespace
+{
+void require(bool condition, const char* message)
+{
+    if(!condition)
+    {
+        throw std::runtime_error(message);
+    }
+}
+
+XTL::DSBUFFERDESC MakeDescriptor(WAVEFORMATEX* format, DWORD bytes)
+{
+    XTL::DSBUFFERDESC descriptor = {};
+    descriptor.dwSize = sizeof(descriptor);
+    descriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY |
+                         DSBCAPS_CTRLPOSITIONNOTIFY;
+    descriptor.dwBufferBytes = bytes;
+    descriptor.lpwfxFormat = format;
+    return descriptor;
+}
+} // namespace
+
+int main()
+{
+    try
+    {
+        XTL::IDirectSound8* device = XTL::CreateNullHostDevice();
+        require(device != nullptr, "null host device creation");
+
+        XTL::IDirectSound* baseDevice = nullptr;
+        require(SUCCEEDED(device->QueryInterface(
+                    XTL::IID_IDirectSound, reinterpret_cast<void**>(&baseDevice))) &&
+                    baseDevice != nullptr,
+                "IDirectSound query");
+        baseDevice->Release();
+
+        WAVEFORMATEX format = {};
+        format.wFormatTag = WAVE_FORMAT_PCM;
+        format.nChannels = 1;
+        format.nSamplesPerSec = 48000;
+        format.wBitsPerSample = 16;
+        format.nBlockAlign = 2;
+        format.nAvgBytesPerSec = 96000;
+
+        XTL::DSBUFFERDESC descriptor = MakeDescriptor(&format, 4096);
+        XTL::IDirectSoundBuffer* buffer = nullptr;
+        require(SUCCEEDED(device->CreateSoundBuffer(&descriptor, &buffer, nullptr)) &&
+                    buffer != nullptr,
+                "create sound buffer");
+
+        XTL::DSBCAPS caps = {};
+        caps.dwSize = sizeof(caps);
+        require(SUCCEEDED(buffer->GetCaps(&caps)), "GetCaps");
+        require(caps.dwBufferBytes == 4096 &&
+                    (caps.dwFlags & DSBCAPS_CTRLPOSITIONNOTIFY) != 0,
+                "GetCaps values");
+
+        void* first = nullptr;
+        DWORD firstBytes = 0;
+        void* second = nullptr;
+        DWORD secondBytes = 0;
+        require(SUCCEEDED(buffer->Lock(0, 0, &first, &firstBytes, &second, &secondBytes,
+                                       DSBLOCK_ENTIREBUFFER)) &&
+                    first != nullptr && firstBytes == 4096 && second == nullptr,
+                "Lock entire buffer");
+        std::memset(first, 0x5A, firstBytes);
+        require(SUCCEEDED(buffer->Unlock(first, firstBytes, second, secondBytes)), "Unlock");
+
+        require(SUCCEEDED(buffer->SetVolume(-1000)), "SetVolume");
+        LONG volume = 1;
+        require(SUCCEEDED(buffer->GetVolume(&volume)) && volume == -1000, "GetVolume");
+        require(FAILED(buffer->SetVolume(DSBVOLUME_MIN - 1)), "out-of-range volume rejected");
+
+        require(SUCCEEDED(buffer->SetPan(500)), "SetPan");
+        LONG pan = 0;
+        require(SUCCEEDED(buffer->GetPan(&pan)) && pan == 500, "GetPan");
+        require(FAILED(buffer->SetPan(DSBPAN_RIGHT + 1)), "out-of-range pan rejected");
+
+        require(SUCCEEDED(buffer->SetFrequency(22050)), "SetFrequency");
+        DWORD frequency = 0;
+        require(SUCCEEDED(buffer->GetFrequency(&frequency)) && frequency == 22050,
+                "GetFrequency");
+        require(FAILED(buffer->SetFrequency(DSBFREQUENCY_MIN - 1)), "out-of-range frequency rejected");
+
+        require(SUCCEEDED(buffer->Play(0, 0, DSBPLAY_LOOPING)), "Play");
+        DWORD status = 0;
+        require(SUCCEEDED(buffer->GetStatus(&status)) &&
+                    (status & (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING)) ==
+                        (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING),
+                "playing status");
+        require(SUCCEEDED(buffer->Stop()), "Stop");
+        require(SUCCEEDED(buffer->GetStatus(&status)) && status == 0, "stopped status");
+
+        require(SUCCEEDED(buffer->SetCurrentPosition(64)), "SetCurrentPosition");
+        DWORD play = 0;
+        DWORD write = 0;
+        require(SUCCEEDED(buffer->GetCurrentPosition(&play, &write)) && play == 64 && write == 64,
+                "GetCurrentPosition");
+
+        // A full WAVEFORMATEXTENSIBLE (cbSize 22) round-trips intact; a buffer
+        // sized only for WAVEFORMATEX is rejected instead of truncating.
+        std::uint8_t extensible[sizeof(WAVEFORMATEX) + 22] = {};
+        auto* ext = reinterpret_cast<WAVEFORMATEX*>(extensible);
+        ext->wFormatTag = static_cast<WORD>(0xFFFE);
+        ext->nChannels = 2;
+        ext->nSamplesPerSec = 48000;
+        ext->wBitsPerSample = 16;
+        ext->nBlockAlign = 4;
+        ext->nAvgBytesPerSec = 192000;
+        ext->cbSize = 22;
+        const std::uint16_t validBits = 16;
+        const std::uint32_t channelMask = 3;
+        std::memcpy(extensible + 18, &validBits, sizeof(validBits));
+        std::memcpy(extensible + 20, &channelMask, sizeof(channelMask));
+        for(std::size_t i = 24; i < sizeof(extensible); ++i)
+        {
+            extensible[i] = static_cast<std::uint8_t>(i);
+        }
+
+        XTL::DSBUFFERDESC extDescriptor = MakeDescriptor(ext, 4096);
+        XTL::IDirectSoundBuffer* extBuffer = nullptr;
+        require(SUCCEEDED(device->CreateSoundBuffer(&extDescriptor, &extBuffer, nullptr)) &&
+                    extBuffer != nullptr,
+                "create extensible buffer");
+        WAVEFORMATEX shortFormat = {};
+        DWORD written = 0;
+        require(extBuffer->GetFormat(&shortFormat, sizeof(shortFormat), &written) ==
+                        DSERR_INVALIDPARAM &&
+                    written == sizeof(extensible),
+                "short GetFormat buffer rejected");
+        std::uint8_t roundTrip[sizeof(extensible) + 8] = {};
+        require(SUCCEEDED(extBuffer->GetFormat(
+                    reinterpret_cast<WAVEFORMATEX*>(roundTrip), sizeof(roundTrip), &written)) &&
+                    written == sizeof(extensible) &&
+                    std::memcmp(roundTrip, extensible, sizeof(extensible)) == 0,
+                "GetFormat round trip");
+
+        // Notification positions validate count and pointer before reading.
+        HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        require(event != nullptr, "event creation");
+        XTL::IDirectSoundNotify* notify = nullptr;
+        require(SUCCEEDED(extBuffer->QueryInterface(
+                    XTL::IID_IDirectSoundNotify, reinterpret_cast<void**>(&notify))) &&
+                    notify != nullptr,
+                "IDirectSoundNotify query");
+        XTL::DSBPOSITIONNOTIFY position = {};
+        position.dwOffset = 0;
+        position.hEventNotify = event;
+        require(notify->SetNotificationPositions(1, &position) == DS_OK, "set notification");
+        require(notify->SetNotificationPositions(
+                    cxbx::audio::kNullAudioMaxNotifications + 1, &position) ==
+                    DSERR_INVALIDPARAM,
+                "notification count limit");
+        require(notify->SetNotificationPositions(
+                    1, reinterpret_cast<XTL::LPCDSBPOSITIONNOTIFY>(static_cast<std::uintptr_t>(0x10))) ==
+                    DSERR_INVALIDPARAM,
+                "unreadable notification pointer");
+        require(notify->SetNotificationPositions(0, nullptr) == DS_OK, "clear notifications");
+        notify->Release();
+        CloseHandle(event);
+
+        extBuffer->Release();
+
+        XTL::IDirectSoundBuffer* rejected = nullptr;
+        XTL::DSBUFFERDESC invalid = MakeDescriptor(nullptr, 4096);
+        require(device->CreateSoundBuffer(&invalid, &rejected, nullptr) == DSERR_INVALIDPARAM &&
+                    rejected == nullptr,
+                "missing format rejected");
+        require(device->CreateSoundBuffer(nullptr, nullptr, nullptr) == E_POINTER,
+                "null output rejected");
+
+        require(buffer->Release() == 0, "buffer release");
+        require(device->Release() == 0, "device release");
+        return 0;
+    }
+    catch(const std::exception& error)
+    {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
+

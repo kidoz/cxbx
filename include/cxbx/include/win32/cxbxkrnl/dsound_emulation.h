@@ -70,6 +70,9 @@ enum X_DSMIXBIN : DWORD
     X_DSMIXBIN_XTLK_BACK_RIGHT = 9,
     X_DSMIXBIN_I3DL2 = 10,
 
+    // The mixbin a DSBCAPS_MIXIN buffer reads the voices routed into it from.
+    X_DSMIXBIN_SUBMIX = 31,
+
     // Every documented destination fits; a mixbin beyond them has no slot.
     X_DSMIXBIN_COUNT = 32
 };
@@ -103,23 +106,36 @@ struct X_DSVOICEPROPS
 
 static_assert(sizeof(X_DSVOICEPROPS) == 0x5C, "Xbox DSVOICEPROPS ABI size changed");
 
-// A voice's mix-bin assignment the way CDirectSoundVoiceSettings keeps it:
-// the assigned mixbins in order, the volume of each mixbin, and the pitch the
-// title set. It is what GetVoiceProperties reports. Host-only state.
-struct X_DSMixBinState
+// A voice's settings the way CDirectSoundVoiceSettings keeps them: the
+// assigned mixbins in order, the volume of each mixbin, the voice volume,
+// headroom and pitch, and the mix-in buffer it plays into. GetVoiceProperties
+// reports them and the host buffer plays by them. Host-only state.
+//
+// This legacy header is included inside namespace XTL, while the voice model
+// lives in the global namespace. Leave and re-enter XTL around the model
+// include so a translation unit that includes this header first still compiles.
+} // namespace XTL
+#include "core/dsound_voice_model.h"
+namespace XTL
 {
-    DWORD dwFlags;  // Creation flags: they select the default assignment
-    WORD nChannels; // Of the voice's format: so does the channel count
-    WORD Padding;
-    DWORD dwMixBinCount;
-    BYTE MixBins[X_DSMIXBIN_ASSIGNMENT_MAX];
-    LONG lVolume[X_DSMIXBIN_COUNT];
-    LONG lPitch;
-};
+using X_DSMixBinState = ::cxbx::audio::VoiceSettings;
 
 // ******************************************************************
 // * X_CDirectSoundBuffer
 // ******************************************************************
+struct X_CDirectSoundBuffer;
+class X_CDirectSoundStream;
+
+// Host-only: the link that keeps a voice on the list of the mix-in buffer it
+// plays into, so that a change to the buffer reaches the voices it plays.
+// Exactly one of the two voices is set.
+struct X_DSRoutedVoice
+{
+    X_DSRoutedVoice* Next;
+    X_CDirectSoundBuffer* Buffer;
+    X_CDirectSoundStream* Stream;
+};
+
 struct X_CDirectSoundBuffer
 {
     BYTE UnknownA[0x20]; // Offset: 0x00
@@ -152,6 +168,15 @@ struct X_CDirectSoundBuffer
     BOOL EmuXboxAdpcmRegistered;
     X_CDirectSoundBuffer* EmuXboxAdpcmNext;
     X_DSMixBinState EmuMixBins;
+
+    // The voices routed into this buffer with SetOutputBuffer, and this
+    // buffer's own link when it is routed into another one.
+    X_DSRoutedVoice* EmuSources = NULL;
+    X_DSRoutedVoice EmuRoute = {};
+
+    // Host-only registry link: identifies HLE-created buffers when a guest
+    // passes a pointer to an audio entry point.
+    X_CDirectSoundBuffer* EmuRegistryNext = NULL;
 };
 
 // ******************************************************************
@@ -224,8 +249,10 @@ class X_CDirectSoundStream
     // ******************************************************************
     BYTE EmuGuardTail[0x200];
 
-    // Host-only, behind the guard area: what GetVoiceProperties reports.
+    // Host-only, behind the guard area: what GetVoiceProperties reports, and
+    // the stream's link on the list of the mix-in buffer it plays into.
     X_DSMixBinState EmuMixBins;
+    X_DSRoutedVoice EmuRoute = {};
 };
 
 static_assert(sizeof(X_XMEDIAPACKET) == 0x18, "Xbox XMEDIAPACKET ABI size changed");
