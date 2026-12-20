@@ -31,9 +31,12 @@
 // *  All rights reserved
 // *
 // ******************************************************************
+#include "atomic_output.h"
 #include "core/exe.h"
 
 #include <cstdio>
+#include <cstdint>
+#include <new>
 #include <memory.h>
 
 // ******************************************************************
@@ -56,6 +59,12 @@ Exe::Exe(const char* x_szFilename)
         return;
     }
 
+    const auto fileBytes = _fseeki64(ExeFile, 0, SEEK_END) == 0 ? _ftelli64(ExeFile) : -1;
+    if(fileBytes < 0 || _fseeki64(ExeFile, 0, SEEK_SET) != 0)
+    {
+        SetError("Could not measure PE file.", true);
+        goto cleanup;
+    }
     printf("OK\n");
 
     // ******************************************************************
@@ -80,12 +89,22 @@ Exe::Exe(const char* x_szFilename)
                 goto cleanup;
             }
 
-            fseek(ExeFile, m_DOSHeader.m_lfanew, SEEK_SET);
+            if(m_DOSHeader.m_lfanew > fileBytes ||
+               _fseeki64(ExeFile, m_DOSHeader.m_lfanew, SEEK_SET) != 0)
+            {
+                SetError("Invalid PE header offset.", true);
+                goto cleanup;
+            }
 
             printf("OK\n");
         }
         else
         {
+            if(_fseeki64(ExeFile, 0, SEEK_SET) != 0)
+            {
+                SetError("Could not seek to PE signature.", true);
+                goto cleanup;
+            }
             printf("None (OK)\n");
         }
     }
@@ -136,7 +155,20 @@ Exe::Exe(const char* x_szFilename)
     // * read section headers
     // ******************************************************************
     {
-        m_SectionHeader = new SectionHeader[m_Header.m_sections];
+        // Match the section limit of the XBE reader. The converter needs
+        // a first section and expects the fixed-size PE32 optional header.
+        if(m_Header.m_sections == 0 || m_Header.m_sections > 1024 ||
+           m_Header.m_sizeof_optional_header != sizeof(m_OptionalHeader))
+        {
+            SetError("Unsupported PE section table or optional header.", true);
+            goto cleanup;
+        }
+        m_SectionHeader = new(std::nothrow) SectionHeader[m_Header.m_sections];
+        if(!m_SectionHeader)
+        {
+            SetError("Could not allocate PE section headers.", true);
+            goto cleanup;
+        }
 
         printf("Exe::Exe: Reading Section Headers...\n");
 
@@ -162,32 +194,47 @@ Exe::Exe(const char* x_szFilename)
     {
         printf("Exe::Exe: Reading Sections...\n");
 
-        m_bzSection = new uint08*[m_Header.m_sections];
+        m_bzSection = new(std::nothrow) uint08*[m_Header.m_sections]();
+        if(!m_bzSection)
+        {
+            SetError("Could not allocate PE section table.", true);
+            goto cleanup;
+        }
+        std::uint64_t totalBytes = 0;
 
         for(uint32 v = 0; v < m_Header.m_sections; v++)
         {
             printf("Exe::Exe: Reading Section 0x%.04X...", v);
 
-            uint32 raw_size = m_SectionHeader[v].m_sizeof_raw;
-            uint32 raw_addr = m_SectionHeader[v].m_raw_addr;
-
-            m_bzSection[v] = new uint08[raw_size];
-
-            memset(m_bzSection[v], 0, raw_size);
-
+            const uint32 raw_size = m_SectionHeader[v].m_sizeof_raw;
+            const uint32 raw_addr = m_SectionHeader[v].m_raw_addr;
             if(raw_size == 0)
             {
                 printf("OK\n");
                 continue;
             }
 
+            // Both the PE and its converted XBE reside in the 32-bit process.
+            totalBytes += raw_size;
+            if(raw_size > 256u * 1024u * 1024u || totalBytes > 512ull * 1024u * 1024u ||
+               static_cast<std::uint64_t>(raw_addr) + raw_size > static_cast<std::uint64_t>(fileBytes))
+            {
+                SetError("PE section exceeds file or import limits.", true);
+                goto cleanup;
+            }
+            m_bzSection[v] = new(std::nothrow) uint08[raw_size];
+            if(!m_bzSection[v])
+            {
+                SetError("Could not allocate PE section.", true);
+                goto cleanup;
+            }
+
             // ******************************************************************
             // * read current section from file (if raw_size > 0)
             // ******************************************************************
             {
-                fseek(ExeFile, raw_addr, SEEK_SET);
-
-                if(fread(m_bzSection[v], raw_size, 1, ExeFile) != 1)
+                if(_fseeki64(ExeFile, raw_addr, SEEK_SET) != 0 ||
+                   fread(m_bzSection[v], raw_size, 1, ExeFile) != 1)
                 {
                     char buffer[255];
                     sprintf(buffer, "Could not read PE section %d (%Xh)", v, v);
@@ -248,7 +295,8 @@ void Exe::Export(const char* x_szExeFilename)
 
     printf("Exe::Export: Opening Exe file...");
 
-    FILE* ExeFile = fopen(x_szExeFilename, "wb");
+    cxbx::core::AtomicOutput output(x_szExeFilename);
+    FILE* ExeFile = output.Stream();
 
     // ******************************************************************
     // * verify that file was opened
@@ -341,7 +389,11 @@ void Exe::Export(const char* x_szExeFilename)
             uint32 RawSize = m_SectionHeader[v].m_sizeof_raw;
             uint32 RawAddr = m_SectionHeader[v].m_raw_addr;
 
-            fseek(ExeFile, RawAddr, SEEK_SET);
+            if(_fseeki64(ExeFile, RawAddr, SEEK_SET) != 0)
+            {
+                SetError("Could not seek to PE section.", false);
+                goto cleanup;
+            }
 
             if(RawSize == 0)
             {
@@ -357,7 +409,6 @@ void Exe::Export(const char* x_szExeFilename)
                 goto cleanup;
             }
 
-            fflush(ExeFile);
 
             printf("OK\n");
         }
@@ -374,16 +425,24 @@ void Exe::Export(const char* x_szExeFilename)
     // * fully backed.
     // ******************************************************************
     {
-        fseek(ExeFile, 0, SEEK_END);
-        long dwFileSize = ftell(ExeFile);
-        if(dwFileSize >= 0 && (uint32)dwFileSize < m_OptionalHeader.m_sizeof_image)
+        const auto dwFileSize = _fseeki64(ExeFile, 0, SEEK_END) == 0 ? _ftelli64(ExeFile) : -1;
+        if(dwFileSize < 0)
+        {
+            SetError("Could not measure PE file.", false);
+            goto cleanup;
+        }
+        if(dwFileSize < m_OptionalHeader.m_sizeof_image)
         {
             static const uint08 zbuf[4096] = { 0 };
             uint32 dwPad = m_OptionalHeader.m_sizeof_image - (uint32)dwFileSize;
             while(dwPad > 0)
             {
                 uint32 chunk = dwPad > sizeof(zbuf) ? (uint32)sizeof(zbuf) : dwPad;
-                fwrite(zbuf, 1, chunk, ExeFile);
+                if(fwrite(zbuf, 1, chunk, ExeFile) != chunk)
+                {
+                    SetError("Could not pad PE file.", false);
+                    goto cleanup;
+                }
                 dwPad -= chunk;
             }
         }
@@ -397,7 +456,10 @@ cleanup:
         printf("Exe::Export: ERROR -> %s\n", GetError());
     }
 
-    fclose(ExeFile);
+    else if(!output.Commit())
+    {
+        SetError("Could not finish saving the EXE.", false);
+    }
 
     return;
 }

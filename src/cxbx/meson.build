@@ -208,6 +208,7 @@ cxbx_core = static_library(
   'src/core/open_xdk.cpp',
   'src/core/xbe.cpp',
   include_directories : [
+    include_directories('../../include/common'),
     cxbx_public_inc,
     cxbx_win32_inc,
     cxbx_krnl_inc,

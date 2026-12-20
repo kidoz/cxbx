@@ -1,10 +1,12 @@
 // Document/converter regression tests. No guest boot or user configuration writes.
 #include "../../src/cxbx/src/frontend/launcher_session.h"
+#include "core/exe.h"
 #include "core/xbe.h"
 #include "shared_runtime_state.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -24,7 +26,7 @@ static std::vector<char> read(const std::string& path)
     std::ifstream stream(path, std::ios::binary);
     return { std::istreambuf_iterator<char>(stream), {} };
 }
-static void fixture(const std::string& path)
+static std::array<char, 8192> fixture_image()
 {
     std::array<char, 8192> image{};
     Xbe::Header header{};
@@ -61,9 +63,48 @@ static void fixture(const std::string& path)
     memcpy(image.data() + 0x500, ".text", 6);
     image[0x800] = 0x11; // short logo run
     image[0x1000] = static_cast<char>(0xc3);
+    return image;
+}
+static void write_image(const std::string& path, const std::array<char, 8192>& image)
+{
     std::ofstream file(path, std::ios::binary);
     file.write(image.data(), image.size());
     require(file.good(), "fixture write failed");
+}
+static void fixture(const std::string& path)
+{
+    write_image(path, fixture_image());
+}
+static Xbe::Header& image_header(std::array<char, 8192>& image)
+{
+    return *reinterpret_cast<Xbe::Header*>(image.data());
+}
+static Xbe::SectionHeader& image_section(std::array<char, 8192>& image)
+{
+    return *reinterpret_cast<Xbe::SectionHeader*>(image.data() + 0x400);
+}
+
+static void check_pe_relocations(const std::string& path)
+{
+    Exe input(path.c_str());
+    require(!input.GetError() && input.m_SectionHeader[0].m_sizeof_raw >= 128, "PE fixture unavailable");
+    const auto rva = input.m_SectionHeader[0].m_virtual_addr;
+    auto& relocations = input.m_OptionalHeader.m_image_data_directory[5];
+    relocations.m_virtual_addr = rva + 64;
+    relocations.m_size = 12;
+    const uint32 address = input.m_OptionalHeader.m_image_base + rva;
+    const uint32 block[] = { rva, 12, 0x3020 }; // one HIGHLOW at offset 32 and a padding entry
+    memcpy(input.m_bzSection[0] + 32, &address, sizeof(address));
+    memcpy(input.m_bzSection[0] + 64, block, sizeof(block));
+    Xbe converted(&input, "Relocation", true);
+    require(!converted.GetError(), "valid PE relocation rejected");
+    uint32 adjusted = 0;
+    memcpy(&adjusted, converted.m_bzSection[0] + 32, sizeof(adjusted));
+    require(adjusted == converted.m_SectionHeader[0].dwVirtualAddr, "incorrect PE relocation");
+
+    --relocations.m_size;
+    Xbe incomplete(&input, "Truncated relocation", true);
+    require(incomplete.GetError() != nullptr, "truncated PE relocation accepted");
 }
 
 int main(int argc, char** argv)
@@ -96,6 +137,22 @@ int main(int argc, char** argv)
         }
         require(rejected && session.description() == original, "failed open replaced document");
         session.export_exe(root + "before.exe");
+        check_pe_relocations(root + "before.exe");
+        {
+            const auto incomplete = root + "incomplete.exe";
+            std::filesystem::copy_file(root + "before.exe", incomplete);
+            std::filesystem::resize_file(incomplete, std::filesystem::file_size(incomplete) / 2);
+            bool failed = false;
+            try
+            {
+                session.open(incomplete, true);
+            }
+            catch(const std::runtime_error&)
+            {
+                failed = true;
+            }
+            require(failed && session.description() == original, "truncated PE replaced document");
+        }
         session.patch_debug();
         require(session.info().debug, "debug signature patch");
         session.patch_debug();
@@ -108,6 +165,14 @@ int main(int argc, char** argv)
         require(read(root + "before.exe") == read(root + "after.exe"), "patch roundtrip changed generated PE");
         session.save(root + "saved.xbe");
         require(!session.dirty(), "save dirty state");
+        require(read(root + "saved.xbe") == read(root + "source.xbe"), "save changed XBE bytes");
+        {
+            Xbe invalid((root + "source.xbe").c_str());
+            ++invalid.m_Header.dwSizeofHeaders;
+            invalid.Export((root + "saved.xbe").c_str());
+            require(invalid.GetError() != nullptr && read(root + "saved.xbe") == read(root + "source.xbe"),
+                    "invalid header replaced existing document");
+        }
         session.close();
         session.open(root + "saved.xbe");
         session.export_exe(root + "reopened.exe");
@@ -155,6 +220,87 @@ int main(int argc, char** argv)
         const auto closed = session.info();
         require(closed.title.empty() && closed.title_id == 0 && !closed.debug && !closed.limited_memory,
                 "closed title info");
+
+        // Malformed XBE metadata must fail closed without out-of-bounds reads or
+        // allocations in either the parser or the PE converter.
+        auto expect_open_rejected = [&](const char* name, std::array<char, 8192> image)
+        {
+            const std::string path = root + name;
+            write_image(path, image);
+            session.close();
+            bool open_rejected = false;
+            try
+            {
+                session.open(path);
+            }
+            catch(const std::runtime_error&)
+            {
+                open_rejected = true;
+            }
+            require(open_rejected && !session.loaded(), name);
+        };
+        auto expect_convert_rejected = [&](const char* name, std::array<char, 8192> image)
+        {
+            const std::string path = root + name;
+            write_image(path, image);
+            session.close();
+            session.open(path);
+            bool convert_rejected = false;
+            try
+            {
+                session.export_exe(root + std::string(name) + ".exe");
+            }
+            catch(const std::runtime_error&)
+            {
+                convert_rejected = true;
+            }
+            session.close();
+            require(convert_rejected, name);
+        };
+
+        {
+            auto image = fixture_image();
+            image_header(image).dwSections = 0xFFFFFFFFu;
+            expect_open_rejected("bad_sections.xbe", image);
+        }
+        {
+            auto image = fixture_image();
+            image_header(image).dwSizeofHeaders = 0xFFFFF000u;
+            expect_open_rejected("bad_headers.xbe", image);
+        }
+        {
+            auto image = fixture_image();
+            image_section(image).dwSizeofRaw = 0x00100000u;
+            expect_open_rejected("bad_raw_size.xbe", image);
+        }
+        {
+            // Section name lives past the 16 raw bytes but inside the claimed
+            // 4096-byte virtual size: the old lookup read past the allocation.
+            auto image = fixture_image();
+            image_section(image).dwSizeofRaw = 16;
+            image_section(image).dwSectionNameAddr = 0x11000u + 32;
+            const std::string path = root + "bad_name_range.xbe";
+            write_image(path, image);
+            session.close();
+            session.open(path);
+            require(session.loaded() && session.info().title == "Launcher regression",
+                    "section-name bounds");
+            session.close();
+        }
+        {
+            auto image = fixture_image();
+            image_section(image).dwVirtualSize = 0x20000000u;
+            expect_convert_rejected("huge_section.xbe", image);
+        }
+        {
+            // A kernel thunk word naming an ordinal past the thunk table must
+            // be rejected instead of indexing past KernelThunkTable.
+            auto image = fixture_image();
+            const uint32 bogus_index = 0x7FFFFFFFu;
+            memcpy(image.data() + 0x1010, &bogus_index, sizeof(bogus_index));
+            expect_convert_rejected("bad_thunk.xbe", image);
+        }
+
         printf("Launcher document, PE roundtrip, logo and error preservation checks passed.\n");
         return 0;
     }

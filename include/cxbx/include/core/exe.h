@@ -84,7 +84,7 @@ class Exe : public Error
         uint32 m_lfanew;   // file address of new .EXE header
     };
 #include "align_postfix_1.h"
-    DOSHeader m_DOSHeader;
+    DOSHeader m_DOSHeader{};
 
 // ******************************************************************
 // * Header (PE)
@@ -102,7 +102,7 @@ class Exe : public Error
         uint16 m_characteristics;        // characteristics
     };
 #include "align_postfix_1.h"
-    Header m_Header;
+    Header m_Header{};
 
 // ******************************************************************
 // * OptionalHeader (PE)
@@ -148,7 +148,7 @@ class Exe : public Error
         } m_image_data_directory[0x10];
     };
 #include "align_postfix_1.h"
-    OptionalHeader m_OptionalHeader;
+    OptionalHeader m_OptionalHeader{};
 
 // ******************************************************************
 // * PE Section Header

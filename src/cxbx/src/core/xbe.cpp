@@ -31,6 +31,8 @@
 // *  All rights reserved
 // *
 // ******************************************************************
+#include "atomic_output.h"
+#include "xbe_logo.h"
 #include "core/xbe.h"
 #include "core/exe.h"
 #include "emulation_runtime.h"
@@ -39,28 +41,83 @@
 #include <clocale>
 #include <cstdlib>
 #include <ctime>
+#include <cstdint>
+#include <cstring>
+#include <new>
+
+namespace
+{
+// Bounds applied while parsing an untrusted XBE file. The values are far
+// above any retail or homebrew XBE while keeping every allocation and
+// arithmetic step bounded.
+constexpr uint32 kMaxXbeSections = 1024;
+constexpr uint32 kMaxXbeLibraryVersions = 1024;
+constexpr uint32 kMaxXbeHeaderBytes = 16u * 1024u * 1024u;
+constexpr uint32 kMaxXbeSectionRawBytes = 256u * 1024u * 1024u;
+
+bool CheckedRoundUp(uint32 Value, uint32 Alignment, uint32& Result)
+{
+    const std::uint64_t Rounded =
+        (static_cast<std::uint64_t>(Value) + Alignment - 1u) / Alignment * Alignment;
+    if(Rounded > 0xFFFFFFFFull)
+    {
+        return false;
+    }
+    Result = static_cast<uint32>(Rounded);
+    return true;
+}
+
+bool XbeReadAt(FILE* File, std::uint64_t Offset, void* Data, size_t Size)
+{
+    if(File == nullptr)
+    {
+        return false;
+    }
+    if(_fseeki64(File, static_cast<__int64>(Offset), SEEK_SET) != 0)
+    {
+        return false;
+    }
+    if(Size == 0)
+    {
+        return true;
+    }
+    return fread(Data, 1, Size, File) == Size;
+}
+
+bool XbeAddressToFileOffset(uint32 Address, uint32 BaseAddress, std::uint64_t Size,
+                            std::uint64_t FileBytes, std::uint64_t& Offset)
+{
+    if(Address < BaseAddress)
+    {
+        return false;
+    }
+    Offset = static_cast<std::uint64_t>(Address) - BaseAddress;
+    return Offset <= FileBytes && Size <= FileBytes - Offset;
+}
+} // namespace
+
 // ******************************************************************
 // * constructor
 // ******************************************************************
 Xbe::Xbe(const char* x_szFilename)
 {
-    char szBuffer[260];
+    char szBuffer[260] = {};
 
     ConstructorInit();
 
+    if(x_szFilename == nullptr || strlen(x_szFilename) >= sizeof(m_szPath))
+    {
+        SetError("Xbe path is missing or too long.", true);
+        return;
+    }
+
     printf("Xbe::Xbe: Opening Xbe file...");
-
     FILE* XbeFile = fopen(x_szFilename, "rb");
-
-    // ******************************************************************
-    // * verify xbe file was opened
-    // ******************************************************************
     if(XbeFile == 0)
     {
         SetError("Could not open Xbe file.", true);
         return;
     }
-
     printf("OK\n");
 
     // ******************************************************************
@@ -68,61 +125,90 @@ Xbe::Xbe(const char* x_szFilename)
     // ******************************************************************
     {
         printf("Xbe::Xbe Storing Xbe Path...");
-
         strcpy(m_szPath, x_szFilename);
 
         int v = 0, c = 0;
-
         while(m_szPath[v] != '\0')
         {
             if(m_szPath[v] == '\\')
+            {
                 c = v + 1;
+            }
             v++;
         }
-
         m_szPath[c] = '\0';
+        printf("OK\n");
     }
 
-    printf("OK\n");
+    if(_fseeki64(XbeFile, 0, SEEK_END) != 0)
+    {
+        SetError("Could not seek to the end of the Xbe file.", true);
+        goto cleanup;
+    }
+    const std::int64_t FileSize = _ftelli64(XbeFile);
+    if(FileSize < 0 || _fseeki64(XbeFile, 0, SEEK_SET) != 0)
+    {
+        SetError("Could not determine the Xbe file size.", true);
+        goto cleanup;
+    }
+    const std::uint64_t FileBytes = static_cast<std::uint64_t>(FileSize);
+    if(FileBytes < sizeof(m_Header))
+    {
+        SetError("Xbe file is too small for an image header.", true);
+        goto cleanup;
+    }
 
     // ******************************************************************
     // * read xbe image header
     // ******************************************************************
     {
         printf("Xbe::Xbe: Reading Image Header...");
-
-        if(fread(&m_Header, sizeof(m_Header), 1, XbeFile) != 1)
+        if(!XbeReadAt(XbeFile, 0, &m_Header, sizeof(m_Header)))
         {
             SetError("Unexpected end of file while reading Xbe Image Header", true);
             goto cleanup;
         }
-
         if(m_Header.dwMagic != *(uint32*)"XBEH")
         {
             SetError("Invalid magic number in Xbe file", true);
             goto cleanup;
         }
-
         printf("OK\n");
     }
 
     // ******************************************************************
     // * read xbe image header extra bytes
     // ******************************************************************
+    if(m_Header.dwSizeofHeaders < sizeof(m_Header) ||
+       m_Header.dwSizeofHeaders > kMaxXbeHeaderBytes)
+    {
+        SetError("Invalid Xbe header size.", true);
+        goto cleanup;
+    }
     if(m_Header.dwSizeofHeaders > sizeof(m_Header))
     {
         printf("Xbe::Xbe: Reading Image Header Extra Bytes...");
-
-        uint32 ExSize = RoundUp(m_Header.dwSizeofHeaders, 0x1000) - sizeof(m_Header);
-
-        m_HeaderEx = new char[ExSize];
-
-        if(fread(m_HeaderEx, ExSize, 1, XbeFile) != 1)
+        uint32 HeaderRounded = 0;
+        if(!CheckedRoundUp(m_Header.dwSizeofHeaders, 0x1000, HeaderRounded) ||
+           HeaderRounded > kMaxXbeHeaderBytes ||
+           HeaderRounded > FileBytes)
+        {
+            SetError("Invalid Xbe header size.", true);
+            goto cleanup;
+        }
+        const uint32 ExSize = HeaderRounded - sizeof(m_Header);
+        m_HeaderExCapacity = ExSize;
+        m_HeaderEx = new(std::nothrow) char[ExSize];
+        if(m_HeaderEx == 0)
+        {
+            SetError("Out of memory reading Xbe Image Header (Ex).", true);
+            goto cleanup;
+        }
+        if(!XbeReadAt(XbeFile, sizeof(m_Header), m_HeaderEx, ExSize))
         {
             SetError("Unexpected end of file while reading Xbe Image Header (Ex)", true);
             goto cleanup;
         }
-
         printf("OK\n");
     }
 
@@ -131,10 +217,10 @@ Xbe::Xbe(const char* x_szFilename)
     // ******************************************************************
     {
         printf("Xbe::Xbe: Reading Certificate...");
-
-        fseek(XbeFile, m_Header.dwCertificateAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-        if(fread(&m_Certificate, sizeof(m_Certificate), 1, XbeFile) != 1)
+        std::uint64_t CertificateOffset = 0;
+        if(!XbeAddressToFileOffset(m_Header.dwCertificateAddr, m_Header.dwBaseAddr,
+                                   sizeof(m_Certificate), FileBytes, CertificateOffset) ||
+           !XbeReadAt(XbeFile, CertificateOffset, &m_Certificate, sizeof(m_Certificate)))
         {
             SetError("Unexpected end of file while reading Xbe Certificate", true);
             goto cleanup;
@@ -142,10 +228,15 @@ Xbe::Xbe(const char* x_szFilename)
 
         setlocale(LC_ALL, "English");
 
-        wcstombs(m_szAsciiTitle, m_Certificate.wszTitleName, 40);
-
+        wchar_t TitleName[40 + 1] = {};
+        memcpy(TitleName, m_Certificate.wszTitleName, sizeof(m_Certificate.wszTitleName));
+        m_szAsciiTitle[0] = '\0';
+        const size_t Converted = wcstombs(m_szAsciiTitle, TitleName, sizeof(m_szAsciiTitle) - 1);
+        if(Converted != static_cast<size_t>(-1))
+        {
+            m_szAsciiTitle[Converted] = '\0';
+        }
         printf("OK\n");
-
         printf("Xbe::Xbe: Title identified as %s\n", m_szAsciiTitle);
     }
 
@@ -154,22 +245,83 @@ Xbe::Xbe(const char* x_szFilename)
     // ******************************************************************
     {
         printf("Xbe::Xbe: Reading Section Headers...\n");
+        if(m_Header.dwSections == 0 || m_Header.dwSections > kMaxXbeSections)
+        {
+            SetError("Invalid Xbe section count.", true);
+            goto cleanup;
+        }
 
-        fseek(XbeFile, m_Header.dwSectionHeadersAddr - m_Header.dwBaseAddr, SEEK_SET);
+        std::uint64_t SectionTableOffset = 0;
+        const std::uint64_t SectionTableBytes =
+            static_cast<std::uint64_t>(m_Header.dwSections) * sizeof(SectionHeader);
+        if(!XbeAddressToFileOffset(m_Header.dwSectionHeadersAddr, m_Header.dwBaseAddr,
+                                   SectionTableBytes, FileBytes, SectionTableOffset))
+        {
+            SetError("Xbe section header table lies outside the file.", true);
+            goto cleanup;
+        }
 
-        m_SectionHeader = new SectionHeader[m_Header.dwSections];
+        m_SectionHeader = new(std::nothrow) SectionHeader[m_Header.dwSections];
+        if(m_SectionHeader == 0)
+        {
+            SetError("Out of memory reading Xbe Section Headers.", true);
+            goto cleanup;
+        }
+        if(!XbeReadAt(XbeFile, SectionTableOffset, m_SectionHeader,
+                      static_cast<size_t>(SectionTableBytes)))
+        {
+            SetError("Unexpected end of file while reading Xbe Section Headers", true);
+            goto cleanup;
+        }
+        printf("OK\n");
+    }
+
+    // ******************************************************************
+    // * read xbe sections before dereferencing section virtual addresses
+    // ******************************************************************
+    {
+        printf("Xbe::Xbe: Reading Sections...\n");
+        m_bzSection = new(std::nothrow) uint08*[m_Header.dwSections]();
+        if(m_bzSection == 0)
+        {
+            SetError("Out of memory reading Xbe Sections.", true);
+            goto cleanup;
+        }
 
         for(uint32 v = 0; v < m_Header.dwSections; v++)
         {
-            printf("Xbe::Xbe: Reading Section Header 0x%.04X...", v);
+            printf("Xbe::Xbe: Reading Section 0x%.04X...", v);
 
-            if(fread(&m_SectionHeader[v], sizeof(*m_SectionHeader), 1, XbeFile) != 1)
+            const uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
+            const uint32 RawAddr = m_SectionHeader[v].dwRawAddr;
+
+            if(RawSize > kMaxXbeSectionRawBytes ||
+               static_cast<std::uint64_t>(RawAddr) > FileBytes ||
+               static_cast<std::uint64_t>(RawSize) > FileBytes - RawAddr)
             {
-                sprintf(szBuffer, "Unexpected end of file while reading Xbe Section Header %d (%Xh)", v, v);
+                sprintf(szBuffer, "Xbe section %d lies outside the file", v);
                 SetError(szBuffer, true);
                 goto cleanup;
             }
 
+            if(RawSize == 0)
+            {
+                printf("OK\n");
+                continue;
+            }
+
+            m_bzSection[v] = new(std::nothrow) uint08[RawSize];
+            if(m_bzSection[v] == 0)
+            {
+                SetError("Out of memory reading Xbe Section.", true);
+                goto cleanup;
+            }
+            if(!XbeReadAt(XbeFile, RawAddr, m_bzSection[v], RawSize))
+            {
+                sprintf(szBuffer, "Unexpected end of file while reading Xbe Section %d (%Xh)", v, v);
+                SetError(szBuffer, true);
+                goto cleanup;
+            }
             printf("OK\n");
         }
     }
@@ -180,26 +332,29 @@ Xbe::Xbe(const char* x_szFilename)
     {
         printf("Xbe::Xbe: Reading Section Names...\n");
 
-        m_szSectionName = new char[m_Header.dwSections][9];
+        m_szSectionName = reinterpret_cast<char (*)[9]>(
+            new(std::nothrow) char[static_cast<size_t>(m_Header.dwSections) * 9]());
+        if(m_szSectionName == 0)
+        {
+            SetError("Out of memory reading Xbe Section Names.", true);
+            goto cleanup;
+        }
+
         for(uint32 v = 0; v < m_Header.dwSections; v++)
         {
             printf("Xbe::Xbe: Reading Section Name 0x%.04X...", v);
-
-            uint08* sn = GetAddr(m_SectionHeader[v].dwSectionNameAddr);
-
-            memset(m_szSectionName[v], 0, 9);
-
+            uint08* sn = GetAddrRange(m_SectionHeader[v].dwSectionNameAddr, 8);
             if(sn != 0)
             {
                 for(int b = 0; b < 8; b++)
                 {
-                    m_szSectionName[v][b] = sn[b];
-
+                    m_szSectionName[v][b] = static_cast<char>(sn[b]);
                     if(m_szSectionName[v][b] == '\0')
+                    {
                         break;
+                    }
                 }
             }
-
             printf("OK (%s)\n", m_szSectionName[v]);
         }
     }
@@ -211,22 +366,36 @@ Xbe::Xbe(const char* x_szFilename)
     {
         printf("Xbe::Xbe: Reading Library Versions...\n");
 
-        fseek(XbeFile, m_Header.dwLibraryVersionsAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-        m_LibraryVersion = new LibraryVersion[m_Header.dwLibraryVersions];
-
-        for(uint32 v = 0; v < m_Header.dwLibraryVersions; v++)
+        if(m_Header.dwLibraryVersions > kMaxXbeLibraryVersions)
         {
-            printf("Xbe::Xbe: Reading Library Version 0x%.04X...", v);
+            SetError("Invalid Xbe library version count.", true);
+            goto cleanup;
+        }
 
-            if(fread(&m_LibraryVersion[v], sizeof(*m_LibraryVersion), 1, XbeFile) != 1)
+        if(m_Header.dwLibraryVersions != 0)
+        {
+            std::uint64_t VersionsOffset = 0;
+            const std::uint64_t VersionsBytes =
+                static_cast<std::uint64_t>(m_Header.dwLibraryVersions) * sizeof(LibraryVersion);
+            if(!XbeAddressToFileOffset(m_Header.dwLibraryVersionsAddr, m_Header.dwBaseAddr,
+                                       VersionsBytes, FileBytes, VersionsOffset))
             {
-                sprintf(szBuffer, "Unexpected end of file while reading Xbe Library Version %d (%Xh)", v, v);
-                SetError(szBuffer, true);
+                SetError("Xbe library versions lie outside the file.", true);
                 goto cleanup;
             }
 
-            printf("OK\n");
+            m_LibraryVersion = new(std::nothrow) LibraryVersion[m_Header.dwLibraryVersions];
+            if(m_LibraryVersion == 0)
+            {
+                SetError("Out of memory reading Xbe Library Versions.", true);
+                goto cleanup;
+            }
+            if(!XbeReadAt(XbeFile, VersionsOffset, m_LibraryVersion,
+                          static_cast<size_t>(VersionsBytes)))
+            {
+                SetError("Unexpected end of file while reading Xbe Library Versions", true);
+                goto cleanup;
+            }
         }
 
         // ******************************************************************
@@ -234,23 +403,30 @@ Xbe::Xbe(const char* x_szFilename)
         // ******************************************************************
         {
             printf("Xbe::Xbe: Reading Kernel Library Version...");
-
             if(m_Header.dwKernelLibraryVersionAddr == 0)
             {
                 printf("None\n");
             }
             else
             {
-                fseek(XbeFile, m_Header.dwKernelLibraryVersionAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-                m_KernelLibraryVersion = new LibraryVersion;
-
-                if(fread(m_KernelLibraryVersion, sizeof(*m_LibraryVersion), 1, XbeFile) != 1)
+                std::uint64_t Offset = 0;
+                if(!XbeAddressToFileOffset(m_Header.dwKernelLibraryVersionAddr, m_Header.dwBaseAddr,
+                                           sizeof(LibraryVersion), FileBytes, Offset))
+                {
+                    SetError("Xbe kernel library version lies outside the file.", true);
+                    goto cleanup;
+                }
+                m_KernelLibraryVersion = new(std::nothrow) LibraryVersion;
+                if(m_KernelLibraryVersion == 0)
+                {
+                    SetError("Out of memory reading Xbe Kernel Version.", true);
+                    goto cleanup;
+                }
+                if(!XbeReadAt(XbeFile, Offset, m_KernelLibraryVersion, sizeof(LibraryVersion)))
                 {
                     SetError("Unexpected end of file while reading Xbe Kernel Version", true);
                     goto cleanup;
                 }
-
                 printf("OK\n");
             }
         }
@@ -260,63 +436,32 @@ Xbe::Xbe(const char* x_szFilename)
         // ******************************************************************
         {
             printf("Xbe::Xbe: Reading Xapi Library Version...");
-
             if(m_Header.dwXAPILibraryVersionAddr == 0)
             {
                 printf("None\n");
             }
             else
             {
-                fseek(XbeFile, m_Header.dwXAPILibraryVersionAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-                m_XAPILibraryVersion = new LibraryVersion;
-
-                if(fread(m_XAPILibraryVersion, sizeof(*m_LibraryVersion), 1, XbeFile) != 1)
+                std::uint64_t Offset = 0;
+                if(!XbeAddressToFileOffset(m_Header.dwXAPILibraryVersionAddr, m_Header.dwBaseAddr,
+                                           sizeof(LibraryVersion), FileBytes, Offset))
+                {
+                    SetError("Xbe Xapi library version lies outside the file.", true);
+                    goto cleanup;
+                }
+                m_XAPILibraryVersion = new(std::nothrow) LibraryVersion;
+                if(m_XAPILibraryVersion == 0)
+                {
+                    SetError("Out of memory reading Xbe Xapi Version.", true);
+                    goto cleanup;
+                }
+                if(!XbeReadAt(XbeFile, Offset, m_XAPILibraryVersion, sizeof(LibraryVersion)))
                 {
                     SetError("Unexpected end of file while reading Xbe Xapi Version", true);
                     goto cleanup;
                 }
-
                 printf("OK\n");
             }
-        }
-    }
-
-    // ******************************************************************
-    // * read xbe sections
-    // ******************************************************************
-    {
-        printf("Xbe::Xbe: Reading Sections...\n");
-
-        m_bzSection = new uint08*[m_Header.dwSections];
-
-        memset(m_bzSection, 0, m_Header.dwSections);
-
-        for(uint32 v = 0; v < m_Header.dwSections; v++)
-        {
-            printf("Xbe::Xbe: Reading Section 0x%.04X...", v);
-
-            uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
-            uint32 RawAddr = m_SectionHeader[v].dwRawAddr;
-
-            m_bzSection[v] = new uint08[RawSize];
-
-            fseek(XbeFile, RawAddr, SEEK_SET);
-
-            if(RawSize == 0)
-            {
-                printf("OK\n");
-                continue;
-            }
-
-            if(fread(m_bzSection[v], RawSize, 1, XbeFile) != 1)
-            {
-                sprintf(szBuffer, "Unexpected end of file while reading Xbe Section %d (%Xh) (%s)", v, v, m_szSectionName[v]);
-                SetError(szBuffer, true);
-                goto cleanup;
-            }
-
-            printf("OK\n");
         }
     }
 
@@ -327,18 +472,20 @@ Xbe::Xbe(const char* x_szFilename)
     {
         printf("Xbe::Xbe: Reading Thread Local Storage...");
 
-        void* Addr = GetAddr(m_Header.dwTLSAddr);
-
+        void* Addr = GetAddrRange(m_Header.dwTLSAddr, sizeof(TLS));
         if(Addr == 0)
         {
             SetError("Could not locate Thread Local Storage", true);
             goto cleanup;
         }
 
-        m_TLS = new TLS;
-
+        m_TLS = new(std::nothrow) TLS;
+        if(m_TLS == 0)
+        {
+            SetError("Out of memory reading Thread Local Storage.", true);
+            goto cleanup;
+        }
         memcpy(m_TLS, Addr, sizeof(*m_TLS));
-
         printf("OK\n");
     }
 
@@ -351,7 +498,6 @@ cleanup:
     }
 
     fclose(XbeFile);
-
     return;
 }
 
@@ -566,7 +712,8 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
             uint32 ExSize = RoundUp(m_Header.dwSizeofHeaders - sizeof(m_Header), 0x1000);
 
-            m_HeaderEx = new char[ExSize];
+            m_HeaderExCapacity = ExSize;
+            m_HeaderEx = new char[ExSize]();
 
             printf("OK\n");
         }
@@ -664,7 +811,9 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         {
             setlocale(LC_ALL, "English");
 
-            wcstombs(m_szAsciiTitle, m_Certificate.wszTitleName, 40);
+            m_szAsciiTitle[0] = '\0';
+            wcstombs(m_szAsciiTitle, m_Certificate.wszTitleName, sizeof(m_szAsciiTitle) - 1);
+            m_szAsciiTitle[sizeof(m_szAsciiTitle) - 1] = '\0';
         }
 
         // ******************************************************************
@@ -673,7 +822,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         {
             m_szSectionName = new char[m_Header.dwSections][9];
 
-            m_SectionHeader = new SectionHeader[m_Header.dwSections];
+            m_SectionHeader = new SectionHeader[m_Header.dwSections]();
 
             uint32 SectionCursor = RoundUp(m_Header.dwSizeofHeaders, 0x1000);
 
@@ -728,16 +877,12 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
                 // * -zero value in the raw section data
                 // ******************************************************************
                 {
-                    uint32 r = x_Exe->m_SectionHeader[v].m_sizeof_raw - 1;
-
-                    while(r > 0)
+                    uint32 used = x_Exe->m_SectionHeader[v].m_sizeof_raw;
+                    while(used != 0 && x_Exe->m_bzSection[v][used - 1] == 0)
                     {
-                        if(x_Exe->m_bzSection[v][r--] != 0)
-                            break;
+                        --used;
                     }
-
-                    // word aligned
-                    m_SectionHeader[v].dwSizeofRaw = RoundUp(r + 2, 4);
+                    m_SectionHeader[v].dwSizeofRaw = RoundUp(used, 4);
                 }
 
                 SectionCursor += RoundUp(m_SectionHeader[v].dwSizeofRaw, 0x1000);
@@ -761,8 +906,6 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
                 {
                     uint32 s = 0;
 
-                    memset(secn, 0, 8);
-
                     m_SectionHeader[v].dwSectionNameAddr = hwc_secn;
                     while(s < 8 && x_Exe->m_SectionHeader[v].m_name[s] != '\0')
                     {
@@ -770,7 +913,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
                         s++;
                     }
 
-                    m_szSectionName[v][s] = '\0';
+                    m_szSectionName[v][s] = secn[s] = '\0';
 
                     secn += s + 1;
                     hwc_secn += s + 1;
@@ -792,18 +935,6 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
                 printf("OK\n");
             }
-
-            hwc = hwc_secn;
-        }
-
-        // ******************************************************************
-        // * write debug path / debug file names
-        // ******************************************************************
-        {
-            *(uint16*)szBuffer = 0x0000;
-
-            szBuffer += 2;
-            hwc += 2;
         }
 
         // ******************************************************************
@@ -812,7 +943,12 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         {
             printf("Xbe::Xbe: Generating \"OpenXDK\" Logo Bitmap...");
 
-            uint08* RawAddr = GetAddr(m_Header.dwLogoBitmapAddr);
+            uint08* RawAddr = GetAddrRange(m_Header.dwLogoBitmapAddr, 100 * 17);
+            if(!RawAddr || dwSizeOfOpenXDK > 100 * 17)
+            {
+                SetError("Invalid default logo size.", true);
+                goto cleanup;
+            }
 
             memset(RawAddr, 0, 100 * 17);
 
@@ -829,9 +965,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         {
             printf("Xbe::Xbe: Generating Sections...\n");
 
-            m_bzSection = new uint08*[m_Header.dwSections];
-
-            memset(m_bzSection, 0, m_Header.dwSections);
+            m_bzSection = new uint08*[m_Header.dwSections]();
 
             for(uint32 v = 0; v < m_Header.dwSections; v++)
             {
@@ -839,9 +973,17 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
                 uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
 
-                m_bzSection[v] = new uint08[RawSize];
-
-                memcpy(m_bzSection[v], x_Exe->m_bzSection[v], RawSize);
+                if(RawSize != 0)
+                {
+                    m_bzSection[v] = new(std::nothrow) uint08[RawSize]();
+                    if(!m_bzSection[v])
+                    {
+                        SetError("Could not allocate converted PE section.", true);
+                        goto cleanup;
+                    }
+                    const uint32 sourceBytes = x_Exe->m_SectionHeader[v].m_sizeof_raw;
+                    memcpy(m_bzSection[v], x_Exe->m_bzSection[v], sourceBytes < RawSize ? sourceBytes : RawSize);
+                }
 
                 printf("OK\n");
             }
@@ -871,62 +1013,70 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
             uint32 dwBaseDiff = m_Header.dwPeBaseAddr - x_Exe->m_OptionalHeader.m_image_base;
 
-            uint08* reloc = GetAddr(relo_addr + m_Header.dwPeBaseAddr);
-
-            // ******************************************************************
-            // * relocate, if necessary
-            // ******************************************************************
-            if(reloc != 0)
+            // Resolve the directory in the input PE. Conversion drops trailing
+            // zeroes, which can include a relocation block's padding entries.
+            const uint08* reloc = nullptr;
+            for(uint32 i = 0; relo_size && i < x_Exe->m_Header.m_sections; ++i)
             {
-                uint32 v = 0;
-
-                // ******************************************************************
-                // * relocate each relocation block
-                // ******************************************************************
-                while(v < relo_size)
+                const auto& section = x_Exe->m_SectionHeader[i];
+                if(relo_addr < section.m_virtual_addr)
                 {
-                    uint32 block_addr = *(uint32*)&reloc[v + 0];
-                    uint32 block_stop = *(uint32*)&reloc[v + 4] + v;
+                    continue;
+                }
+                const uint32 offset = relo_addr - section.m_virtual_addr;
+                if(offset < section.m_sizeof_raw && relo_size <= section.m_sizeof_raw - offset)
+                {
+                    reloc = x_Exe->m_bzSection[i] + offset;
+                    break;
+                }
+            }
 
-                    v += 8;
-
-                    // ******************************************************************
-                    // * relocate each rva
-                    // ******************************************************************
-                    while(v < block_stop && v < relo_size)
+            uint32 cursor = 0;
+            while(cursor < relo_size)
+            {
+                if(!reloc || relo_size - cursor < 8)
+                {
+                    SetError("Incomplete PE relocation directory.", true);
+                    goto cleanup;
+                }
+                uint32 page = 0, bytes = 0;
+                memcpy(&page, reloc + cursor, sizeof(page));
+                memcpy(&bytes, reloc + cursor + 4, sizeof(bytes));
+                if(bytes < 8 || bytes > relo_size - cursor || bytes % 2 != 0)
+                {
+                    SetError("Invalid PE relocation block.", true);
+                    goto cleanup;
+                }
+                const uint32 end = cursor + bytes;
+                for(cursor += 8; cursor < end; cursor += 2)
+                {
+                    uint16 entry = 0;
+                    memcpy(&entry, reloc + cursor, sizeof(entry));
+                    const uint32 type = static_cast<uint32>(entry) >> 12u;
+                    if(type == 0)
                     {
-                        uint16 data = *(uint16*)&reloc[v];
-
-                        uint32 type = (data & 0xF000) >> 12;
-
-                        if(type == 0)
-                        {
-                            v += 2;
-                            break;
-                        }
-
-                        // ******************************************************************
-                        // * 32-bit field relocation
-                        // ******************************************************************
-                        if(type == IMAGE_REL_BASED_HIGHLOW)
-                        {
-                            fixCount++;
-
-                            uint32 dwFixAddr = block_addr + (data & 0x0FFF) + m_Header.dwPeBaseAddr;
-
-                            uint08* bzModRVA = GetAddr(dwFixAddr);
-
-                            if(bzModRVA != 0)
-                                *(uint32*)bzModRVA += dwBaseDiff;
-                        }
-                        else
-                        {
-                            SetError("Unsupported relocation type", true);
-                            goto cleanup;
-                        }
-
-                        v += 2;
+                        continue;
                     }
+                    if(type != IMAGE_REL_BASED_HIGHLOW)
+                    {
+                        SetError("Unsupported relocation type", true);
+                        goto cleanup;
+                    }
+                    const auto address = static_cast<std::uint64_t>(m_Header.dwPeBaseAddr) +
+                                         page + (static_cast<uint32>(entry) & 0xfffu);
+                    auto* target = address <= UINT32_MAX && address >= m_Header.dwBaseAddr + m_Header.dwSizeofHeaders
+                                       ? GetAddrRange(static_cast<uint32>(address), sizeof(uint32))
+                                       : nullptr;
+                    if(!target)
+                    {
+                        SetError("PE relocation target outside section data.", true);
+                        goto cleanup;
+                    }
+                    uint32 value = 0;
+                    memcpy(&value, target, sizeof(value));
+                    value += dwBaseDiff;
+                    memcpy(target, &value, sizeof(value));
+                    ++fixCount;
                 }
             }
 
@@ -986,167 +1136,60 @@ Xbe::~Xbe()
 // ******************************************************************
 void Xbe::Export(const char* x_szXbeFilename)
 {
-    if(GetError() != 0)
-        return;
-
-    char szBuffer[260];
-
-    printf("Xbe::Export: Writing Xbe file...");
-
-    FILE* XbeFile = fopen(x_szXbeFilename, "wb");
-
-    // ******************************************************************
-    // * verify xbe file was opened
-    // ******************************************************************
-    if(XbeFile == 0)
+    if(GetError() != nullptr)
     {
-        SetError("Could not open .xbe file.", false);
+        return;
+    }
+    if(m_Header.dwSizeofHeaders < sizeof(m_Header) ||
+       m_Header.dwSizeofHeaders - sizeof(m_Header) > m_HeaderExCapacity ||
+       (m_Header.dwSizeofHeaders > sizeof(m_Header) && m_HeaderEx == nullptr))
+    {
+        SetError("Invalid XBE header length.", false);
         return;
     }
 
-    printf("OK\n");
-
-    // ******************************************************************
-    // * write xbe image header
-    // ******************************************************************
+    cxbx::core::AtomicOutput output(x_szXbeFilename);
+    FILE* file = output.Stream();
+    if(file == nullptr)
     {
-        printf("Xbe::Export: Writing Image Header...");
-
-        if(fwrite(&m_Header, sizeof(m_Header), 1, XbeFile) != 1)
-        {
-            SetError("Unexpected write error while writing Xbe Image Header", false);
-            goto cleanup;
-        }
-
-        printf("OK\n");
-
-        printf("Xbe::Export: Writing Image Header Extra Bytes...");
-
-        if(fwrite(m_HeaderEx, m_Header.dwSizeofHeaders, 1, XbeFile) != 1)
-        {
-            SetError("Unexpected write error while writing Xbe Image Header (Ex)", false);
-            goto cleanup;
-        }
-
-        printf("OK\n");
+        SetError("Could not create temporary XBE file.", false);
+        return;
     }
 
-    // ******************************************************************
-    // * write xbe certificate
-    // ******************************************************************
+    const auto writeAt = [file](uint32 offset, const void* data, size_t length)
     {
-        printf("Xbe::Export: Writing Certificate...");
-
-        fseek(XbeFile, m_Header.dwCertificateAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-        if(fwrite(&m_Certificate, sizeof(m_Certificate), 1, XbeFile) != 1)
-        {
-            SetError("Unexpected write error while writing Xbe Certificate", false);
-            goto cleanup;
-        }
-
-        printf("OK\n");
+        return length == 0 || (data != nullptr && _fseeki64(file, offset, SEEK_SET) == 0 &&
+                               fwrite(data, 1, length, file) == length);
+    };
+    if(!writeAt(0, &m_Header, sizeof(m_Header)) ||
+       !writeAt(sizeof(m_Header), m_HeaderEx, m_Header.dwSizeofHeaders - sizeof(m_Header)) ||
+       m_Header.dwCertificateAddr < m_Header.dwBaseAddr ||
+       !writeAt(m_Header.dwCertificateAddr - m_Header.dwBaseAddr, &m_Certificate, sizeof(m_Certificate)) ||
+       m_Header.dwSectionHeadersAddr < m_Header.dwBaseAddr ||
+       !writeAt(m_Header.dwSectionHeadersAddr - m_Header.dwBaseAddr, m_SectionHeader,
+                sizeof(*m_SectionHeader) * m_Header.dwSections))
+    {
+        SetError("Could not write XBE headers.", false);
+        return;
     }
 
-    // ******************************************************************
-    // * write xbe section headers
-    // ******************************************************************
+    for(uint32 i = 0; i < m_Header.dwSections; ++i)
     {
-        printf("Xbe::Export: Writing Section Headers...\n");
-
-        fseek(XbeFile, m_Header.dwSectionHeadersAddr - m_Header.dwBaseAddr, SEEK_SET);
-
-        for(uint32 v = 0; v < m_Header.dwSections; v++)
+        const auto& section = m_SectionHeader[i];
+        if(!writeAt(section.dwRawAddr, m_bzSection[i], section.dwSizeofRaw))
         {
-            printf("Xbe::Export: Writing Section Header 0x%.04X...", v);
-
-            if(fwrite(&m_SectionHeader[v], sizeof(*m_SectionHeader), 1, XbeFile) != 1)
-            {
-                sprintf(szBuffer, "Unexpected write error while writing Xbe Section %d (%Xh)", v, v);
-                SetError(szBuffer, false);
-                goto cleanup;
-            }
-
-            printf("OK\n");
+            SetError("Could not write XBE section.", false);
+            return;
         }
     }
 
-    // ******************************************************************
-    // * write xbe sections
-    // ******************************************************************
+    const auto end = _fseeki64(file, 0, SEEK_END) == 0 ? _ftelli64(file) : -1;
+    constexpr unsigned char zeros[4096] = {};
+    const size_t padding = (sizeof(zeros) - static_cast<size_t>(end) % sizeof(zeros)) % sizeof(zeros);
+    if(end < 0 || fwrite(zeros, 1, padding, file) != padding || !output.Commit())
     {
-        printf("Xbe::Export: Writing Sections...\n");
-
-        for(uint32 v = 0; v < m_Header.dwSections; v++)
-        {
-            printf("Xbe::Export: Writing Section 0x%.04X (%s)...", v, m_szSectionName[v]);
-
-            uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
-            uint32 RawAddr = m_SectionHeader[v].dwRawAddr;
-
-            fseek(XbeFile, RawAddr, SEEK_SET);
-
-            if(RawSize == 0)
-            {
-                printf("OK\n");
-                continue;
-            }
-
-            if(fwrite(m_bzSection[v], RawSize, 1, XbeFile) != 1)
-            {
-                sprintf(szBuffer, "Unexpected write error while writing Xbe Section %d (%Xh) (%s)", v, v, m_szSectionName[v]);
-                SetError(szBuffer, false);
-                goto cleanup;
-            }
-
-            printf("OK\n");
-        }
+        SetError("Could not finish saving the XBE.", false);
     }
-
-    // ******************************************************************
-    // * zero pad
-    // ******************************************************************
-    {
-        printf("Xbe::Export: Writing Zero Padding...");
-
-        fpos_t pos;
-
-        uint32 remaining = 0;
-
-        fgetpos(XbeFile, &pos);
-
-        remaining = (uint32)(0x1000 - ftell(XbeFile) % 0x1000);
-
-        // ******************************************************************
-        // * write remaining bytes
-        // ******************************************************************
-        {
-            char* szBuffer = new char[remaining];
-
-            for(uint32 v = 0; v < remaining; v++)
-                szBuffer[v] = 0;
-
-            fwrite(szBuffer, remaining, 1, XbeFile);
-
-            delete[] szBuffer;
-        }
-
-        printf("OK\n");
-    }
-
-cleanup:
-
-    // ******************************************************************
-    // * if we came across an error, delete the file we were creating
-    // ******************************************************************
-    if(GetError() != 0)
-    {
-        remove(x_szXbeFilename);
-        printf("FAILED!\n");
-        printf("Xbe::Export: ERROR -> %s\n", GetError());
-    }
-
-    fclose(XbeFile);
 }
 
 // ******************************************************************
@@ -1240,16 +1283,37 @@ void Xbe::DumpInformation(FILE* x_file)
         fprintf(x_file, "\n");
     }
 
-    char AsciiFilename[40];
+    // Bound every debug string by its backing data and the display buffer.
+    const auto readText = [this](uint32 address, auto& text)
+    {
+        for(size_t i = 0; i + 1 < std::size(text); ++i)
+        {
+            const auto offset = address + static_cast<std::uint64_t>(i) * sizeof(text[0]);
+            if(offset > UINT32_MAX)
+            {
+                break;
+            }
+            const auto* value = GetAddrRange(static_cast<uint32>(offset), sizeof(text[0]));
+            if(!value)
+            {
+                break;
+            }
+            memcpy(&text[i], value, sizeof(text[i]));
+            if(!text[i])
+            {
+                break;
+            }
+        }
+    };
+    char debugPath[260]{}, debugFile[260]{}, AsciiFilename[40]{};
+    wchar_t wideFile[40]{};
+    readText(m_Header.dwDebugPathnameAddr, debugPath);
+    readText(m_Header.dwDebugFilenameAddr, debugFile);
+    readText(m_Header.dwDebugUnicodeFilenameAddr, wideFile);
 
     setlocale(LC_ALL, "English");
 
-    const wchar_t* wszFilename = (const wchar_t*)GetAddr(m_Header.dwDebugUnicodeFilenameAddr);
-
-    if(wszFilename != NULL)
-        wcstombs(AsciiFilename, wszFilename, 40);
-    else
-        AsciiFilename[0] = '\0';
+    wcstombs(AsciiFilename, wideFile, sizeof(AsciiFilename) - 1);
 
     fprintf(x_file, "Entry Point                      : 0x%.08X (Retail: 0x%.08X, Debug: 0x%.08X)\n", m_Header.dwEntryAddr, m_Header.dwEntryAddr ^ XOR_EP_RETAIL, m_Header.dwEntryAddr ^ XOR_EP_DEBUG);
     fprintf(x_file, "TLS Address                      : 0x%.08X\n", m_Header.dwTLSAddr);
@@ -1260,8 +1324,8 @@ void Xbe::DumpInformation(FILE* x_file)
     fprintf(x_file, "(PE) Size of Image               : 0x%.08X\n", m_Header.dwPeSizeofImage);
     fprintf(x_file, "(PE) Checksum                    : 0x%.08X\n", m_Header.dwPeChecksum);
     fprintf(x_file, "(PE) TimeDate Stamp              : 0x%.08X (%s)\n", m_Header.dwPeTimeDate, BetterTime(m_Header.dwPeTimeDate));
-    fprintf(x_file, "Debug Pathname Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugPathnameAddr, GetAddr(m_Header.dwDebugPathnameAddr));
-    fprintf(x_file, "Debug Filename Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugFilenameAddr, GetAddr(m_Header.dwDebugFilenameAddr));
+    fprintf(x_file, "Debug Pathname Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugPathnameAddr, debugPath);
+    fprintf(x_file, "Debug Filename Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugFilenameAddr, debugFile);
     fprintf(x_file, "Debug Unicode filename Address   : 0x%.08X (L\"%s\")\n", m_Header.dwDebugUnicodeFilenameAddr, AsciiFilename);
     fprintf(x_file, "Kernel Image Thunk Address       : 0x%.08X (Retail: 0x%.08X, Debug: 0x%.08X)\n", m_Header.dwKernelImageThunkAddr, m_Header.dwKernelImageThunkAddr ^ XOR_KT_RETAIL, m_Header.dwKernelImageThunkAddr ^ XOR_KT_DEBUG);
     fprintf(x_file, "NonKernel Import Dir Address     : 0x%.08X\n", m_Header.dwNonKernelImportDirAddr);
@@ -1449,6 +1513,9 @@ void Xbe::DumpInformation(FILE* x_file)
                         case 2:
                             fprintf(x_file, "Approved");
                             break;
+                        default:
+                            fprintf(x_file, "Unknown");
+                            break;
                     }
 
                     fprintf(x_file, "\n");
@@ -1485,40 +1552,9 @@ void Xbe::DumpInformation(FILE* x_file)
 // ******************************************************************
 void Xbe::ImportLogoBitmap(const uint08 x_Gray[100 * 17])
 {
-    char LogoBuffer[4 * 1024] = {};
-    uint32 LogoSize = 0;
-
-    // ******************************************************************
-    // * encode logo bitmap
-    // ******************************************************************
-    {
-        for(uint32 v = 1; v < 100 * 17; LogoSize++)
-        {
-            char color = x_Gray[v] >> 4;
-
-            uint32 len = 1;
-
-            while(++v < 100 * 17 - 1 && len < 1024 && color == x_Gray[v] >> 4)
-                len++;
-
-            LogoRLE* cur = (LogoRLE*)&LogoBuffer[LogoSize];
-
-            if(len <= 7)
-            {
-                cur->m_Eight.bType1 = 1;
-                cur->m_Eight.Len = len;
-                cur->m_Eight.Data = color;
-            }
-            else
-            {
-                cur->m_Sixteen.bType1 = 0;
-                cur->m_Sixteen.bType2 = 1;
-                cur->m_Sixteen.Len = len;
-                cur->m_Sixteen.Data = color;
-                LogoSize++;
-            }
-        }
-    }
+    uint08 LogoBuffer[cxbx::core::LogoPixels]{};
+    const auto LogoSize = cxbx::core::EncodeLogo(
+        std::span<const uint08, cxbx::core::LogoPixels>(x_Gray, cxbx::core::LogoPixels), LogoBuffer);
 
     // ******************************************************************
     // * check if there is room to save this, it not then throw an error
@@ -1559,82 +1595,251 @@ void Xbe::ImportLogoBitmap(const uint08 x_Gray[100 * 17])
 // ******************************************************************
 void Xbe::ExportLogoBitmap(uint08 x_Gray[100 * 17])
 {
-    memset(x_Gray, 0, 100 * 17);
-
-    uint32 dwLength = m_Header.dwSizeofLogoBitmap;
-
-    uint08* RLE = GetAddr(m_Header.dwLogoBitmapAddr);
-
-    if(RLE == 0 || GetError())
-        return;
-
-    uint32 o = 0;
-
-    for(uint32 v = 0; v < dwLength; v++)
-    {
-        uint32 len = 0, data = 0;
-
-        LogoRLE* cur = (LogoRLE*)&RLE[v];
-
-        if(cur->m_Eight.bType1)
-        {
-            len = cur->m_Eight.Len;
-            data = cur->m_Eight.Data;
-        }
-        else
-        {
-            if(cur->m_Sixteen.bType2)
-            {
-                len = cur->m_Sixteen.Len;
-                data = cur->m_Sixteen.Data;
-                v += 1;
-            }
-        }
-
-        for(uint32 j = 0; j < len; j++)
-        {
-            o++;
-
-            if(o < 100 * 17)
-                x_Gray[o] = (char)(data << 4); // could use (int)(data * 15.0 + .5);
-        }
-    }
+    const auto size = m_Header.dwSizeofLogoBitmap;
+    const auto* encoded = GetError() ? nullptr : GetAddrRange(m_Header.dwLogoBitmapAddr, size);
+    cxbx::core::DecodeLogo({ encoded, encoded ? size : 0 },
+        std::span<uint08, cxbx::core::LogoPixels>(x_Gray, cxbx::core::LogoPixels));
 }
 
 // ******************************************************************
 // * GetAddr
 // ******************************************************************
-uint08* Xbe::GetAddr(uint32 x_dwVirtualAddress)
+uint08* Xbe::GetAddrRange(uint32 x_dwVirtualAddress, uint32 x_dwSize)
 {
-    uint32 dwOffs = x_dwVirtualAddress - m_Header.dwBaseAddr;
+    if(x_dwSize == 0)
+    {
+        return 0;
+    }
+
+    if(x_dwVirtualAddress < m_Header.dwBaseAddr)
+    {
+        return 0;
+    }
+    const std::uint64_t Offset =
+        static_cast<std::uint64_t>(x_dwVirtualAddress) - m_Header.dwBaseAddr;
 
     // ******************************************************************
     // * offset in image header
     // ******************************************************************
-    if(dwOffs < sizeof(m_Header))
-        return &((uint08*)&m_Header)[dwOffs];
+    if(Offset < sizeof(m_Header))
+    {
+        if(static_cast<std::uint64_t>(x_dwSize) > sizeof(m_Header) - Offset)
+        {
+            return 0;
+        }
+        return &((uint08*)&m_Header)[Offset];
+    }
 
     // ******************************************************************
     // * offset in image header extra bytes
     // ******************************************************************
-    if(dwOffs < m_Header.dwSizeofHeaders)
-        return (uint08*)&m_HeaderEx[dwOffs - sizeof(m_Header)];
-
-    // ******************************************************************
-    // * offset in some random section
-    // ******************************************************************
+    if(Offset < m_Header.dwSizeofHeaders)
     {
-        for(uint32 v = 0; v < m_Header.dwSections; v++)
+        if(m_HeaderEx == 0)
         {
-            uint32 VirtAddr = m_SectionHeader[v].dwVirtualAddr;
-            uint32 VirtSize = m_SectionHeader[v].dwVirtualSize;
-
-            if((x_dwVirtualAddress >= VirtAddr) && (x_dwVirtualAddress < (VirtAddr + VirtSize)))
-                return &m_bzSection[v][x_dwVirtualAddress - VirtAddr];
+            return 0;
         }
+        const std::uint64_t ExtraOffset = Offset - sizeof(m_Header);
+        const std::uint64_t ExtraBytes =
+            static_cast<std::uint64_t>(m_Header.dwSizeofHeaders) - sizeof(m_Header);
+        if(ExtraBytes > m_HeaderExCapacity || ExtraOffset > ExtraBytes ||
+           static_cast<std::uint64_t>(x_dwSize) > ExtraBytes - ExtraOffset)
+        {
+            return 0;
+        }
+        return reinterpret_cast<uint08*>(m_HeaderEx) + ExtraOffset;
+    }
+
+    // ******************************************************************
+    // * offset in some section
+    // ******************************************************************
+    if(m_SectionHeader == 0 || m_bzSection == 0)
+    {
+        return 0;
+    }
+    for(uint32 v = 0; v < m_Header.dwSections; v++)
+    {
+        const uint32 VirtAddr = m_SectionHeader[v].dwVirtualAddr;
+        const uint32 VirtSize = m_SectionHeader[v].dwVirtualSize;
+        const uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
+        if(x_dwVirtualAddress < VirtAddr)
+        {
+            continue;
+        }
+        const std::uint64_t Relative =
+            static_cast<std::uint64_t>(x_dwVirtualAddress) - VirtAddr;
+        if(Relative >= VirtSize)
+        {
+            continue;
+        }
+        if(Relative > RawSize || static_cast<std::uint64_t>(x_dwSize) > RawSize - Relative)
+        {
+            return 0;
+        }
+        if(m_bzSection[v] == 0)
+        {
+            return 0;
+        }
+        return &m_bzSection[v][Relative];
     }
 
     return 0;
+}
+
+uint08* Xbe::GetAddr(uint32 x_dwVirtualAddress)
+{
+    return GetAddrRange(x_dwVirtualAddress, 1);
+}
+
+bool Xbe::IsValidVirtualRange(uint32 x_dwVirtualAddress, uint32 x_dwSize) const
+{
+    if(x_dwSize == 0)
+    {
+        return true;
+    }
+    if(x_dwVirtualAddress < m_Header.dwBaseAddr)
+    {
+        return false;
+    }
+
+    std::uint64_t Current = x_dwVirtualAddress;
+    std::uint64_t Remaining = x_dwSize;
+    const std::uint64_t HeadersEnd =
+        static_cast<std::uint64_t>(m_Header.dwBaseAddr) + m_Header.dwSizeofHeaders;
+    while(Remaining != 0)
+    {
+        if(Current >= m_Header.dwBaseAddr && Current < HeadersEnd)
+        {
+            const std::uint64_t Take =
+                (HeadersEnd - Current) < Remaining ? (HeadersEnd - Current) : Remaining;
+            const std::uint64_t Offset = Current - m_Header.dwBaseAddr;
+            if(Offset >= sizeof(m_Header) && m_HeaderEx == 0)
+            {
+                return false;
+            }
+            Current += Take;
+            Remaining -= Take;
+            continue;
+        }
+
+        bool Found = false;
+        for(uint32 v = 0; v < m_Header.dwSections; ++v)
+        {
+            if(m_SectionHeader == 0)
+            {
+                return false;
+            }
+            const std::uint64_t Start = m_SectionHeader[v].dwVirtualAddr;
+            const std::uint64_t End = Start + m_SectionHeader[v].dwVirtualSize;
+            if(Current >= Start && Current < End)
+            {
+                const std::uint64_t Take =
+                    (End - Current) < Remaining ? (End - Current) : Remaining;
+                Current += Take;
+                Remaining -= Take;
+                Found = true;
+                break;
+            }
+        }
+        if(!Found)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Xbe::ReadVirtualBytes(uint32 x_dwVirtualAddress, uint08* x_Destination,
+                           uint32 x_dwSize) const
+{
+    if(x_Destination == 0 || !IsValidVirtualRange(x_dwVirtualAddress, x_dwSize))
+    {
+        return false;
+    }
+    if(x_dwSize == 0)
+    {
+        return true;
+    }
+
+    std::uint64_t Current = x_dwVirtualAddress;
+    std::uint64_t Remaining = x_dwSize;
+    uint08* Destination = x_Destination;
+    const std::uint64_t HeadersEnd =
+        static_cast<std::uint64_t>(m_Header.dwBaseAddr) + m_Header.dwSizeofHeaders;
+    while(Remaining != 0)
+    {
+        if(Current >= m_Header.dwBaseAddr && Current < HeadersEnd)
+        {
+            const std::uint64_t Take =
+                (HeadersEnd - Current) < Remaining ? (HeadersEnd - Current) : Remaining;
+            const std::uint64_t Offset = Current - m_Header.dwBaseAddr;
+            const uint08* Source = 0;
+            if(Offset < sizeof(m_Header))
+            {
+                Source = reinterpret_cast<const uint08*>(&m_Header) + Offset;
+            }
+            else
+            {
+                if(m_HeaderEx == 0)
+                {
+                    return false;
+                }
+                Source = reinterpret_cast<const uint08*>(m_HeaderEx) +
+                         (Offset - sizeof(m_Header));
+            }
+            memcpy(Destination, Source, static_cast<size_t>(Take));
+            Destination += Take;
+            Current += Take;
+            Remaining -= Take;
+            continue;
+        }
+
+        bool Found = false;
+        for(uint32 v = 0; v < m_Header.dwSections; ++v)
+        {
+            if(m_SectionHeader == 0)
+            {
+                return false;
+            }
+            const uint32 VirtAddr = m_SectionHeader[v].dwVirtualAddr;
+            const std::uint64_t VirtEnd =
+                static_cast<std::uint64_t>(VirtAddr) + m_SectionHeader[v].dwVirtualSize;
+            if(Current < VirtAddr || Current >= VirtEnd)
+            {
+                continue;
+            }
+
+            const std::uint64_t Take =
+                (VirtEnd - Current) < Remaining ? (VirtEnd - Current) : Remaining;
+            const std::uint64_t Relative = Current - VirtAddr;
+            const uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
+            std::uint64_t RawCopied = 0;
+            if(Relative < RawSize)
+            {
+                if(m_bzSection == 0 || m_bzSection[v] == 0)
+                {
+                    return false;
+                }
+                RawCopied = (RawSize - Relative) < Take ? (RawSize - Relative) : Take;
+                memcpy(Destination, &m_bzSection[v][Relative],
+                       static_cast<size_t>(RawCopied));
+            }
+            if(Take > RawCopied)
+            {
+                memset(Destination + RawCopied, 0, static_cast<size_t>(Take - RawCopied));
+            }
+            Destination += Take;
+            Current += Take;
+            Remaining -= Take;
+            Found = true;
+            break;
+        }
+        if(!Found)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ******************************************************************
@@ -1645,27 +1850,17 @@ uint08* Xbe::GetLogoBitmap(uint32 x_dwSize)
     uint32 dwOffs = m_Header.dwLogoBitmapAddr - m_Header.dwBaseAddr;
     uint32 dwLength = m_Header.dwSizeofLogoBitmap;
 
-    if(dwOffs == 0 || dwLength == 0)
-        return 0;
-
-    // ******************************************************************
-    // * if this bitmap will fit inside the already existing one, we
-    // * don't need to resize anything in the xbe, just return a pointer
-    // ******************************************************************
-    if(dwLength >= x_dwSize)
+    if(dwOffs >= sizeof(m_Header) && dwOffs < m_Header.dwSizeofHeaders &&
+       dwLength != 0 && dwLength <= m_Header.dwSizeofHeaders - dwOffs &&
+       x_dwSize <= dwLength)
     {
-        // ******************************************************************
-        // * update size of headers, if necessary
-        // ******************************************************************
-        if(dwOffs < m_Header.dwSizeofHeaders)
+        // Only a trailing logo may shrink the header. Other data can follow it.
+        if(dwLength == m_Header.dwSizeofHeaders - dwOffs)
         {
-            m_Header.dwSizeofHeaders -= dwLength;
-            m_Header.dwSizeofHeaders += x_dwSize;
-            m_Header.dwSizeofLogoBitmap = x_dwSize;
-
-            return GetAddr(m_Header.dwLogoBitmapAddr);
+            m_Header.dwSizeofHeaders = dwOffs + x_dwSize;
         }
+        m_Header.dwSizeofLogoBitmap = x_dwSize;
+        return GetAddr(m_Header.dwLogoBitmapAddr);
     }
-
     return 0;
 }

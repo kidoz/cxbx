@@ -132,12 +132,13 @@ class Xbe : public Error
         uint32 dwSizeofLogoBitmap;         // 0x0174 - logo bitmap size
     };
 #include "align_postfix_1.h"
-    Header m_Header;
+    Header m_Header{};
 
     // ******************************************************************
     // * XBE header extra bytes (used to preserve unknown data)
     // ******************************************************************
     char* m_HeaderEx;
+    uint32 m_HeaderExCapacity = 0;
 
 // ******************************************************************
 // * XBE certificate
@@ -160,7 +161,7 @@ class Xbe : public Error
         uint08 bzTitleAlternateSignatureKey[16][16]; // 0x00D0 - alternate signature keys
     }
 #include "align_postfix_1.h"
-    m_Certificate;
+    m_Certificate{};
 
 // ******************************************************************
 // * XBE section header
@@ -215,8 +216,8 @@ class Xbe : public Error
         } dwFlags;
     }
 #include "align_postfix_1.h"
-        *m_LibraryVersion,
-        *m_KernelLibraryVersion, *m_XAPILibraryVersion;
+        *m_LibraryVersion = nullptr,
+        *m_KernelLibraryVersion = nullptr, *m_XAPILibraryVersion = nullptr;
 
 // ******************************************************************
 // * XBE Thread Local Storage
@@ -232,7 +233,7 @@ class Xbe : public Error
         uint32 dwCharacteristics; // characteristics
     }
 #include "align_postfix_1.h"
-        * m_TLS;
+        * m_TLS = nullptr;
 
     // ******************************************************************
     // * XBE section names, each 8 bytes max and null terminated
@@ -247,12 +248,12 @@ class Xbe : public Error
     // ******************************************************************
     // * XBE original path
     // ******************************************************************
-    char m_szPath[260];
+    char m_szPath[260]{};
 
     // ******************************************************************
     // * XBE ascii title, translated from certificate title
     // ******************************************************************
-    char m_szAsciiTitle[40];
+    char m_szAsciiTitle[40]{};
 
     // ******************************************************************
     // * GetTLSData
@@ -276,6 +277,25 @@ class Xbe : public Error
             return (uint32*)GetAddr(m_TLS->dwTLSIndexAddr);
     }
 
+    // ******************************************************************
+    // * Return a modifiable pointer to `x_dwSize` bytes at a virtual
+    // * address, or null when the range is outside the loaded image.
+    // ******************************************************************
+    uint08* GetAddrRange(uint32 x_dwVirtualAddress, uint32 x_dwSize);
+
+    // ******************************************************************
+    // * Whether a virtual range lies inside the loaded image, including
+    // * section zero-fill bytes beyond raw data.
+    // ******************************************************************
+    bool IsValidVirtualRange(uint32 x_dwVirtualAddress, uint32 x_dwSize) const;
+
+    // ******************************************************************
+    // * Copy a virtual range of the image, zero-filling virtual bytes that
+    // * have no raw backing. Returns false when the range is invalid.
+    // ******************************************************************
+    bool ReadVirtualBytes(uint32 x_dwVirtualAddress, uint08* x_Destination,
+                          uint32 x_dwSize) const;
+
   private:
     // ******************************************************************
     // * Constructor Initialization
@@ -293,26 +313,6 @@ class Xbe : public Error
     // ******************************************************************
     uint08* GetLogoBitmap(uint32 x_dwSize);
 
-    // ******************************************************************
-    // * used to encode / decode logo bitmap data
-    // ******************************************************************
-    union LogoRLE
-    {
-        struct Eight
-        {
-            uint32 bType1 : 1;
-            uint32 Len : 3;
-            uint32 Data : 4;
-        } m_Eight;
-
-        struct Sixteen
-        {
-            uint32 bType1 : 1;
-            uint32 bType2 : 1;
-            uint32 Len : 10;
-            uint32 Data : 4;
-        } m_Sixteen;
-    };
 };
 
 // ******************************************************************
