@@ -132,9 +132,9 @@ static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, vo
 static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader);
 static bool EmuIsNestopiaX13(Xbe::Header* pXbeHeader);
 static void EmuInstallFceultraBootstrap(Xbe::Header* pXbeHeader);
-static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader);
+static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGraphics);
 static void EmuInstallCallTrace(Xbe::Header* pXbeHeader);
-static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader);
+static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCalibur);
 static void EmuInstallDsoundApuAccountingPatch(Xbe::Header* pXbeHeader);
 static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader);
 static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader);
@@ -16323,6 +16323,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // ******************************************************************
     // * Initialize Microsoft XDK emulation
     // ******************************************************************
+    bool soulCalibur = false;
     if(pLibraryVersion != 0)
     {
         printf("Emu (0x%X): Detected Microsoft XDK application...\n", GetCurrentThreadId());
@@ -16341,9 +16342,24 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             memcpy(&titleId, reinterpret_cast<const BYTE*>(pXbeHeader) + certificateOffset + offsetof(Xbe::Certificate, dwTitleId),
                    sizeof(titleId));
         }
-        const bool snkProfile = (titleId == 0x534E0004u || titleId == 0x534E0006u) &&
-                                GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
-        if(snkProfile && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
+        const bool profilesEnabled = GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
+        const bool snkProfile = profilesEnabled && (titleId == 0x534E0004u || titleId == 0x534E0006u);
+        // Underground submits commands through native CDevice::KickOff. The
+        // device, deferred state and command stream must all belong to the guest.
+        const bool underground = profilesEnabled && titleId == 0x45410047u;
+        soulCalibur = profilesEnabled && titleId == 0x4E4D0003u;
+        g_EmuSoulCaliburProfile = soulCalibur;
+        g_EmuUseContiguousAlias = soulCalibur;
+        if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
+        {
+            SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
+        }
+        const bool nativeD3D = (snkProfile && titleId == 0x534E0006u) || underground || soulCalibur;
+        char gpu[8] = {};
+        g_EmuNv2aGpuEnabled =
+            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : underground || soulCalibur;
+        const char* skip = getenv("CXBX_HLE_SKIP");
+        if((snkProfile || underground || soulCalibur) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
         {
             g_bEmuNv2aRaster = true;
             g_bEmuNv2aRasterChecked = true;
@@ -16355,8 +16371,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         // extracts), which destroys the signatures these scans look for.
         EmuInstallNestopiaX13Bootstrap(pXbeHeader);
         EmuInstallFceultraBootstrap(pXbeHeader);
-        EmuInstallDsoundDspMailboxPatch(pXbeHeader);
-        EmuInstallCdxLaunchBootstrap(pXbeHeader);
+        EmuInstallDsoundDspMailboxPatch(pXbeHeader, soulCalibur);
+        EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || (skip && strstr(skip, "D3D8")));
         EmuInstallDsoundApuAccountingPatch(pXbeHeader);
         EmuInstallDsoundApuContextReleasePatch(pXbeHeader);
         EmuInstallDsoundApuDestructorPatch(pXbeHeader);
@@ -16418,14 +16434,9 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // D3DX8 also installs D3D8 wrappers. For KOF 2002 the
                 // constant setters must enqueue matrices alongside the draws
                 // that use them, before later submissions change the matrix.
-                const bool nativeGraphics = snkProfile && titleId == 0x534E0006u &&
-                                            BuildVersion == 5849 && strcmp(szLibraryName, "D3D8") == 0;
-                bool skipped_by_env = false;
-                {
-                    const char* skip = getenv("CXBX_HLE_SKIP");
-                    if(skip != NULL && strstr(skip, szLibraryName) != NULL)
-                        skipped_by_env = true;
-                }
+                const bool nativeGraphics = nativeD3D && (underground || soulCalibur || BuildVersion == 5849) &&
+                                            strcmp(szLibraryName, "D3D8") == 0;
+                const bool skipped_by_env = skip && strstr(skip, szLibraryName);
 
                 for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics; d++)
                 {
@@ -16685,7 +16696,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // titles do not program this device, and creating an unnecessary worker at
     // guest entry can perturb their startup ordering.
     EmuAciStartDmaThread();
-    EmuApuStartVoiceThread(EmuIsNestopiaX13(pXbeHeader));
+    EmuApuStartVoiceThread(soulCalibur || EmuIsNestopiaX13(pXbeHeader));
     EmuStartTimerDpcThread();
 
     printf("Emu (0x%X): Initial thread starting.\n", GetCurrentThreadId());
@@ -17117,24 +17128,34 @@ static void EmuInstallFakeKernelImage()
 // with it the title's boot handshake (NFS Underground: audio init never
 // returns, so no frames and no file IO are ever issued).
 //
-// Acknowledge on the DSP's behalf by turning the backward branch into two
-// NOPs: the command is still posted, the poll simply falls through once.
-// Signature-matched at a fixed address, so a mismatch reports and patches
-// nothing.
-static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader)
+static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCalibur)
 {
     if(pXbeHeader->dwBaseAddr != 0x00010000)
+    {
         return;
+    }
 
-    // Identified by the exact instruction sequence at a fixed address rather
-    // than by title id: the certificate is not populated this early in boot
-    // (dwTitleId still reads 0), and the byte pattern plus address is far more
-    // specific than a title check anyway.
-    //
-    //     mov  [ebx], eax        ; post command
-    //     cmp  dword ptr [ebx], 0
-    //     jne  $-5               ; spin until the DSP acknowledges
-    const uint08 MailboxSpinSig[] = { 0x89, 0x03, 0x83, 0x3B, 0x00, 0x75, 0xFB };
+    constexpr uint08 MailboxSpinSig[] = { 0x89, 0x03, 0x83, 0x3B, 0x00, 0x75, 0xFB };
+    if(soulCalibur)
+    {
+        // DSOUND 5455 also checks the previous command on entry. Complete
+        // both the blocking command and deferred updates synchronously.
+        constexpr uint32 SpinAddress = 0x00163462;
+        constexpr uint32 UpdateAddress = 0x001634E7;
+        constexpr uint08 Update[] = { 0xC7, 0x40, 0x10, 0x02, 0, 0, 0 };
+        if(EmuBytesMatch(SpinAddress, MailboxSpinSig, sizeof(MailboxSpinSig), pXbeHeader) &&
+           EmuBytesMatch(UpdateAddress, Update, sizeof(Update), pXbeHeader))
+        {
+            constexpr uint08 Ack[] = { 0x83, 0x23, 0x00, 0x90, 0x90 }; // and dword ptr [ebx], 0
+            constexpr uint08 Completed = 0;
+            EmuWriteBytes(SpinAddress + 2, Ack, sizeof(Ack));
+            EmuWriteBytes(UpdateAddress + 3, &Completed, sizeof(Completed));
+            printf("Emu (0x%lX): DSOUND DSP mailbox commands acknowledged.\n", GetCurrentThreadId());
+            fflush(stdout);
+        }
+        return;
+    }
+
     const uint32 SpinAddress = 0x001E4E06;
 
     if(!EmuBytesMatch(SpinAddress, MailboxSpinSig, sizeof(MailboxSpinSig), pXbeHeader))
@@ -17808,7 +17829,7 @@ static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader)
 // wrapper by its (position-independent) prologue signature anywhere in the
 // image and neutralise it to a no-op return -- the same targeted-patch
 // approach as EmuInstallFceultraBootstrap, made title-agnostic.
-static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader)
+static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGraphics)
 {
     if(pXbeHeader->dwBaseAddr != 0x00010000 || EmuIsNestopiaX13(pXbeHeader))
     {
@@ -17830,6 +17851,13 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader)
     EmuWriteBytes(WrapperAddr, LaunchWrapperPatch, sizeof(LaunchWrapperPatch));
     printf("Emu (0x%lX): CDX XLaunchNewImage wrapper (0x%.08lX) neutralised (no reboot-to-self).\n",
            GetCurrentThreadId(), WrapperAddr);
+
+    // Native D3D creates its own device and needs LazySetState to emit
+    // pending texture, shader and viewport state into the pushbuffer.
+    if(nativeGraphics)
+    {
+        return;
+    }
 
     // The HLE replaces the D3D8 library code that would set its internal device
     // global D3D__pDevice, so un-patched library internals (e.g. present.obj

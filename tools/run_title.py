@@ -52,6 +52,8 @@ PROFILES = {
 # flag archaeology does not have to be re-derived every session; --env still
 # overrides, and --no-title-profile disables the layer entirely.
 TITLE_PROFILES: dict[str, dict[str, str]] = {
+    # Underground relies on native device state and deferred D3D commands.
+    "45410047": {"CXBX_HLE_SKIP": "D3D8", "CXBX_NV2A_RASTER": "1"},
     # Samurai Shodown V (SN-004) uses the raw NV2A rasterizer and native
     # network startup. The runtime supplies both defaults for normal launches.
     # XG now uploads Morton-order data, so keep the hardware texture layout.

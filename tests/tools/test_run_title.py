@@ -14,6 +14,12 @@ import run_title  # noqa: E402
 
 
 class TitleProfileTests(unittest.TestCase):
+    def test_underground_uses_native_d3d_and_keeps_audio_and_input_hle(self) -> None:
+        self.assertEqual(
+            run_title.TITLE_PROFILES["45410047"],
+            {"CXBX_HLE_SKIP": "D3D8", "CXBX_NV2A_RASTER": "1"},
+        )
+
     def test_kof_uses_native_d3d_submission_and_network_startup(self) -> None:
         self.assertEqual(
             run_title.TITLE_PROFILES["534e0006"],
