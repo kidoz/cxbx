@@ -147,7 +147,7 @@ bool depthComparePasses(float depth, float reference, uint func)
     }
 }
 
-// NV2A pixel fog runs after the combiner (the raster unit's fog blend):
+// The final combiner and automatic fog share the same color and factor.
 // D3DRS_FOGENABLE/FOGTABLEMODE/FOGSTART/FOGEND/FOGDENSITY/FOGCOLOR, mirrored
 // by the renderer into the spare config words. The Xbox D3DFOGMODE enum
 // orders NONE=0, EXP=1, EXP2=2, LINEAR=3. Per the XDK Fog sample contract:
@@ -155,13 +155,9 @@ bool depthComparePasses(float depth, float reference, uint func)
 // (the hardware passes it through clamped); EXP/EXP2/LINEAR mean the program
 // wrote a view-space coordinate and this table lookup derives the factor
 // from FOGSTART/FOGEND/FOGDENSITY. Factor 1 leaves the shade, 0 is full fog.
-void applyFog(inout vec4 shade)
+vec4 fogRegister()
 {
     uint fogWord = floatBitsToUint(comb.bumpLum[1].w);
-    if((fogWord & 1u) == 0u)
-    {
-        return;
-    }
     float factor = clamp(fogValue, 0.0, 1.0);
     // bumpLum declares float components but carries the raw float-bit
     // patterns the host wrote; round-trip through the uint representation.
@@ -192,7 +188,16 @@ void applyFog(inout vec4 shade)
     vec3 fogColor = vec3(float((fogWord >> 24u) & 255u),
                          float((fogWord >> 16u) & 255u),
                          float((fogWord >> 8u) & 255u)) / 255.0;
-    shade.rgb = mix(fogColor, shade.rgb, factor);
+    return vec4(fogColor, factor);
+}
+
+void applyFog(inout vec4 shade)
+{
+    if((floatBitsToUint(comb.bumpLum[1].w) & 1u) != 0u)
+    {
+        vec4 fog = fogRegister();
+        shade.rgb = mix(fog.rgb, shade.rgb, fog.a);
+    }
 }
 
 void main()
@@ -294,8 +299,8 @@ void main()
     }
     vec4 regs[16];
     for(uint i = 0u; i < 16u; ++i) { regs[i] = vec4(0); }
-    // FOG.a is the blend factor in the final register combiner.
-    regs[3].a = clamp(fogValue, 0.0, 1.0);
+    // The final combiner can read both the fog color and its blend factor.
+    regs[3] = fogRegister();
     regs[4] = color;
     for(uint i = 0u; i < 4u; ++i) { regs[8u + i] = sampled[i]; }
     regs[12].a = sampled[0].a;
@@ -327,6 +332,14 @@ void main()
         result = vec4(a * b + (1.0 - a) * c + d,
                       operand(regs, (comb.meta.z >> 8u) & 255u, true).x);
     }
-    applyFog(result);
+    // A final combiner that reads FOG.a already owns its fog blend.
+    // Preserve automatic fog for programs that do not consume the factor.
+    uvec4 abcd = (uvec4(comb.meta.y) >> uvec4(0, 8, 16, 24)) & 31u;
+    uvec3 efg = (uvec3(comb.meta.z) >> uvec3(8, 16, 24)) & 31u;
+    const uint fogAlpha = 0x13u;
+    if(!any(equal(abcd, uvec4(fogAlpha))) && !any(equal(efg, uvec3(fogAlpha))))
+    {
+        applyFog(result);
+    }
     writeColor(result);
 }

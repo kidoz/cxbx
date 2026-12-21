@@ -445,7 +445,14 @@ bool Run(const char* scenario)
         shader[8] = 0x13040300;
         shader[9] = 0x00001400;
         vk::RendererSetPixelShader(shader.data());
-        return Draw(168, 8, Red) && Pixel(176, 16, Red);
+        if(!Draw(168, 8, Red) || !Pixel(176, 16, Red) ||
+           !fogQuad(200, 8, 0.5f) || !Pixel(208, 16, 0x808000u, false, 1))
+        {
+            return false;
+        }
+        // An explicit final combiner owns the blend even with fog enabled.
+        vk::RendererSetFogState(1, 0, 0u, 0x3F800000u, 0x3F800000u);
+        return fogQuad(232, 8, 0.5f) && Pixel(240, 16, 0x808000u, false, 1);
     }
     if(std::strcmp(scenario, "cube") == 0)
     {
