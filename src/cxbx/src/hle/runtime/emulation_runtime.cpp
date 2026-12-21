@@ -7438,7 +7438,7 @@ static ULONG EmuNv2aResolveVertexAttributeHost(
     const ULONG Host = EmuNv2aHostPointer(Address);
     if(Host != 0)
     {
-        if(ByteSpan.captureByteCount != 0 &&
+        if(ByteSpan.captureByteCount != 0 && EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame) &&
            EmuTryReadHost(
                Host, Context.AttributeScratch[Attribute],
                ByteSpan.captureByteCount))
@@ -10706,7 +10706,7 @@ static void EmuNv2aRasterizeDrawArrays(
 
     // Transform [0, Count): small draws inline; large draws split contiguously
     // across the worker pool (per-vertex independent, output unchanged).
-    if(Count >= 512)
+    if(Count >= 512 && !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
     {
         EmuNv2aEnsureQuadPool();
         g_EmuPoolWorkKind = EmuNv2aPoolWorkTransform;
