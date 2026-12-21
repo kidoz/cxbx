@@ -1,9 +1,395 @@
-// DSound Version 1.0.5558 OOVPA table.
-// Mirrors the 5849 DSound registration array: the 5849 signatures (both plain
-// and XRef-consuming) are version-agnostic at the registration level -- the
-// runtime scanner matches what it can against this version's linked dsound.lib.
+// DSound Version 1.0.5558. The public two-argument buffer thunks
+// share their bytes. Follow the calls from each unique voice or MCPX
+// implementation back to the interface and redirect only that entry.
+SOOVPA<12> CMcpxVoiceClient_SetEG_1_0_5558 =
+{
+    0, 12, XREF_DS5558_MCPX_SETEG, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0x45 },
+        { 0x2E, 0xE1 },
+        { 0x45, 0x18 },
+        { 0x5C, 0x24 },
+        { 0x73, 0x56 },
+        { 0x8B, 0x28 },
+        { 0xA2, 0xFF },
+        { 0xB9, 0xD1 },
+        { 0xD0, 0x8B },
+        { 0xE7, 0x31 },
+        { 0xFF, 0x88 }
+    }
+};
+
+SOOVPA<13> CDirectSoundVoice_SetEG_1_0_5558 =
+{
+    0, 13, XREF_DS5558_VOICE_SETEG, 1,
+    {
+        { 0x0C, XREF_DS5558_MCPX_SETEG },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x03, 0x04 },
+        { 0x04, 0xFF },
+        { 0x05, 0x74 },
+        { 0x06, 0x24 },
+        { 0x08, 0x8B },
+        { 0x09, 0x48 },
+        { 0x0B, 0xE8 },
+        { 0x10, 0xC2 },
+        { 0x12, 0x00 }
+    }
+};
+
+SOOVPA<13> CDirectSoundBuffer_SetEG_1_0_5558 =
+{
+    0, 13, XREF_DS5558_BUF_SETEG, 1,
+    {
+        { 0x32, XREF_DS5558_VOICE_SETEG },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+SOOVPA<13> IDirectSoundBuffer_SetEG_1_0_5558 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5558_BUF_SETEG },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+SOOVPA<12> CMcpxVoiceClient_SetFilter_1_0_5558 =
+{
+    0, 12, XREF_DS5558_MCPX_SETFILTER, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0x8B },
+        { 0x2E, 0x8B },
+        { 0x45, 0x23 },
+        { 0x5C, 0xB7 },
+        { 0x73, 0x75 },
+        { 0x8B, 0x81 },
+        { 0xA2, 0x00 },
+        { 0xB9, 0x89 },
+        { 0xD0, 0x0B },
+        { 0xE7, 0x00 },
+        { 0xFF, 0xF8 }
+    }
+};
+
+SOOVPA<13> CDirectSoundVoice_SetFilter_1_0_5558 =
+{
+    0, 13, XREF_DS5558_VOICE_SETFILTER, 1,
+    {
+        { 0x0C, XREF_DS5558_MCPX_SETFILTER },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x03, 0x04 },
+        { 0x04, 0xFF },
+        { 0x05, 0x74 },
+        { 0x06, 0x24 },
+        { 0x08, 0x8B },
+        { 0x09, 0x48 },
+        { 0x0B, 0xE8 },
+        { 0x10, 0xC2 },
+        { 0x12, 0x00 }
+    }
+};
+
+SOOVPA<13> CDirectSoundBuffer_SetFilter_1_0_5558 =
+{
+    0, 13, XREF_DS5558_BUF_SETFILTER, 1,
+    {
+        { 0x32, XREF_DS5558_VOICE_SETFILTER },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+SOOVPA<13> IDirectSoundBuffer_SetFilter_1_0_5558 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5558_BUF_SETFILTER },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+SOOVPA<12> CMcpxBuffer_Pause_1_0_5558 =
+{
+    0, 12, XREF_DS5558_MCPX_PAUSE, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0A, 0x8B },
+        { 0x14, 0x8A },
+        { 0x1F, 0x08 },
+        { 0x29, 0xBB },
+        { 0x33, 0xF0 },
+        { 0x3E, 0x46 },
+        { 0x48, 0x83 },
+        { 0x52, 0x83 },
+        { 0x5D, 0x00 },
+        { 0x67, 0xE8 },
+        { 0x72, 0x00 }
+    }
+};
+
+SOOVPA<13> CDirectSoundBuffer_Pause_1_0_5558 =
+{
+    0, 13, XREF_DS5558_BUF_PAUSE, 1,
+    {
+        { 0x35, XREF_DS5558_MCPX_PAUSE },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x24, 0x00 },
+        { 0x2B, 0x08 },
+        { 0x32, 0x24 },
+        { 0x3A, 0xF6 },
+        { 0x3F, 0x68 },
+        { 0x4A, 0x8B },
+        { 0x50, 0x00 }
+    }
+};
+
+SOOVPA<13> IDirectSoundBuffer_Pause_1_0_5558 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5558_BUF_PAUSE },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+SOOVPA<12> CDirectSoundVoice_SetFrequency_1_0_5558 =
+{
+    0, 12, XREF_DS5558_VOICE_SETFREQUENCY, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x03, 0x08 },
+        { 0x06, 0x56 },
+        { 0x09, 0x24 },
+        { 0x0C, 0x06 },
+        { 0x0F, 0x10 },
+        { 0x13, 0x50 },
+        { 0x14, 0xE8 },
+        { 0x19, 0x50 },
+        { 0x1B, 0xE8 },
+        { 0x20, 0x5E },
+        { 0x23, 0x00 }
+    }
+};
+
+SOOVPA<13> CDirectSoundBuffer_SetFrequency_1_0_5558 =
+{
+    0, 13, XREF_DS5558_BUF_SETFREQUENCY, 1,
+    {
+        { 0x32, XREF_DS5558_VOICE_SETFREQUENCY },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+SOOVPA<13> IDirectSoundBuffer_SetFrequency_1_0_5558 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5558_BUF_SETFREQUENCY },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
 OOVPATable DSound_1_0_5558[] =
 {
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetEG_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetEG,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetEG"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFilter_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetFilter,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFilter"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxBuffer_Pause_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxBuffer::Pause (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_Pause_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::Pause (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Pause_1_0_5558, XTL::EmuIDirectSoundBuffer8_Pause,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Pause"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFrequency_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetFrequency,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFrequency"
+        #endif
+    },
+    // The full 5933 chain matches 5558 down to CMcpxBuffer::Stop.
+    { (OOVPA*)&CDirectSoundBuffer_StopExTT_1_0_5933, 0,
+      #ifdef _DEBUG_TRACE
+      "CMcpxBuffer::Stop (XREF)"
+      #endif
+    },
+    { (OOVPA*)&CDirectSoundBuffer_StopExT_1_0_5933, 0,
+      #ifdef _DEBUG_TRACE
+      "CMcpxBuffer::StopEx (XREF)"
+      #endif
+    },
+    { (OOVPA*)&CDirectSoundBuffer_StopEx_1_0_5933, 0,
+      #ifdef _DEBUG_TRACE
+      "CDirectSoundBuffer::StopEx (XREF)"
+      #endif
+    },
+    { (OOVPA*)&IDirectSoundBuffer8_StopEx_1_0_5933, XTL::EmuIDirectSoundBuffer8_StopEx,
+      #ifdef _DEBUG_TRACE
+      "EmuIDirectSoundBuffer8_StopEx"
+      #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Release_1_0_4627, XTL::EmuIDirectSoundBuffer8_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Release"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_5849,

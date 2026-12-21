@@ -153,6 +153,11 @@ struct X_CDirectSoundBuffer
     // Host-only state used when Xbox SetBufferData replaces the storage of a
     // static buffer. Keep it after the guest-visible guard area so unhooked
     // guest code cannot overwrite it through a CDirectSoundBuffer offset.
+    // MCPX state retained even when the host mixer cannot apply these effects.
+    DWORD EmuEnvelope[2][10] = {};
+    DWORD EmuFilter[6] = {};
+    DWORD EmuPausedStatus = 0;
+    bool EmuSynchPlayback = false;
     DWORD EmuBufferFlags;
     DWORD EmuBufferBytes;
     DWORD EmuWaveFormatBytes;
@@ -776,6 +781,10 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_StopEx(
     X_CDirectSoundBuffer* pThis,
     LONGLONG rtTimeStamp,
     DWORD dwFlags);
+
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor);
+HRESULT WINAPI EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, DWORD mode);
 
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_Play

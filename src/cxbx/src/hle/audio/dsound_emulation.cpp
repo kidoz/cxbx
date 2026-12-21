@@ -2435,6 +2435,27 @@ ULONG WINAPI XTL::EmuIDirectSound8_Release(
     return uRet;
 }
 
+namespace
+{
+constexpr DWORD kXboxBufferPaused = 2;
+
+HRESULT ResumeBuffer(XTL::X_CDirectSoundBuffer& buffer)
+{
+    if(buffer.EmuPausedStatus == 0 || !buffer.EmuDirectSoundBuffer8)
+    {
+        return DS_OK;
+    }
+    const HRESULT result = buffer.EmuDirectSoundBuffer8->Play(
+        0, 0, buffer.EmuPausedStatus & DSBSTATUS_LOOPING ? DSBPLAY_LOOPING : 0);
+    if(SUCCEEDED(result))
+    {
+        buffer.EmuPausedStatus = 0;
+        buffer.EmuSynchPlayback = false;
+    }
+    return result;
+}
+} // namespace
+
 // ******************************************************************
 // * func: EmuIDirectSound8_SynchPlayback
 // ******************************************************************
@@ -2476,6 +2497,23 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
         LeaveCriticalSection(&state->Lock);
     }
     ReleaseSRWLockShared(&g_DSoundStreamListLock);
+
+    {
+        const RoutingLock routingLock;
+        AcquireSRWLockShared(&g_DSoundBufferListLock);
+        for(auto* buffer = g_DSoundBuffers; buffer; buffer = buffer->EmuRegistryNext)
+        {
+            if(buffer->EmuSynchPlayback)
+            {
+                const HRESULT result = ResumeBuffer(*buffer);
+                if(FAILED(result) && SUCCEEDED(hRet))
+                {
+                    hRet = result;
+                }
+            }
+        }
+        ReleaseSRWLockShared(&g_DSoundBufferListLock);
+    }
 
     EmuSwapFS(); // XBox FS
 
@@ -4309,6 +4347,73 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetCurrentPosition(
     return hRet;
 }
 
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor)
+{
+    const HostAudioScope hostScope;
+    const RoutingLock routingLock;
+    DWORD envelope[10]{};
+    if(!ResolveBuffer(buffer) ||
+       !ReadProcessMemory(GetCurrentProcess(), descriptor, envelope, sizeof(envelope), nullptr) ||
+       envelope[0] > 1 || envelope[1] > 3)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    memcpy(buffer->EmuEnvelope[envelope[0]], envelope, sizeof(envelope));
+    return DS_OK;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor)
+{
+    const HostAudioScope hostScope;
+    const RoutingLock routingLock;
+    DWORD filter[6]{};
+    if(!ResolveBuffer(buffer) ||
+       !ReadProcessMemory(GetCurrentProcess(), descriptor, filter, sizeof(filter), nullptr) ||
+       filter[0] > 3)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    memcpy(buffer->EmuFilter, filter, sizeof(filter));
+    return DS_OK;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, DWORD mode)
+{
+    const HostAudioScope hostScope;
+    const RoutingLock routingLock;
+    if(!ResolveBuffer(buffer) || mode > 2)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    if(mode == 0)
+    {
+        return ResumeBuffer(*buffer);
+    }
+    auto* host = buffer->EmuDirectSoundBuffer8;
+    if(!host)
+    {
+        return DS_OK;
+    }
+    if(!buffer->EmuPausedStatus)
+    {
+        DWORD status = 0;
+        const HRESULT result = host->GetStatus(&status);
+        if(FAILED(result) || !(status & DSBSTATUS_PLAYING))
+        {
+            return result;
+        }
+        // DirectSound Stop preserves the cursor. Save the loop bit for resume.
+        const HRESULT stopped = host->Stop();
+        if(FAILED(stopped))
+        {
+            return stopped;
+        }
+        buffer->EmuPausedStatus = kXboxBufferPaused | (status & DSBSTATUS_LOOPING);
+    }
+    buffer->EmuSynchPlayback = mode == 2;
+    return DS_OK;
+}
+
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_Play
 // ******************************************************************
@@ -4374,6 +4479,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Play(
         ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
                         pThis->EmuMixBins.channels);
         hRet = pThis->EmuDirectSoundBuffer8->Play(0, 0, dwFlags & DSBPLAY_LOOPING);
+        if(SUCCEEDED(hRet))
+        {
+            pThis->EmuPausedStatus = 0;
+            pThis->EmuSynchPlayback = false;
+        }
     }
 
     if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
@@ -4507,6 +4617,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Stop(
     {
         hRet = CommitStaticXboxAdpcmBuffer(pThis);
         const HRESULT stopResult = pThis->EmuDirectSoundBuffer8->Stop();
+        if(SUCCEEDED(stopResult))
+        {
+            pThis->EmuPausedStatus = 0;
+            pThis->EmuSynchPlayback = false;
+        }
         if(SUCCEEDED(hRet))
         {
             hRet = stopResult;
@@ -4548,6 +4663,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_StopEx(
     {
         hRet = CommitStaticXboxAdpcmBuffer(pThis);
         const HRESULT stopResult = pThis->EmuDirectSoundBuffer8->Stop();
+        if(SUCCEEDED(stopResult))
+        {
+            pThis->EmuPausedStatus = 0;
+            pThis->EmuSynchPlayback = false;
+        }
         if(SUCCEEDED(hRet))
         {
             hRet = stopResult;
@@ -5262,6 +5382,12 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetStatus(
         if(pdwStatus != NULL)
             *pdwStatus = 0;
 
+        return DS_OK;
+    }
+
+    if(pThis->EmuPausedStatus && pdwStatus)
+    {
+        *pdwStatus = pThis->EmuPausedStatus;
         return DS_OK;
     }
 
