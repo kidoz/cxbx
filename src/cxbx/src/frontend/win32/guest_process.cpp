@@ -175,7 +175,7 @@ const std::string& guest_process::executable() const
     return state_->executable;
 }
 
-void guest_process::start(const char (&directory)[260])
+void guest_process::start(const char (&directory)[260], const char* disc)
 {
     const auto& exe = state_->executable;
     stage_runtime(exe.substr(0, exe.find_last_of("\\/")));
@@ -326,7 +326,7 @@ void guest_process::start(const char (&directory)[260])
     }
 
     if(!cxbx::platform::PublishLaunchMapping(mapping.get(), directory, state_->data_root.c_str(),
-                                             reserveBase, reserveSize) ||
+                                             reserveBase, reserveSize, disc) ||
        ResumeThread(thread.get()) == static_cast<DWORD>(-1))
     {
         throw std::runtime_error("Could not initialize or resume guest process.");

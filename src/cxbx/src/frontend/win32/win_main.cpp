@@ -111,7 +111,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if(bBatchRun && szXbeArg == NULL)
     {
-        printf("cxbx: --run requires an .xbe path.\n");
+        printf("cxbx: --run requires an XBE or Xbox ISO path.\n");
         return 2;
     }
 

@@ -389,6 +389,16 @@ cxbx_hle_audio_dep = declare_dependency(
   link_args : '-ldsound',
 )
 
+# Keep the disc reader available even when the standalone xiso tool is disabled.
+cxbx_disc = static_library(
+  'cxbx_disc',
+  '../xiso/xiso_reader.cpp',
+  'src/platform/win32/disc_image.cpp',
+  include_directories : include_directories('../xiso', '../../include/common'),
+)
+cxbx_disc_dep = declare_dependency(link_with : cxbx_disc,
+  include_directories : include_directories('src/platform/win32'))
+
 cxbx_hle_kernel = static_library(
   'cxbx_hle_kernel',
   'src/hle/kernel/file_emulation.cpp',
@@ -398,7 +408,7 @@ cxbx_hle_kernel = static_library(
     cxbx_krnl_inc,
     openxdk_inc,
   ],
-  dependencies : [cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep],
+  dependencies : [cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -520,6 +530,7 @@ cxbx_launcher_service = static_library(
   'cxbx_launcher_service',
   cxbx_launcher_src,
   dependencies : [
+    cxbx_disc_dep,
     cxbx_platform_win32_dep,
     cxbx_core_dep,
   ],

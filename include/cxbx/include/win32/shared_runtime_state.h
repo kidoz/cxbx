@@ -20,7 +20,8 @@ void GetSharedXbePath(char (&path)[kSharedXbePathCapacity]);
 // closes the handle after publication. Only the child keeps a mapped view.
 [[nodiscard]] void* CreateLaunchMapping();
 [[nodiscard]] bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapacity],
-                                        const char* dataRoot, std::uint32_t base, std::uint32_t size);
+                                        const char* dataRoot, std::uint32_t base, std::uint32_t size, const char* disc);
+void GetSharedDiscPath(char (&path)[kSharedXbePathCapacity]);
 void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity]);
 
 // Largest free span below the 64 MiB Xbox RAM line that the launcher reserved

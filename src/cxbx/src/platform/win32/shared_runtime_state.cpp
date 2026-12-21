@@ -26,6 +26,11 @@ void GetSharedXbePath(char (&path)[kSharedXbePathCapacity])
     g_EmuShared->GetXbePath(path);
 }
 
+void GetSharedDiscPath(char (&path)[kSharedXbePathCapacity])
+{
+    g_EmuShared->GetDiscPath(path);
+}
+
 void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity])
 {
     g_EmuShared->GetDataRoot(path);

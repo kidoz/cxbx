@@ -42,6 +42,7 @@ namespace xboxkrnl
 #include <xboxkrnl/xboxkrnl.h>
 };
 
+#include "disc_image.h"
 #include <cstdio>
 #include <clocale>
 #include <cstdint>
@@ -10605,7 +10606,8 @@ struct GuestFileRequest
     NtDll::UNICODE_STRING name{};
     NtDll::OBJECT_ATTRIBUTES native{};
 
-    NTSTATUS Resolve(xboxkrnl::POBJECT_ATTRIBUTES source, bool allowWildcard)
+    NTSTATUS Resolve(xboxkrnl::POBJECT_ATTRIBUTES source, bool allowWildcard,
+                     cxbx::platform::disc_request access = cxbx::platform::disc_request::open)
     {
         if(!source || !EmuIsReadableMemoryRange(source, sizeof(*source)))
         {
@@ -10628,6 +10630,10 @@ struct GuestFileRequest
             root = EmuHandleForGuestRoot(translation.root);
         }
         if(!EmuRootDirectoryIsAllowed(root))
+        {
+            return EmuStatusAccessDenied;
+        }
+        if(!cxbx::platform::prepare_disc_path(root, g_hCurDir, wide, access))
         {
             return EmuStatusAccessDenied;
         }
@@ -11396,6 +11402,11 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 {
     EmuSwapFS(); // Win2k/XP FS
 
+    if(!cxbx::platform::prepare_disc_path(FileHandle, g_hCurDir, L"", cxbx::platform::disc_request::list))
+    {
+        EmuSwapFS();
+        return EmuStatusAccessDenied;
+    }
     char szFileMask[cxbx::kernel::GuestFilePathCapacity] = {};
     const bool HasFileMask = FileMask != nullptr;
     if(HasFileMask && !CopyGuestFileName(FileMask, szFileMask, sizeof(szFileMask)))
@@ -11524,7 +11535,7 @@ XBSYSAPI EXPORTNUM(210) NTSTATUS NTAPI xboxkrnl::NtQueryFullAttributesFile(
     EmuSwapFS(); // Win2k/XP FS
 
     GuestFileRequest request;
-    NTSTATUS status = request.Resolve(ObjectAttributes, false);
+    NTSTATUS status = request.Resolve(ObjectAttributes, false, cxbx::platform::disc_request::attributes);
     if(status == STATUS_SUCCESS)
     {
         status = NtDll::NtQueryFullAttributesFile(&request.native, Attributes);

@@ -106,14 +106,20 @@ class EmuShared : public Mutex
     // ******************************************************************
     // Called only by the launcher before the new child's first instruction.
     void PrepareLaunch(EmuShared& configuration, const char* path, const char* dataRoot,
-                       ULONG base, ULONG size)
+                       ULONG base, ULONG size, const char* disc)
     {
         configuration.GetXBController(&m_XBController);
         configuration.GetXBVideo(&m_XBVideo);
         strcpy_s(m_XbePath, path);
         strcpy_s(m_DataRoot, dataRoot);
+        strcpy_s(m_DiscPath, disc);
         m_ContiguousWindowBase = base;
         m_ContiguousWindowSize = size;
+    }
+    void GetDiscPath(char (&path)[260]) const
+    {
+        memcpy(path, m_DiscPath, sizeof(path));
+        path[259] = '\0';
     }
     void GetDataRoot(char (&path)[260]) const
     {
@@ -165,6 +171,7 @@ class EmuShared : public Mutex
     // committed from it.
     ULONG m_ContiguousWindowBase;
     ULONG m_ContiguousWindowSize;
+    char m_DiscPath[260]{};
 };
 
 // ******************************************************************

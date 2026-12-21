@@ -64,6 +64,7 @@ namespace xboxkrnl
 #include "hw/nv2a_pgraph_vertex_state.h"
 #include "hw/nv2a_pgraph_vertex_submission_state.h"
 #include "shared_runtime_state.h"
+#include "../../platform/win32/disc_image.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -15588,6 +15589,13 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         char szBuffer[cxbx::platform::kSharedXbePathCapacity];
 
         cxbx::platform::GetSharedXbePath(szBuffer);
+
+        char disc[cxbx::platform::kSharedXbePathCapacity];
+        cxbx::platform::GetSharedDiscPath(disc);
+        if(disc[0] && !cxbx::platform::mount_disc(disc, szBuffer))
+        {
+            EmuCleanup("Could not mount Xbox disc.\n");
+        }
 
         SetCurrentDirectory(szBuffer);
 
