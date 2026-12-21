@@ -3208,55 +3208,50 @@ static void VshExecReadSrc(const DWORD* I, const VshSrc* S, DWORD Vfield, bool R
                            int A0, const float Reg[13][4], const float* Const,
                            const float* Input, float Out[4])
 {
-    float Tmp[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    static constexpr float Zero[4] = {};
+    const float* Source = Zero;
     switch(S->Mux)
     {
-        case PARAM_R:
-        {
-            DWORD r = S->R > 12 ? 12 : S->R;
-            Tmp[0] = Reg[r][0];
-            Tmp[1] = Reg[r][1];
-            Tmp[2] = Reg[r][2];
-            Tmp[3] = Reg[r][3];
-            break;
-        }
-        case PARAM_V:
-        {
-            DWORD v = Vfield & 15;
-            const float* in = &Input[v * 4];
-            Tmp[0] = in[0];
-            Tmp[1] = in[1];
-            Tmp[2] = in[2];
-            Tmp[3] = in[3];
-            break;
-        }
+        case PARAM_R: Source = Reg[std::min(S->R, 12u)]; break;
+        case PARAM_V: Source = &Input[(Vfield & 15) * 4]; break;
         case PARAM_C:
         {
-            int idx = (int)VshGetField(I, FLD_CONST);
-            if(Relative) idx += A0;
-            if(idx < 0) idx = 0;
-            if(idx > 191) idx = 191;
-            const float* c = &Const[idx * 4];
-            Tmp[0] = c[0];
-            Tmp[1] = c[1];
-            Tmp[2] = c[2];
-            Tmp[3] = c[3];
+            const int Index = static_cast<int>(VshGetField(I, FLD_CONST)) + (Relative ? A0 : 0);
+            Source = &Const[std::clamp(Index, 0, 191) * 4];
             break;
         }
-        default:
-            break;
     }
 
-    for(int c = 0; c < 4; c++)
-        Out[c] = Tmp[S->Swz[c] & 3];
+    // Most matrix transforms read whole vectors. Materialize all inputs
+    // before either instruction writes to the shared temporary bank.
+    if(S->Swz[0] == 0 && S->Swz[1] == 1 && S->Swz[2] == 2 && S->Swz[3] == 3)
+    {
+        std::memcpy(Out, Source, 4 * sizeof(float));
+    }
+    else
+    {
+        for(int c = 0; c < 4; ++c)
+        {
+            Out[c] = Source[S->Swz[c] & 3];
+        }
+    }
     if(S->Neg)
-        for(int c = 0; c < 4; c++)
+    {
+        for(int c = 0; c < 4; ++c)
+        {
             Out[c] = -Out[c];
+        }
+    }
 }
 
 // NV2A write mask: bit3=X bit2=Y bit1=Z bit0=W.
 static void VshExecWriteMasked(float Dst[4], const float Src[4], DWORD NvMask)
 {
+    if(NvMask == 0xF)
+    {
+        std::memcpy(Dst, Src, 4 * sizeof(float));
+        return;
+    }
     if(NvMask & 0x8) Dst[0] = Src[0];
     if(NvMask & 0x4) Dst[1] = Src[1];
     if(NvMask & 0x2) Dst[2] = Src[2];
@@ -3578,14 +3573,25 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
             OMask = 0;
         }
 
-        VshSrc SA{}, SB{}, SC{};
-        VshDecodeSrc(I, 0, &SA);
-        VshDecodeSrc(I, 1, &SB);
-        VshDecodeSrc(I, 2, &SC);
         float A[4], B[4], C[4];
-        VshExecReadSrc(I, &SA, Vfield, Relative, A0, Reg, Const, Input, A);
-        VshExecReadSrc(I, &SB, Vfield, Relative, A0, Reg, Const, Input, B);
-        VshExecReadSrc(I, &SC, Vfield, Relative, A0, Reg, Const, Input, C);
+        if(Mac != MAC_NOP)
+        {
+            VshSrc SA{};
+            VshDecodeSrc(I, 0, &SA);
+            VshExecReadSrc(I, &SA, Vfield, Relative, A0, Reg, Const, Input, A);
+        }
+        if(Mac != MAC_NOP && Mac != MAC_MOV && Mac != MAC_ADD && Mac != MAC_ARL)
+        {
+            VshSrc SB{};
+            VshDecodeSrc(I, 1, &SB);
+            VshExecReadSrc(I, &SB, Vfield, Relative, A0, Reg, Const, Input, B);
+        }
+        if(Mac == MAC_ADD || Mac == MAC_MAD || Ilu != ILU_NOP)
+        {
+            VshSrc SC{};
+            VshDecodeSrc(I, 2, &SC);
+            VshExecReadSrc(I, &SC, Vfield, Relative, A0, Reg, Const, Input, C);
+        }
 
         if(Mac == MAC_ARL)
         {
