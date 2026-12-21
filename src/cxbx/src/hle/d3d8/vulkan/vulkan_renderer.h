@@ -120,7 +120,9 @@ bool RendererSetStageRenderTargetTexture(unsigned int stage, void* key);
 // value; unsupported formats bind the white dummy with a one-time warning.
 bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int pitch, unsigned int width,
-                        unsigned int height, unsigned int hostFormat);
+                        unsigned int height, unsigned int hostFormat,
+                        const unsigned long* palette = nullptr,
+                        const unsigned long* offsets = nullptr);
 
 // Binds a cube map on the stage: pixels hold six square faces face-major
 // (face order +X, -X, +Y, -Y, +Z, -Z; each face's rows at the given pitch);

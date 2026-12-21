@@ -501,13 +501,15 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
 void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            const void* pixels, unsigned int pitch,
                            unsigned int width, unsigned int height,
-                           unsigned int hostFormat)
+                           unsigned int hostFormat,
+                           const unsigned long* palette,
+                           const unsigned long* offsets)
 {
     if(HostBackendRenders())
     {
         RecordStateOp(RecordedStateOp::Kind::Texture, stage, 0, 0, hostTexture);
         vulkan::RendererSetTexture(stage, hostTexture, pixels, pitch, width,
-                                   height, hostFormat);
+                                   height, hostFormat, palette, offsets);
     }
 }
 

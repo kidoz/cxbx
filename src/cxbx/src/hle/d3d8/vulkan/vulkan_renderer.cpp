@@ -3432,9 +3432,39 @@ unsigned int RendererTargetHeight()
     return g_R.height;
 }
 
+// Constant-size equality checks let the compiler compare whole vectors on
+// i686. A variable-size CRT memcmp orders bytes individually on that target.
+// Compare every byte, including the tail of small or odd-sized mip levels.
+static bool TextureBytesEqual(const std::uint8_t* cached, const void* pixels, size_t size)
+{
+    const auto* source = static_cast<const std::uint8_t*>(pixels);
+    constexpr size_t block = 64;
+    while(size >= block)
+    {
+        std::uint32_t a[block / 4], b[block / 4];
+        std::memcpy(a, cached, block);
+        std::memcpy(b, source, block);
+        std::uint32_t differences = 0;
+        for(size_t i = 0; i < block / 4; ++i)
+        {
+            differences |= a[i] ^ b[i];
+        }
+        if(differences != 0)
+        {
+            return false;
+        }
+        cached += block;
+        source += block;
+        size -= block;
+    }
+    return size == 0 || std::memcmp(cached, source, size) == 0;
+}
+
 bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int pitch, unsigned int width,
-                        unsigned int height, unsigned int hostFormat)
+                        unsigned int height, unsigned int hostFormat,
+                        const unsigned long* palette,
+                        const unsigned long* offsets)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || stage >= 4)
@@ -3476,20 +3506,26 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
 
     // A guest may modify a texture in place without issuing a new lock.
     // Compare the actual source on every bind. Only snapshot tightly packed
-    // levels up to 256 KiB, so padded rows never require reading past a lock.
-    const bool compressed = bytesPerPixel == 0;
-    const unsigned int rowBytes = compressed
-        ? ((width + 3) / 4) * (hostFormat == 0x31545844 ? 8u : 16u)
-        : width * bytesPerPixel;
+    // levels up to 1 MiB, so padded rows never require reading past a lock.
+    const bool indexed = hostFormat == 41 && palette && offsets;
+    const bool compressed = !indexed && bytesPerPixel == 0;
+    const unsigned int rowBytes = indexed ? width : compressed ? ((width + 3) / 4) * (hostFormat == 0x31545844 ? 8u : 16u)
+                                                               : width * bytesPerPixel;
     const unsigned int rows = compressed ? (height + 3) / 4 : height;
     const VkDeviceSize sourceSize = static_cast<VkDeviceSize>(rowBytes) * rows;
+    constexpr size_t paletteBytes = 256 * sizeof(*palette);
+    const size_t offsetBytes = indexed ? (width + height) * sizeof(*offsets) : 0;
+    const auto snapshotBytes = sourceSize + (indexed ? paletteBytes + offsetBytes : 0);
     const bool cacheable = pitch == rowBytes && sourceSize > 0 &&
-                           sourceSize <= kMediumTextureBytes;
+                           sourceSize <= 1024 * 1024;
     if(cacheable && entry != nullptr && entry->uploaded &&
        !entry->cube && !entry->volume && entry->width == width &&
        entry->height == height && entry->hostFormat == hostFormat &&
-       entry->source.size() == sourceSize &&
-       std::memcmp(entry->source.data(), pixels, entry->source.size()) == 0)
+       entry->source.size() == snapshotBytes &&
+       TextureBytesEqual(entry->source.data(), pixels, static_cast<size_t>(sourceSize)) &&
+       (!indexed || (TextureBytesEqual(entry->source.data() + sourceSize, palette, paletteBytes) &&
+                     TextureBytesEqual(entry->source.data() + sourceSize + paletteBytes,
+                                       offsets, offsetBytes))))
     {
         entry->lastUse = ++g_R.textureUseCounter;
         g_R.stageTexture[stage] = entry;
@@ -3499,7 +3535,24 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     std::vector<std::uint32_t> decodedStorage;
     const void* uploadPixels = pixels;
     unsigned int uploadPitch = pitch;
-    if(compressed)
+    if(indexed)
+    {
+        decodedStorage.resize(static_cast<size_t>(width) * height);
+        const auto* indices = static_cast<const std::uint8_t*>(pixels);
+        for(unsigned int y = 0; y < height; ++y)
+        {
+            const auto* row = indices + offsets[width + y];
+            for(unsigned int x = 0; x < width; ++x)
+            {
+                decodedStorage[y * width + x] = palette[row[offsets[x]]];
+            }
+        }
+        uploadPixels = decodedStorage.data();
+        uploadPitch = width * 4;
+        format = VK_FORMAT_B8G8R8A8_UNORM;
+        bytesPerPixel = 4;
+    }
+    else if(compressed)
     {
         // Decode only on a cache miss or a change to the compressed blocks.
         if(!DecodeDxtToBgra(hostFormat, pixels, pitch, width, height,
@@ -3691,7 +3744,9 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         }
         uploadOffset = 0;
         g_R.textureCursor = 0;
-        if(!EnsureTextureStaging(uploadBytes))
+        // Keep enough room for a batch of uploads. The previous batch has
+        // drained, so the mapped allocation can now be safely replaced.
+        if(!EnsureTextureStaging((std::max)(uploadBytes, VkDeviceSize{ 8 * 1024 * 1024 })))
         {
             g_R.stageTexture[stage] = nullptr;
             return false;
@@ -3699,12 +3754,19 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     }
     const unsigned tightPitch = width * bytesPerPixel;
     char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
-    for(unsigned row = 0; row < height; ++row)
+    if(uploadPitch == tightPitch)
     {
-        memcpy(uploadBase + static_cast<size_t>(row) * tightPitch,
-               static_cast<const char*>(uploadPixels) +
-                   static_cast<size_t>(row) * uploadPitch,
-               tightPitch);
+        memcpy(uploadBase, uploadPixels, static_cast<size_t>(uploadBytes));
+    }
+    else
+    {
+        for(unsigned row = 0; row < height; ++row)
+        {
+            memcpy(uploadBase + static_cast<size_t>(row) * tightPitch,
+                   static_cast<const char*>(uploadPixels) +
+                       static_cast<size_t>(row) * uploadPitch,
+                   tightPitch);
+        }
     }
 
     if(!OpenFrame())
@@ -3765,7 +3827,13 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     if(cacheable)
     {
         const auto* source = static_cast<const std::uint8_t*>(pixels);
-        entry->source.assign(source, source + static_cast<size_t>(sourceSize));
+        entry->source.resize(static_cast<size_t>(snapshotBytes));
+        memcpy(entry->source.data(), source, static_cast<size_t>(sourceSize));
+        if(indexed)
+        {
+            memcpy(entry->source.data() + sourceSize, palette, paletteBytes);
+            memcpy(entry->source.data() + sourceSize + paletteBytes, offsets, offsetBytes);
+        }
     }
     else
     {

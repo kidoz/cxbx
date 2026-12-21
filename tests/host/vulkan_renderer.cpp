@@ -653,6 +653,63 @@ bool Run(const char* scenario)
         {
             return false;
         }
+        // A 33-texel row spans two full comparison blocks and one tail
+        // texel. Mutations in either region must refresh an existing image.
+        std::array<std::uint32_t, 33> row;
+        row.fill(Red);
+        const auto sampleRow = [&](unsigned int texel, std::uint32_t expected)
+        {
+            auto quad = Quad(8, 120, 0xFFFFFFFFu);
+            for(auto& vertex : quad)
+            {
+                vertex.u = (static_cast<float>(texel) + 0.5f) / 33.0f;
+                vertex.v = 0.5f;
+            }
+            return vk::RendererSetTexture(0, &textureKey, row.data(), sizeof(row), 33, 1, 21) &&
+                   vk::RendererDrawUP(4, 2, quad.data(), sizeof(Vertex), offsetof(Vertex, color),
+                                      offsetof(Vertex, u), 0, NoAttribute) &&
+                   Pixel(16, 128, expected);
+        };
+        if(!sampleRow(17, Red))
+        {
+            return false;
+        }
+        row[17] = Blue;
+        if(!sampleRow(17, Blue))
+        {
+            return false;
+        }
+        row.back() = Green;
+        if(!sampleRow(32, Green))
+        {
+            return false;
+        }
+        // P8 content includes both the index plane and the live palette.
+        int indexedKey = 0;
+        unsigned long palette[256] = { Red, Green };
+        const unsigned long offsets[2] = {};
+        std::uint8_t index = 0;
+        const auto drawIndexedColor = [&](int x)
+        {
+            return vk::RendererSetTexture(0, &indexedKey, &index, 1, 1, 1, 41,
+                                          palette, offsets) &&
+                   Draw(x, 80, 0xFFFFFFFFu);
+        };
+        if(!drawIndexedColor(8))
+        {
+            return false;
+        }
+        palette[0] = Blue;
+        if(!drawIndexedColor(40))
+        {
+            return false;
+        }
+        index = 1;
+        if(!drawIndexedColor(72) || !Pixel(16, 88, Red) ||
+           !Pixel(48, 88, Blue) || !Pixel(80, 88, Green))
+        {
+            return false;
+        }
         // Rebinding identical DXT data after an unbind must restore the
         // stage. Changing the same source buffer must invalidate the image.
         int dxtKey = 0;

@@ -100,11 +100,15 @@ bool HostBackendTargetSize(unsigned int* width, unsigned int* height);
 // render path. The caller resolves the device texture to pixels
 // (LockRect) and passes the level-0 bytes with hostFormat = the host
 // D3DFORMAT value; the renderer uploads, caches by hostTexture identity,
-// and maps the format.
+// and maps the format. A P8 source also supplies its 256 ARGB entries
+// and width + height offsets. The index at (x,y) is stored at byte
+// offsets[x] + offsets[width + y].
 void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            const void* pixels, unsigned int pitch,
                            unsigned int width, unsigned int height,
-                           unsigned int hostFormat);
+                           unsigned int hostFormat,
+                           const unsigned long* palette = nullptr,
+                           const unsigned long* offsets = nullptr);
 
 // d3d8 texture-stage state, one component at a time (types documented in
 // the renderer contract; mirrors the HLE deferred texture-state loop).
