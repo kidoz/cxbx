@@ -2371,7 +2371,19 @@ class launcher_ui
                 error_->set_visible(on);
                 break;
             case 2: set_log_visible(on); break;
-            case 3: running_->set_visible(on); break;
+            case 3:
+                if(on)
+                {
+                    running_->set_visible(true);
+                    sync_actions(false, false, session_.info());
+                    limit_->set_sensitive(false);
+                    debug_->set_sensitive(false);
+                }
+                else
+                {
+                    refresh();
+                }
+                break;
             case 4: window_.resize(on ? static_cast<int>(kMinimumWidth) : 880, on ? static_cast<int>(kMinimumHeight) : 660); break;
             case 5:
                 // Returns to the scheme the run started with, which may itself
