@@ -1,7 +1,6 @@
 #include "vulkan_renderer.h"
 
-// The renderer serializes its public entries with a critical section; the
-// POINTER_64 define matches the other windows.h consumers in this tree (the
+// POINTER_64 matches the other windows.h consumers in this tree (the
 // vendored DirectX SDK basetsd.h shadows the Windows SDK one).
 #define POINTER_64 __ptr64
 
@@ -322,12 +321,9 @@ bool g_StateBlockEvictLogged = false;
 // The renderer is entered from the guest execution thread, the device proxy
 // thread (initial present), and present/readback paths; all public entries
 // serialize here because they share one command buffer.
-CRITICAL_SECTION g_RendererLock;
-
 struct RendererLockScope
 {
-    RendererLockScope() { EnterCriticalSection(&g_RendererLock); }
-    ~RendererLockScope() { LeaveCriticalSection(&g_RendererLock); }
+    std::lock_guard<std::recursive_mutex> lock{ QueueMutex };
 };
 
 unsigned int FindMemoryType(unsigned int typeBits, VkMemoryPropertyFlags flags)
@@ -1774,7 +1770,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     const VkPhysicalDevice physicalDevice =
         static_cast<VkPhysicalDevice>(physicalDeviceHandle);
     const VkQueue queue = static_cast<VkQueue>(queueHandle);
-    InitializeCriticalSectionAndSpinCount(&g_RendererLock, 0x400);
+    RendererLockScope rendererLock;
     g_R.device = device;
     g_R.physicalDevice = physicalDevice;
     g_R.queue = queue;
@@ -2474,6 +2470,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
 
 void RendererShutdown()
 {
+    RendererLockScope rendererLock;
     if(g_R.device == VK_NULL_HANDLE)
     {
         g_R = {};
@@ -2698,7 +2695,6 @@ void RendererShutdown()
     g_R.valid = false;
     g_R.frameOpen = false;
     g_R.renderingActive = false;
-    DeleteCriticalSection(&g_RendererLock);
 }
 
 bool RendererValid()

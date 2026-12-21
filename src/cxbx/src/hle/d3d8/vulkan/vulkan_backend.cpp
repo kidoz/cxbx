@@ -619,6 +619,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
                                  unsigned int height, unsigned int pitch,
                                  bool forceExternalFrame)
 {
+    const std::lock_guard lock(QueueMutex);
     if(!g_Presenter.valid)
     {
         return false;

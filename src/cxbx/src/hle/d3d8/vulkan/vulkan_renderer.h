@@ -13,6 +13,7 @@
 #define CXBX_HLE_D3D8_VULKAN_RENDERER_H
 
 #include <cstdint>
+#include <mutex>
 
 namespace cxbx
 {
@@ -20,6 +21,10 @@ namespace d3d8
 {
 namespace vulkan
 {
+
+// All submissions, readbacks and swapchain operations share one queue.
+// Presentation may call back into the renderer while holding this lock.
+inline std::recursive_mutex QueueMutex;
 
 // Creates the color target, sync objects, and the shared pipeline cache.
 // width/height follow the emulated device's backbuffer dimensions. The
