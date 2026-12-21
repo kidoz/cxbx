@@ -3824,7 +3824,7 @@ static const ULONG EmuSystemMemoryBase = cxbx::core::SystemMemoryBase;
 static const ULONG EmuSystemMemoryLimit = cxbx::core::SystemMemoryLimit;
 static ULONG g_EmuNextSystemMemoryAddress = EmuSystemMemoryBase;
 static volatile LONG g_EmuSystemMemoryArenaState = 0;
-// Fake physical addresses handed to titles for contiguous allocations. Keep
+// Fake physical addresses for standalone fallback allocations. Keep
 // the arena ABOVE every identity-mapped guest address (XBE image, 16 MiB
 // guest low window) but below the 64 MiB Xbox RAM ceiling: a fake range that
 // overlaps real guest addresses makes the reverse map hijack them -- EvoX's
@@ -4143,7 +4143,10 @@ static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
 
         g_EmuContiguousMemoryAllocations[i].Address = Address;
         g_EmuContiguousMemoryAllocations[i].Size = Size;
-        g_EmuContiguousMemoryAllocations[i].PhysicalAddress = g_EmuNextContiguousPhysicalAddress;
+        // Keep the existing fallback address sequence. For low pages, DMA
+        // and the direct alias must agree even after alignment gaps or reuse.
+        g_EmuContiguousMemoryAllocations[i].PhysicalAddress =
+            (ULONG)Address < EmuXboxPhysicalMemoryBytes ? (ULONG)Address : g_EmuNextContiguousPhysicalAddress;
         g_EmuNextContiguousPhysicalAddress += EmuRoundToPageSize(Size);
         EmuIndexContiguousPages((ULONG)Address, Size, &g_EmuContiguousMemoryAllocations[i]);
         if(i >= g_EmuContiguousHighWater)
@@ -4165,11 +4168,11 @@ static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
 // then poll pushbuffer/surface addresses. The window is not fixed at
 // 0x01000000: a title image can itself cover that address (Samurai Shodown V's
 // .data section spans past it), so the launcher reserves the largest free span
-// in the range and publishes it through shared state. Bump-allocate and commit
-// on demand; return NULL (caller falls back to the heap) if the window is
-// exhausted or was never reserved (e.g. an oversized image).
+// in the range and publishes it through shared state. Use fresh pages first,
+// then search the page index for holes before falling back to host memory.
 static const ULONG g_EmuXboxRamFallbackBase = 0x01000000;
 static const ULONG g_EmuXboxRamFallbackLimit = 0x04000000;
+static ULONG g_EmuXboxRamBase = 0;
 static ULONG g_EmuXboxRamNext = 0;
 static ULONG g_EmuXboxRamLimit = 0;
 
@@ -4185,6 +4188,7 @@ static void EmuResolveXboxRamWindow()
     if(Base >= g_EmuXboxRamFallbackBase && Size >= 0x00100000 &&
        Base + Size <= g_EmuXboxRamFallbackLimit)
     {
+        g_EmuXboxRamBase = Base;
         g_EmuXboxRamNext = Base;
         g_EmuXboxRamLimit = Base + Size;
         return;
@@ -4202,8 +4206,21 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
         Alignment = 0x1000;
 
     ULONG Base = (g_EmuXboxRamNext + (Alignment - 1)) & ~(Alignment - 1);
-    if(Base < g_EmuXboxRamNext || Base + Size > g_EmuXboxRamLimit || Base + Size < Base)
-        return NULL;
+    if(Base < g_EmuXboxRamNext || Base >= g_EmuXboxRamLimit || Size > g_EmuXboxRamLimit - Base)
+    {
+        if(g_EmuXboxRamBase == 0)
+        {
+            return NULL;
+        }
+        const auto Page = cxbx::FindFreeXboxPages(
+            g_EmuLowContiguousPages, g_EmuXboxRamBase / EmuPageSize,
+            g_EmuXboxRamLimit / EmuPageSize, Size / EmuPageSize, Alignment / EmuPageSize);
+        Base = static_cast<ULONG>(Page * EmuPageSize);
+        if(Base >= g_EmuXboxRamLimit)
+        {
+            return NULL;
+        }
+    }
 
     void* p = VirtualAlloc((void*)(uintptr_t)Base, Size, MEM_COMMIT, PAGE_READWRITE);
     if(p == NULL)
@@ -4213,12 +4230,22 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
         return NULL;
     }
 
-    g_EmuXboxRamNext = Base + Size;
+    if(Base < g_EmuXboxRamNext)
+    {
+        // Free leaves pages committed for outstanding I/O. A new owner
+        // must see the same zeroed contents as a fresh commit.
+        memset(p, 0, Size);
+    }
+    if(Base + Size > g_EmuXboxRamNext)
+    {
+        g_EmuXboxRamNext = Base + Size;
+    }
     return p;
 }
 
 static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
 {
+    const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
     void* Address = EmuAllocateContiguousLow(Size, Alignment);
     if(Address == NULL)
     {

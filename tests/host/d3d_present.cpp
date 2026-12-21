@@ -1,11 +1,18 @@
 #include "core/d3d_present.h"
 #include "core/d3d_pixel_shader.h"
 #include "core/d3d_texture.h"
+#include "core/xbox_memory.h"
 
 #include <cstdio>
 
 int main()
 {
+    constexpr bool pages[] = { false, false, true, false, false, true, false, false };
+    static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 1) == 3);
+    static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 2) == 6);
+    static_assert(cxbx::FindFreeXboxPages(pages, 1, 7, 2, 2) == 7);
+    static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 3, 1) == 8);
+
     const unsigned char resourceBytes[] = { 0x00, 0x10, 0x20, 0x30 };
     const unsigned char changedResourceBytes[] = { 0x00, 0x10, 0x21, 0x30 };
     if(cxbx::d3d::ResourceContentHash(nullptr, 0) != 2166136261u ||
