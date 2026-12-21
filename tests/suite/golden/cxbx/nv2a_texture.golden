@@ -8,4 +8,6 @@ CHK nv2a_texture.tl_red PASS
 CHK nv2a_texture.tr_green PASS
 CHK nv2a_texture.bl_blue PASS
 CHK nv2a_texture.br_white PASS
-#result nv2a_texture verdict=PASS checks=8 fail=0
+CHK nv2a_texture.inline_tail PASS
+CHK nv2a_texture.alpha_kill PASS
+#result nv2a_texture verdict=PASS checks=10 fail=0

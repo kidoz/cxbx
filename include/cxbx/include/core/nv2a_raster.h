@@ -7,6 +7,15 @@
 namespace cxbx::nv2a
 {
 
+inline constexpr std::uint32_t TextureControl0AlphaKillEnable = 1u << 2;
+
+// Texture alpha kill discards the fragment before the combiner, even
+// when the independent alpha test on the final color is disabled.
+inline constexpr bool TextureAlphaKill(std::uint32_t control0, std::uint32_t texel) noexcept
+{
+    return (control0 & TextureControl0AlphaKillEnable) != 0 && (texel >> 24) == 0;
+}
+
 inline constexpr std::uint32_t AbgrToArgb(std::uint32_t color) noexcept
 {
     return (color & 0xFF00FF00u) | ((color & 0xFFu) << 16) | ((color >> 16) & 0xFFu);

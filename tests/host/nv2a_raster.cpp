@@ -18,6 +18,9 @@ constexpr bool Near(float lhs, float rhs)
 int main()
 {
     static_assert(cxbx::nv2a::AbgrToArgb(0x40123456u) == 0x40563412u);
+    static_assert(cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x00FFFFFFu));
+    static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC0u, 0x00FFFFFFu));
+    static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x01000000u));
 
     // Include nonzero scissor origins, uneven bands and fewer rows than
     // workers. Every row must be visited once, with no gaps or overlap.

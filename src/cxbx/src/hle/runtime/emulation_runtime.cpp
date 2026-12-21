@@ -5130,6 +5130,7 @@ struct EmuNv2aSampler
     ULONG Size, Width, Height, SourcePitch, Bpp, Kind, LogW, LogH;
     ULONG Palette[256];
     ULONG Address;
+    ULONG Control0;
     bool Swizzled;
     bool Bilinear; // mag filter == LINEAR
     bool OwnsSource;
@@ -5462,6 +5463,7 @@ static const EmuNv2aSampler* EmuNv2aGetSampler(
     const auto& Texture = g_EmuNv2aTextureState.stages[Stage];
     g_EmuNv2aSamplerCache[Stage].Address =
         static_cast<ULONG>(Texture.address);
+    g_EmuNv2aSamplerCache[Stage].Control0 = Texture.control0;
     g_EmuNv2aSamplerCache[Stage].Bilinear =
         ((Texture.filter >> 24) & 0xFu) == 2u;
     if(g_EmuNv2aSamplerCache[Stage].Kind == 5 &&
@@ -5507,19 +5509,27 @@ static float EmuNv2aAddressCoordinate(float Coordinate, ULONG Mode)
     return Coordinate;
 }
 
+static ULONG EmuNv2aSampleNearest(const EmuNv2aSampler* S, float U, float V)
+{
+    const float TexU = EmuNv2aAddressCoordinate(U, S->Address & 7u);
+    const float TexV = EmuNv2aAddressCoordinate(V, (S->Address >> 8) & 7u);
+    return EmuNv2aFetchTexel(
+        S, static_cast<int>(TexU * static_cast<float>(S->Width)),
+        static_cast<int>(TexV * static_cast<float>(S->Height)));
+}
+
 // Sample at normalized (u,v): nearest, or bilinear (4-texel blend) when the mag
 // filter is LINEAR.
 static ULONG EmuNv2aSampleTexel(const EmuNv2aSampler* S, float u, float v)
 {
-    u = EmuNv2aAddressCoordinate(u, S->Address & 0x7u);
-    v = EmuNv2aAddressCoordinate(v, (S->Address >> 8) & 0x7u);
-
     if(!S->Bilinear)
     {
-        return EmuNv2aFetchTexel(S, (int)(u * (float)S->Width), (int)(v * (float)S->Height));
+        return EmuNv2aSampleNearest(S, u, v);
     }
 
     // Sample the 2x2 texel neighborhood around the point (texel centers at +0.5).
+    u = EmuNv2aAddressCoordinate(u, S->Address & 0x7u);
+    v = EmuNv2aAddressCoordinate(v, (S->Address >> 8) & 0x7u);
     float fx = u * (float)S->Width - 0.5f;
     float fy = v * (float)S->Height - 0.5f;
     int x0 = (int)fx;
@@ -8196,6 +8206,14 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         {
             Textures[Stage] = EmuNv2aSampleTexel(
                 Target->Sampler[Stage], U[Stage], V[Stage]);
+            if(cxbx::nv2a::TextureAlphaKill(Target->Sampler[Stage]->Control0, Textures[Stage]))
+            {
+                if(Stats)
+                {
+                    g_EmuNv2aPixelStats.AlphaKilled++;
+                }
+                return;
+            }
         }
     }
     if(Stats && (Textures[0] >> 24) != 0)
@@ -8381,9 +8399,12 @@ static void EmuNv2aShadeP8TilePixel(
     {
         return;
     }
+    const ULONG Source = EmuNv2aSampleNearest(Target->Sampler[0], U, V);
+    if(cxbx::nv2a::TextureAlphaKill(Target->Sampler[0]->Control0, Source))
+    {
+        return;
+    }
     *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
-
-    const ULONG Source = EmuNv2aSampleTexel(Target->Sampler[0], U, V);
     ULONG* Destination = &Target->Color[Y * Target->PitchPx + X];
     *Destination = cxbx::nv2a::BlendSourceAlpha(Source, *Destination);
 }
@@ -9306,6 +9327,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
     const EmuNv2aSampler* P8FastSampler = Target->Sampler[0];
     const bool P8LinearSpanPath =
         P8TileFastPath && P8FastSampler != nullptr &&
+        (P8FastSampler->Control0 & cxbx::nv2a::TextureControl0AlphaKillEnable) == 0 &&
         !P8FastSampler->Swizzled &&
         (P8FastSampler->Address & 7u) != 2u &&
         ((P8FastSampler->Address >> 8) & 7u) != 2u;

@@ -11,7 +11,7 @@
 // gfx_draw already proved the texture *interception* fires on a real draw; this
 // proves the texels actually reach the framebuffer at the right coordinates.
 //
-// SCOPE: nearest texture sampling + MODULATE, perspective-correct texcoords. No
+// Also check texture alpha kill at the end of a multi-packet inline draw. No
 // filtering / mips. Requires the target's raster path (Cxbx: CXBX_NV2A_RASTER=1).
 
 #include "xtest.h"
@@ -72,7 +72,7 @@ int main(void)
 
     // 2x2 linear A8R8G8B8 texture: row-major TL,TR / BL,BR.
     uint32_t* tex = (uint32_t*)MmAllocateContiguousMemoryEx(
-        TW * TH * 4, 0, 0x3ffb000, 0, PAGE_READWRITE | PAGE_WRITECOMBINE);
+        128 + TW * TH * 4, 0, 0x3ffb000, 0, PAGE_READWRITE | PAGE_WRITECOMBINE);
     xt_check_bool("nv2a_texture.tex_alloc", 1, tex != NULL);
     if(tex == NULL)
     {
@@ -83,6 +83,8 @@ int main(void)
     tex[1] = 0xFF00FF00u; // (1,0) TR green
     tex[2] = 0xFF0000FFu; // (0,1) BL blue
     tex[3] = 0xFFFFFFFFu; // (1,1) BR white
+    tex[32] = tex[34] = 0x000000FFu; // Transparent blue on the left
+    tex[33] = tex[35] = 0xFFFF0000u; // Opaque red on the right
 
     // Full-screen quad in screen space, texcoords (0,0)-(1,1).
     Vertex* vb = (Vertex*)MmAllocateContiguousMemoryEx(
@@ -167,6 +169,58 @@ int main(void)
              "BL R=%d G=%d B=%d must be blue", R_(bl), G_(bl), B_(bl));
     xt_check("nv2a_texture.br_white", R_(br) > 200 && G_(br) > 200 && B_(br) > 200,
              "BR R=%d G=%d B=%d must be white", R_(br), G_(br), B_(br));
+
+    // Neither blending nor the final alpha test should hide a missed kill.
+    uint32_t* p = pb_begin();
+    p = pb_push1(p, NV097_SET_TEXTURE_OFFSET, texAddr + 128);
+    p = pb_push1(p, NV097_SET_TEXTURE_CONTROL0,
+                 0x4003ffc0 | NV097_SET_TEXTURE_CONTROL0_ALPHA_KILL_ENABLE);
+    p = pb_push1(p, NV097_SET_TEXTURE_FILTER, 0x01012000);
+    p = pb_push1(p, NV097_SET_BLEND_ENABLE, 0);
+    p = pb_push1(p, NV097_SET_ALPHA_TEST_ENABLE, 0);
+    for(unsigned i = 1; i < 16; ++i)
+    {
+        if(i != ATTR_TEXCOORD0)
+        {
+            p = pb_push1(p, NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4,
+                         NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F);
+        }
+    }
+    p = pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_QUADS);
+    pb_end(p);
+
+    // Sample transparent blue in the very first quad so a truncated draw
+    // cannot make the alpha-kill check pass by leaving the background untouched.
+    Vertex transparent[4];
+    memcpy(transparent, vb, sizeof(transparent));
+    for(unsigned i = 0; i < 4; ++i)
+    {
+        transparent[i].u = 0.25f;
+    }
+
+    // Four quads per packet with degenerate padding until vertex 4096.
+    enum { quad_words = 4 * sizeof(Vertex) / sizeof(uint32_t) };
+    for(unsigned packet = 0; packet < 256; ++packet)
+    {
+        p = pb_begin();
+        pb_push(p++, NV2A_SUPPRESS_COMMAND_INCREMENT(NV097_INLINE_ARRAY), 4 * quad_words);
+        memset(p, 0, 4 * quad_words * sizeof(uint32_t));
+        if(packet == 0)
+        {
+            memcpy(p, transparent, sizeof(transparent));
+        }
+        pb_end(p + 4 * quad_words);
+    }
+    p = pb_begin();
+    pb_push(p++, NV2A_SUPPRESS_COMMAND_INCREMENT(NV097_INLINE_ARRAY), quad_words);
+    memcpy(p, vb, 4 * sizeof(Vertex));
+    p = pb_push1(p + quad_words, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END);
+    pb_end(p);
+    while(pb_busy())
+    {
+    }
+    xt_check_bool("nv2a_texture.inline_tail", 1, PX(480, 120) == 0xFFFF0000u);
+    xt_check_bool("nv2a_texture.alpha_kill", 1, PX(160, 120) == tl);
 
     pb_kill();
     return xt_end();
