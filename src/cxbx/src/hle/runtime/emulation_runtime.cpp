@@ -5592,6 +5592,31 @@ static ULONG EmuNv2aSampleNearest(const EmuNv2aSampler* S, float U, float V)
         static_cast<int>(TexV * static_cast<float>(S->Height)));
 }
 
+static bool EmuNv2aSse2Available();
+
+__attribute__((target("sse2"))) static __m128 EmuNv2aUnpackChannels(ULONG Color)
+{
+    const __m128i Bytes = _mm_cvtsi32_si128(Color);
+    const __m128i Words = _mm_unpacklo_epi8(Bytes, _mm_setzero_si128());
+    return _mm_cvtepi32_ps(_mm_unpacklo_epi16(Words, _mm_setzero_si128()));
+}
+
+__attribute__((target("sse2"))) static ULONG EmuNv2aFilterChannels(
+    ULONG C00, ULONG C10, ULONG C01, ULONG C11, float Wx, float Wy)
+{
+    const __m128 A = EmuNv2aUnpackChannels(C00);
+    const __m128 B = EmuNv2aUnpackChannels(C10);
+    const __m128 C = EmuNv2aUnpackChannels(C01);
+    const __m128 D = EmuNv2aUnpackChannels(C11);
+    const __m128 X = _mm_set1_ps(Wx);
+    const __m128 Top = _mm_add_ps(A, _mm_mul_ps(_mm_sub_ps(B, A), X));
+    const __m128 Bottom = _mm_add_ps(C, _mm_mul_ps(_mm_sub_ps(D, C), X));
+    const __m128 Result = _mm_add_ps(Top, _mm_mul_ps(_mm_sub_ps(Bottom, Top), _mm_set1_ps(Wy)));
+    const __m128i Rounded = _mm_cvttps_epi32(_mm_add_ps(Result, _mm_set1_ps(0.5f)));
+    const __m128i Words = _mm_packs_epi32(Rounded, Rounded);
+    return _mm_cvtsi128_si32(_mm_packus_epi16(Words, Words));
+}
+
 // Sample at normalized (u,v): nearest, or bilinear (4-texel blend) when the mag
 // filter is LINEAR.
 static ULONG EmuNv2aSampleTexel(const EmuNv2aSampler* S, float u, float v)
@@ -5617,6 +5642,10 @@ static ULONG EmuNv2aSampleTexel(const EmuNv2aSampler* S, float u, float v)
     ULONG c01 = EmuNv2aFetchTexel(S, x0, y0 + 1);
     ULONG c11 = EmuNv2aFetchTexel(S, x0 + 1, y0 + 1);
 
+    if(EmuNv2aSse2Available())
+    {
+        return EmuNv2aFilterChannels(c00, c10, c01, c11, wx, wy);
+    }
     ULONG Out = 0;
     for(int sh = 0; sh < 32; sh += 8)
     {
@@ -8555,14 +8584,13 @@ static void EmuNv2aShadeP8TilePixel(
 // cheap insurance).
 static bool EmuNv2aSse2Available()
 {
-    static int Available = -1;
-    if(Available < 0)
+    static const bool Available = []
     {
         int Registers[4] = {};
         __cpuid(Registers, 1);
-        Available = (Registers[3] & (1 << 26)) ? 1 : 0; // EDX bit 26 = SSE2
-    }
-    return Available != 0;
+        return (Registers[3] & (1 << 26)) != 0;
+    }();
+    return Available;
 }
 
 // Four-pixel P8 span block, SSE2 (target attribute: the i686 cross build
