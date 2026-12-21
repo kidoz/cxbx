@@ -167,6 +167,34 @@ struct Record
     float rhw;
 };
 
+bool CheckPointSprite()
+{
+    cxbx::d3d::FixedFunctionPointSprite sprite;
+    sprite.WorldView = SceneView();
+    sprite.Scale = true;
+    sprite.Size = 0.125f;
+    sprite.A = 0.0f;
+    sprite.C = 1.0f;
+    const FixedFunctionViewport viewport = { 0, 0, 640, 480, 0, 1 };
+    const float position[3] = { 3, 0, 0 }; // distance 5 after view translation
+    FixedFunctionSource source = {};
+    FixedFunctionTransformResult result = {};
+    std::uint8_t output[20] = {};
+    if(!cxbx::d3d::FixedFunctionUnlitSource(kXyz, source) ||
+       !cxbx::d3d::FixedFunctionTransformVertices(
+           SceneView(), viewport, source, sizeof(position),
+           reinterpret_cast<const std::uint8_t*>(position), 1, output, sizeof(output), result, &sprite) ||
+       result.Stream.Stride != sizeof(output))
+    {
+        return false;
+    }
+    float diameter = 0;
+    std::memcpy(&diameter, output + 16, sizeof(diameter));
+    return Near(diameter, 12, "point attenuation") &&
+           Near(sprite.Diameter(0, 0, -4, 480), 64, "point maximum") &&
+           Near(sprite.Diameter(0, 0, 100, 480), 1, "point minimum");
+}
+
 bool CheckRunScene()
 {
     // Object (-0.5, -1) turns into world (-1, 1.5): clip (-0.75, 1.5,
@@ -360,6 +388,7 @@ int RunFixedFunctionTest()
     passed &= CheckRunSourceLayouts();
     passed &= CheckRunComposite();
     passed &= CheckRunScene();
+    passed &= CheckPointSprite();
     passed &= CheckRunTexCoordRecord();
     passed &= CheckRunUnusableAndRefusals();
     if(passed)

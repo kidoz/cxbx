@@ -217,13 +217,14 @@ void main()
     // source is t0 for stage 1 and the PSInputTexture-selected stage for
     // stages 2/3; a source at or after the stage samples plain. Stages
     // run in order, so a bump stage always sees its source's texel.
+    bool sprite = pc.stageOp[0].w != 0u;
     vec2 stageTexCoord[4];
     vec4 sampled[4];
     for(uint set = 0u; set < 4u; ++set)
     {
         float q = texCoord[set].w;
         q = abs(q) < 1.0e-6 ? 1.0 : q;
-        stageTexCoord[set] = texCoord[set].xy / q;
+        stageTexCoord[set] = sprite && set == 3u ? gl_PointCoord : texCoord[set].xy / q;
         uint mode = (comb.meta3.x >> (set * 5u)) & 31u;
         bool bump = set > 0u && (mode == 6u || mode == 7u);
         uint bumpSource = 0u;
@@ -276,7 +277,7 @@ void main()
     if(pc.extra.x == 0u)
     {
         vec4 current = color;
-        for(uint stage = 0u; stage < 4u; ++stage)
+        for(uint stage = sprite ? 3u : 0u; stage < 4u; ++stage)
         {
             uint op = pc.stageOp[stage].x;
             if(op == 1u) { break; }

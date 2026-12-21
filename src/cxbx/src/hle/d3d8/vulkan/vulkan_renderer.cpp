@@ -38,6 +38,7 @@ constexpr unsigned int kTriangleStrip = 5;
 constexpr unsigned int kTriangleFan = 6;
 constexpr unsigned int kNoDiffuse = 0xFFFFFFFFu;
 constexpr unsigned int kNoSpecular = 0xFFFFFFFFu;
+constexpr unsigned int kNoSprite = 0xFFFFFFFFu;
 constexpr unsigned int kNoFog = 0xFFFFFFFFu;
 constexpr unsigned int kNoTexCoord = 0xFFFFFFFFu;
 constexpr unsigned int kVertexStagingInitial = 256 * 1024;
@@ -54,7 +55,7 @@ constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kMaxDescriptorSets = 512;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
-using PipelineKey = std::array<unsigned int, 13>;
+using PipelineKey = std::array<unsigned int, 14>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
 constexpr unsigned int kDefaultColorOp = 4;    // D3DTOP_MODULATE
@@ -115,6 +116,7 @@ struct RendererState
     // D3DRS_BLENDCOLOR as RGBA in 0..1: the constant blend factors.
     float blendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     unsigned int colorWriteMask = 15;
+    bool largePoints = false;
     unsigned int cullMode = 1; // NONE until guest state is supplied
     bool alphaTest = false;
     unsigned int alphaRef = 0;
@@ -385,27 +387,23 @@ VkBlendFactor BlendFactor(unsigned int value)
 bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
                     unsigned int stride, bool hasDiffuse,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
+                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
 {
     VkVertexInputBindingDescription binding = {};
     binding.binding = 0;
     binding.stride = stride;
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attributes[8] = {};
+    VkVertexInputAttributeDescription attributes[9] = {};
     attributes[0].location = 0;
     attributes[0].binding = 0;
     attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
     attributes[0].offset = 0;
-    unsigned int attributeCount = 1;
-    if(hasDiffuse)
-    {
-        attributes[1].location = 1;
-        attributes[1].binding = 0;
-        attributes[1].format = VK_FORMAT_B8G8R8A8_UNORM;
-        attributes[1].offset = diffuseOffset;
-        attributeCount = 2;
-    }
+    attributes[1].location = 1;
+    attributes[1].binding = 0;
+    attributes[1].format = hasDiffuse ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
+    attributes[1].offset = hasDiffuse ? diffuseOffset : 0;
+    unsigned int attributeCount = 2;
     // The vertex shader always reads the texcoord; draws without one bind
     // offset 0, whose values are only consumed when a stage enables a
     // TEXTURE argument (those draws always supply real texcoords). Four-set
@@ -469,6 +467,12 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     attributes[attributeCount].format =
         specularOffset != kNoSpecular ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
     attributes[attributeCount].offset = specularOffset != kNoSpecular ? specularOffset : 0;
+    ++attributeCount;
+
+    attributes[attributeCount].location = 8;
+    attributes[attributeCount].binding = 0;
+    attributes[attributeCount].format = spriteSizeOffset != kNoSprite ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8_UNORM;
+    attributes[attributeCount].offset = spriteSizeOffset != kNoSprite ? spriteSizeOffset : 0;
     ++attributeCount;
 
     VkPipelineVertexInputStateCreateInfo vertexInput = {};
@@ -603,7 +607,7 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
 
 VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                        unsigned int diffuseOffset, unsigned int texCoordOffset,
-                       unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
+                       unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
 {
     VkPrimitiveTopology topology;
     switch(primitiveType)
@@ -631,7 +635,7 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                               diffuseOffset, texCoordOffset, g_R.blendEnable ? 1u : 0u,
                               g_R.sourceBlend, g_R.destinationBlend, g_R.blendOp,
                               g_R.colorWriteMask, g_R.cullMode, texCoordSets,
-                              fogOffset, specularOffset };
+                              fogOffset, specularOffset, spriteSizeOffset };
     auto found = g_R.pipelines.find(key);
     if(found != g_R.pipelines.end())
     {
@@ -639,7 +643,7 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
     }
     return CreatePipeline(key, topology, stride, diffuseOffset != kNoDiffuse,
                           diffuseOffset, texCoordOffset, texCoordSets,
-                          fogOffset, specularOffset)
+                          fogOffset, specularOffset, spriteSizeOffset)
                ? g_R.pipelines[key]
                : VK_NULL_HANDLE;
 }
@@ -1782,6 +1786,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     RendererLockScope rendererLock;
     g_R.device = device;
     g_R.physicalDevice = physicalDevice;
+    VkPhysicalDeviceFeatures supported = {};
+    vkGetPhysicalDeviceFeatures(physicalDevice, &supported);
+    g_R.largePoints = supported.largePoints == VK_TRUE;
     g_R.queue = queue;
     g_R.queueFamily = queueFamily;
     g_R.debugUtils = debugUtils;
@@ -2963,13 +2970,14 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
 static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
                             unsigned int diffuseOffset,
                             unsigned int texCoordOffset, unsigned int texCoordSets,
-                            unsigned int fogOffset, unsigned int specularOffset,
+                            unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset,
                             const void* data, VkDeviceSize bytes,
                             VkDeviceSize* outOffset)
 {
     if(stride < 16 || (diffuseOffset != kNoDiffuse && diffuseOffset > stride - 4) ||
        (specularOffset != kNoSpecular && specularOffset > stride - 4) ||
-       (fogOffset != kNoFog && fogOffset > stride - 4))
+       (fogOffset != kNoFog && fogOffset > stride - 4) ||
+       (spriteSizeOffset != kNoSprite && (spriteSizeOffset > stride - 4 || primitiveType != kPointList)))
     {
         if(!g_R.unsupportedLogged)
         {
@@ -3093,7 +3101,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     }
 
     VkPipeline pipeline = PipelineFor(primitiveType, stride, diffuseOffset,
-                                      texCoordOffset, texCoordSets, fogOffset, specularOffset);
+                                      texCoordOffset, texCoordSets, fogOffset, specularOffset, spriteSizeOffset);
     if(pipeline == VK_NULL_HANDLE)
     {
         return false;
@@ -3125,7 +3133,9 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT, 96, 4, &texCoordSetsPush);
     const std::uint32_t attributeBits = (fogOffset != kNoFog ? 1u : 0u) |
-                                        (specularOffset != kNoSpecular ? 2u : 0u);
+                                        (specularOffset != kNoSpecular ? 2u : 0u) |
+                                        (diffuseOffset != kNoDiffuse ? 4u : 0u) |
+                                        (spriteSizeOffset != kNoSprite && g_R.largePoints ? 8u : 0u);
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT, 100, 4, &attributeBits);
 
@@ -3235,6 +3245,8 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         stageConstants[stage * 4 + 1] = g_R.stageArg1[stage];
         stageConstants[stage * 4 + 2] = g_R.stageArg2[stage];
     }
+    // Point sprites use the Xbox stage 3 sampler and generated coordinates.
+    stageConstants[3] = spriteSizeOffset != kNoSprite ? 1u : 0u;
     stageConstants[16] = g_R.useCombiner ? 1u : 0u;
     stageConstants[17] = g_R.alphaTest ? g_R.alphaFunc : 8u;
     stageConstants[18] = g_R.alphaRef;
@@ -3266,7 +3278,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
 bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     const void* data, unsigned int stride,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
+                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || data == nullptr || primitiveCount == 0 || stride == 0)
@@ -3298,7 +3310,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
     }
     VkDeviceSize offset = 0;
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
-                        texCoordSets, fogOffset, specularOffset, data,
+                        texCoordSets, fogOffset, specularOffset, spriteSizeOffset, data,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
                         &offset))
     {
@@ -3417,7 +3429,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     // RecordDrawState may itself submit on vertex/constant-ring exhaustion.
     VkDeviceSize offset = 0;
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
-                        texCoordSets, fogOffset, kNoSpecular, vertexData,
+                        texCoordSets, fogOffset, kNoSpecular, kNoSprite, vertexData,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
                         &offset))
     {

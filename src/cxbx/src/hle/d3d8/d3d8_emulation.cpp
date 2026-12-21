@@ -80,6 +80,7 @@ namespace XTL
 #include <array>
 #include <atomic>
 #include <clocale>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -15560,34 +15561,6 @@ static void EmuUpdateDeferredStates()
             }
             //**/
         }
-
-        // if point sprites are enabled, copy stage 3 over to 0
-        if(EmuD3DDeferredRenderState[26] == TRUE)
-        {
-            // pCur = Texture Stage 3 States
-            ::DWORD* pCur = &EmuD3DDeferredTextureState[2 * 32];
-
-            IDirect3DBaseTexture8* pTexture;
-
-            // set the point sprites texture
-            g_pD3DDevice8->GetTexture(3, &pTexture);
-            g_pD3DDevice8->SetTexture(0, pTexture);
-
-            // disable all other stages
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-            g_pD3DDevice8->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
-
-            // in that case we have to copy over the stage by hand
-            for(int v = 0; v < 30; v++)
-            {
-                if(pCur[v] != X_D3DTSS_UNK)
-                {
-                    ::DWORD dwValue;
-
-                    g_pD3DDevice8->GetTextureStageState(3, (D3DTEXTURESTAGESTATETYPE)v, &dwValue);
-                }
-            }
-        }
     }
 }
 
@@ -17444,6 +17417,7 @@ struct EmuD3DDrawBlock
     unsigned int diffuseOffset = 0xFFFFFFFFu;
     unsigned int texCoordOffset = 0xFFFFFFFFu;
     unsigned int texCoordSets = 0;
+    unsigned int spriteSizeOffset = 0xFFFFFFFFu;
 };
 
 // Why a draw reached the fixed-function branch with nothing to draw: the
@@ -17484,10 +17458,10 @@ static bool EmuD3DPretransformedBlock(const BYTE* data, UINT stride, EmuD3DDrawB
 static bool EmuD3DTransformFixedFunction(const char* apiPath,
                                          const BYTE* vertices, UINT stride,
                                          UINT vertexCount,
-                                         EmuD3DDrawBlock& block)
+                                         EmuD3DDrawBlock& block, bool pointList = false)
 {
-    // The widest record: position, diffuse, a four-float texcoord set.
-    static BYTE s_TransformedVertices[EMU_IM_MAXVERTS * 36];
+    // Position, diffuse, a four-float texcoord set and optional point diameter.
+    static BYTE s_TransformedVertices[EMU_IM_MAXVERTS * 40];
 
     cxbx::d3d::FixedFunctionSource source = {};
     if(g_EmuCurrentVertexShaderIsCustom || g_pD3DDevice8 == NULL ||
@@ -17610,10 +17584,33 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
         static_cast<float>(viewport.Height), viewport.MinZ, viewport.MaxZ
     };
 
+    const DWORD* states = XTL::EmuD3DDeferredRenderState;
+    const bool sprites = pointList && states && states[26] == TRUE;
+    cxbx::d3d::FixedFunctionPointSprite sprite;
+    if(sprites)
+    {
+        // Deferred states 116..123 relative to FOGENABLE (92).
+        const auto value = [states](unsigned int index, float fallback)
+        {
+            return states[index] == X_D3DRS_UNK ? fallback : std::bit_cast<float>(states[index]);
+        };
+        sprite.Size = value(24, 1.0f);
+        sprite.Minimum = value(25, 1.0f);
+        sprite.Maximum = value(31, 64.0f);
+        sprite.Scale = states[27] == TRUE;
+        sprite.A = value(28, 1.0f);
+        sprite.B = value(29, 0.0f);
+        sprite.C = value(30, 0.0f);
+        const cxbx::d3d::FixedFunctionMatrix identity = {
+            { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } }
+        };
+        sprite.WorldView = cxbx::d3d::FixedFunctionComposite(fixedWorld, fixedView, identity);
+    }
+
     cxbx::d3d::FixedFunctionTransformResult result = {};
     if(!cxbx::d3d::FixedFunctionTransformVertices(
            composite, fixedViewport, source, stride, vertices, vertexCount,
-           s_TransformedVertices, sizeof(s_TransformedVertices), result))
+           s_TransformedVertices, sizeof(s_TransformedVertices), result, sprites ? &sprite : nullptr))
     {
         return false;
     }
@@ -17629,6 +17626,10 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
         }
     }
 
+    if(sprites)
+    {
+        block.spriteSizeOffset = result.Stream.Stride - sizeof(float);
+    }
     block.data = s_TransformedVertices;
     block.stride = result.Stream.Stride;
     block.diffuseOffset = result.Stream.DiffuseOffset;
@@ -17794,7 +17795,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
                    vertexBytes +
                        static_cast<std::size_t>(StartVertex) *
                            streamBinding.stride,
-                   streamBinding.stride, VertexCount, block))
+                   streamBinding.stride, VertexCount, block, PCPrimitiveType == D3DPT_POINTLIST))
             {
                 if(lockedVertexData != nullptr)
                 {
@@ -17856,7 +17857,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
             cxbx::d3d8::HostBackendDrawUP(
                 drawPrimitiveType, drawPrimitiveCount, drawData,
                 block.stride, block.diffuseOffset, block.texCoordOffset,
-                block.texCoordSets, 0xFFFFFFFFu);
+                block.texCoordSets, 0xFFFFFFFFu, 0xFFFFFFFFu, block.spriteSizeOffset);
             EmuD3DDrawPost();
         }
         else
@@ -17998,7 +17999,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
         else if(!EmuD3DTransformFixedFunction(
                     "DrawVerticesUP under the Vulkan render path",
                     static_cast<const BYTE*>(pVertexStreamZeroData),
-                    VertexStreamZeroStride, VertexCount, block))
+                    VertexStreamZeroStride, VertexCount, block, PCPrimitiveType == D3DPT_POINTLIST))
         {
             EmuSwapFS(); // XBox FS
             return;
@@ -18040,7 +18041,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
                                       DrawData, block.stride,
                                       block.diffuseOffset,
                                       block.texCoordOffset,
-                                      block.texCoordSets, 0xFFFFFFFFu);
+                                      block.texCoordSets, 0xFFFFFFFFu, 0xFFFFFFFFu, block.spriteSizeOffset);
         EmuD3DDrawPost();
         EmuSwapFS(); // XBox FS
         return;

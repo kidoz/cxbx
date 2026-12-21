@@ -81,6 +81,21 @@ bool Run(const char* scenario)
     vk::RendererClear(1, Blue, 1, 0);
     if(std::strcmp(scenario, "vertex") == 0)
     {
+        // An XYZ point sprite carries a diameter and no diffuse or UVs.
+        // Its generated coordinates should span the stage-3 texture.
+        const float sprite[] = { 80, 80, 0.5f, 1, 16 };
+        const std::uint32_t texels[] = { Red, Green };
+        int key = 0;
+        vk::RendererSetTextureOp(3, 0, 2);
+        vk::RendererSetTextureOp(3, 1, 2);
+        if(!vk::RendererSetTexture(3, &key, texels, 8, 2, 1, 21) ||
+           !vk::RendererDrawUP(1, 1, sprite, sizeof(sprite), NoAttribute, NoAttribute,
+                               0, NoAttribute, NoAttribute, 16) ||
+           !Pixel(76, 80, Red) || !Pixel(84, 80, Green) || !Pixel(90, 80, Blue))
+        {
+            return false;
+        }
+        vk::RendererSetTextureOp(3, 0, 1);
         if(!Draw(8, 8, Red))
         {
             return false;

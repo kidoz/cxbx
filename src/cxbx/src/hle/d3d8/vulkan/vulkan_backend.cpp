@@ -567,7 +567,12 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     VkPhysicalDeviceVulkan13Features vulkan13Features = {};
     vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     vulkan13Features.dynamicRendering = VK_TRUE;
+    VkPhysicalDeviceFeatures supported = {};
+    vkGetPhysicalDeviceFeatures(g_Presenter.physicalDevice, &supported);
+    VkPhysicalDeviceFeatures enabled = {};
+    enabled.largePoints = supported.largePoints;
     VkDeviceCreateInfo deviceInfo = {};
+    deviceInfo.pEnabledFeatures = &enabled;
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     deviceInfo.pNext = &vulkan13Features;
     deviceInfo.queueCreateInfoCount = 1;

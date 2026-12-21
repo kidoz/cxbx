@@ -16,6 +16,7 @@
 // visible part in a primitive.
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -224,6 +225,40 @@ inline bool FixedFunctionIsFinite(float value) noexcept
     return value == value && value - value == 0.0f;
 }
 
+// D3D scales an untransformed point by its eye-space distance, then
+// clamps the result in pixels. The projection's clip W alone misses
+// the distance of off-axis particles.
+struct FixedFunctionPointSprite
+{
+    FixedFunctionMatrix WorldView{};
+    float Size = 1.0f;
+    float Minimum = 1.0f;
+    float Maximum = 64.0f;
+    bool Scale = false;
+    float A = 1.0f;
+    float B = 0.0f;
+    float C = 0.0f;
+
+    float Diameter(float x, float y, float z, float height) const noexcept
+    {
+        float size = Size;
+        if(Scale)
+        {
+            float squared = 0.0f;
+            for(int i = 0; i < 3; ++i)
+            {
+                const float axis = x * WorldView.M[0][i] + y * WorldView.M[1][i] +
+                                   z * WorldView.M[2][i] + WorldView.M[3][i];
+                squared += axis * axis;
+            }
+            const float attenuation = A + B * std::sqrt(squared) + C * squared;
+            size = attenuation > 0.0f ? height * size / std::sqrt(attenuation) : Maximum;
+        }
+        size = std::fmin(Maximum, std::fmax(Minimum, size));
+        return FixedFunctionIsFinite(size) && size > 1.0f ? size : 1.0f;
+    }
+};
+
 // Transforms vertexCount vertices of `source` layout, `stride` bytes apart,
 // from `vertices` into `output` (outputCapacity bytes). False when nothing
 // could be drawn: no vertices, a stride below the FVF's size, or an output
@@ -234,9 +269,14 @@ inline bool FixedFunctionTransformVertices(
     const FixedFunctionSource& source, std::uint32_t stride,
     const std::uint8_t* vertices, std::uint32_t vertexCount,
     std::uint8_t* output, std::size_t outputCapacity,
-    FixedFunctionTransformResult& result) noexcept
+    FixedFunctionTransformResult& result,
+    const FixedFunctionPointSprite* sprite = nullptr) noexcept
 {
-    const FixedFunctionStream stream = FixedFunctionOutputStream(source);
+    FixedFunctionStream stream = FixedFunctionOutputStream(source);
+    if(sprite)
+    {
+        stream.Stride += sizeof(float);
+    }
     result = { stream, 0 };
     if(vertexCount == 0)
     {
@@ -315,6 +355,11 @@ inline bool FixedFunctionTransformVertices(
             output + static_cast<std::size_t>(vertex) * stream.Stride;
         std::memcpy(out, screen, sizeof(screen));
         std::memcpy(out + 12, &rhw, sizeof(rhw));
+        if(sprite)
+        {
+            const float diameter = sprite->Diameter(x, y, z, viewport.Height);
+            std::memcpy(out + stream.Stride - sizeof(float), &diameter, sizeof(diameter));
+        }
         if(hasDiffuse)
         {
             std::memcpy(out + stream.DiffuseOffset, in + source.DiffuseOffset,

@@ -10,6 +10,7 @@ layout(push_constant) uniform Viewport
     // Bit 0: the draw supplies the o[FOG] fog coordinate at location 6;
     // without it the varying falls back to 1.0 (no fog).
     // Bit 1: the draw supplies the secondary vertex color at location 7.
+    // Bits 2 and 3 indicate diffuse and a supported point diameter.
     layout(offset = 100) uint attributeBits;
 } pc;
 layout(location = 0) in vec4 inPosition;
@@ -17,6 +18,7 @@ layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec4 inTexCoord[4];
 layout(location = 6) in float inFog;
 layout(location = 7) in vec4 inSpecular;
+layout(location = 8) in float inPointSize;
 layout(location = 6) out vec4 specular;
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 texCoord[4];
@@ -24,7 +26,8 @@ layout(location = 5) out float fogValue;
 
 void main()
 {
-    color = inColor;
+    color = (pc.attributeBits & 4u) != 0u ? inColor : vec4(1.0);
+    gl_PointSize = (pc.attributeBits & 8u) != 0u ? inPointSize : 1.0;
     specular = (pc.attributeBits & 2u) != 0u ? inSpecular : vec4(0.0);
     fogValue = (pc.attributeBits & 1u) != 0u ? inFog : 1.0;
     if(pc.texCoordSets == 4u)
