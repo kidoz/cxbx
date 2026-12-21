@@ -10,34 +10,63 @@ The window title is `CXBX`, or `CXBX — <title>` with a trailing `*` while the
 XBE has unsaved changes. The window follows the Windows light or dark theme and
 cannot shrink below 600 × 520 logical pixels.
 
-- No title open: **Open XBE…** and up to four recent XBE files. A recent entry
-  whose file is `default.xbe` is labelled by its parent folder.
-- Title open: the title card shows the XBE logo, title, title ID, the 64 MB
-  limit and debug flags, the file path, and **Open XBE…**, **Save** (only while
-  modified), and **Start**.
+- With no title open, choose **Open game…** for an XBE or Xbox ISO, or
+  **Import EXE…** for a converted executable.
+- With a title open, the banner shows the title, title ID, file path, XBE logo
+  when present, and memory and debug flags. Choose **Play** to start emulation.
+  **Save** appears when the document has unsaved changes.
 - Emulation running: a notice bar says so, and document and start commands stay
   disabled until the guest exits. The exit code is then reported.
-- Dropping a `.xbe` or `.exe` file anywhere in the window opens it. A drop is
+- Dropping an `.xbe`, `.iso`, `.xiso` or `.exe` file in the window opens it. A drop is
   refused while work is in flight, a guest is running, or a dialog is open.
 - Work in flight shows a spinner and a message in the status bar. A failure
   shows a dismissible error bar under the menu and a line in the log, and opens
   the log drawer.
 
+## Xbox disc images
+
+Open an original Xbox XDVDFS image directly as `.iso` or `.xiso`. CXBX checks
+the game partition and loads its root `default.xbe`. A regular ISO 9660 image
+or an archive containing an ISO cannot be opened this way.
+
+The source stays read-only. CXBX stages the boot executable and caches game
+files in a private temporary directory as the game opens them. Large files
+can take time and disk space on first access. Closing or replacing the disc
+removes the cache, including any guest writes to that directory. Title saves
+on the data partitions keep their usual locations.
+
+**Save** and **Save as…** prompt for a standalone XBE. Saving switches the
+document to that file and uses its folder for game data. Reopen the ISO to
+use disc data again.
+
+## Library
+
+The library shares ten recent slots between XBEs and ISOs, plus ten for EXE
+imports. **Recent** shows games first, then EXEs, newest first within each group.
+**A-Z** sorts both groups together by name. A `default.xbe` entry uses its
+parent folder's name. **Grid** shows tiles and **List** includes paths.
+Hover over an entry for its full path.
+
+Use **Ctrl+F** to search file and folder names. **All**, **XBE**, **ISO** and **EXE**
+filter the results by type. Press **Enter** in the search field to focus the
+first result, then **Enter** again to open it. Opening a file replaces the
+current document after any unsaved changes are resolved. Press **F5** to play.
+
 ## Menus and shortcuts
 
-- File: open (**Ctrl+O**), the ten most recent XBE and EXE files, close
+- File: open (**Ctrl+O**), recent games and EXEs, close
   (**Ctrl+W**), save (**Ctrl+S**), save as (**Ctrl+Shift+S**), import and
   export EXE, and exit. Unsaved documents prompt to save, discard, or cancel.
 - XBE: import or export a 100 × 17 uncompressed 24-bit BMP logo, limit memory
   to 64 MB, switch between debug and retail, and dump XBE information to a
-  file or to the debug output. The two flags are also checkboxes on the title
-  card.
+  file or to the debug output. The banner also has checkboxes for both flags.
 - Settings: video adapter, resolution, fullscreen and VSync; controller
   mapping with cancellable five-second input capture; generated EXE location
   and launcher/kernel debug output, each with a log file row while its output
   is **File**. Cancel discards a settings working copy.
-- Emulation: start (**F5**).
-- View: show or hide the log (**Ctrl+L**), clear it, or export it.
+- Emulation: play (**F5**).
+- View: search the library (**Ctrl+F**), show or hide the log (**Ctrl+L**),
+  clear it, or export it.
 - Help: the project home page and **About CXBX**.
 
 A menu item, its button, and its shortcut are one command: they are enabled
@@ -92,9 +121,9 @@ do not restrict the permissions of native guest code.
 ## Automation
 
 `--run` constructs no NodalKit application, waits for the guest, and returns its
-exit code. A missing XBE argument returns 2; an open/conversion/launch error
+exit code. A missing game argument returns 2. An open, conversion or launch error
 returns 1. Without `--log`, batch output goes to `cxbx-run.log` beside the
-launcher. A positional XBE starts the UI and launches using temporary EXE
+launcher. A positional XBE or Xbox ISO starts the UI and launches using temporary EXE
 generation, preserving the existing command-line behavior.
 
 The launcher copies only the emulator runtime (`Cxbx.dll`) beside the

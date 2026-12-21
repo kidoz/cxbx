@@ -116,12 +116,17 @@ Build options (set with `-D<option>=<value>` at setup time or via
 
 ### Run an Xbox title
 
+Choose **Open game…** in the launcher or pass an XBE or original Xbox ISO
+to `--run`. [Xbox disc images](docs/reference/launcher.md#xbox-disc-images)
+open directly, with game files cached on demand.
+
 ```powershell
-meson devenv -C build-min cxbx --run "path/to/default.xbe" --log "session-output.txt"
+meson devenv -C build-min cxbx --run "path/to/default.xbe" --log "C:/logs/session-output.txt"
+meson devenv -C build-min cxbx --run "path/to/game.iso" --log "C:/logs/disc-output.txt"
 ```
 
-Use an absolute `--log` path — the runtime child process resolves it relative
-to `%TEMP%`.
+Use an existing log directory and an absolute `--log` path. The guest resolves
+relative paths from its working directory.
 
 Rendering needs a Vulkan 1.3 driver. Without one the emulator still runs the
 title, reports `VULKAN| presenter bring-up failed`, and presents nothing.

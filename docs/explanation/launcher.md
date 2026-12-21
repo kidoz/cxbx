@@ -18,14 +18,32 @@ DLLs use separate directories, while title data keeps its existing location.
 When the launcher exits, Windows closes its job handle and stops the guest.
 Guest code runs with the user's permissions, so use only trusted titles.
 
+## Disc images
+
+The launcher and runtime share the XDVDFS reader with the standalone XISO
+tool. The launcher validates the directory tree and file extents, locks the
+image for reading, and stages the boot XBE in a document-owned directory.
+The original image path travels in the per-launch configuration snapshot.
+
+The guest maps `D:\` to that directory. A file open populates the requested
+file from the image before the kernel opens its native Windows handle. Directory
+listings and attribute queries use sparse placeholders for file sizes where
+the filesystem supports them. Native handles preserve the existing seek and
+asynchronous I/O behavior. Closing the document releases the image and removes
+the temporary directory after the guest stops.
+
 ## Interface structure
 
-The launcher window is a column: a menu bar, a feedback area for notices, a
-page that fills the window, an optional log drawer, and a status bar. The page
-shows a welcome view when no title is open and the title card otherwise, so the
-next action is on screen without opening a menu. The title card carries the
-XBE's own logo and flags, which keeps the launcher's chrome native and leaves
-branding to the title.
+The launcher keeps the library on screen when a title opens. The banner above
+it changes from file actions to the title's logo, metadata, flags and Play
+button. The toolbar, banner and library scroll together so the menu, notices,
+log drawer and status bar remain accessible in small windows.
+
+The library uses the session's two recent-file lists. The UI copies the paths
+and their command IDs when the history changes. Searching and sorting work on
+that copy, so the UI can filter results while a worker owns the session. A
+tile keeps its original command ID regardless of its position in the results.
+The grid draws decorative discs locally and reflows on resize.
 
 Every command is one action in a single group. The menu, the buttons, and the
 shortcuts bind to that action, so a command's enabled and checked state is set
@@ -34,10 +52,9 @@ error and when output goes to a file, and otherwise leaves the page the whole
 window. Recoverable failures are reported inline, because they can be read in
 context and dismissed; only decisions stay modal.
 
-The toolkit paints no window background and keeps no severity colors, so the
-launcher derives its backdrop and notice fills from the theme. Colors come from
-theme tokens, apart from one error tint, which keeps light and dark themes
-readable.
+The launcher applies a rose accent and a matching banner tint to the Windows
+light and dark themes. High contrast keeps the toolkit's system palette.
+Notice fills use the current window background as their base.
 
 ## Rendering ownership
 

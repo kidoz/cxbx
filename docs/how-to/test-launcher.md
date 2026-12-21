@@ -14,11 +14,16 @@ meson test -C $buildDir --print-errorlogs
 `host-launcher-session` creates synthetic XBE/PE/BMP fixtures and checks document
 error preservation, EXE import, patch and save/reopen PE equivalence, logo I/O,
 information dumps, and the title, title ID, and header flags reported before
-and after each patch and after close. `launcher-ui-smoke` and
+and after each patch and after close. Its synthetic Xbox disc checks boot
+selection, directory metadata, on-demand reads, failed opens, Save As and
+cache cleanup. `launcher-ui-smoke` and
 `launcher-ui-document` exercise real windows, settings dialogs, Escape
 cancellation, dirty-document prompts, the log shortcut, and a dropped file.
-They suppress configuration persistence. A desktop session is required for the
-`ui` suite; use `--no-suite ui` for host-only checks.
+They use an isolated in-memory history and suppress configuration persistence.
+The document run adds sample paths to test type filters, case-insensitive
+search, sorting, view changes and keyboard activation of a library entry.
+The `ui` suite requires a desktop session. Use `--no-suite ui` for host-only
+checks.
 
 To review the launcher's states as pictures, run the smoke flow by hand with
 frame capture enabled:
@@ -35,9 +40,10 @@ $run.ExitCode   # 0 when every step passed
 
 Each step writes one PPM frame to that existing directory, named by its order
 and state: `00-welcome` or `00-title`, then `busy`, `error`, `log`, `running`,
-`compact`, `dark`, `drop-target`, `about`, `general`, `video`, `controller`,
-and `drop`, with `modified` and `unsaved-prompt` before the last one when a
-title is open. A frame that cannot be written fails the run. Add
+`compact`, `dark`, `drop-target`, `library-list`, `no-matches`, `about`,
+`general`, `video`, `controller`, and `drop`. When a title is open, `modified`
+and `unsaved-prompt` appear before `drop`. A frame that cannot be written
+fails the run. Add
 `CXBX_UI_SMOKE_DARK=1` to run the whole flow in the dark color scheme, so the
 same frames can be checked against both schemes.
 
