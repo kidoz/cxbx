@@ -26,6 +26,9 @@ int main()
     static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 8, 108, 16));
     static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 0, 100, 16));
     static_assert(cxbx::nv2a::RasterSpansOverlap(UINTPTR_MAX - 3, 4, UINTPTR_MAX, 1));
+    static_assert(cxbx::nv2a::ModulateArgb(0xFFFFFFFFu, 0x0080A0FFu) == 0x0080A0FFu);
+    static_assert(cxbx::nv2a::ModulateArgb(0x808000FFu, 0x80FFFFFFu) == 0x408000FFu);
+    static_assert(cxbx::nv2a::ModulateArgb(0xFF010203u, 0xFF808080u) == 0xFF000101u);
 
     // Include nonzero scissor origins, uneven bands and fewer rows than
     // workers. Every row must be visited once, with no gaps or overlap.

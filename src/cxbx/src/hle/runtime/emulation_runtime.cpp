@@ -8043,11 +8043,7 @@ static ULONG EmuNv2aRunStage0Combiner(const EmuNv2aRasterTarget* Target,
             return Texture;
         case EmuNv2aCombinerModulate:
         {
-            const ULONG A = (((Diffuse >> 24) & 0xFFu) * ((Texture >> 24) & 0xFFu)) / 255;
-            const ULONG R = (((Diffuse >> 16) & 0xFFu) * ((Texture >> 16) & 0xFFu)) / 255;
-            const ULONG G = (((Diffuse >> 8) & 0xFFu) * ((Texture >> 8) & 0xFFu)) / 255;
-            const ULONG B = ((Diffuse & 0xFFu) * (Texture & 0xFFu)) / 255;
-            return (A << 24) | (R << 16) | (G << 8) | B;
+            return cxbx::nv2a::ModulateArgb(Diffuse, Texture);
         }
         default:
             break;
@@ -8059,11 +8055,7 @@ static ULONG EmuNv2aRunStage0Combiner(const EmuNv2aRasterTarget* Target,
         {
             return Diffuse;
         }
-        const ULONG A = (((Diffuse >> 24) & 0xFFu) * ((Texture >> 24) & 0xFFu)) / 255;
-        const ULONG R = (((Diffuse >> 16) & 0xFFu) * ((Texture >> 16) & 0xFFu)) / 255;
-        const ULONG G = (((Diffuse >> 8) & 0xFFu) * ((Texture >> 8) & 0xFFu)) / 255;
-        const ULONG B = ((Diffuse & 0xFFu) * (Texture & 0xFFu)) / 255;
-        return (A << 24) | (R << 16) | (G << 8) | B;
+        return cxbx::nv2a::ModulateArgb(Diffuse, Texture);
     }
 
     ULONG R0 = Target->Sampler[0] != nullptr ? (Texture & 0xFF000000u) : 0xFF000000u;
@@ -8363,8 +8355,9 @@ static bool EmuNv2aCanUseP8TileFastPath(
            !Target->Sampler[0]->Bilinear &&
            Target->Sampler[1] == nullptr && Target->Sampler[2] == nullptr &&
            Target->Sampler[3] == nullptr &&
-           Target->CombinerMode == EmuNv2aCombinerTexture &&
-           !Target->FinalCombiner && !Target->AlphaTest &&
+           (Target->CombinerMode == EmuNv2aCombinerTexture ||
+            Target->CombinerMode == EmuNv2aCombinerModulate) &&
+           !EmuNv2aPixelStatsEnabled() && !Target->FinalCombiner && !Target->AlphaTest &&
            Target->BlendEnable && Target->BlendSFactor == 0x0302 &&
            Target->BlendDFactor == 0x0303 &&
            Target->BlendEquation == 0x8006 &&
@@ -8374,7 +8367,7 @@ static bool EmuNv2aCanUseP8TileFastPath(
 }
 
 static void EmuNv2aShadeP8TilePixel(
-    const EmuNv2aRasterTarget* Target, int X, int Y, float Z, float U, float V)
+    const EmuNv2aRasterTarget* Target, int X, int Y, float Z, float U, float V, ULONG Diffuse)
 {
     if(X < Target->ClipMinX || X >= Target->ClipMaxX ||
        Y < Target->ClipMinY || Y >= Target->ClipMaxY)
@@ -8407,7 +8400,11 @@ static void EmuNv2aShadeP8TilePixel(
     }
     *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
     ULONG* Destination = &Target->Color[Y * Target->PitchPx + X];
-    *Destination = cxbx::nv2a::BlendSourceAlpha(Source, *Destination);
+    const ULONG Color = Target->CombinerMode == EmuNv2aCombinerModulate
+                            ? cxbx::nv2a::ModulateArgb(Diffuse, Source)
+                            : Source;
+    *Destination = cxbx::nv2a::BlendSourceAlpha(Color, *Destination);
+    ++Target->ShadedPixels;
 }
 
 // SSE2 availability (the vector span path below; any host that runs this
@@ -9077,6 +9074,7 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
     int MaxX = (int)HiXf + 1;
     int MaxY = (int)HiYf + 1;
 
+    const bool P8TileFastPath = EmuNv2aCanUseP8TileFastPath(T);
     bool Uniform = (Ca == Cb && Cb == Cc);
     float Aa = (float)((Ca >> 24) & 0xFF), Ra = (float)((Ca >> 16) & 0xFF);
     float Ga = (float)((Ca >> 8) & 0xFF), Bva = (float)(Ca & 0xFF);
@@ -9197,7 +9195,14 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
                         inv;
                 }
                 const float z = la * az + lb * bz + lc * cz;
-                EmuNv2aShadePixel(T, X, Y, z, Color, U, V);
+                if(P8TileFastPath)
+                {
+                    EmuNv2aShadeP8TilePixel(T, X, Y, z, U[0], V[0], Color);
+                }
+                else
+                {
+                    EmuNv2aShadePixel(T, X, Y, z, Color, U, V);
+                }
             }
             laAcc += laStepX;
             lbAcc += lbStepX;
@@ -9338,7 +9343,8 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
     // source and non-mirrored addressing, which the dedicated loop handles.
     const EmuNv2aSampler* P8FastSampler = Target->Sampler[0];
     const bool P8LinearSpanPath =
-        P8TileFastPath && P8FastSampler != nullptr &&
+        P8TileFastPath && Target->CombinerMode == EmuNv2aCombinerTexture &&
+        P8FastSampler != nullptr &&
         (P8FastSampler->Control0 & cxbx::nv2a::TextureControl0AlphaKillEnable) == 0 &&
         !P8FastSampler->Swizzled &&
         (P8FastSampler->Address & 7u) != 2u &&
@@ -9418,7 +9424,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
                     if(P8TileFastPath)
                     {
                         EmuNv2aShadeP8TilePixel(
-                            Target, X, Y, Z.value, U[0].value, V[0].value);
+                            Target, X, Y, Z.value, U[0].value, V[0].value, Color);
                     }
                     else
                     {

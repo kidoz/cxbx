@@ -276,6 +276,21 @@ inline constexpr bool IsFinalCombinerPassthroughR0(
            ((inputsEfg >> 8) & 0xFFu) == 0x1Cu;
 }
 
+inline constexpr std::uint32_t ModulateArgb(std::uint32_t diffuse, std::uint32_t texel) noexcept
+{
+    if(diffuse == 0xFFFFFFFFu)
+    {
+        return texel;
+    }
+    std::uint32_t result = 0;
+    for(unsigned shift = 0; shift < 32; shift += 8)
+    {
+        const auto channel = ((diffuse >> shift) & 255u) * ((texel >> shift) & 255u);
+        result |= (channel / 255u) << shift;
+    }
+    return result;
+}
+
 inline constexpr std::uint32_t BlendSourceAlpha(
     std::uint32_t source, std::uint32_t destination) noexcept
 {
