@@ -191,7 +191,7 @@ void HostBackendStateBlockDelete(unsigned int token);
 // render-to-texture target of the given size), and binds a registered
 // render target as a stage texture (render-to-texture sampling; false when
 // the key has no target).
-void HostBackendSetRenderTarget(void* key, unsigned int width,
+bool HostBackendSetRenderTarget(void* key, unsigned int width,
                                 unsigned int height, void* depthKey,
                                 void* textureKey);
 bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key);

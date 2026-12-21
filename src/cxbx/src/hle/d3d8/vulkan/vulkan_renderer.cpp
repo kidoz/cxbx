@@ -175,7 +175,7 @@ struct RendererState
         unsigned int width = 0;
         unsigned int height = 0;
     };
-    RTEntry rtTargets[8] = {};
+    RTEntry rtTargets[16] = {};
     unsigned int rtTargetCount = 0;
     int rtCurrent = -1; // -1 = main target; else rtTargets index
     // Depth attachment for the main target (present source).
@@ -851,7 +851,16 @@ static bool VkDrawTraceEnabled()
     return enabled != 0;
 }
 
-bool SubmitFrame()
+struct TargetReadback
+{
+    VkImage image;
+    unsigned int width;
+    unsigned int height;
+    void* destination;
+    unsigned int pitch;
+};
+
+bool SubmitFrame(const TargetReadback* readback = nullptr)
 {
     if(!g_R.frameOpen)
     {
@@ -863,6 +872,23 @@ bool SubmitFrame()
     // Publish attachment/clear writes for later submissions, including
     // readback and presentation copies that do not open a rendering instance.
     BarrierAfterTargetWrite();
+    if(readback)
+    {
+        // Queue the copy after the final attachment writes so one completion
+        // wait covers both the draw batch and the host-visible transfer.
+        VkBufferImageCopy region = {};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = { readback->width, readback->height, 1 };
+        vkCmdCopyImageToBuffer(g_R.commandBuffer, readback->image, VK_IMAGE_LAYOUT_GENERAL,
+                               g_R.readbackStaging, 1, &region);
+        VkMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    }
     EndFrameLabel();
     if(vkEndCommandBuffer(g_R.commandBuffer) != VK_SUCCESS)
     {
@@ -884,6 +910,23 @@ bool SubmitFrame()
     {
         g_R.valid = false;
         return false;
+    }
+    if(readback)
+    {
+        // The optional depth trace below reuses the same mapped buffer.
+        const size_t rowBytes = static_cast<size_t>(readback->width) * 4;
+        if(readback->pitch == rowBytes)
+        {
+            memcpy(readback->destination, g_R.readbackMapped, rowBytes * readback->height);
+        }
+        else
+        {
+            for(unsigned int row = 0; row < readback->height; ++row)
+            {
+                memcpy(static_cast<char*>(readback->destination) + static_cast<size_t>(row) * readback->pitch,
+                       static_cast<const char*>(g_R.readbackMapped) + row * rowBytes, rowBytes);
+            }
+        }
     }
     // CXBX_VK_DRAW_TRACE=1: one-shot depth-buffer readback at frame 400
     // (min/max over the depth attachment after the frame's draws).
@@ -1264,7 +1307,7 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
 
 bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
 {
-    if(g_R.rtTargetCount >= 8)
+    if(g_R.rtTargetCount >= std::size(g_R.rtTargets))
     {
         return false;
     }
@@ -1872,8 +1915,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     }
     g_R.indexStagingSize = kIndexStagingInitial;
 
+    // Native NV2A titles can resolve a vertically supersampled target to scanout.
     const VkDeviceSize readbackSize =
-        static_cast<VkDeviceSize>(g_R.width) * g_R.height * 4;
+        static_cast<VkDeviceSize>(g_R.width) * g_R.height * 2 * 4;
     bufferInfo.size = readbackSize;
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.readbackStaging) !=
@@ -1883,10 +1927,14 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         return false;
     }
     vkGetBufferMemoryRequirements(device, g_R.readbackStaging, &requirements);
-    if(!AllocateDeviceMemory(&g_R.readbackMemory, requirements.size,
-                             requirements.memoryTypeBits,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
+    // Upload memory can be write-combined. Reading that mapping back on
+    // the CPU is expensive, so prefer a coherent cached heap for downloads.
+    constexpr auto hostFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if((!AllocateDeviceMemory(&g_R.readbackMemory, requirements.size,
+                              requirements.memoryTypeBits, hostFlags | VK_MEMORY_PROPERTY_HOST_CACHED_BIT) &&
+        !AllocateDeviceMemory(&g_R.readbackMemory, requirements.size,
+                              requirements.memoryTypeBits, hostFlags)) ||
        vkBindBufferMemory(device, g_R.readbackStaging, g_R.readbackMemory, 0) !=
            VK_SUCCESS ||
        vkMapMemory(device, g_R.readbackMemory, 0, readbackSize, 0,
@@ -2973,14 +3021,12 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     memcpy(static_cast<char*>(g_R.vertexMapped) + offset, data,
            static_cast<size_t>(bytes));
     g_R.vertexCursor = offset + bytes;
+    const RTEntry* current =
+        g_R.rtCurrent >= 0 ? &g_R.rtTargets[g_R.rtCurrent] : nullptr;
+    const unsigned int targetWidth = current ? current->width : g_R.width;
+    const unsigned int targetHeight = current ? current->height : g_R.height;
     if(!g_R.renderingActive)
     {
-        const RTEntry* current =
-            g_R.rtCurrent >= 0 ? &g_R.rtTargets[g_R.rtCurrent] : nullptr;
-        const unsigned int targetWidth =
-            current != nullptr ? current->width : g_R.width;
-        const unsigned int targetHeight =
-            current != nullptr ? current->height : g_R.height;
         // What this instance's load operations do, kept for the trace below
         // (the flags are consumed while the attachments are filled).
         const bool clearColor = g_R.hasPendingClear;
@@ -3049,7 +3095,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
                       pipeline);
     VkViewport viewport = { g_R.viewport[0], g_R.viewport[1], g_R.viewport[2],
                             g_R.viewport[3], 0.0f, 1.0f };
-    VkRect2D scissor = { { 0, 0 }, { g_R.width, g_R.height } };
+    VkRect2D scissor = { { 0, 0 }, { targetWidth, targetHeight } };
     vkCmdSetViewport(g_R.commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(g_R.commandBuffer, 0, 1, &scissor);
     // d3d8 D3DRS_BLENDCOLOR for the constant blend factors.
@@ -4238,14 +4284,14 @@ bool RendererSetStageRenderTargetTexture(unsigned int stage, void* key)
     return false;
 }
 
-void RendererSetRenderTarget(void* key, unsigned int width,
+bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
                              void* textureKey)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid)
     {
-        return;
+        return false;
     }
     if(VkDrawTraceEnabled())
     {
@@ -4264,7 +4310,7 @@ void RendererSetRenderTarget(void* key, unsigned int width,
         g_R.viewport[2] = static_cast<float>(g_R.width);
         g_R.viewport[3] = static_cast<float>(g_R.height);
         g_R.mainDepthKey = depthKey;
-        return;
+        return true;
     }
     for(unsigned int i = 0; i < g_R.rtTargetCount; ++i)
     {
@@ -4279,7 +4325,7 @@ void RendererSetRenderTarget(void* key, unsigned int width,
                 if(!SubmitFrame())
                 {
                     g_R.valid = false;
-                    return;
+                    return false;
                 }
                 const VkImageView view = g_R.rtTargets[i].view;
                 for(unsigned int stage = 0; stage < 4; ++stage)
@@ -4315,19 +4361,20 @@ void RendererSetRenderTarget(void* key, unsigned int width,
             g_R.rtCurrent = static_cast<int>(i);
             g_R.rtTargets[i].depthKey = depthKey;
             g_R.rtTargets[i].textureKey = textureKey;
-            return;
+            return true;
         }
     }
     if(width == 0 || height == 0 || !CreateRenderableTarget(key, width, height))
     {
-        printf("VULKAN| render target %ux%u creation failed; keeping main\n",
+        printf("VULKAN| render target %ux%u creation failed\n",
                width, height);
-        return;
+        return false;
     }
     CloseRendering();
     g_R.rtCurrent = static_cast<int>(g_R.rtTargetCount) - 1;
     g_R.rtTargets[g_R.rtTargetCount - 1].depthKey = depthKey;
     g_R.rtTargets[g_R.rtTargetCount - 1].textureKey = textureKey;
+    return true;
 }
 
 // Shadow-map bind: stage i samples the depth image registered under
@@ -4923,46 +4970,15 @@ bool ReadTargetImage(VkImage image, unsigned int readWidth,
         return false;
     }
     if(static_cast<VkDeviceSize>(readWidth) * readHeight >
-       static_cast<VkDeviceSize>(g_R.width) * g_R.height)
+       static_cast<VkDeviceSize>(g_R.width) * g_R.height * 2)
     {
         return false;
     }
-    if(!SubmitFrame())
+    const TargetReadback readback{ image, readWidth, readHeight, dst, pitch };
+    if(!OpenFrame() || !SubmitFrame(&readback))
     {
         g_R.valid = false;
         return false;
-    }
-    VkCommandBufferBeginInfo begin = {};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    if(vkBeginCommandBuffer(g_R.commandBuffer, &begin) != VK_SUCCESS)
-    {
-        return false;
-    }
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { readWidth, readHeight, 1 };
-    vkCmdCopyImageToBuffer(g_R.commandBuffer, image, VK_IMAGE_LAYOUT_GENERAL,
-                           g_R.readbackStaging, 1, &region);
-    vkEndCommandBuffer(g_R.commandBuffer);
-    VkSubmitInfo submit = {};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
-    {
-        g_R.valid = false;
-        return false;
-    }
-    vkQueueWaitIdle(g_R.queue);
-    for(unsigned int row = 0; row < readHeight; ++row)
-    {
-        memcpy(static_cast<char*>(dst) + static_cast<size_t>(row) * pitch,
-               static_cast<const char*>(g_R.readbackMapped) +
-                   static_cast<size_t>(row) * readWidth * 4,
-               readWidth * 4);
     }
     return true;
 }

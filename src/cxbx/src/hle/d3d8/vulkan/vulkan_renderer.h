@@ -100,7 +100,7 @@ unsigned int RendererTargetHeight();
 // (both GUEST texture pointers, resolved by the HLE's surface-link
 // registry): shadow-map and stage-override binds resolve targets by them
 // (nullptr clears).
-void RendererSetRenderTarget(void* key, unsigned int width,
+bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
                              void* textureKey);
 

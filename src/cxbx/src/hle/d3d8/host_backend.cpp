@@ -582,15 +582,12 @@ void HostBackendSetViewport(float x, float y, float width, float height)
     }
 }
 
-void HostBackendSetRenderTarget(void* key, unsigned int width,
+bool HostBackendSetRenderTarget(void* key, unsigned int width,
                                 unsigned int height, void* depthKey,
                                 void* textureKey)
 {
-    if(HostBackendRenders())
-    {
-        vulkan::RendererSetRenderTarget(key, width, height, depthKey,
-                                        textureKey);
-    }
+    return HostBackendRenders() &&
+           vulkan::RendererSetRenderTarget(key, width, height, depthKey, textureKey);
 }
 
 bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey)

@@ -120,8 +120,17 @@ bool Run(const char* scenario)
             return false;
         }
         int key = 0;
-        vk::RendererSetRenderTarget(&key, 64, 64, nullptr, &key);
+        // Exercise the lower half of a vertically supersampled target.
+        vk::RendererSetRenderTarget(&key, Width, Height * 2, nullptr, &key);
+        vk::RendererSetViewport(0, 0, Width, Height * 2);
         vk::RendererClear(1, Green, 1, 0);
+        std::vector<std::uint32_t> read(Width * Height * 2);
+        if(!Draw(8, Height + 8, Red) ||
+           !vk::RendererReadTarget(read.data(), Width * 4) ||
+           read[(Height + 16) * Width + 16] != Red || read.back() != Green)
+        {
+            return false;
+        }
         vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
         return Pixel(16, 16, Red) && Pixel(100, 100, Blue);
     }
@@ -161,6 +170,23 @@ bool Run(const char* scenario)
         {
             std::fprintf(stderr, "a draw over an uploaded target lost the upload\n");
             return false;
+        }
+        // A second read without intervening draws starts a fresh command
+        // buffer. Preserve padding in every destination row.
+        std::vector<std::uint32_t> padded(67 * 32, 0xDEADBEEFu);
+        if(!vk::RendererReadTargetPixels(&key, padded.data(), 67 * 4, 64, 32))
+        {
+            return false;
+        }
+        for(unsigned int y = 0; y < 32; ++y)
+        {
+            for(unsigned int x = 0; x < 67; ++x)
+            {
+                if(padded[y * 67 + x] != (x < 64 ? read[y * 64 + x] : 0xDEADBEEFu))
+                {
+                    return false;
+                }
+            }
         }
         int missing = 0;
         if(vk::RendererWriteTargetPixels(&missing, rows.data(), 64 * 4, 64, 32) ||
