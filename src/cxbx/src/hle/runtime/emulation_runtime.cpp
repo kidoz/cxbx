@@ -5174,6 +5174,22 @@ static void EmuNv2aInvalidateFrameSamplers()
     }
 }
 
+// A palette changes in place between draws. Copy its current bytes with a
+// bounded read instead of asking VirtualQuery for the extent of the entire
+// contiguous RAM mapping. Keep the prefix/zero-fill path for partial reads.
+static bool EmuNv2aReadTextureBytes(ULONG Address, void* Destination, ULONG Size)
+{
+    SIZE_T Copied = 0;
+    if(ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(Address),
+                         Destination, Size, &Copied) &&
+       Copied == Size)
+    {
+        EmuNv2aCaptureMemory(Address, Destination, Size);
+        return true;
+    }
+    return EmuTryReadHost(Address, Destination, Size);
+}
+
 static bool EmuNv2aLoadSamplerPalette(ULONG Stage, EmuNv2aSampler* Sampler)
 {
     const auto& Texture = g_EmuNv2aTextureState.stages[Stage];
@@ -5224,7 +5240,7 @@ static bool EmuNv2aLoadSamplerPalette(ULONG Stage, EmuNv2aSampler* Sampler)
 
     const ULONG PaletteHost = EmuNv2aHostPointer(PaletteAddress);
     ZeroMemory(Sampler->Palette, sizeof(Sampler->Palette));
-    if(PaletteHost != 0 && EmuTryReadHost(PaletteHost, Sampler->Palette, PaletteBytes))
+    if(PaletteHost != 0 && EmuNv2aReadTextureBytes(PaletteHost, Sampler->Palette, PaletteBytes))
     {
         const ULONG CaptureAddress = EmuIsPhysicalMapAddress(PaletteAddress)
                                          ? PaletteAddress
@@ -5318,8 +5334,8 @@ static bool EmuNv2aSetupSampler(
     if(S->Kind == 5 && Host != 0)
     {
         BYTE Probe = 0;
-        Loaded = EmuTryReadHost(Host, &Probe, sizeof(Probe)) &&
-                 EmuTryReadHost(Host + S->Size - 1, &Probe, sizeof(Probe));
+        Loaded = EmuNv2aReadTextureBytes(Host, &Probe, sizeof(Probe)) &&
+                 EmuNv2aReadTextureBytes(Host + S->Size - 1, &Probe, sizeof(Probe));
         if(Loaded)
         {
             Source = reinterpret_cast<BYTE*>(static_cast<uintptr_t>(Host));
