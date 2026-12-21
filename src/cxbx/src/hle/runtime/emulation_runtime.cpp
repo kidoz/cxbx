@@ -6901,6 +6901,72 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     delete[] Surface;
 }
 
+// Native push buffers can alternate between the display and smaller
+// render targets. Complete the old color image in guest memory before
+// resolving texture inputs for the next surface or presenting a flip.
+struct EmuNv2aGpuSurface
+{
+    ULONG Host;
+    int Width;
+    int Height;
+};
+static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
+static bool g_EmuNv2aGpuEnabled = false;
+extern "C" bool g_EmuSoulCaliburProfile;
+bool g_EmuSoulCaliburProfile = false;
+
+static void EmuNv2aFlushGpuSurface()
+{
+    auto& S = g_EmuNv2aGpuSurface;
+    if(!S.Host)
+    {
+        return;
+    }
+    unsigned W = 0, H = 0;
+    if(cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
+       W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
+       EmuNv2aPushHostSpan(S.Host, W * H * 4) == S.Host)
+    {
+        cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), W * 4);
+    }
+    S = {};
+}
+
+static bool EmuNv2aGpuTarget(int Width, int Height)
+{
+    if(!g_EmuNv2aGpuEnabled || EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
+    {
+        return false;
+    }
+    const auto& Surface = g_EmuNv2aSurfaceState;
+    const ULONG Host = Surface.colorOffset;
+    auto& S = g_EmuNv2aGpuSurface;
+    if(Host && S.Host == Host && S.Width == Width && S.Height == Height)
+    {
+        return true;
+    }
+    EmuNv2aFlushGpuSurface();
+    unsigned W = 0, H = 0;
+    if(!Host || Width <= 0 || Height <= 0 || Width > 4096 || Height > 4096 ||
+       Surface.colorPitch != static_cast<ULONG>(Width * 4) ||
+       (Surface.format & 0xFu) != 8 ||
+       EmuNv2aPushHostSpan(Host, Width * Height * 4) != Host ||
+       !cxbx::d3d8::HostBackendTargetSize(&W, &H) ||
+       static_cast<unsigned>(Width * Height) > W * H * 2)
+    {
+        return false;
+    }
+    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H) ? nullptr : reinterpret_cast<void*>(Host);
+    if(!cxbx::d3d8::HostBackendSetRenderTarget(Key, Width, Height, nullptr, Key) ||
+       !cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) ||
+       Width != static_cast<int>(W) || Height != static_cast<int>(H))
+    {
+        return false;
+    }
+    S = { Host, Width, Height };
+    return true;
+}
+
 static void EmuNv2aPresentColorSurface()
 {
     if(g_EmuNv2aSurfaceState.colorOffset == 0)
@@ -6915,7 +6981,13 @@ static void EmuNv2aPresentColorSurface()
         Address = g_EmuNv2aSurfaceState.colorOffset;
     }
 
-    g_EmuNv2aScanoutAddress = Address & 0x0FFFFFFF;
+    // A native D3D surface can point directly into a tracked host allocation.
+    // Masking that pointer as a PCRTC register aliases unrelated guest RAM.
+    ULONG blockSize = 0;
+    g_EmuNv2aScanoutAddress = EmuContiguousBlockBase(Address, &blockSize) != 0
+                                  ? Address
+                                  : Address & 0x0FFFFFFF;
+    EmuNv2aFlushGpuSurface();
     EmuNv2aResolveAaColorSurface(g_EmuNv2aScanoutAddress);
     EmuNv2aDumpScanout(g_EmuNv2aScanoutAddress);
 
@@ -7272,6 +7344,17 @@ static void EmuNv2aClearSurface(ULONG Flags)
     const int MaxX = ClearBounds.maxX - 1;
     const int MaxY = ClearBounds.maxY - 1;
 
+    if(EmuNv2aGpuTarget(Width, Height))
+    {
+        // A clear can precede the first draw after switching from scanout.
+        cxbx::d3d8::HostBackendSetViewport(0, 0, static_cast<float>(Width), static_cast<float>(Height));
+        const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
+        const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
+        const float Depth = g_EmuNv2aSurfaceState.zetaFormat == 2 ? (Z >> 8) / 16777215.0f : (Z & 0xFFFF) / 65535.0f;
+        cxbx::d3d8::HostBackendClear(((Flags & 0xF0) ? 1 : 0) | ((Flags & 3) << 1),
+                                     g_EmuNv2aSurfaceState.colorClearValue, Depth,
+                                     Z & 255, Rect, 1);
+    }
     ULONG ColorHost = 0;
     if((Flags & 0xF0) != 0 && g_EmuNv2aSurfaceState.colorOffset != 0)
     {
@@ -10352,6 +10435,141 @@ static bool EmuNv2aIndependentRows(const EmuNv2aRasterTarget& Target)
     return true;
 }
 
+static ULONG EmuNv2aGpuBlend(ULONG F)
+{
+    if(F < 2)
+    {
+        return F + 1;
+    }
+    if(F >= 0x8001 && F <= 0x8004)
+    {
+        return F - 0x8001 + 14;
+    }
+    return F >= 0x300 && F <= 0x308 ? F - 0x300 + 3 : 2;
+}
+
+static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
+{
+    using namespace cxbx::d3d8;
+    const auto& T = Draw.Target;
+    HostBackendSetViewport(0, 0, T.Width, T.Height);
+    HostBackendSetDepthState(0, T.Depth && T.DepthTest);
+    HostBackendSetDepthState(1, T.DepthWrite);
+    HostBackendSetDepthState(2, (T.DepthFunc & 7) + 1);
+    HostBackendSetRasterState(15, T.AlphaTest);
+    HostBackendSetRasterState(24, T.AlphaRef);
+    HostBackendSetRasterState(25, (T.AlphaFunc & 7) + 1);
+    HostBackendSetRasterState(27, T.BlendEnable);
+    HostBackendSetRasterState(19, EmuNv2aGpuBlend(T.BlendSFactor));
+    HostBackendSetRasterState(20, EmuNv2aGpuBlend(T.BlendDFactor));
+    HostBackendSetRasterState(22, 1);
+    HostBackendSetRasterState(72, g_EmuNv2aRenderState.blendColor);
+    unsigned BlendOp = 1;
+    switch(T.BlendEquation)
+    {
+        case 0x800A: BlendOp = 2; break;
+        case 0x800B: BlendOp = 3; break;
+        case 0x8007: BlendOp = 4; break;
+        case 0x8008: BlendOp = 5; break;
+    }
+    HostBackendSetRasterState(168, g_EmuNv2aRenderState.colorWriteMask);
+    HostBackendSetRasterState(171, BlendOp);
+    // Repack the live PGRAPH register banks in Xbox pixel shader
+    // definition order for the backend's register-combiner interpreter.
+    const auto& State = g_EmuNv2aCombinerState;
+    std::uint32_t Def[60] = {};
+    for(int i = 0; i < 8; ++i)
+    {
+        const auto& Stage = State.stages[i];
+        Def[i] = Stage.alphaIcw;
+        Def[10 + i] = Stage.factor0;
+        Def[18 + i] = Stage.factor1;
+        Def[26 + i] = Stage.alphaOcw;
+        Def[34 + i] = Stage.colorIcw;
+        Def[45 + i] = Stage.colorOcw;
+    }
+    Def[8] = State.finalCombinerCw0;
+    Def[9] = State.finalCombinerCw1;
+    Def[53] = State.control;
+    Def[54] = State.shaderStageProgram;
+    HostBackendSetPixelShader(State.control ? Def : nullptr);
+    for(int Stage = 0; Stage < 4; ++Stage)
+    {
+        const auto* S = T.Sampler[Stage];
+        if(!S)
+        {
+            HostBackendSetTexture(Stage, nullptr, nullptr, 0, 0, 0, 0);
+            continue;
+        }
+        void* Key = reinterpret_cast<void*>(g_EmuNv2aTextureState.stages[Stage].offset);
+        const void* Data = S->Pixels;
+        unsigned Format = 21;
+        unsigned Pitch = S->Width * 4;
+        if(S->DxtFormat)
+        {
+            Data = S->Source;
+            Format = S->DxtFormat;
+            Pitch = ((S->Width + 3) / 4) * S->BlockBytes;
+        }
+        else if(S->Kind == 5)
+        {
+            Format = 41;
+            Pitch = S->SourcePitch;
+            Data = S->Source;
+        }
+        HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
+                              S->Kind == 5 ? S->Palette : nullptr,
+                              S->Kind == 5 ? S->Pixels : nullptr);
+        HostBackendSetSamplerState(Stage, 0, S->Address & 7);
+        HostBackendSetSamplerState(Stage, 1, (S->Address >> 8) & 7);
+        HostBackendSetSamplerState(Stage, 2, S->Bilinear ? 2 : 1);
+        HostBackendSetSamplerState(Stage, 3, S->Bilinear ? 2 : 1);
+    }
+    // The host vertex shader adds a half pixel and reconstructs W.
+    // Kelvin has already transformed these positions into screen space.
+    struct Vertex
+    {
+        float X, Y, Z, Rhw;
+        ULONG Color;
+        float Tex[4][4];
+    };
+    static std::vector<Vertex> Vertices;
+    const bool Quads = Draw.BeginOp == 8 || Draw.BeginOp == 9;
+    const ULONG Step = Draw.BeginOp == 8 ? 4 : 2;
+    const ULONG Count = Quads ? (Draw.Count >= 4 ? (1 + (Draw.Count - 4) / Step) * 6 : 0) : Draw.Count;
+    if(Count == 0)
+    {
+        return;
+    }
+    if(Vertices.size() < Count)
+    {
+        Vertices.resize(Count);
+    }
+    for(ULONG i = 0; i < Count; ++i)
+    {
+        constexpr ULONG Quad[6] = { 0, 1, 2, 0, 2, 3 };
+        constexpr ULONG Strip[6] = { 0, 1, 3, 0, 3, 2 };
+        const ULONG Src = Quads ? (i / 6) * Step + (Step == 4 ? Quad[i % 6] : Strip[i % 6]) : i;
+        auto& V = Vertices[i];
+        V.X = Draw.VX[Src] - 0.5f;
+        V.Y = Draw.VY[Src] - 0.5f;
+        V.Z = std::clamp(Draw.VZ[Src] / (T.DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
+        V.Rhw = 1.0f / Draw.VW[Src];
+        V.Color = Draw.VC[Src];
+        for(int Stage = 0; Stage < 4; ++Stage)
+        {
+            V.Tex[Stage][0] = Draw.TexCoords->U[Stage][Src];
+            V.Tex[Stage][1] = Draw.TexCoords->V[Stage][Src];
+            V.Tex[Stage][2] = 0;
+            V.Tex[Stage][3] = 1;
+        }
+    }
+    const ULONG Type = Quads || Draw.BeginOp == 5 ? 4 : Draw.BeginOp == 6 ? 5
+                                                                          : 6;
+    HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Vertices.data(),
+                      sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4, MAXDWORD);
+}
+
 static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)
 {
     auto& Target = Draw.Target;
@@ -10533,6 +10751,7 @@ static void EmuNv2aRasterizeDrawArrays(
         return;
     }
 
+    const bool GpuTarget = EmuNv2aGpuTarget(Width, Height);
     EmuNv2aRasterTarget Target = {};
     Target.Color = (ULONG*)(uintptr_t)SurfaceHost;
     Target.PitchPx = PitchPx;
@@ -10772,12 +10991,13 @@ static void EmuNv2aRasterizeDrawArrays(
         EmuNv2aTransformVertexRange(&Serial);
     }
 
-    // Linear ABGR rectangles use texel coordinates. Normalize before
+    // Linear textures use texel coordinates. Normalize before
     // interpolation so wrapping and filtering see the same units as P8.
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
     {
         const auto* Sampler = Target.Sampler[Stage];
-        if(Sampler != nullptr && Sampler->Kind == 6)
+        if(Sampler != nullptr && (Sampler->Kind == 6 ||
+                                  ((GpuTarget || g_EmuSoulCaliburProfile) && !Sampler->Swizzled)))
         {
             for(ULONG Index = 0; Index < Count; ++Index)
             {
@@ -11035,6 +11255,11 @@ static void EmuNv2aRasterizeDrawArrays(
         ZeroMemory(&g_EmuNv2aPixelStats, sizeof(g_EmuNv2aPixelStats));
     }
     EmuNv2aFillChunk Draw{ Target, &TextureCoordinates, VX, VY, VZ, VW, VC, BeginOp, Count };
+    if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
+    {
+        EmuNv2aGpuDraw(Draw);
+        return;
+    }
     Triangles = EmuNv2aRasterizeFill(Draw);
     g_EmuNv2aShadedPixelCount += Draw.Target.ShadedPixels;
     g_EmuPerfBlockPx += Draw.Target.BlockPixels;
