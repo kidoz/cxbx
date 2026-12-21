@@ -140,11 +140,7 @@ struct X_CDirectSoundBuffer
 {
     BYTE UnknownA[0x20]; // Offset: 0x00
 
-    union // Offset: 0x20
-    {
-        PVOID pMpcxBuffer;
-        IDirectSoundBuffer* EmuDirectSoundBuffer8;
-    };
+    IDirectSoundBuffer* EmuDirectSoundBuffer8; // Offset: 0x20
 
     BYTE UnknownB[0x0C]; // Offset: 0x24
 
@@ -162,6 +158,10 @@ struct X_CDirectSoundBuffer
     DWORD EmuWaveFormatBytes;
     BYTE EmuWaveFormat[64];
     DWORD EmuGuestBufferBytes;
+    // Encoded byte range represented by the host PCM voice. Lock still
+    // addresses the entire guest bank.
+    DWORD EmuXboxAdpcmPlayStart;
+    DWORD EmuXboxAdpcmPlayBytes;
     BYTE* EmuXboxAdpcmBuffer;
     BYTE* EmuXboxAdpcmDecodedBuffer;
     BOOL EmuXboxAdpcmDirty;
@@ -178,6 +178,8 @@ struct X_CDirectSoundBuffer
     // passes a pointer to an audio entry point.
     X_CDirectSoundBuffer* EmuRegistryNext = NULL;
 };
+
+static_assert(offsetof(X_CDirectSoundBuffer, EmuDirectSoundBuffer8) == 0x20);
 
 // ******************************************************************
 // * X_CDirectSoundStream

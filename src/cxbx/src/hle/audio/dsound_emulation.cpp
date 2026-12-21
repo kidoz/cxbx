@@ -237,6 +237,8 @@ void ReleaseStaticXboxAdpcmState(XTL::X_CDirectSoundBuffer* buffer)
     buffer->EmuXboxAdpcmBuffer = NULL;
     buffer->EmuXboxAdpcmDecodedBuffer = NULL;
     buffer->EmuGuestBufferBytes = 0;
+    buffer->EmuXboxAdpcmPlayStart = 0;
+    buffer->EmuXboxAdpcmPlayBytes = 0;
     buffer->EmuXboxAdpcmDirty = FALSE;
 }
 
@@ -264,10 +266,66 @@ void InstallStaticXboxAdpcmState(
 {
     ReleaseStaticXboxAdpcmState(buffer);
     buffer->EmuGuestBufferBytes = guestBytes;
+    buffer->EmuXboxAdpcmPlayBytes = guestBytes;
     buffer->EmuXboxAdpcmBuffer = encodedBuffer.release();
     buffer->EmuXboxAdpcmDecodedBuffer = decodedBuffer.release();
     buffer->EmuXboxAdpcmDirty = dirty ? TRUE : FALSE;
     RegisterStaticXboxAdpcmBuffer(buffer);
+}
+
+HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
+                                    XTL::IDirectSoundBuffer* host,
+                                    DWORD start, DWORD length, DWORD hostBytes)
+{
+    const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
+    if(format == NULL || format->wFormatTag != kWaveFormatXboxAdpcm ||
+       host == NULL ||
+       buffer->EmuXboxAdpcmBuffer == NULL ||
+       buffer->EmuXboxAdpcmDecodedBuffer == NULL)
+    {
+        return DSERR_INVALIDCALL;
+    }
+
+    if(start > buffer->EmuGuestBufferBytes || length > buffer->EmuGuestBufferBytes - start ||
+       hostBytes == 0 || cxbx::audio::XboxAdpcmDecodedBytes(length, format->nChannels) != hostBytes)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+
+    if(!cxbx::audio::DecodeXboxAdpcm(
+           buffer->EmuXboxAdpcmBuffer + start, length,
+           format->nChannels, buffer->EmuXboxAdpcmDecodedBuffer,
+           hostBytes))
+    {
+        return DSERR_BADFORMAT;
+    }
+
+    EmuBufferUnlockPrevious(host);
+
+    PVOID first = NULL;
+    PVOID second = NULL;
+    DWORD firstBytes = 0;
+    DWORD secondBytes = 0;
+    HRESULT result = host->Lock(
+        0, hostBytes, &first, &firstBytes, &second, &secondBytes, 0);
+    if(FAILED(result))
+    {
+        return result;
+    }
+
+    if(first == nullptr || firstBytes > hostBytes || secondBytes != hostBytes - firstBytes ||
+       (secondBytes != 0 && second == nullptr))
+    {
+        host->Unlock(first, firstBytes, second, secondBytes);
+        return DSERR_BUFFERLOST;
+    }
+
+    std::memcpy(first, buffer->EmuXboxAdpcmDecodedBuffer, firstBytes);
+    if(secondBytes != 0)
+    {
+        std::memcpy(second, buffer->EmuXboxAdpcmDecodedBuffer + firstBytes, secondBytes);
+    }
+    return host->Unlock(first, firstBytes, second, secondBytes);
 }
 
 HRESULT CommitStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
@@ -277,74 +335,13 @@ HRESULT CommitStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
         return DS_OK;
     }
 
-    const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    if(format == NULL || format->wFormatTag != kWaveFormatXboxAdpcm ||
-       buffer->EmuDirectSoundBuffer8 == NULL ||
-       buffer->EmuXboxAdpcmBuffer == NULL ||
-       buffer->EmuXboxAdpcmDecodedBuffer == NULL)
-    {
-        return DSERR_INVALIDCALL;
-    }
-
-    const std::size_t decodedBytes = cxbx::audio::XboxAdpcmDecodedBytes(
-        buffer->EmuGuestBufferBytes, format->nChannels);
-    if(decodedBytes == 0 || decodedBytes > buffer->EmuBufferBytes ||
-       decodedBytes > MAXDWORD)
-    {
-        return DSERR_INVALIDPARAM;
-    }
-
-    if(!cxbx::audio::DecodeXboxAdpcm(
-           buffer->EmuXboxAdpcmBuffer, buffer->EmuGuestBufferBytes,
-           format->nChannels, buffer->EmuXboxAdpcmDecodedBuffer,
-           decodedBytes))
-    {
-        return DSERR_BADFORMAT;
-    }
-
-    EmuBufferUnlockPrevious(buffer->EmuDirectSoundBuffer8);
-
-    PVOID first = NULL;
-    PVOID second = NULL;
-    DWORD firstBytes = 0;
-    DWORD secondBytes = 0;
-    const DWORD requestedBytes = static_cast<DWORD>(decodedBytes);
-    HRESULT result = buffer->EmuDirectSoundBuffer8->Lock(
-        0, requestedBytes, &first, &firstBytes, &second, &secondBytes, 0);
-    if(FAILED(result))
-    {
-        return result;
-    }
-
-    const DWORD copiedFirst =
-        firstBytes < requestedBytes ? firstBytes : requestedBytes;
-    if(first != NULL && copiedFirst != 0)
-    {
-        std::memcpy(first, buffer->EmuXboxAdpcmDecodedBuffer, copiedFirst);
-    }
-
-    const DWORD remaining = requestedBytes - copiedFirst;
-    const DWORD copiedSecond =
-        secondBytes < remaining ? secondBytes : remaining;
-    if(second != NULL && copiedSecond != 0)
-    {
-        std::memcpy(
-            second, buffer->EmuXboxAdpcmDecodedBuffer + copiedFirst,
-            copiedSecond);
-    }
-
-    result = buffer->EmuDirectSoundBuffer8->Unlock(
-        first, firstBytes, second, secondBytes);
-    if(SUCCEEDED(result) &&
-       copiedFirst + copiedSecond == requestedBytes)
+    const HRESULT result = UploadStaticXboxAdpcmRegion(
+        buffer, buffer->EmuDirectSoundBuffer8, buffer->EmuXboxAdpcmPlayStart,
+        buffer->EmuXboxAdpcmPlayBytes, buffer->EmuBufferBytes);
+    if(SUCCEEDED(result))
     {
         buffer->EmuXboxAdpcmDirty = FALSE;
     }
-    else if(SUCCEEDED(result))
-    {
-        result = DSERR_BUFFERLOST;
-    }
-
     return result;
 }
 
@@ -352,13 +349,13 @@ DWORD StaticXboxAdpcmGuestToHostPosition(
     const XTL::X_CDirectSoundBuffer* buffer, DWORD guestPosition)
 {
     const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    if(format == NULL || buffer->EmuGuestBufferBytes == 0)
+    if(format == NULL || buffer->EmuXboxAdpcmPlayBytes == 0)
     {
         return guestPosition;
     }
 
     const DWORD wrappedPosition =
-        guestPosition % buffer->EmuGuestBufferBytes;
+        guestPosition % buffer->EmuXboxAdpcmPlayBytes;
     return static_cast<DWORD>(cxbx::audio::XboxAdpcmGuestToPcmBytes(
         wrappedPosition, format->nChannels));
 }
@@ -367,13 +364,13 @@ DWORD StaticXboxAdpcmHostToGuestPosition(
     const XTL::X_CDirectSoundBuffer* buffer, DWORD hostPosition)
 {
     const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    if(format == NULL || buffer->EmuGuestBufferBytes == 0)
+    if(format == NULL || buffer->EmuXboxAdpcmPlayBytes == 0)
     {
         return hostPosition;
     }
 
     const std::size_t decodedBytes = cxbx::audio::XboxAdpcmDecodedBytes(
-        buffer->EmuGuestBufferBytes, format->nChannels);
+        buffer->EmuXboxAdpcmPlayBytes, format->nChannels);
     if(decodedBytes == 0)
     {
         return 0;
@@ -3917,7 +3914,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     DWORD dwPlayStart,
     DWORD dwPlayLength)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    const HostAudioScope hostScope;
+    const RoutingLock routingLock;
 
 // ******************************************************************
 // * debug trace
@@ -3934,10 +3932,65 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     }
 #endif
 
-    // Todo: Translate params, then make the PC DirectSound call
+    if(ResolveBuffer(pThis) == nullptr || pThis->EmuDirectSoundBuffer8 == nullptr)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    if(!IsStaticXboxAdpcmBuffer(pThis))
+    {
+        // PCM buffers do not yet retain a separate guest bank.
+        return DS_OK;
+    }
 
-    EmuSwapFS(); // XBox FS
+    const WAVEFORMATEX* format = GetStaticBufferFormat(pThis);
+    WAVEFORMATEX hostFormat = {};
+    if(!ConfigureAdpcmHostFormat(format, hostFormat) ||
+       dwPlayStart >= pThis->EmuGuestBufferBytes || dwPlayStart % format->nBlockAlign != 0)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const DWORD remaining = pThis->EmuGuestBufferBytes - dwPlayStart;
+    const DWORD length = dwPlayLength == 0 ? remaining : dwPlayLength;
+    const auto decodedBytes = cxbx::audio::XboxAdpcmDecodedBytes(length, format->nChannels);
+    if(length > remaining || decodedBytes == 0 || decodedBytes > MAXDWORD)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    if(dwPlayStart == pThis->EmuXboxAdpcmPlayStart && length == pThis->EmuXboxAdpcmPlayBytes)
+    {
+        return CommitStaticXboxAdpcmBuffer(pThis);
+    }
 
+    // XACT binds a whole wave bank, selects a cue and seeks to zero.
+    // Give DirectSound exactly that cue so cursor zero, natural completion
+    // and looping all refer to the selected samples.
+    DSBUFFERDESC descriptor = {};
+    descriptor.dwSize = sizeof(descriptor);
+    descriptor.dwFlags = pThis->EmuBufferFlags;
+    descriptor.dwBufferBytes = static_cast<DWORD>(decodedBytes);
+    descriptor.lpwfxFormat = &hostFormat;
+    descriptor.guid3DAlgorithm = DS3DALG_DEFAULT;
+    IDirectSoundBuffer* replacement = nullptr;
+    HRESULT result = CreateVoiceBuffer(descriptor, pThis->EmuMixBins.flags, &replacement);
+    if(FAILED(result))
+    {
+        return result;
+    }
+    result = UploadStaticXboxAdpcmRegion(pThis, replacement, dwPlayStart, length, descriptor.dwBufferBytes);
+    if(FAILED(result))
+    {
+        replacement->Release();
+        return result;
+    }
+
+    ApplyVoiceState(replacement, pThis->EmuMixBins, hostFormat.nChannels);
+    EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
+    pThis->EmuDirectSoundBuffer8->Release();
+    pThis->EmuDirectSoundBuffer8 = replacement;
+    pThis->EmuBufferBytes = descriptor.dwBufferBytes;
+    pThis->EmuXboxAdpcmPlayStart = dwPlayStart;
+    pThis->EmuXboxAdpcmPlayBytes = length;
+    pThis->EmuXboxAdpcmDirty = FALSE;
     return DS_OK;
 }
 
@@ -4887,8 +4940,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
             {
                 return hRet;
             }
-            dwOffset = StaticXboxAdpcmHostToGuestPosition(
-                pThis, hostWriteCursor);
+            dwOffset = pThis->EmuXboxAdpcmPlayStart + StaticXboxAdpcmHostToGuestPosition(
+                                                          pThis, hostWriteCursor);
         }
         if((dwFlags & DSBLOCK_ENTIREBUFFER) != 0)
         {

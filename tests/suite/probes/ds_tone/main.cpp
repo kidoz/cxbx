@@ -17,9 +17,9 @@
 // silent.
 //
 // The PCM sounds use a 1000 Hz sine at half amplitude, 400 ms long and
-// 400 ms apart. A final ADPCM tone checks a stream format change. The
-// recording is split on the gaps and matched to the tables in order, so
-// the silent step has no table. SetFrequency is the same
+// 400 ms apart. Two ADPCM tones check a stream format change and a static
+// buffer play region. The runner matches recorded sounds to the tables in
+// order, skipping the silent step. SetFrequency is the same
 // call as SetPitch on Xbox and is left out: its 5849 entry point is not
 // hooked.
 #include "xdk_xtrace.h"
@@ -146,6 +146,10 @@ void __cdecl main()
     // An unhooked entry point would run the XDK's own code against the
     // emulator's buffer object, so nothing is called unless all are hooked.
     const int hooked = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPitch) &&
+                       xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPlayRegion) &&
+                       xt_is_hle_patched((const void*)IDirectSoundBuffer_SetCurrentPosition) &&
+                       xt_is_hle_patched((const void*)IDirectSoundBuffer_GetCurrentPosition) &&
+                       xt_is_hle_patched((const void*)IDirectSoundBuffer_GetStatus) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMixBins) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMixBinVolumes) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetVolume) &&
@@ -337,6 +341,45 @@ void __cdecl main()
     IDirectSoundStream_Flush(pStream);
 
     xt_chk("tone.stream_release_hr", 1, SUCCEEDED(IDirectSoundStream_Release(pStream)));
+
+    // A one-shot cue in the middle of an ADPCM bank. Starting at byte zero
+    // gives silence. Running past the cue leaves the voice playing.
+    static BYTE bank[4 * sizeof(blocks)];
+    const DWORD cueStart = 2 * sizeof(blocks);
+    memcpy(bank + cueStart, blocks, sizeof(blocks));
+    dsbd.lpwfxFormat = &adpcm.wfx;
+    dsbd.dwBufferBytes = 0;
+    pBuffer = NULL;
+    hr = IDirectSound_CreateSoundBuffer(pDS, &dsbd, &pBuffer, NULL);
+    xt_chk("tone.bank_created", 1, SUCCEEDED(hr) && pBuffer != NULL);
+    if(SUCCEEDED(hr) && pBuffer != NULL)
+    {
+        hr = IDirectSoundBuffer_SetBufferData(pBuffer, bank, sizeof(bank));
+        xt_chk("tone.bank_data", 1, SUCCEEDED(hr));
+        hr = IDirectSoundBuffer_SetPlayRegion(pBuffer, cueStart, sizeof(blocks));
+        xt_chk("tone.region_selected", 1, SUCCEEDED(hr));
+        // A rejected range must leave the selected cue intact.
+        hr = IDirectSoundBuffer_SetPlayRegion(pBuffer, 1, sizeof(blocks));
+        xt_chk("tone.region_unaligned", 1, FAILED(hr));
+        hr = IDirectSoundBuffer_SetPlayRegion(pBuffer, cueStart, sizeof(bank));
+        xt_chk("tone.region_overrun", 1, FAILED(hr));
+        hr = IDirectSoundBuffer_SetCurrentPosition(pBuffer, 0);
+        xt_chk("tone.region_rewind", 1, SUCCEEDED(hr));
+        hr = IDirectSoundBuffer_Play(pBuffer, 0, 0, 0);
+        xt_chk("tone.region_play", 1, SUCCEEDED(hr));
+        pump(650);
+        hr = IDirectSoundBuffer_GetStatus(pBuffer, &status);
+        xt_chk("tone.region_finished", 1, SUCCEEDED(hr) && (status & DSBSTATUS_PLAYING) == 0);
+        IDirectSoundBuffer_Stop(pBuffer);
+        hr = IDirectSoundBuffer_SetPlayRegion(pBuffer, 0, 0);
+        xt_chk("tone.region_reset", 1, SUCCEEDED(hr));
+        hr = IDirectSoundBuffer_SetCurrentPosition(pBuffer, cueStart);
+        xt_chk("tone.bank_seek_restored", 1, SUCCEEDED(hr));
+        DWORD cursor = 0;
+        hr = IDirectSoundBuffer_GetCurrentPosition(pBuffer, &cursor, NULL);
+        xt_chk("tone.bank_cursor_restored", 1, SUCCEEDED(hr) && cursor == cueStart);
+        IDirectSoundBuffer_Release(pBuffer);
+    }
     pDS->Release();
     xt_end_and_exit();
 }

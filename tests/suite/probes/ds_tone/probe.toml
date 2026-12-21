@@ -84,3 +84,11 @@ hz_tol = 0.01
 rel_to = "reference"
 rel_db = -0.22
 balance_db = 0.0
+
+[[audio_tone]]
+name = "static_adpcm_region"
+hz = 93.75
+hz_tol = 0.01
+rel_to = "reference"
+rel_db = -0.22
+balance_db = 0.0

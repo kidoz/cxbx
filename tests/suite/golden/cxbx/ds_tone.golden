@@ -1,3 +1,3 @@
 #suite xbox-conformance v1
 #probe ds_tone
-#result ds_tone verdict=PASS checks=36 fail=0
+#result ds_tone verdict=PASS checks=47 fail=0
