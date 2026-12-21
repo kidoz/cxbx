@@ -8456,6 +8456,22 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         g_EmuNv2aPixelStats.Shaded++;
     }
 
+    // Reject occluded fragments before texture filtering. Stencil can
+    // update on depth failure, and pixel tracing counts alpha kills first.
+    if(!Stats && Target->Depth && Target->DepthTest && !Target->StencilTest)
+    {
+        const bool Depth24 = Target->DepthFormat == 2;
+        const float Limit = Depth24 ? 16777215.0f : 65535.0f;
+        const ULONG Source = static_cast<ULONG>(std::clamp(Z, 0.0f, Limit) + 0.5f);
+        const auto* Row = static_cast<const BYTE*>(Target->Depth) + Y * Target->DepthPitchB;
+        const ULONG Dest = Depth24 ? reinterpret_cast<const ULONG*>(Row)[X] >> 8
+                                   : reinterpret_cast<const unsigned short*>(Row)[X];
+        if(!EmuNv2aDepthPass(Target->DepthFunc, Source, Dest))
+        {
+            return;
+        }
+    }
+
     ULONG Textures[EmuNv2aTextureStageCount] = {};
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
     {
