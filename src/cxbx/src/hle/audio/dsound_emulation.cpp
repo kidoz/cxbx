@@ -786,7 +786,7 @@ XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
 // Whether the device just made plays: a buffer of silence is started and
 // stopped at once. On a host whose audio endpoint is gone the device and
 // its buffers are made without complaint, and playing them is what fails.
-HRESULT StartDirectSoundSilence()
+HRESULT StartDirectSoundSilence(XTL::LPDIRECTSOUND8 device)
 {
     WAVEFORMATEX format = {};
     format.wFormatTag = WAVE_FORMAT_PCM;
@@ -806,7 +806,7 @@ HRESULT StartDirectSoundSilence()
     descriptor.lpwfxFormat = &format;
 
     XTL::IDirectSoundBuffer* pSilence = NULL;
-    HRESULT result = g_pDSound8->CreateSoundBuffer(&descriptor, &pSilence, NULL);
+    HRESULT result = device->CreateSoundBuffer(&descriptor, &pSilence, NULL);
     if(FAILED(result) || pSilence == NULL)
     {
         return FAILED(result) ? result : static_cast<HRESULT>(E_FAIL);
@@ -831,6 +831,84 @@ HRESULT StartDirectSoundSilence()
     return result;
 }
 
+// Endpoint activation can block inside the Windows audio service indefinitely.
+// Keep the candidate private until it has passed the playback check. A late
+// completion must release its device without touching the guest's replacement.
+struct DirectSoundOpen
+{
+    HWND window = nullptr;
+    XTL::LPDIRECTSOUND8 device = nullptr;
+    HRESULT result = E_FAIL;
+    std::atomic_uint owners{ 2 };
+
+    void Release()
+    {
+        if(owners.fetch_sub(1) == 1)
+        {
+            if(device != nullptr)
+            {
+                device->Release();
+            }
+            delete this;
+        }
+    }
+};
+
+static std::atomic_bool g_openingDirectSound = false;
+
+unsigned __stdcall OpenDirectSoundWorker(void* context)
+{
+    auto* open = static_cast<DirectSoundOpen*>(context);
+    open->result = DirectSoundCreate8(nullptr, &open->device, nullptr);
+    if(SUCCEEDED(open->result) && open->device != nullptr)
+    {
+        open->result = open->device->SetCooperativeLevel(open->window, DSSCL_PRIORITY);
+        if(SUCCEEDED(open->result))
+        {
+            open->result = StartDirectSoundSilence(open->device);
+        }
+    }
+    open->Release();
+    g_openingDirectSound = false;
+    return 0;
+}
+
+HRESULT TryOpenDirectSound()
+{
+    if(g_openingDirectSound.exchange(true))
+    {
+        return HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
+    auto* open = new(std::nothrow) DirectSoundOpen;
+    if(open == nullptr)
+    {
+        g_openingDirectSound = false;
+        return DSERR_OUTOFMEMORY;
+    }
+    open->window = static_cast<HWND>(cxbx::platform::GetEmulationWindow());
+    HANDLE worker = reinterpret_cast<HANDLE>(
+        _beginthreadex(nullptr, 0, OpenDirectSoundWorker, open, 0, nullptr));
+    if(worker == nullptr)
+    {
+        delete open;
+        g_openingDirectSound = false;
+        return E_FAIL;
+    }
+    const DWORD wait = WaitForSingleObject(worker, 3000);
+    CloseHandle(worker);
+    HRESULT result = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    if(wait == WAIT_OBJECT_0)
+    {
+        result = open->result;
+        if(SUCCEEDED(result))
+        {
+            g_pDSound8 = std::exchange(open->device, nullptr);
+        }
+    }
+    open->Release();
+    return result;
+}
+
 HRESULT EnsureDirectSoundDevice()
 {
     if(g_pDSound8 != NULL)
@@ -838,19 +916,8 @@ HRESULT EnsureDirectSoundDevice()
         return DS_OK;
     }
 
-    g_pDSound8 = NULL;
     g_virtualizationUnavailable = false;
-    HRESULT result = DirectSoundCreate8(NULL, &g_pDSound8, NULL);
-    if(SUCCEEDED(result) && g_pDSound8 != NULL)
-    {
-        result = g_pDSound8->SetCooperativeLevel(
-            static_cast<HWND>(cxbx::platform::GetEmulationWindow()), DSSCL_PRIORITY);
-    }
-
-    if(SUCCEEDED(result) && g_pDSound8 != NULL)
-    {
-        result = StartDirectSoundSilence();
-    }
+    const HRESULT result = TryOpenDirectSound();
 
     if(SUCCEEDED(result) && g_pDSound8 != NULL)
     {
@@ -861,12 +928,6 @@ HRESULT EnsureDirectSoundDevice()
     // The device is replaced by one whose buffers are silent and keep time;
     // it lasts until the title lets the device go, and the next one made is
     // the host's again if the host can play by then.
-    if(g_pDSound8 != NULL)
-    {
-        g_pDSound8->Release();
-        g_pDSound8 = NULL;
-    }
-
     g_virtualizationUnavailable = true;
     g_pDSound8 = XTL::CreateNullHostDevice();
     if(g_pDSound8 == NULL)
