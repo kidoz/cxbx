@@ -3013,6 +3013,7 @@ static void EmuNv2aTrackAaColorSurface(ULONG Host, ULONG Pitch,
 static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress);
 static void EmuNv2aInvalidateSampler(ULONG Stage);
 static void EmuNv2aInvalidateFrameSamplers();
+static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size);
 
 static bool EmuNv2aIsExecutableGuestAddress(ULONG Address)
 {
@@ -3495,6 +3496,16 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
             default:
                 break;
         }
+    }
+
+    static cxbx::nv2a::ImageBlitState Blit{};
+    if(Class == NV_CLASS_SURFACES_2D)
+    {
+        Blit.SetSurfacesMethod(Method, Data);
+    }
+    else if(Class == NV_CLASS_IMAGE_BLIT && Blit.SetBlitMethod(Method, Data))
+    {
+        EmuNv2aCopyImage(Blit, Data);
     }
 
     EmuNv2aStoreRegister(NV_PGRAPH + (Method & 0x1FFC), Data);
@@ -6900,6 +6911,45 @@ static bool EmuNv2aRasterEnabled()
         g_bEmuNv2aRasterChecked = true;
     }
     return g_bEmuNv2aRaster;
+}
+
+static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size)
+{
+    if(!EmuNv2aRasterEnabled())
+    {
+        return;
+    }
+    const ULONG RowBytes = (Size & 0xFFFFu) * 4u;
+    const ULONG Height = Size >> 16;
+    const auto Resolve = [=](const cxbx::nv2a::BlitSurface& Surface, bool Write) -> std::span<BYTE>
+    {
+        // Context methods have already relocated the handle to RAMIN.
+        // Accept an in-memory object or a matching one-way DMA object.
+        const auto Dma = g_EmuNv2aDeviceState.DecodeDmaObject(Surface.dma);
+        if(!Dma || (Dma->ObjectClass() != 0x3D && Dma->ObjectClass() != (Write ? 3u : 2u)))
+        {
+            return {};
+        }
+        const auto Span = cxbx::nv2a::ResolveBlitSpan(
+            Surface, Dma->AdjustedAddress(), RowBytes, Height, Dma->limit);
+        if(Span.size == 0)
+        {
+            return {};
+        }
+        const ULONG Host = EmuNv2aHostPointer(Span.address);
+        ULONG BlockSize = 0;
+        const ULONG Base = EmuContiguousBlockBase(Host, &BlockSize);
+        if(Base == 0 || Span.size > BlockSize || Host - Base > BlockSize - Span.size)
+        {
+            return {};
+        }
+        return { reinterpret_cast<BYTE*>(Host), Span.size };
+    };
+    if(cxbx::nv2a::CopyBlitRows(Resolve(State.source, false), Resolve(State.destination, true),
+                                State.source.pitch, State.destination.pitch, RowBytes, Height))
+    {
+        EmuNv2aInvalidateFrameSamplers();
+    }
 }
 
 // Total shaded pixels since the last NVPERF window (see the RasterPerfScope in

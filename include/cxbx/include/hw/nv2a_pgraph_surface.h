@@ -1,9 +1,47 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 namespace cxbx::nv2a
 {
+
+// NV062 describes the two pitched surfaces. NV09F_SIZE launches the copy.
+struct BlitSurface
+{
+    std::uint32_t dma = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t pitch = 0;
+    std::uint32_t point = 0;
+};
+
+struct ImageBlitState
+{
+    BlitSurface source;
+    BlitSurface destination;
+    std::uint32_t format = 0;
+    std::uint32_t operation = 0;
+
+    void SetSurfacesMethod(std::uint32_t method, std::uint32_t data) noexcept;
+    [[nodiscard]] bool SetBlitMethod(std::uint32_t method, std::uint32_t data) noexcept;
+};
+
+struct BlitSpan
+{
+    std::uint32_t address;
+    std::uint32_t size;
+};
+
+[[nodiscard]] BlitSpan ResolveBlitSpan(const BlitSurface& surface,
+                                       std::uint32_t base, std::uint32_t rowBytes,
+                                       std::uint32_t height,
+                                       std::uint32_t dmaLimit = UINT32_MAX) noexcept;
+
+// Both spans start at the resolved rectangle origins.
+[[nodiscard]] bool CopyBlitRows(std::span<const std::uint8_t> source,
+                                std::span<std::uint8_t> destination,
+                                std::uint32_t sourcePitch, std::uint32_t destinationPitch,
+                                std::uint32_t rowBytes, std::uint32_t height) noexcept;
 
 struct PgraphSurfaceMethod final
 {
