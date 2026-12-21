@@ -7522,7 +7522,9 @@ EmuNv2aCollectFixedFunctionAttributes(
     const auto& DiffuseFetch =
         FetchPlan
             .attributes[cxbx::nv2a::PgraphVertexDiffuseAttribute];
-    if(DiffuseFetch.stride != 0)
+    // The XDK programs the stream stride even for disabled arrays.
+    // A zero component count must never trigger a read from offset zero.
+    if(DiffuseFetch.stride != 0 && DiffuseFetch.componentCount != 0)
     {
         const auto DiffuseFetchRequest =
             cxbx::nv2a::BuildPgraphVertexAttributeFetchRequest(
@@ -7563,7 +7565,7 @@ EmuNv2aCollectFixedFunctionAttributes(
             cxbx::nv2a::PgraphVertexTexcoord0Attribute + Stage;
         const auto& TextureFetch =
             FetchPlan.attributes[TextureAttribute];
-        if(TextureFetch.stride == 0)
+        if(TextureFetch.stride == 0 || TextureFetch.componentCount == 0)
         {
             continue;
         }
