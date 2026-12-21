@@ -7849,6 +7849,8 @@ typedef struct _PCSTProxyParam
 // ******************************************************************
 #pragma warning(push)
 #pragma warning(disable : 4731) // disable ebp modification warning
+extern "C" bool g_EmuSoulCaliburProfile;
+
 static DWORD WINAPI PCSTProxy(
     IN PVOID Parameter)
 {
@@ -7860,6 +7862,24 @@ static DWORD WINAPI PCSTProxy(
     ULONG TlsDataSize = iPCSTProxyParam->TlsDataSize;
 
     delete iPCSTProxyParam;
+
+    if(g_EmuSoulCaliburProfile)
+    {
+        // The movie decoder and loader exchange state assuming a single
+        // Xbox CPU. Serialize guest threads only, leaving host workers free.
+        DWORD_PTR Available = 0;
+        DWORD_PTR System = 0;
+        if(GetProcessAffinityMask(GetCurrentProcess(), &Available, &System) && Available)
+        {
+            SetThreadAffinityMask(GetCurrentThread(), Available & (0u - Available));
+        }
+        // The 5455 idle routine increments a counter until shutdown. Its
+        // guest priority is otherwise lost in KeSetBasePriorityThread.
+        if(StartContext1 == 0x00109E70u)
+        {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+        }
+    }
 
 // ******************************************************************
 // * debug trace
