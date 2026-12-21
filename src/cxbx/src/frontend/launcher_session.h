@@ -55,6 +55,7 @@ class launcher_session
     std::optional<std::uint32_t> poll_exit();
     int wait();
 
+    bool disc() const;
     bool loaded() const;
     bool dirty() const;
     bool running() const;
@@ -68,6 +69,7 @@ class launcher_session
     std::unique_ptr<impl> state_;
 };
 
+bool is_disc_image(const std::string& path);
 void configure_log_file(const char* path);
 int run_xbe_batch(const char* path, const char* log);
 

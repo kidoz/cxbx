@@ -32,6 +32,7 @@
 // *
 // ******************************************************************
 #include "launcher_session.h"
+#include "disc_image.h"
 #include "win32/xbe_to_pe_converter.h"
 #include "core/xbe.h"
 #include <windows.h>
@@ -93,6 +94,7 @@ void configure_log_file(const char* szLogFile)
 
 struct launcher_session::impl
 {
+    std::unique_ptr<platform::disc_image> disc;
     std::unique_ptr<Xbe> xbe;
     std::string filename;
     bool dirty = false;
@@ -211,6 +213,22 @@ void launcher_session::persist_preferences()
     }
 }
 
+bool is_disc_image(const std::string& path)
+{
+    const auto dot = path.find_last_of('.');
+    if(dot == std::string::npos)
+    {
+        return false;
+    }
+    const auto* suffix = path.c_str() + dot;
+    return _stricmp(suffix, ".iso") == 0 || _stricmp(suffix, ".xiso") == 0;
+}
+
+bool launcher_session::disc() const
+{
+    return state_->disc != nullptr;
+}
+
 void launcher_session::open(const std::string& path, bool import_exe)
 {
     if(running())
@@ -218,6 +236,7 @@ void launcher_session::open(const std::string& path, bool import_exe)
         throw std::runtime_error("Close the guest before opening another title.");
     }
     auto full = absolute_path(path);
+    std::unique_ptr<platform::disc_image> image;
     std::unique_ptr<Xbe> candidate;
     if(import_exe)
     {
@@ -227,10 +246,15 @@ void launcher_session::open(const std::string& path, bool import_exe)
     }
     else
     {
-        candidate = std::make_unique<Xbe>(full.c_str());
+        if(is_disc_image(full))
+        {
+            image = std::make_unique<platform::disc_image>(full);
+        }
+        candidate = std::make_unique<Xbe>(image ? image->executable().c_str() : full.c_str());
     }
     check(*candidate);
     state_->xbe = std::move(candidate);
+    state_->disc = std::move(image);
     state_->filename = import_exe ? std::string{} : full;
     state_->dirty = import_exe;
     remember(import_exe ? preferences.recent_exe : preferences.recent_xbe, full);
@@ -243,6 +267,7 @@ void launcher_session::close()
         throw std::runtime_error("Close the guest before closing its document.");
     }
     state_->xbe.reset();
+    state_->disc.reset();
     state_->filename.clear();
     state_->dirty = false;
 }
@@ -254,9 +279,14 @@ void launcher_session::save(const std::string& path)
         throw std::runtime_error("Open an XBE first.");
     }
     auto full = absolute_path(path);
+    if(is_disc_image(full))
+    {
+        throw std::runtime_error("Choose an XBE file. Disc images are read-only.");
+    }
     state_->xbe->Export(full.c_str());
     check(*state_->xbe);
     state_->filename = full;
+    state_->disc.reset();
     // Save As changes the directory used by the guest's file APIs too.
     const auto slash = full.find_last_of('\\');
     const auto directory = full.substr(0, slash + 1);
@@ -324,7 +354,7 @@ std::string launcher_session::description() const
 {
     if(!loaded())
     {
-        return "Open an Xbox executable to begin.";
+        return "Open an Xbox executable or disc image to begin.";
     }
     const auto details = info();
     char info[512];
@@ -480,7 +510,7 @@ void launcher_session::start(const std::string& manual_path)
     }
     auto guest = std::make_unique<guest_process>(state_->filename, std::move(output));
     export_exe(guest->executable());
-    guest->start(state_->xbe->m_szPath);
+    guest->start(state_->xbe->m_szPath, disc() ? state_->filename.c_str() : "");
     state_->process = std::move(guest);
 }
 

@@ -1,5 +1,6 @@
 // Document/converter regression tests. No guest boot or user configuration writes.
 #include "../../src/cxbx/src/frontend/launcher_session.h"
+#include "../../src/cxbx/src/platform/win32/disc_image.h"
 #include "../../src/cxbx/src/frontend/win32/guest_process.h"
 #include "core/exe.h"
 #include "core/xbe.h"
@@ -144,6 +145,110 @@ static void check_guest_ownership(const std::string& root)
     }
 }
 
+// Independent XDVDFS fixture. The root has a right child (Assets), whose
+// directory table contains one data file. No external xiso executable is needed.
+static void disc_fixture(const std::string& path, const std::string& boot, unsigned data_sector = 40)
+{
+    std::ofstream out(path, std::ios::binary);
+    constexpr std::streamoff sector = 2048;
+    constexpr char magic[] = "MICROSOFT*XBOX*MEDIA";
+    auto word = [&](std::uint32_t value)
+    {
+        out.write(reinterpret_cast<const char*>(&value), 4);
+    };
+    auto record = [&](const std::string& name, unsigned start, unsigned size, bool directory, unsigned right)
+    {
+        word(right << 16u);
+        word(start);
+        word(size);
+        out.put(directory ? 0x10 : 0x20);
+        out.put(static_cast<char>(name.size()));
+        out.write(name.data(), name.size());
+    };
+    out.seekp(32 * sector);
+    out.write(magic, 20);
+    word(33);
+    word(sector);
+    out.seekp(33 * sector - 20);
+    out.write(magic, 20);
+    record(boot, 36, 8192, false, 8);
+    out.seekp(33 * sector + 32);
+    record("Assets", 34, sector, true, 0);
+    out.seekp(34 * sector);
+    record("World.dat", data_sector, 5, false, 0);
+    out.seekp(36 * sector);
+    const auto image = fixture_image();
+    out.write(image.data(), image.size());
+    out.write("hello", 5);
+    require(out.good(), "write disc fixture");
+}
+
+static void check_disc(const std::string& root)
+{
+    namespace fs = std::filesystem;
+    const auto iso = root + "Game title.ISO";
+    disc_fixture(iso, "Default.XBE");
+    const auto original = read(iso);
+    fs::path cache;
+    {
+        cxbx::platform::disc_image disc(iso);
+        cache = fs::path(disc.executable()).parent_path();
+        const auto asset = cache / "Assets" / "World.dat";
+        require(fs::file_size(disc.executable()) == 8192 && !fs::exists(asset), "disc staged more than its boot file");
+        using cxbx::platform::disc_request;
+        disc.prepare(L"assets", disc_request::list);
+        disc.prepare(L"assets\\World.dat", disc_request::attributes);
+        require(fs::file_size(asset) == 5, "disc directory metadata");
+        disc.prepare(L"ASSETS\\world.dat", disc_request::open);
+        require(read(asset.string()) == std::vector<char>({ 'h', 'e', 'l', 'l', 'o' }), "disc file content");
+    }
+    require(!fs::exists(cache), "disc cache was not cleaned up");
+
+    launcher_session session;
+    session.open(iso);
+    require(session.disc() && session.info().title == "Launcher regression" && session.path() == iso &&
+                session.preferences.recent_xbe.front() == iso,
+            "disc metadata or history");
+    session.patch_debug();
+    for(const char* name : { "missing.xiso", "truncated.iso", "badpath.iso", "invalid.iso" })
+    {
+        const auto bad = root + name;
+        if(!strcmp(name, "invalid.iso"))
+        {
+            fixture(bad);
+        }
+        else
+        {
+            disc_fixture(bad, !strcmp(name, "missing.xiso") ? "other.xbe" : !strcmp(name, "badpath.iso") ? "..\\unsafe"
+                                                                                                         : "default.xbe",
+                         !strcmp(name, "truncated.iso") ? 0xffffffffu : 40u);
+        }
+        bool rejected = false;
+        try
+        {
+            session.open(bad);
+        }
+        catch(const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        require(rejected && session.path() == iso && session.dirty() && session.disc(), "bad disc replaced document");
+    }
+    bool blocked = false;
+    try
+    {
+        session.save(iso);
+    }
+    catch(const std::runtime_error&)
+    {
+        blocked = true;
+    }
+    require(blocked && session.dirty() && read(iso) == original, "save modified the ISO");
+    session.save(root + "copy.xbe");
+    require(!session.disc() && !session.dirty() && session.path() == root + "copy.xbe", "disc Save As");
+    session.close();
+}
+
 int main(int argc, char** argv)
 {
     try
@@ -152,6 +257,7 @@ int main(int argc, char** argv)
         require(argc == 2, "temporary test directory required");
         std::string root = std::string(argv[1]) + "\\";
         check_guest_ownership(root);
+        check_disc(root);
         fixture(root + "source.xbe");
         launcher_session session;
         session.preferences.kernel_debug = 0;
