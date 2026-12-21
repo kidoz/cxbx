@@ -7849,6 +7849,7 @@ struct EmuNv2aRasterTarget
     int Height;
     int ClipMinX;
     int ClipMinY;
+    int ScissorTop; // Original row seed before partitioning.
     int ClipMaxX;
     int ClipMaxY;
     void* Depth; // NULL when neither depth nor stencil is active this draw
@@ -9057,6 +9058,7 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
     {
         LoXf = static_cast<float>(T->ClipMinX);
     }
+    const int SeedY = static_cast<int>((std::max)(static_cast<float>(T->ScissorTop), LoYf));
     if(LoYf < static_cast<float>(T->ClipMinY))
     {
         LoYf = static_cast<float>(T->ClipMinY);
@@ -9096,10 +9098,20 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
     const double lbStepY = (double)(ax - cx) * InvArea;
     const double lcStepY = (double)(bx - ax) * InvArea;
     const float px0 = (float)MinX + 0.5f;
-    const float py0 = (float)MinY + 0.5f;
+    // A worker starting partway through a triangle must reach the exact
+    // serial edge values. Re-seeding at the band boundary changes rounding
+    // and can flip coverage, depth or a nearest-neighbor texel.
+    const float py0 = (float)SeedY + 0.5f;
     double laRow = ((double)(cx - bx) * (py0 - by) - (double)(cy - by) * (px0 - bx)) * InvArea;
     double lbRow = ((double)(ax - cx) * (py0 - cy) - (double)(ay - cy) * (px0 - cx)) * InvArea;
     double lcRow = ((double)(bx - ax) * (py0 - ay) - (double)(by - ay) * (px0 - ax)) * InvArea;
+
+    for(int Y = SeedY; Y < MinY; ++Y)
+    {
+        laRow += laStepY;
+        lbRow += lbStepY;
+        lcRow += lcStepY;
+    }
 
     // Per-triangle texture-vertex constants. The generic loop re-read these
     // array elements for every pixel; bound stages are compacted once so the
@@ -9675,9 +9687,9 @@ static void EmuNv2aRasterizeImmediateVertices(
     g_EmuNv2aRasterizingImmediate = false;
 }
 
-// A worker owns disjoint clip rows, not a range of primitives. Two quads
-// can overlap, so every row must see all of them in guest submission order.
-struct EmuNv2aQuadChunk
+// A worker owns disjoint clip rows, not a range of primitives. Every row sees
+// the same overlapping primitives in guest submission order.
+struct EmuNv2aFillChunk
 {
     EmuNv2aRasterTarget Target;
     const EmuNv2aTextureCoordinateArrays* TexCoords;
@@ -9686,7 +9698,8 @@ struct EmuNv2aQuadChunk
     const float* VZ;
     const float* VW;
     const ULONG* VC;
-    ULONG QuadCount;
+    ULONG BeginOp;
+    ULONG Count;
 };
 
 // Worker count is tunable (CXBX_NV2A_RASTER_WORKERS, default 3): fill
@@ -9738,19 +9751,19 @@ struct EmuNv2aTransformChunk
 
 enum EmuNv2aPoolWorkKind
 {
-    EmuNv2aPoolWorkQuads,
+    EmuNv2aPoolWorkFill,
     EmuNv2aPoolWorkTransform,
 };
 
 static HANDLE g_EmuQuadWorkerThreads[EmuNv2aQuadWorkerCount] = {};
 static HANDLE g_EmuQuadWorkStart[EmuNv2aQuadWorkerCount] = {};
 static HANDLE g_EmuQuadWorkDone[EmuNv2aQuadWorkerCount] = {};
-static EmuNv2aQuadChunk g_EmuQuadChunk[1 + EmuNv2aQuadWorkerCount] = {};
+static EmuNv2aFillChunk g_EmuFillChunk[1 + EmuNv2aQuadWorkerCount] = {};
 static EmuNv2aTransformChunk g_EmuTransformChunk[1 + EmuNv2aQuadWorkerCount] = {};
 static volatile LONG g_EmuQuadPoolReady = 0;
 static bool g_EmuQuadPoolShutdown = false;
 
-static volatile LONG g_EmuPoolWorkKind = EmuNv2aPoolWorkQuads;
+static volatile LONG g_EmuPoolWorkKind = EmuNv2aPoolWorkFill;
 
 // Shared per-draw transformed-vertex output storage (per-index writes; draws
 // are serialized on the pusher thread). Formerly a function-local static.
@@ -9929,22 +9942,80 @@ static void EmuNv2aRasterizeOneQuad(
     }
 }
 
-static void EmuNv2aRasterizeQuadChunk(const EmuNv2aQuadChunk* Chunk)
+// A guest surface fault must still let the worker signal completion.
+static ULONG EmuNv2aRasterizeFillGuarded(const EmuNv2aFillChunk& Chunk)
 {
-    // A guest surface fault must still let the worker signal completion.
+    const auto& Target = Chunk.Target;
+    const auto& TextureCoordinates = *Chunk.TexCoords;
+    const auto* VX = Chunk.VX;
+    const auto* VY = Chunk.VY;
+    const auto* VZ = Chunk.VZ;
+    const auto* VW = Chunk.VW;
+    const auto* VC = Chunk.VC;
+    const ULONG BeginOp = Chunk.BeginOp;
+    const ULONG Count = Chunk.Count;
+    ULONG Triangles = 0;
+
     __try
     {
-        for(ULONG Q = 0; Q < Chunk->QuadCount; ++Q)
+        switch(BeginOp)
         {
-            EmuNv2aRasterizeOneQuad(&Chunk->Target, Chunk->TexCoords, Chunk->VX,
-                                    Chunk->VY, Chunk->VZ, Chunk->VW, Chunk->VC, Q * 4);
+            case 5: // TRIANGLES
+                for(ULONG i = 0; i + 2 < Count; i += 3)
+                {
+                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
+                                        &TextureCoordinates, VC, i, i + 1, i + 2);
+                    Triangles++;
+                }
+                break;
+            case 6: // TRIANGLE_STRIP
+                for(ULONG i = 0; i + 2 < Count; i++)
+                {
+                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
+                                        &TextureCoordinates, VC, i, i + 1, i + 2);
+                    Triangles++;
+                }
+                break;
+            case 7:  // TRIANGLE_FAN
+            case 10: // POLYGON
+                for(ULONG i = 1; i + 1 < Count; i++)
+                {
+                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
+                                        &TextureCoordinates, VC, 0, i, i + 1);
+                    Triangles++;
+                }
+                break;
+            case 8: // QUADS
+            {
+                for(ULONG i = 0; i + 3 < Count; i += 4)
+                {
+                    EmuNv2aRasterizeOneQuad(&Target, &TextureCoordinates, VX,
+                                            VY, VZ, VW, VC, i);
+                    Triangles += 2;
+                }
+                break;
+            }
+            case 9: // QUAD_STRIP
+                for(ULONG i = 0; i + 3 < Count; i += 2)
+                {
+                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
+                                        &TextureCoordinates, VC, i, i + 1, i + 3);
+                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
+                                        &TextureCoordinates, VC, i, i + 3, i + 2);
+                    Triangles += 2;
+                }
+                break;
+            default:
+                break;
         }
     }
     __except(EXCEPTION_EXECUTE_HANDLER)
     {
-        printf("NV2A raster: fault while filling quad rows %d..%d.\n",
-               Chunk->Target.ClipMinY, Chunk->Target.ClipMaxY);
+        printf("Emu (0x%lX): NV2A raster: fault while filling (surf=0x%.08lX).\n",
+               GetCurrentThreadId(), (ULONG)Target.Color);
+        fflush(stdout);
     }
+    return Triangles;
 }
 
 static DWORD WINAPI EmuQuadWorkerThread(LPVOID Param)
@@ -9963,7 +10034,7 @@ static DWORD WINAPI EmuQuadWorkerThread(LPVOID Param)
         }
         else
         {
-            EmuNv2aRasterizeQuadChunk(&g_EmuQuadChunk[Slot + 1]);
+            EmuNv2aRasterizeFillGuarded(g_EmuFillChunk[Slot + 1]);
         }
         ReleaseSemaphore(g_EmuQuadWorkDone[Slot], 1, NULL);
     }
@@ -10006,124 +10077,102 @@ static void EmuNv2aEnsureQuadPool()
     }
 }
 
-// SEH body helper (C2712: EmuNv2aRasterizeDrawArrays holds the
-// self-profiling scope, and a function containing __try may declare no
-// destructor-bearing object).
-static void EmuNv2aRasterizeFillGuarded(
-    ULONG BeginOp, ULONG Count, ULONG SurfaceHost, ULONG* TrianglesOut,
-    const EmuNv2aRasterTarget* TargetPtr,
-    const EmuNv2aTextureCoordinateArrays* TextureCoordinatesPtr,
-    const float* VXPtr, const float* VYPtr, const float* VZPtr,
-    const float* VWPtr, const ULONG* VCPtr)
+static bool EmuNv2aIndependentRows(const EmuNv2aRasterTarget& Target)
 {
-    const EmuNv2aRasterTarget& Target = *TargetPtr;
-    const EmuNv2aTextureCoordinateArrays& TextureCoordinates = *TextureCoordinatesPtr;
-    const float* VX = VXPtr;
-    const float* VY = VYPtr;
-    const float* VZ = VZPtr;
-    const float* VW = VWPtr;
-    const ULONG* VC = VCPtr;
-    ULONG& Triangles = *TrianglesOut;
-
-    __try
+    const int DepthBytes = Target.DepthFormat == 2 ? 4 : 2;
+    if(Target.ClipMaxX > Target.PitchPx ||
+       (Target.Depth && Target.ClipMaxX > Target.DepthPitchB / DepthBytes))
     {
-        switch(BeginOp)
+        return false;
+    }
+    const auto Color = reinterpret_cast<uintptr_t>(Target.Color);
+    const auto Depth = reinterpret_cast<uintptr_t>(Target.Depth);
+    const auto ColorSize = Target.PitchPx * sizeof(ULONG) * Target.Height;
+    const auto DepthSize = static_cast<size_t>(Target.DepthPitchB) * Target.Height;
+    if(cxbx::nv2a::RasterSpansOverlap(Color, ColorSize, Depth, DepthSize))
+    {
+        return false;
+    }
+    for(const auto* Sampler : Target.Sampler)
+    {
+        if(Sampler && Sampler->Source)
         {
-            case 5: // TRIANGLES
-                for(ULONG i = 0; i + 2 < Count; i += 3)
-                {
-                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
-                                        &TextureCoordinates, VC, i, i + 1, i + 2);
-                    Triangles++;
-                }
-                break;
-            case 6: // TRIANGLE_STRIP
-                for(ULONG i = 0; i + 2 < Count; i++)
-                {
-                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
-                                        &TextureCoordinates, VC, i, i + 1, i + 2);
-                    Triangles++;
-                }
-                break;
-            case 7:  // TRIANGLE_FAN
-            case 10: // POLYGON
-                for(ULONG i = 1; i + 1 < Count; i++)
-                {
-                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
-                                        &TextureCoordinates, VC, 0, i, i + 1);
-                    Triangles++;
-                }
-                break;
-            case 8: // QUADS
+            const auto Source = reinterpret_cast<uintptr_t>(Sampler->Source);
+            if(cxbx::nv2a::RasterSpansOverlap(Color, ColorSize, Source, Sampler->Size) ||
+               cxbx::nv2a::RasterSpansOverlap(Depth, DepthSize, Source, Sampler->Size))
             {
-                const ULONG QuadTotal =
-                    Count >= 4 ? (Count - 4) / 4 + 1 : 0;
-                // Pixel tracing records the first hit in submission order.
-                // Keep it serial, as well as very short scissor rectangles.
-                // A batch this large has already initialized the pool for
-                // vertex transformation. A short depth pitch can alias rows.
-                const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
-                const int DepthBytes = Target.DepthFormat == 2 ? 4 : 2;
-                if(QuadTotal >= 128 && Workers != 0 && !EmuNv2aPixelStatsEnabled() &&
-                   Target.ClipMaxY - Target.ClipMinY > static_cast<int>(Workers) &&
-                   Target.ClipMaxX <= Target.PitchPx &&
-                   (!Target.Depth || Target.ClipMaxX <= Target.DepthPitchB / DepthBytes))
-                {
-                    g_EmuPoolWorkKind = EmuNv2aPoolWorkQuads;
-                    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
-                    {
-                        const auto Rows = cxbx::nv2a::PartitionRasterRows(
-                            Target.ClipMinY, Target.ClipMaxY, Slot, Workers + 1);
-                        auto& Chunk = g_EmuQuadChunk[Slot];
-                        Chunk = { Target, &TextureCoordinates, VX, VY, VZ, VW, VC, QuadTotal };
-                        Chunk.Target.ClipMinY = Rows.first;
-                        Chunk.Target.ClipMaxY = Rows.end;
-                        if(Slot != 0)
-                        {
-                            ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
-                        }
-                    }
-                    EmuNv2aRasterizeQuadChunk(&g_EmuQuadChunk[0]);
-                    for(ULONG Slot = 0; Slot < Workers; ++Slot)
-                    {
-                        WaitForSingleObject(g_EmuQuadWorkDone[Slot], INFINITE);
-                    }
-                    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
-                    {
-                        Target.ShadedPixels += g_EmuQuadChunk[Slot].Target.ShadedPixels;
-                        Target.BlockPixels += g_EmuQuadChunk[Slot].Target.BlockPixels;
-                    }
-                    Triangles += QuadTotal * 2;
-                    break;
-                }
-                for(ULONG i = 0; i + 3 < Count; i += 4)
-                {
-                    EmuNv2aRasterizeOneQuad(&Target, &TextureCoordinates, VX,
-                                            VY, VZ, VW, VC, i);
-                    Triangles += 2;
-                }
-                break;
+                return false;
             }
-            case 9: // QUAD_STRIP
-                for(ULONG i = 0; i + 3 < Count; i += 2)
-                {
-                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
-                                        &TextureCoordinates, VC, i, i + 1, i + 3);
-                    EmuNv2aFillTriangle(&Target, VX, VY, VZ, VW,
-                                        &TextureCoordinates, VC, i, i + 3, i + 2);
-                    Triangles += 2;
-                }
-                break;
-            default:
-                break;
         }
     }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    return true;
+}
+
+static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)
+{
+    auto& Target = Draw.Target;
+    // Small batches are usually sprites. A broad backdrop can be expensive
+    // even when submitted as a single triangle pair or quad.
+    if(Draw.Count < 512)
     {
-        printf("Emu (0x%lX): NV2A raster: fault while filling (surf=0x%.08lX).\n",
-               GetCurrentThreadId(), SurfaceHost);
-        fflush(stdout);
+        float Left = Draw.VX[0], Right = Left;
+        float Top = Draw.VY[0], Bottom = Top;
+        for(ULONG i = 1; i < Draw.Count; ++i)
+        {
+            Left = (std::min)(Left, Draw.VX[i]);
+            Right = (std::max)(Right, Draw.VX[i]);
+            Top = (std::min)(Top, Draw.VY[i]);
+            Bottom = (std::max)(Bottom, Draw.VY[i]);
+        }
+        Left = (std::max)(Left, static_cast<float>(Target.ClipMinX));
+        Right = (std::min)(Right, static_cast<float>(Target.ClipMaxX));
+        Top = (std::max)(Top, static_cast<float>(Target.ClipMinY));
+        Bottom = (std::min)(Bottom, static_cast<float>(Target.ClipMaxY));
+        constexpr float MinParallelPixels = 32 * 1024;
+        if(!(Right > Left && Bottom > Top &&
+             (Right - Left) * (Bottom - Top) >= MinParallelPixels))
+        {
+            return EmuNv2aRasterizeFillGuarded(Draw);
+        }
     }
+
+    // Pixel tracing records the first hit in submission order.
+    if(EmuNv2aPixelStatsEnabled() || !EmuNv2aIndependentRows(Target))
+    {
+        return EmuNv2aRasterizeFillGuarded(Draw);
+    }
+    EmuNv2aEnsureQuadPool();
+    const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
+    if(Workers == 0 || Target.ClipMaxY - Target.ClipMinY <= static_cast<int>(Workers))
+    {
+        return EmuNv2aRasterizeFillGuarded(Draw);
+    }
+
+    g_EmuPoolWorkKind = EmuNv2aPoolWorkFill;
+    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
+    {
+        const auto Rows = cxbx::nv2a::PartitionRasterRows(
+            Target.ClipMinY, Target.ClipMaxY, Slot, Workers + 1);
+        auto& Chunk = g_EmuFillChunk[Slot];
+        Chunk = Draw;
+        Chunk.Target.ClipMinY = Rows.first;
+        Chunk.Target.ClipMaxY = Rows.end;
+        if(Slot != 0)
+        {
+            ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
+        }
+    }
+    const ULONG Triangles = EmuNv2aRasterizeFillGuarded(g_EmuFillChunk[0]);
+    for(ULONG Slot = 0; Slot < Workers; ++Slot)
+    {
+        WaitForSingleObject(g_EmuQuadWorkDone[Slot], INFINITE);
+    }
+    for(ULONG Slot = 0; Slot <= Workers; ++Slot)
+    {
+        Target.ShadedPixels += g_EmuFillChunk[Slot].Target.ShadedPixels;
+        Target.BlockPixels += g_EmuFillChunk[Slot].Target.BlockPixels;
+    }
+    return Triangles;
 }
 
 static void EmuNv2aRasterizeDrawArrays(
@@ -10247,6 +10296,7 @@ static void EmuNv2aRasterizeDrawArrays(
     Target.Height = Height;
     Target.ClipMinX = ClipMinX;
     Target.ClipMinY = ClipMinY;
+    Target.ScissorTop = ClipMinY;
     Target.ClipMaxX = ClipMaxX;
     Target.ClipMaxY = ClipMaxY;
     Target.BlendEnable = g_EmuNv2aRenderState.blendEnable;
@@ -10735,11 +10785,10 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         ZeroMemory(&g_EmuNv2aPixelStats, sizeof(g_EmuNv2aPixelStats));
     }
-    EmuNv2aRasterizeFillGuarded(BeginOp, Count, SurfaceHost, &Triangles,
-                                &Target, &TextureCoordinates, VX, VY, VZ, VW,
-                                VC);
-    g_EmuNv2aShadedPixelCount += Target.ShadedPixels;
-    g_EmuPerfBlockPx += Target.BlockPixels;
+    EmuNv2aFillChunk Draw{ Target, &TextureCoordinates, VX, VY, VZ, VW, VC, BeginOp, Count };
+    Triangles = EmuNv2aRasterizeFill(Draw);
+    g_EmuNv2aShadedPixelCount += Draw.Target.ShadedPixels;
+    g_EmuPerfBlockPx += Draw.Target.BlockPixels;
 
     if(EmuNv2aPixelStatsEnabled())
     {

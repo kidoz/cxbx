@@ -21,6 +21,11 @@ int main()
     static_assert(cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x00FFFFFFu));
     static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC0u, 0x00FFFFFFu));
     static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x01000000u));
+    static_assert(cxbx::nv2a::RasterSpansOverlap(100, 8, 107, 16));
+    static_assert(cxbx::nv2a::RasterSpansOverlap(107, 16, 100, 8));
+    static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 8, 108, 16));
+    static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 0, 100, 16));
+    static_assert(cxbx::nv2a::RasterSpansOverlap(UINTPTR_MAX - 3, 4, UINTPTR_MAX, 1));
 
     // Include nonzero scissor origins, uneven bands and fewer rows than
     // workers. Every row must be visited once, with no gaps or overlap.

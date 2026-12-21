@@ -29,6 +29,14 @@ struct RasterRows
     int end;
 };
 
+// A sample from another worker's output makes the draw order observable.
+// Compare differences so an interval ending at the address limit is valid.
+inline constexpr bool RasterSpansOverlap(std::uintptr_t a, std::size_t aSize,
+                                         std::uintptr_t b, std::size_t bSize) noexcept
+{
+    return aSize != 0 && bSize != 0 && (a <= b ? b - a < aSize : a - b < bSize);
+}
+
 inline constexpr RasterRows PartitionRasterRows(
     int top, int bottom, unsigned slot, unsigned participants) noexcept
 {
