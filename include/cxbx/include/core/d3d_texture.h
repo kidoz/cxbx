@@ -21,6 +21,100 @@ inline std::uint32_t ResourceContentHash(
     return hash;
 }
 
+inline std::uint32_t Expand565(std::uint16_t color)
+{
+    const std::uint32_t r = ((color >> 11) & 0x1F) * 255 / 31;
+    const std::uint32_t g = ((color >> 5) & 0x3F) * 255 / 63;
+    const std::uint32_t b = (color & 0x1F) * 255 / 31;
+    return (r << 16) | (g << 8) | b;
+}
+
+// Decode one 4x4 DXT block into blockPixels[16] (ARGB). The block is 8
+// bytes for DXT1, 16 bytes (alpha half + color half) for DXT2-5.
+inline void DecodeDxtBlock(const std::uint8_t* block, std::uint32_t fourCC,
+                           std::uint32_t* blockPixels)
+{
+    const std::uint8_t* colorBlock = fourCC == 0x31545844u ? block : block + 8;
+
+    const std::uint16_t color0 = static_cast<std::uint16_t>(colorBlock[0] | (colorBlock[1] << 8));
+    const std::uint16_t color1 = static_cast<std::uint16_t>(colorBlock[2] | (colorBlock[3] << 8));
+    const std::uint32_t rgb0 = Expand565(color0);
+    const std::uint32_t rgb1 = Expand565(color1);
+    const std::uint32_t r0 = rgb0 >> 16 & 0xFF, g0 = rgb0 >> 8 & 0xFF, b0 = rgb0 & 0xFF;
+    const std::uint32_t r1 = rgb1 >> 16 & 0xFF, g1 = rgb1 >> 8 & 0xFF, b1 = rgb1 & 0xFF;
+
+    std::uint32_t palette[4];
+    palette[0] = 0xFF000000u | rgb0;
+    palette[1] = 0xFF000000u | rgb1;
+    // DXT2-5 color blocks always use 4-color mode; DXT1 selects punch-through
+    // alpha when color0 <= color1.
+    if(fourCC != 0x31545844u || color0 > color1)
+    {
+        palette[2] = 0xFF000000u | (((r0 * 2 + r1) / 3) << 16) |
+                     (((g0 * 2 + g1) / 3) << 8) | ((b0 * 2 + b1) / 3);
+        palette[3] = 0xFF000000u | (((r0 + r1 * 2) / 3) << 16) |
+                     (((g0 + g1 * 2) / 3) << 8) | ((b0 + b1 * 2) / 3);
+    }
+    else
+    {
+        palette[2] = 0xFF000000u | (((r0 + r1) / 2) << 16) |
+                     (((g0 + g1) / 2) << 8) | ((b0 + b1) / 2);
+        palette[3] = 0x00000000u; // punch-through
+    }
+
+    for(unsigned int texel = 0; texel < 16; ++texel)
+    {
+        const std::uint32_t indexBits = colorBlock[4 + texel / 4];
+        blockPixels[texel] = palette[(indexBits >> ((texel % 4) * 2)) & 0x3];
+    }
+
+    if(fourCC == 0x32545844u || fourCC == 0x33545844u)
+    {
+        // Explicit 4-bit alpha, low nibble first.
+        for(unsigned int texel = 0; texel < 16; ++texel)
+        {
+            const std::uint8_t pair = block[texel / 2];
+            const std::uint32_t alpha = ((texel & 1) ? (pair >> 4) : (pair & 0xF)) * 17u;
+            blockPixels[texel] = (blockPixels[texel] & 0x00FFFFFFu) | (alpha << 24);
+        }
+    }
+    else if(fourCC == 0x34545844u || fourCC == 0x35545844u)
+    {
+        // Interpolated alpha: two endpoints + 16 3-bit codes.
+        const std::uint32_t alpha0 = block[0];
+        const std::uint32_t alpha1 = block[1];
+        std::uint32_t alphaPalette[8];
+        alphaPalette[0] = alpha0;
+        alphaPalette[1] = alpha1;
+        if(alpha0 > alpha1)
+        {
+            for(std::uint32_t i = 0; i < 6; ++i)
+            {
+                alphaPalette[2 + i] = ((6 - i) * alpha0 + (i + 1) * alpha1) / 7;
+            }
+        }
+        else
+        {
+            for(std::uint32_t i = 0; i < 4; ++i)
+            {
+                alphaPalette[2 + i] = ((4 - i) * alpha0 + (i + 1) * alpha1) / 5;
+            }
+            alphaPalette[6] = 0;
+            alphaPalette[7] = 255;
+        }
+        unsigned long long codes = 0;
+        for(int byteIndex = 5; byteIndex >= 0; --byteIndex)
+        {
+            codes = (codes << 8) | block[2 + byteIndex];
+        }
+        for(unsigned int texel = 0; texel < 16; ++texel)
+        {
+            const std::uint32_t alpha = alphaPalette[(codes >> (texel * 3)) & 0x7];
+            blockPixels[texel] = (blockPixels[texel] & 0x00FFFFFFu) | (alpha << 24);
+        }
+    }
+}
+
 // D3D8 reports pixel height but a locked DXT pitch spans four scanlines.
 inline constexpr std::uint32_t HostTextureStorageRows(
     std::uint32_t hostFormat, std::uint32_t height) noexcept

@@ -13,6 +13,30 @@ int main()
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 7, 2, 2) == 7);
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 3, 1) == 8);
 
+    std::uint32_t pixels[16]{};
+    const std::uint8_t bc1[8] = { 0, 0, 0xFF, 0xFF, 0xE4 };
+    cxbx::d3d::DecodeDxtBlock(bc1, 0x31545844u, pixels);
+    if(pixels[0] != 0xFF000000u || pixels[1] != 0xFFFFFFFFu ||
+       pixels[2] != 0xFF7F7F7Fu || pixels[3] != 0)
+    {
+        std::fputs("DXT1 punch-through alpha or palette mismatch\n", stderr);
+        return 1;
+    }
+    const std::uint8_t bc2[16] = { 0xA3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0x0F };
+    cxbx::d3d::DecodeDxtBlock(bc2, 0x33545844u, pixels);
+    if(pixels[0] != 0x33AA0000u || pixels[1] != 0xAAAA0000u)
+    {
+        std::fputs("DXT3 explicit alpha or four-color palette mismatch\n", stderr);
+        return 1;
+    }
+    const std::uint8_t bc3[16] = { 10, 20, 0x3E, 0, 0, 0, 0, 0, 0x1F, 0 };
+    cxbx::d3d::DecodeDxtBlock(bc3, 0x35545844u, pixels);
+    if(pixels[0] != 0x000000FFu || pixels[1] != 0xFF0000FFu || pixels[15] != 0x0A0000FFu)
+    {
+        std::fputs("DXT5 alpha indices or RGB565 blue channel mismatch\n", stderr);
+        return 1;
+    }
+
     const unsigned char resourceBytes[] = { 0x00, 0x10, 0x20, 0x30 };
     const unsigned char changedResourceBytes[] = { 0x00, 0x10, 0x21, 0x30 };
     if(cxbx::d3d::ResourceContentHash(nullptr, 0) != 2166136261u ||
