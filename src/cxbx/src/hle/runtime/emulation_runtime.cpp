@@ -575,32 +575,25 @@ struct EmuMmioRegister
 
 static EmuMmioRegister g_EmuMmioRegisters[EmuMmioRegisterSlotCount] = {};
 
-// Direct-mapped memo of recently touched register slots. The pusher stores and
-// reads a handful of PFIFO registers once per command word; a full probe of
-// the (increasingly dense) 64k-slot table per access dominated the pusher's
-// time. A memo hit is VERIFIED against the slot's live address, so a torn or
-// stale entry from another thread falls back to the probe -- worst case is
-// the old cost, never a wrong register.
-static const ULONG EmuMmioMemoCount = 8;
-static volatile ULONG g_EmuMmioMemoAddress[EmuMmioMemoCount] = {};
-static volatile ULONG g_EmuMmioMemoSlot[EmuMmioMemoCount] = {};
+// PFIFO and PGRAPH touch many distinct registers in one packet. Keep a
+// direct-mapped hint for each word in a PGRAPH method page. A collision
+// only costs a table probe: always check the live register address.
+static constexpr ULONG EmuMmioMemoCount = 2048;
+static std::atomic<ULONG> g_EmuMmioMemoSlot[EmuMmioMemoCount] = {};
 
-static void EmuMmioMemoInsert(ULONG Address, ULONG Slot);
+static auto& EmuMmioMemoEntry(ULONG Address)
+{
+    const ULONG Index = ((Address >> 2) ^ (Address >> 13)) & (EmuMmioMemoCount - 1);
+    return g_EmuMmioMemoSlot[Index];
+}
 
 static ULONG EmuMmioMemoFind(ULONG Address, ULONG HashSlot)
 {
-    for(ULONG i = 0; i < EmuMmioMemoCount; i++)
+    auto& Entry = EmuMmioMemoEntry(Address);
+    const ULONG MemoSlot = Entry.load(std::memory_order_relaxed);
+    if(g_EmuMmioRegisters[MemoSlot].Used && g_EmuMmioRegisters[MemoSlot].Address == Address)
     {
-        if(g_EmuMmioMemoAddress[i] == Address)
-        {
-            const ULONG MemoSlot = g_EmuMmioMemoSlot[i];
-            if(MemoSlot < EmuMmioRegisterSlotCount &&
-               g_EmuMmioRegisters[MemoSlot].Used &&
-               g_EmuMmioRegisters[MemoSlot].Address == Address)
-            {
-                return MemoSlot;
-            }
-        }
+        return MemoSlot;
     }
 
     ULONG Index = HashSlot;
@@ -615,21 +608,12 @@ static ULONG EmuMmioMemoFind(ULONG Address, ULONG HashSlot)
         }
         if(g_EmuMmioRegisters[Index].Address == Address)
         {
-            EmuMmioMemoInsert(Address, Index);
+            Entry.store(Index, std::memory_order_relaxed);
             break;
         }
         Index = (Index + 1) & (EmuMmioRegisterSlotCount - 1);
     }
     return Index;
-}
-
-static void EmuMmioMemoInsert(ULONG Address, ULONG Slot)
-{
-    static volatile ULONG s_Rotation = 0;
-    const ULONG i = InterlockedIncrement(reinterpret_cast<volatile LONG*>(&s_Rotation)) &
-                    (EmuMmioMemoCount - 1);
-    g_EmuMmioMemoSlot[i] = Slot;
-    g_EmuMmioMemoAddress[i] = Address;
 }
 
 static bool EmuLookupMmioRegister(ULONG Address, ULONG* Value)
@@ -664,7 +648,7 @@ static void EmuStoreMmioRegister(ULONG Address, ULONG Value)
         g_EmuMmioRegisters[Index].Address = Address;
         g_EmuMmioRegisters[Index].Value = Value;
         g_EmuMmioRegisters[Index].Used = true;
-        EmuMmioMemoInsert(Address, Index);
+        EmuMmioMemoEntry(Address).store(Index, std::memory_order_relaxed);
         return;
     }
 
