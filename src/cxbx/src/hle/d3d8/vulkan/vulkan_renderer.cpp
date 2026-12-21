@@ -52,7 +52,7 @@ constexpr unsigned int kMediumTextureEnd = kGeneralTextureSlots + 256;
 constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kMaxDescriptorSets = 512;
 constexpr unsigned int kCombinerSlotSize = 512;
-constexpr unsigned int kCombinerSlotCount = 16;
+constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
 using PipelineKey = std::array<unsigned int, 12>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
