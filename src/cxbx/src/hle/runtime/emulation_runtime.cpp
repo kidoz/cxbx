@@ -143,6 +143,7 @@ extern "C" void EmuAciStartDmaThread();                       // kernel_emulatio
 extern "C" void EmuApuStartVoiceThread(bool EnableByDefault); // kernel_emulation.cpp: APU voice-event delivery thread
 extern "C" void EmuStartTimerDpcThread();                     // kernel_emulation.cpp: due-time KeSetTimer DPC dispatch
 extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alignment);
+extern "C" bool g_EmuUseContiguousAlias;
 extern "C" ULONG g_EmuDsoundApuContextTable;
 static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe::Header* pXbeHeader);
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count);
@@ -4163,6 +4164,17 @@ static bool EmuNv2aPhysicalPushSpanMapped(ULONG Address, ULONG Size)
 static ULONG EmuNv2aPushHostSpan(ULONG GuestAddress, ULONG Size)
 {
     ULONG BlockSize = 0;
+    // The additional physical window has a page index. Check it before
+    // scanning the host allocation list for each vertex attribute.
+    if(g_EmuUseContiguousAlias && GuestAddress >= 0x04000000 && GuestAddress < 0x08000000)
+    {
+        const ULONG Alias = GuestAddress + EmuPhysicalMapBase;
+        const ULONG Base = EmuContiguousBlockBase(Alias, &BlockSize);
+        if(Base && Alias - Base < BlockSize && Size <= BlockSize - (Alias - Base))
+        {
+            return Alias;
+        }
+    }
     ULONG BlockBase = EmuContiguousBlockBase(GuestAddress, &BlockSize);
     if(BlockBase != 0 && GuestAddress - BlockBase <= BlockSize &&
        Size <= BlockSize - (GuestAddress - BlockBase))

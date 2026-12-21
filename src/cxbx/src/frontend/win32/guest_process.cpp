@@ -273,7 +273,8 @@ void guest_process::start(const char (&directory)[260], const char* disc)
     // would misclassify such host pointers. Fence the trapped windows off with
     // PAGE_NOACCESS reservations before the child runs: reserved-untouchable
     // pages still fault on guest access, so trap-and-emulate is unchanged.
-    // Best-effort per 16 MiB chunk; on a non-LAA image these fail closed.
+    // Reserve the identity view in one piece so contiguous allocations
+    // can span 16 MiB boundaries. Keep the chunk fallback for conflicts.
     {
         static const struct
         {
@@ -289,7 +290,13 @@ void guest_process::start(const char (&directory)[260], const char* disc)
         for(unsigned f = 0; f < sizeof(kFences) / sizeof(kFences[0]); f++)
         {
             ULONG Done = 0;
-            for(ULONG Off = 0; Off < kFences[f].Size; Off += 0x01000000)
+            if(kFences[f].Base == 0x80000000 &&
+               VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base),
+                              kFences[f].Size, MEM_RESERVE, PAGE_NOACCESS) != nullptr)
+            {
+                Done = kFences[f].Size;
+            }
+            for(ULONG Off = Done; Off < kFences[f].Size; Off += 0x01000000)
             {
                 ULONG Chunk = kFences[f].Size - Off;
                 if(Chunk > 0x01000000)

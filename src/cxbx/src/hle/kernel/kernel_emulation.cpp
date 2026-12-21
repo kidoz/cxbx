@@ -3834,6 +3834,19 @@ static volatile LONG g_EmuSystemMemoryArenaState = 0;
 // into an unrelated allocation (and NFS Underground's GPU-idle poll of
 // "physical" 0x00100410 was the same collision from the other side).
 static ULONG g_EmuNextContiguousPhysicalAddress = 0x02000000;
+// Some native D3D clients reconstruct a CPU pointer from the low 28
+// bits of a resource. Back overflow allocations in the identity window
+// itself so bulk writes (including MMX video conversion) need no traps.
+extern "C" bool g_EmuUseContiguousAlias;
+bool g_EmuUseContiguousAlias = false;
+static constexpr ULONG EmuPhysicalAliasBase = 0x80000000;
+static constexpr ULONG EmuAliasBegin = 0x84000000;
+static constexpr ULONG EmuAliasEnd = 0x88000000;
+static bool EmuIsContiguousAlias(ULONG Address)
+{
+    return g_EmuUseContiguousAlias && Address >= EmuAliasBegin && Address < EmuAliasEnd;
+}
+
 static std::mutex g_EmuContiguousAllocationMutex;
 static const ULONG EmuPageSize = 0x1000;
 static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
@@ -3842,6 +3855,7 @@ static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
 static constexpr ULONG EmuContiguousPageCount = EmuXboxPhysicalMemoryBytes / EmuPageSize;
 static EmuContiguousMemoryAllocation g_EmuContiguousMemoryAllocations[EmuContiguousPageCount] = {};
 static EmuContiguousMemoryAllocation* g_EmuLowContiguousPages[EmuContiguousPageCount] = {};
+static EmuContiguousMemoryAllocation* g_EmuAliasPages[(EmuAliasEnd - EmuAliasBegin) / EmuPageSize] = {};
 static ULONG g_EmuContiguousHighWater = 0;
 static const ULONG EmuMmioPassthroughBase = 0xF0000000;
 
@@ -4119,7 +4133,14 @@ static ULONG EmuQueryAddressProtect(PVOID VirtualAddress)
 
 static void EmuIndexContiguousPages(ULONG Base, ULONG Size, EmuContiguousMemoryAllocation* Entry)
 {
-    if(Base < EmuXboxPhysicalMemoryBytes && Size <= EmuXboxPhysicalMemoryBytes - Base)
+    if(EmuIsContiguousAlias(Base) && Size <= EmuAliasEnd - Base)
+    {
+        for(ULONG Offset = 0; Offset < Size; Offset += EmuPageSize)
+        {
+            g_EmuAliasPages[(Base - EmuAliasBegin + Offset) / EmuPageSize] = Entry;
+        }
+    }
+    else if(Base < EmuXboxPhysicalMemoryBytes && Size <= EmuXboxPhysicalMemoryBytes - Base)
     {
         for(ULONG Offset = 0; Offset < Size; Offset += EmuPageSize)
         {
@@ -4148,6 +4169,10 @@ static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
         // and the direct alias must agree even after alignment gaps or reuse.
         g_EmuContiguousMemoryAllocations[i].PhysicalAddress =
             (ULONG)Address < EmuXboxPhysicalMemoryBytes ? (ULONG)Address : g_EmuNextContiguousPhysicalAddress;
+        if(EmuIsContiguousAlias(reinterpret_cast<ULONG>(Address)))
+        {
+            g_EmuContiguousMemoryAllocations[i].PhysicalAddress = reinterpret_cast<ULONG>(Address) - EmuPhysicalAliasBase;
+        }
         g_EmuNextContiguousPhysicalAddress += EmuRoundToPageSize(Size);
         EmuIndexContiguousPages((ULONG)Address, Size, &g_EmuContiguousMemoryAllocations[i]);
         if(i >= g_EmuContiguousHighWater)
@@ -4248,6 +4273,27 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
 {
     const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
     void* Address = EmuAllocateContiguousLow(Size, Alignment);
+    if(Address == nullptr && g_EmuUseContiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
+       Alignment <= EmuAliasEnd - EmuAliasBegin)
+    {
+        const ULONG Step = std::max<ULONG>(Alignment, 0x10000);
+        for(ULONG Base = EmuAliasBegin; Base <= EmuAliasEnd - Size; Base += Step)
+        {
+            MEMORY_BASIC_INFORMATION Memory{};
+            void* Candidate = reinterpret_cast<void*>(Base);
+            if(VirtualQuery(Candidate, &Memory, sizeof(Memory)) != sizeof(Memory) ||
+               Memory.State != MEM_RESERVE || Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase) ||
+               Size > Memory.RegionSize - (Base - reinterpret_cast<ULONG>(Memory.BaseAddress)))
+            {
+                continue;
+            }
+            Address = VirtualAlloc(Candidate, Size, MEM_COMMIT, PAGE_READWRITE);
+            if(Address != nullptr)
+            {
+                break;
+            }
+        }
+    }
     if(Address == NULL)
     {
         // Contiguous allocations remain page-aligned after the low Xbox-RAM
@@ -4409,9 +4455,11 @@ static ULONG EmuQueryContiguousMemoryAllocationSize(PVOID Address)
 // ---------------------------------------------------------------------------
 extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
 {
-    if(HostAddress < EmuXboxPhysicalMemoryBytes)
+    if(HostAddress < EmuXboxPhysicalMemoryBytes || EmuIsContiguousAlias(HostAddress))
     {
-        const auto* Entry = g_EmuLowContiguousPages[HostAddress / EmuPageSize];
+        const auto* Entry = HostAddress < EmuXboxPhysicalMemoryBytes
+                                ? g_EmuLowContiguousPages[HostAddress / EmuPageSize]
+                                : g_EmuAliasPages[(HostAddress - EmuAliasBegin) / EmuPageSize];
         if(Entry == nullptr)
         {
             return 0;
@@ -4442,6 +4490,12 @@ extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
 
 extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
 {
+    if(g_EmuUseContiguousAlias && PhysicalAddress >= EmuAliasBegin - EmuPhysicalAliasBase &&
+       PhysicalAddress < EmuAliasEnd - EmuPhysicalAliasBase)
+    {
+        const ULONG Host = PhysicalAddress + EmuPhysicalAliasBase;
+        return EmuContiguousBlockBase(Host, nullptr) != 0 ? Host : 0;
+    }
     for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
@@ -4453,7 +4507,7 @@ extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
         // after the first aperture. Compare in the Xbox physical address space
         // rather than treating the alias as a host virtual address.
         std::size_t Offset = 0;
-        if(Base != 0 &&
+        if(Base != 0 && !EmuIsContiguousAlias(Base) &&
            cxbx::XboxPhysicalSpanOffset(PhysicalAddress, Phys, Size, 1, Offset))
         {
             return Base + static_cast<ULONG>(Offset);
@@ -9558,9 +9612,14 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
 #endif
 
     PVOID AllocationAddress;
+    ULONG AliasSize = 0;
     {
         const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
         AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
+        if(EmuIsContiguousAlias(reinterpret_cast<ULONG>(AllocationAddress)))
+        {
+            AliasSize = EmuQueryContiguousMemoryAllocationSize(AllocationAddress);
+        }
         EmuUntrackContiguousMemoryAllocation(AllocationAddress);
     }
     if(AllocationAddress == NULL)
@@ -9591,7 +9650,14 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
         fflush(stdout);
     }
 
-    if(EmuIsLowXboxRam(AllocationAddress))
+    if(AliasSize != 0)
+    {
+        if(!VirtualFree(AllocationAddress, AliasSize, MEM_DECOMMIT))
+        {
+            printf("EmuKrnl: failed to decommit alias %p (error=%lu).\n", AllocationAddress, GetLastError());
+        }
+    }
+    else if(EmuIsLowXboxRam(AllocationAddress))
     {
         // Deliberately keep the pages committed. Two reasons:
         // - VirtualFree(Base, 0, MEM_DECOMMIT) decommits from Base to the END
