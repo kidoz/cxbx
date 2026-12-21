@@ -7,6 +7,18 @@
 // un-HLE'd guest init is harmless -- one-time OHCI register reads against
 // the USB0 model).
 
+// CDX bootstrap anchor only. Keep the public launch callback dispatch intact.
+SOOVPA<12> XLaunchNewImageA_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0xB8 }, { 0x05, 0x56 }, { 0x0A, 0xB8 },
+        { 0x11, 0x3B }, { 0x17, 0x11 }, { 0x1D, 0x3B },
+        { 0x23, 0xFF }, { 0x29, 0x24 }, { 0x30, 0xC2 },
+        { 0x35, 0x01 }, { 0x3B, 0x74 }, { 0x41, 0xEE }
+    }
+};
+
 // _XGetDevices@4 (xapilib.lib, 34 bytes)
 SOOVPA<8> XGetDevices_1_0_5849 =
 {

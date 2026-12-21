@@ -17889,6 +17889,57 @@ static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader)
     }
 }
 
+// XLaunchNewImageA dispatches registered handlers before its four-argument
+// fallback. A standalone CDX return supplies launch data and an empty
+// parent path. A null path is a distinct dashboard/boot request.
+using CdxLaunchFallback = DWORD(WINAPI*)(LPCSTR, void*, DWORD, DWORD);
+static CdxLaunchFallback g_CdxLaunchFallback = nullptr;
+
+static DWORD WINAPI EmuCdxLaunchFallback(LPCSTR path, void* data, DWORD flags, DWORD type)
+{
+    EmuSwapFS();
+    if(data && path && EmuIsReadableRange(reinterpret_cast<ULONG>(path), 1) && *path == '\0')
+    {
+        printf("Emu: standalone CDX demo returned to launcher.\n");
+        EmuCleanup(nullptr);
+    }
+    EmuSwapFS();
+    return g_CdxLaunchFallback(path, data, flags, type);
+}
+
+static void EmuInstallCdxReturn(Xbe::Header* header, uint32 wrapper)
+{
+    const uint32 lower = header->dwBaseAddr;
+    const uint32 upper = lower + header->dwSizeofImage;
+    auto* launch = static_cast<uint08*>(EmuLocateFunction(
+        reinterpret_cast<OOVPA*>(&XLaunchNewImageA_1_0_5849), lower, upper));
+    if(!launch || launch[0x2b] != 0xe8)
+    {
+        return;
+    }
+    // Verify that the fallback's null-path branch calls the same reboot
+    // wrapper identified by the CDX bootstrap.
+    uint32 displacement = 0;
+    memcpy(&displacement, launch + 0x2c, sizeof(displacement));
+    const uint32 returnAddress = reinterpret_cast<uint32>(launch + 0x30);
+    const uint32 fallback = returnAddress + displacement;
+    if(fallback < lower || fallback >= upper || upper - fallback < 0x33 ||
+       !EmuIsReadableRange(fallback, 0x33))
+    {
+        return;
+    }
+    const auto* branch = reinterpret_cast<const uint08*>(fallback + 0x2e);
+    memcpy(&displacement, branch + 1, sizeof(displacement));
+    if(branch[0] != 0xe8 || fallback + 0x33 + displacement != wrapper)
+    {
+        return;
+    }
+    g_CdxLaunchFallback = reinterpret_cast<CdxLaunchFallback>(fallback);
+    displacement = reinterpret_cast<uint32>(&EmuCdxLaunchFallback) - returnAddress;
+    memcpy(launch + 0x2c, &displacement, sizeof(displacement));
+    printf("Emu: CDX launch fallback at 0x%08lX handles standalone returns.\n", fallback);
+}
+
 // XDK 5849 titles built on the CDX demo framework (the dolphin demo, the CDX
 // player, z26x-era launchers) relaunch at startup via an XLaunchNewImage
 // wrapper whose success path QuickReboots (HalReturnToFirmware(2)) -- on real
@@ -17915,8 +17966,11 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
 
     uint32 WrapperAddr = EmuFindUniquePattern(pXbeHeader, LaunchWrapperSig, sizeof(LaunchWrapperSig));
     if(WrapperAddr == 0)
+    {
         return;
+    }
 
+    EmuInstallCdxReturn(pXbeHeader, WrapperAddr);
     EmuWriteBytes(WrapperAddr, LaunchWrapperPatch, sizeof(LaunchWrapperPatch));
     printf("Emu (0x%lX): CDX XLaunchNewImage wrapper (0x%.08lX) neutralised (no reboot-to-self).\n",
            GetCurrentThreadId(), WrapperAddr);
