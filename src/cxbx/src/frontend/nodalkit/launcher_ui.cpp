@@ -1,4 +1,5 @@
 #include "launcher_ui.h"
+#include "library_widgets.h"
 #include "../launcher_session.h"
 #include "../launcher_settings.h"
 
@@ -17,7 +18,7 @@
 #include <nk/widgets/busy_overlay.h>
 #include <nk/widgets/button.h>
 #include <nk/widgets/check_box.h>
-#include <nk/widgets/clamp.h>
+#include <nk/widgets/segmented_control.h>
 #include <nk/widgets/dialog.h>
 #include <nk/widgets/image_view.h>
 #include <nk/widgets/info_bar.h>
@@ -66,7 +67,7 @@ using item = nk::NativeMenuItem;
 #define CXBX_EMDASH   "\xE2\x80\x94"
 constexpr float kMinimumWidth = 600.0F, kMinimumHeight = 520.0F;
 constexpr int kEmblemSource = 256;
-constexpr size_t kWelcomeRecents = 4;
+
 constexpr size_t kRecentEntries = 10;
 
 // Keyboard bindings shared by the menu labels and the window's shortcut
@@ -83,6 +84,7 @@ constexpr struct keyboard_binding
     { "save-as", nk::KeyCode::S, nk::Modifiers::Ctrl | nk::Modifiers::Shift },
     { "start", nk::KeyCode::F5, nk::Modifiers::None },
     { "toggle-log", nk::KeyCode::L, nk::Modifiers::Ctrl },
+    { "find", nk::KeyCode::F, nk::Modifiers::Ctrl },
 };
 
 std::optional<nk::NativeMenuShortcut> shortcut_for(std::string_view action)
@@ -108,23 +110,30 @@ std::optional<nk::NativeMenuShortcut> shortcut_for(std::string_view action)
 }
 
 // NodalKit uses UTF-8. The existing XBE/converter contract uses Win32 ANSI paths.
-// Reject lossy paths instead of silently opening or overwriting a different file.
-std::string transcode(const std::string& text, UINT from, UINT to)
+std::wstring wide_text(const std::string& text, UINT from = CP_UTF8)
 {
     if(text.empty())
     {
         return {};
     }
-    int count = MultiByteToWideChar(from, 0, text.c_str(), -1, nullptr, 0);
+    const int size = static_cast<int>(text.size());
+    const int count = MultiByteToWideChar(from, 0, text.c_str(), size, nullptr, 0);
     if(!count)
     {
         throw std::runtime_error("Invalid text encoding.");
     }
     std::wstring wide(count, L'\0');
-    MultiByteToWideChar(from, 0, text.c_str(), -1, wide.data(), count);
+    MultiByteToWideChar(from, 0, text.c_str(), size, wide.data(), count);
+    return wide;
+}
+
+// Reject lossy paths instead of silently opening or overwriting a different file.
+std::string transcode(const std::string& text, UINT from, UINT to)
+{
+    const auto wide = wide_text(text, from);
     BOOL substituted = FALSE;
     BOOL* check = to == CP_UTF8 ? nullptr : &substituted;
-    count = WideCharToMultiByte(to, 0, wide.c_str(), -1, nullptr, 0, nullptr, check);
+    const int count = WideCharToMultiByte(to, 0, wide.c_str(), -1, nullptr, 0, nullptr, check);
     if(!count || substituted)
     {
         throw std::runtime_error("This path cannot be represented by the emulator's Windows code page.");
@@ -224,7 +233,8 @@ std::string recent_label(const std::string& path)
 bool is_document(const std::filesystem::path& path)
 {
     const auto extension = path.extension().native();
-    return _wcsicmp(extension.c_str(), L".xbe") == 0 || _wcsicmp(extension.c_str(), L".exe") == 0;
+    return _wcsicmp(extension.c_str(), L".xbe") == 0 || _wcsicmp(extension.c_str(), L".exe") == 0 ||
+           _wcsicmp(extension.c_str(), L".iso") == 0 || _wcsicmp(extension.c_str(), L".xiso") == 0;
 }
 
 float metric(std::string_view name, float fallback)
@@ -386,25 +396,45 @@ std::shared_ptr<container> spacer()
     return widget;
 }
 
-// A row that keeps one widget centred, whatever width the row is given.
-std::shared_ptr<container> centered(std::shared_ptr<nk::Widget> widget)
+// A single banner frames either the open document or the initial file actions.
+class banner : public container
 {
-    auto row = box(nk::Orientation::Horizontal, 0);
-    row->append_child(spacer());
-    row->append_child(std::move(widget));
-    row->append_child(spacer());
-    return row;
-}
+  public:
+    explicit banner(const std::vector<std::uint32_t>& pixels) : emblem_(pixels)
+    {
+        auto layout = std::make_unique<nk::BoxLayout>(nk::Orientation::Vertical);
+        layout->set_spacing(10);
+        set_layout_manager(std::move(layout));
+        set_horizontal_size_policy(nk::SizePolicy::Expanding);
+        set_padding({ .top = 26, .right = 180, .bottom = 26, .left = 26 });
+    }
 
-// A line of text centred in whatever width it is given.
-std::shared_ptr<nk::Label> centered_label(std::string text, const char* style_class)
-{
-    auto label = nk::Label::create(std::move(text));
-    label->add_style_class(style_class);
-    label->set_h_align(nk::HAlign::Center);
-    label->set_horizontal_size_policy(nk::SizePolicy::Expanding);
-    return label;
-}
+    void snapshot(nk::SnapshotContext& ctx) const override
+    {
+        const auto a = allocation();
+        ctx.push_rounded_clip(a, 22);
+        const auto base = theme_color("surface-card", {});
+        ctx.add_linear_gradient(a, base, theme_color("banner-end", base), nk::Orientation::Horizontal);
+        const float side = std::min(140.F, a.width * 0.21F);
+        const float x = a.right() - 96, y = a.y + a.height * 0.5F;
+        auto ring = theme_color("accent", {});
+        ring.a = 0.11F;
+        for(int i = 0; i < 9; ++i)
+        {
+            const float radius = side * 0.56F + static_cast<float>(i * 10);
+            ctx.add_border({ x - radius, y - radius, 2 * radius, 2 * radius }, ring, 1, radius);
+        }
+        if(!emblem_.empty())
+        {
+            ctx.add_image({ x - side / 2, y - side / 2, side, side }, emblem_.data(), kEmblemSource, kEmblemSource, nk::ScaleMode::Bilinear);
+        }
+        ctx.pop_container();
+        container::snapshot(ctx);
+    }
+
+  private:
+    const std::vector<std::uint32_t>& emblem_;
+};
 
 // A themed surface around one child that lays itself out. With the "card"
 // class it paints the theme's card background and border; it also outlines the
@@ -502,13 +532,12 @@ class surface : public nk::Widget
     float width_slack_ = 0.0F;
 };
 
-// The XBE logo is 100 x 17. Four integer steps keep its pixels crisp; the
-// extra two pixels are the image view's own frame.
+// Two integer steps keep the 100 x 17 logo crisp in the compact banner.
 class logo_view : public nk::ImageView
 {
   public:
     logo_view() = default;
-    nk::SizeRequest measure(const nk::Constraints&) const override { return { 402, 70, 402, 70 }; }
+    nk::SizeRequest measure(const nk::Constraints&) const override { return { 202, 36, 202, 36 }; }
 };
 
 class emblem_view : public nk::ImageView
@@ -551,6 +580,12 @@ class launcher_ui
         : app_(nk::ApplicationConfig{ .app_id = "org.cxbx.launcher", .app_name = "CXBX" }),
           window_({ .title = "CXBX", .width = 880, .height = 660 }), smoke_test_(smoke_test)
     {
+        // Keep smoke captures independent of the user's file history.
+        if(smoke_test_)
+        {
+            session_.preferences.recent_xbe.clear();
+            session_.preferences.recent_exe.clear();
+        }
         actions_ = std::make_shared<nk::ActionGroup>();
         window_.set_action_group(actions_);
         root_ = build_window();
@@ -632,8 +667,13 @@ class launcher_ui
         if(initial_path)
         {
             smoke_document_ = initial_path;
+            if(smoke_test_)
+            {
+                session_.preferences.recent_xbe = { R"(D:\Sample games\Sky Circuit\default.xbe)", R"(D:\Sample games\Aurora\default.xbe)" };
+                session_.preferences.recent_exe = { R"(D:\Exports\Orbit.exe)" };
+            }
             std::string path = initial_path;
-            work("Opening XBE", [this, path]
+            work(is_disc_image(path) ? "Opening Xbox ISO" : "Opening XBE", [this, path]
                  { session_.open(path); }, [this, path]
                  {
                 message(std::string("Opened ") + utf8(file_name(path)));
@@ -663,21 +703,28 @@ class launcher_ui
     std::shared_ptr<container> root_;
     std::shared_ptr<nk::MenuBar> menu_;
     std::shared_ptr<nk::BusyOverlay> scrim_;
-    std::string menu_recents_;
-    // Welcome page.
-    std::shared_ptr<nk::Clamp> welcome_;
-    std::shared_ptr<emblem_view> emblem_;
+    std::optional<std::string> menu_recents_;
     std::vector<std::uint32_t> emblem_pixels_;
-    std::shared_ptr<nk::Button> welcome_open_;
-    std::shared_ptr<container> recents_;
-    // Title card.
-    std::shared_ptr<surface> page_, card_, pane_;
-    std::shared_ptr<nk::Clamp> card_clamp_;
+    std::shared_ptr<surface> page_, pane_;
+    std::shared_ptr<nk::ScrollArea> viewport_;
+    std::shared_ptr<nk::Button> welcome_open_, import_, settings_, open_, save_, start_;
     std::shared_ptr<logo_view> logo_;
-    std::shared_ptr<nk::Label> title_, meta_, path_;
+    std::shared_ptr<display_label> title_, path_;
+    std::shared_ptr<nk::Label> meta_;
     std::shared_ptr<nk::Badge> modified_;
+    std::shared_ptr<container> flags_;
     std::shared_ptr<nk::CheckBox> limit_, debug_;
-    std::shared_ptr<nk::Button> open_, save_, start_;
+
+    struct library_entry
+    {
+        std::string label, path, command;
+        std::string type;
+    };
+    std::vector<library_entry> library_;
+    std::shared_ptr<nk::SearchField> filter_;
+    std::shared_ptr<nk::SegmentedControl> format_, order_, view_;
+    std::shared_ptr<library_grid> games_;
+    std::shared_ptr<nk::Label> count_, empty_;
     // Feedback: the page's info bars, the log drawer, and the status bar.
     std::shared_ptr<container> feedback_;
     std::shared_ptr<nk::InfoBar> running_, error_;
@@ -732,7 +779,7 @@ class launcher_ui
         for(const char* name : { "open", "close", "save", "save-as", "import", "export", "exit", "logo-import",
                                  "logo-export", "patch-memory", "patch-debug", "dump", "dump-console", "preferences",
                                  "video", "controller", "start", "toggle-log", "clear-log", "export-log", "home",
-                                 "about" })
+                                 "about", "find" })
         {
             (void)action(name);
         }
@@ -750,6 +797,8 @@ class launcher_ui
         action("toggle-log")->set_checkable(true);
         menu_->set_action_group(actions_);
         welcome_open_->set_action(actions_->find("open"));
+        settings_->set_action(actions_->find("preferences"));
+        import_->set_action(actions_->find("import"));
         open_->set_action(actions_->find("open"));
         save_->set_action(actions_->find("save"));
         start_->set_action(actions_->find("start"));
@@ -806,21 +855,21 @@ class launcher_ui
         feedback_->append_child(error_);
         root->append_child(feedback_);
 
-        build_welcome();
-        build_card();
+        auto stage = box(nk::Orientation::Vertical, 18);
+        stage->set_padding({ .top = 16, .right = page, .bottom = 12, .left = page });
+        build_toolbar(*stage);
+        build_banner(*stage);
+        build_library(*stage);
+        viewport_ = nk::ScrollArea::create();
+        viewport_->set_h_scroll_policy(nk::ScrollPolicy::Never);
+        viewport_->set_content(stage);
         page_ = surface::create();
-        page_->set_vertical_size_policy(nk::SizePolicy::Expanding);
-        page_->set_vertical_stretch(3);
-        auto stage = box(nk::Orientation::Vertical, 0);
-        stage->set_padding(nk::Insets::uniform(page));
-        stage->append_child(spacer());
-        stage->append_child(welcome_);
-        stage->append_child(card_clamp_);
-        stage->append_child(spacer());
-        page_->set_child(stage);
+        page_->set_height_limits(100, 320);
+        page_->set_child(viewport_);
         scrim_ = nk::BusyOverlay::create();
         // The overlay, not the page, is the box's child: it must claim the
         // spare height for the page underneath it.
+        scrim_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
         scrim_->set_vertical_size_policy(nk::SizePolicy::Expanding);
         scrim_->set_vertical_stretch(3);
         scrim_->set_child(page_);
@@ -892,115 +941,130 @@ class launcher_ui
         return root;
     }
 
-    void build_welcome()
+    std::shared_ptr<nk::SegmentedControl> selector(std::vector<std::string> labels, const char* name)
     {
-        // One centred column: the emblem, a title, the invitation, the primary
-        // action, and then recent titles.
-        emblem_pixels_ = load_emblem();
-        welcome_ = nk::Clamp::create();
-        welcome_->set_maximum_size(520.0F);
-        welcome_->set_scales_with_text(true);
-        welcome_->set_vertical_size_policy(nk::SizePolicy::Expanding);
-        auto center = box(nk::Orientation::Vertical, 0);
-        center->set_padding(nk::Insets::uniform(24));
-        center->set_vertical_size_policy(nk::SizePolicy::Expanding);
-        center->append_child(spacer());
-        auto column = box(nk::Orientation::Vertical, 8);
-        if(!emblem_pixels_.empty())
-        {
-            emblem_ = std::make_shared<emblem_view>();
-            emblem_->add_style_class("cxbx-emblem");
-            emblem_->set_scale_mode(nk::ScaleMode::Bilinear);
-            emblem_->update_pixel_buffer(emblem_pixels_.data(), kEmblemSource, kEmblemSource);
-            auto mark = centered(emblem_);
-            mark->set_margin(nk::Insets{ .top = 0, .right = 0, .bottom = 8, .left = 0 });
-            column->append_child(mark);
-        }
-        auto heading = centered_label("No title open", "heading");
-        heading->add_style_class("cxbx-title");
-        column->append_child(heading);
-        column->append_child(centered_label("Open an Xbox executable, or drop one anywhere in this window.", "muted"));
-        welcome_open_ = nk::Button::create("Open XBE" CXBX_ELLIPSIS);
-        welcome_open_->add_style_class("suggested");
-        welcome_open_->set_tooltip("Open an Xbox executable (Ctrl+O)");
-        auto action = centered(welcome_open_);
-        action->set_margin(nk::Insets{ .top = 16, .right = 0, .bottom = 0, .left = 0 });
-        column->append_child(action);
-        recents_ = box(nk::Orientation::Vertical, 6);
-        recents_->set_margin(nk::Insets{ .top = 16, .right = 0, .bottom = 0, .left = 0 });
-        recents_->set_visible(false);
-        column->append_child(recents_);
-        center->append_child(column);
-        center->append_child(spacer());
-        welcome_->set_child(center);
+        auto control = nk::SegmentedControl::create();
+        control->set_segments(std::move(labels));
+        control->set_vertical_size_policy(nk::SizePolicy::Expanding);
+        control->ensure_accessible().set_name(name);
+        control->set_tooltip(name);
+        (void)control->on_selection_changed().connect([this](int)
+                                                      { show_library(); });
+        return control;
     }
 
-    void build_card()
+    void build_toolbar(container& stage)
     {
-        card_ = surface::create(true);
-        auto body = box(nk::Orientation::Vertical, 12);
-        body->set_padding(nk::Insets::uniform(metric("padding-card", 18.0F)));
+        auto bar = box(nk::Orientation::Horizontal, 12);
+        auto brand = std::make_shared<display_label>("CXBX", 22, nk::FontWeight::Black);
+        brand->set_horizontal_size_policy(nk::SizePolicy::Fixed);
+        brand->set_vertical_size_policy(nk::SizePolicy::Expanding);
+        bar->append_child(brand);
+        filter_ = nk::SearchField::create("Search library");
+        filter_->set_tooltip("Find a file or folder (Ctrl+F)");
+        filter_->add_style_class("library-search");
+        filter_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
+        (void)filter_->on_text_changed().connect([this](std::string_view)
+                                                 { show_library(); });
+        (void)filter_->on_search().connect([this](std::string_view)
+                                           {
+            if(!games_->children().empty())
+            {
+                games_->children().front()->grab_focus();
+            } });
+        bar->append_child(filter_);
+        format_ = selector({ "All", "XBE", "ISO", "EXE" }, "Filter by file type");
+        bar->append_child(format_);
+        settings_ = nk::Button::create("Preferences");
+        settings_->add_style_class("toolbar-action");
+        bar->append_child(settings_);
+        stage.append_child(bar);
+    }
+
+    void build_banner(container& stage)
+    {
+        emblem_pixels_ = load_emblem();
+        auto body = std::make_shared<banner>(emblem_pixels_);
+        auto heading = box(nk::Orientation::Horizontal, 10);
+        heading->append_child(nk::Badge::create("XBOX"));
+        meta_ = nk::Label::create();
+        meta_->add_style_class("muted");
+        heading->append_child(meta_);
+        modified_ = nk::Badge::create("Modified");
+        modified_->set_conveys_status(true);
+        modified_->set_tooltip("The XBE has unsaved changes.");
+        heading->append_child(modified_);
+        body->append_child(heading);
+
+        title_ = std::make_shared<display_label>("", 30);
+        body->append_child(title_);
+        path_ = std::make_shared<display_label>("", 13.5F, nk::FontWeight::Regular);
+        path_->add_style_class("muted");
+        body->append_child(path_);
+
         logo_ = std::make_shared<logo_view>();
         logo_->set_scale_mode(nk::ScaleMode::IntegerNearest);
         logo_->set_preserve_aspect_ratio(true);
         logo_->set_tooltip("The title's logo, as stored in the XBE");
         body->append_child(logo_);
 
-        auto heading = box(nk::Orientation::Horizontal, 8);
-        title_ = nk::Label::create();
-        title_->add_style_class("heading");
-        title_->add_style_class("cxbx-title");
-        title_->set_wrapping(true);
-        title_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
-        heading->append_child(title_);
-        modified_ = nk::Badge::create("Modified");
-        modified_->set_conveys_status(true);
-        modified_->set_margin(nk::Insets{ .top = 3, .right = 0, .bottom = 0, .left = 0 });
-        modified_->set_tooltip("The XBE has unsaved changes. Save writes them to the file.");
-        heading->append_child(modified_);
-        body->append_child(heading);
-
-        meta_ = nk::Label::create();
-        meta_->add_style_class("muted");
-        body->append_child(meta_);
-
-        // The two patchable header flags, shown with their current state and
-        // kept in step with the checkable menu items.
-        auto flags = box(nk::Orientation::Horizontal, 24);
+        flags_ = box(nk::Orientation::Horizontal, 18);
         limit_ = nk::CheckBox::create("Limit memory to 64 MB");
         limit_->set_tooltip("Store the flag that caps the title at 64 MB of Xbox RAM.");
         debug_ = nk::CheckBox::create("Debug build");
         debug_->set_tooltip("Store the debug entry-point signature instead of the retail one.");
-        flags->append_child(limit_);
-        flags->append_child(debug_);
-        body->append_child(flags);
+        flags_->append_child(limit_);
+        flags_->append_child(debug_);
+        body->append_child(flags_);
 
-        body->append_child(nk::Separator::create(nk::Orientation::Horizontal));
-        path_ = nk::Label::create();
-        path_->add_style_class("muted");
-        path_->set_wrapping(true);
-        body->append_child(path_);
-
-        auto actions = box(nk::Orientation::Horizontal, 8);
-        actions->set_margin(nk::Insets{ .top = 4, .right = 0, .bottom = 0, .left = 0 });
-        actions->append_child(spacer());
-        open_ = nk::Button::create("Open XBE" CXBX_ELLIPSIS);
-        open_->set_tooltip("Open another Xbox executable (Ctrl+O)");
+        auto actions = box(nk::Orientation::Horizontal, 10);
+        actions->set_margin(nk::Insets{ .top = 8 });
+        welcome_open_ = nk::Button::create("Open game" CXBX_ELLIPSIS);
+        welcome_open_->add_style_class("suggested");
+        welcome_open_->set_tooltip("Open an XBE or Xbox ISO (Ctrl+O)");
+        import_ = nk::Button::create("Import EXE" CXBX_ELLIPSIS);
+        open_ = nk::Button::create("Open game" CXBX_ELLIPSIS);
+        open_->set_tooltip("Open another XBE or Xbox ISO (Ctrl+O)");
         save_ = nk::Button::create("Save");
-        save_->set_tooltip("Save changes to the XBE (Ctrl+S)");
-        start_ = nk::Button::create("Start");
+        save_->set_tooltip("Save changes to an XBE (Ctrl+S)");
+        start_ = nk::Button::create("Play");
         start_->add_style_class("suggested");
         start_->set_tooltip("Start emulation (F5)");
-        actions->append_child(open_);
-        actions->append_child(save_);
-        actions->append_child(start_);
+        for(const auto& button : { welcome_open_, import_, start_, save_, open_ })
+        {
+            button->add_style_class("banner-action");
+            actions->append_child(button);
+        }
         body->append_child(actions);
-        card_->set_child(body);
+        stage.append_child(body);
+    }
 
-        card_clamp_ = nk::Clamp::create();
-        card_clamp_->set_maximum_size(760.0F);
-        card_clamp_->set_scales_with_text(true);
-        card_clamp_->set_child(card_);
+    void build_library(container& stage)
+    {
+        auto header = box(nk::Orientation::Horizontal, 10);
+        auto heading = std::make_shared<display_label>("Library", 21);
+        heading->set_horizontal_size_policy(nk::SizePolicy::Fixed);
+        heading->set_vertical_size_policy(nk::SizePolicy::Expanding);
+        header->append_child(heading);
+        count_ = nk::Label::create();
+        count_->add_style_class("muted");
+        count_->set_vertical_size_policy(nk::SizePolicy::Expanding);
+        header->append_child(count_);
+        header->append_child(spacer());
+        order_ = selector({ "Recent", "A-Z" }, "Sort by recent files or name");
+        view_ = selector({ "Grid", "List" }, "Library view");
+        header->append_child(order_);
+        header->append_child(view_);
+        stage.append_child(header);
+        games_ = std::make_shared<library_grid>();
+        games_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
+        stage.append_child(games_);
+        empty_ = nk::Label::create();
+        empty_->add_style_class("muted");
+        empty_->set_h_align(nk::HAlign::Center);
+        empty_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
+        empty_->set_margin({ .top = 26 });
+        stage.append_child(empty_);
     }
 
     void build_log_pane(float page)
@@ -1066,6 +1130,28 @@ class launcher_ui
             return;
         }
         styled_theme_ = theme;
+        const auto scheme = nk::resolve_theme_selection(app_.theme_selection(), app_.system_preferences());
+        if(!scheme.high_contrast)
+        {
+            const bool dark = scheme.color_scheme == nk::ColorScheme::Dark;
+            const auto accent = dark ? nk::Color::from_rgb(255, 121, 160) : nk::Color::from_rgb(165, 29, 82);
+            theme->set_token("window-bg", dark ? nk::Color::from_rgb(15, 15, 21) : nk::Color::from_rgb(246, 244, 249));
+            theme->set_token("surface-card", dark ? nk::Color::from_rgb(33, 32, 43) : nk::Color::from_rgb(255, 255, 255));
+            theme->set_token("accent", accent);
+            theme->set_token("accent-bg", accent);
+            theme->set_token("focus-ring", accent);
+            theme->set_token("accent-hover", over(accent, token_color("text-primary", accent), 0.12F));
+            theme->set_token("accent-pressed", over(accent, token_color("text-primary", accent), 0.24F));
+            const auto tint = dark ? nk::Color::from_rgb(80, 36, 65) : nk::Color::from_rgb(252, 215, 231);
+            theme->set_token("accent-soft", tint);
+            theme->set_token("banner-end", tint);
+        }
+        theme->add_rule({ { .classes = { "button", "banner-action" } },
+                          { { "corner-radius", 20.F }, { "min-height", 40.F }, { "min-width", 104.F } } });
+        theme->add_rule({ { .classes = { "segmented-control" } },
+                          { { "min-segment-width", 46.F }, { "padding-x", 9.F }, { "corner-radius", 16.F }, { "selection-radius", 13.F } } });
+        theme->add_rule({ { .classes = { "search-field", "library-search" } }, { { "min-width", 145.F }, { "corner-radius", 18.F } } });
+        theme->add_rule({ { .classes = { "button", "toolbar-action" } }, { { "corner-radius", 18.F }, { "min-height", 36.F } } });
         theme->add_rule({ { .classes = { "cxbx-log" } },
                           { { "view-background", std::string("view-bg") }, { "text-color", std::string("text-primary") } } });
         // The emblem carries its own artwork; the image view's frame would
@@ -1073,9 +1159,6 @@ class launcher_ui
         const nk::Color transparent{ .r = 0, .g = 0, .b = 0, .a = 0 };
         theme->add_rule({ { .classes = { "image-view", "cxbx-emblem" } },
                           { { "background", transparent }, { "border-color", transparent } } });
-        // A title keeps the heading's type size but not the accent rule the
-        // toolkit draws under section headings.
-        theme->add_rule({ { .classes = { "label", "heading", "cxbx-title" } }, { { "accent-color", transparent } } });
         // NodalKit 0.7.1 fills an info bar with fixed pale colors, one per
         // severity, and its themes carry no severity token to replace them: the
         // fill stays pale under the dark scheme while the text follows the
@@ -1094,32 +1177,71 @@ class launcher_ui
         running_->queue_redraw();
         error_->queue_redraw();
         log_->queue_redraw();
-        if(emblem_)
-        {
-            emblem_->queue_redraw();
-        }
+        page_->queue_redraw();
     }
 
+    // Snapshot the paths on the UI thread. Filtering and sorting never touch
+    // session state, even if a file operation owns it on a worker thread.
     void rebuild_recents()
     {
-        recents_->clear_children();
-        const auto& recent = session_.preferences.recent_xbe;
-        const size_t count = std::min(recent.size(), kWelcomeRecents);
-        recents_->set_visible(count != 0);
-        if(count == 0)
+        library_.clear();
+        for(bool exe : { false, true })
         {
-            return;
+            const auto& paths = exe ? session_.preferences.recent_exe : session_.preferences.recent_xbe;
+            for(size_t index = 0; index < paths.size(); ++index)
+            {
+                library_.push_back({ utf8(recent_label(paths[index])), utf8(paths[index]),
+                                     (exe ? "recent-exe-" : "recent-xbe-") + std::to_string(index),
+                                     exe ? "EXE" : is_disc_image(paths[index]) ? "ISO"
+                                                                               : "XBE" });
+            }
         }
-        recents_->append_child(centered_label("Recent", "muted"));
-        for(size_t index = 0; index < count; ++index)
+        show_library();
+    }
+
+    void show_library()
+    {
+        std::vector<const library_entry*> matches;
+        const auto query = wide_text(std::string(filter_->text()));
+        const auto format = format_->selected_text();
+        for(const auto& entry : library_)
         {
-            auto button = nk::Button::create(elide(utf8(recent_label(recent[index])), 44));
-            button->add_style_class("flat");
-            button->set_tooltip(utf8(recent[index]));
-            (void)button->on_clicked().connect([this, index]
-                                               { dispatch("recent-xbe-" + std::to_string(index)); });
-            recents_->append_child(centered(button));
+            if(format_->selected_index() != 0 && entry.type != format)
+            {
+                continue;
+            }
+            if(!query.empty())
+            {
+                const auto path = wide_text(entry.path);
+                if(FindNLSStringEx(LOCALE_NAME_USER_DEFAULT, FIND_FROMSTART | NORM_IGNORECASE, path.c_str(), -1,
+                                   query.c_str(), -1, nullptr, nullptr, nullptr, 0) < 0)
+                {
+                    continue;
+                }
+            }
+            matches.push_back(&entry);
         }
+        if(order_->selected_index() == 1)
+        {
+            std::stable_sort(matches.begin(), matches.end(), [](const auto* a, const auto* b)
+                             { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, wide_text(a->label).c_str(), -1,
+                                                      wide_text(b->label).c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; });
+        }
+        const bool list = view_->selected_index() == 1;
+        games_->clear_children();
+        games_->set_list(list);
+        for(const auto* entry : matches)
+        {
+            auto tile = std::make_shared<library_tile>(entry->label, entry->path, entry->type, list);
+            tile->set_action(actions_->find(entry->command));
+            games_->append_child(tile);
+        }
+        games_->set_visible(!matches.empty());
+        count_->set_text(std::to_string(matches.size()) + (matches.size() == 1 ? " file" : " files"));
+        empty_->set_visible(matches.empty());
+        empty_->set_text(library_.empty() ? "Your recently opened XBE, ISO and EXE files will appear here."
+                                          : "No files match. Try another search or select All.");
+        viewport_->scroll_to(0, 0);
     }
 
     void rebuild_menu()
@@ -1145,8 +1267,8 @@ class launcher_ui
         };
         menu_->clear();
         menu_->add_menu({ "File",
-                          { command("Open XBE" CXBX_ELLIPSIS, "open"),
-                            item::submenu("Recent XBE files", recent("recent-xbe-", session_.preferences.recent_xbe)),
+                          { command("Open game" CXBX_ELLIPSIS, "open"),
+                            item::submenu("Recent XBE and ISO files", recent("recent-xbe-", session_.preferences.recent_xbe)),
                             item::submenu("Recent EXE files", recent("recent-exe-", session_.preferences.recent_exe)),
                             item::make_separator(),
                             command("Close XBE", "close"),
@@ -1171,9 +1293,9 @@ class launcher_ui
         menu_->add_menu({ "Settings",
                           { command("General" CXBX_ELLIPSIS, "preferences"), command("Video" CXBX_ELLIPSIS, "video"),
                             command("Controller" CXBX_ELLIPSIS, "controller") } });
-        menu_->add_menu({ "Emulation", { command("Start", "start") } });
+        menu_->add_menu({ "Emulation", { command("Play", "start") } });
         menu_->add_menu({ "View",
-                          { command("Log", "toggle-log"), command("Clear log", "clear-log"),
+                          { command("Search library", "find"), command("Log", "toggle-log"), command("Clear log", "clear-log"),
                             command("Export log" CXBX_ELLIPSIS, "export-log") } });
         menu_->add_menu({ "Help", { command("Project home", "home"), command("About CXBX", "about") } });
     }
@@ -1184,8 +1306,21 @@ class launcher_ui
         const bool document = available && session_.loaded();
         const bool loaded = session_.loaded();
         const auto info = session_.info();
-        welcome_->set_visible(!loaded);
-        card_clamp_->set_visible(loaded);
+        welcome_open_->set_visible(!loaded);
+        import_->set_visible(!loaded);
+        open_->set_visible(loaded);
+        start_->set_visible(loaded);
+        flags_->set_visible(loaded);
+        modified_->set_visible(session_.dirty());
+        if(!loaded)
+        {
+            logo_->set_visible(false);
+            title_->set_text(session_.preferences.recent_xbe.empty() && session_.preferences.recent_exe.empty() ? "Welcome to CXBX" : "Choose a game");
+            title_->set_tooltip({});
+            meta_->set_text("Original Xbox emulator");
+            path_->set_text("Open an XBE or Xbox ISO, or drop it here.");
+            path_->set_tooltip({});
+        }
         running_->set_visible(session_.running());
         std::string name = "Untitled XBE";
         if(loaded)
@@ -1209,10 +1344,13 @@ class launcher_ui
                 logo_->update_pixel_buffer(pixels.data(), 100, 17);
             }
             title_->set_text(utf8(name));
-            modified_->set_visible(session_.dirty());
+            title_->set_tooltip(utf8(name));
             char identifier[32];
             snprintf(identifier, sizeof(identifier), "Title ID %08X", static_cast<unsigned>(info.title_id));
-            meta_->set_text(identifier);
+            meta_->set_text(session_.disc() ? std::string("ISO  /  ") + identifier : identifier);
+            save_->set_label(session_.disc() ? "Save as" CXBX_ELLIPSIS : "Save");
+            save_->set_tooltip(session_.disc() ? "Save a separate XBE and switch to its folder. The ISO stays unchanged."
+                                               : "Save changes to the XBE (Ctrl+S)");
             syncing_ = true;
             limit_->set_checked(info.limited_memory);
             debug_->set_checked(info.debug);
@@ -1225,7 +1363,7 @@ class launcher_ui
         save_->set_visible(session_.dirty());
         window_.set_title(loaded ? "CXBX " CXBX_EMDASH " " + utf8(name) + (session_.dirty() ? " *" : "") : "CXBX");
 
-        // The menu and the welcome list only change when the recent lists do,
+        // The menu and the library only change when the recent lists do,
         // so a refresh never dismisses a menu the user has open.
         std::string recents;
         for(const auto* list : { &session_.preferences.recent_xbe, &session_.preferences.recent_exe })
@@ -1470,9 +1608,9 @@ class launcher_ui
                     after();
                 } });
         };
-        if(save_as || session_.path().empty())
+        if(save_as || session_.disc() || session_.path().empty())
         {
-            choose(true, "Save XBE", "*.xbe", save_path, session_.path().empty() ? "default.xbe" : session_.path());
+            choose(true, "Save XBE", "*.xbe", save_path, session_.disc() || session_.path().empty() ? "default.xbe" : session_.path());
         }
         else
         {
@@ -1588,6 +1726,11 @@ class launcher_ui
             {
                 request_exit();
             }
+            else if(action == "find")
+            {
+                viewport_->scroll_to(0, 0);
+                filter_->grab_focus();
+            }
             else if(action == "toggle-log")
             {
                 set_log_visible(!log_visible_);
@@ -1633,6 +1776,11 @@ class launcher_ui
             {
                 replace_document([this]
                                  {
+                    if(session_.disc())
+                    {
+                        work("Closing disc", [this] { session_.close(); }, [this] { welcome_open_->grab_focus(); });
+                        return;
+                    }
                     session_.close();
                     refresh();
                     welcome_open_->grab_focus(); });
@@ -1689,7 +1837,7 @@ class launcher_ui
     void open_picker(bool importing)
     {
         replace_document([this, importing]
-                         { choose(false, importing ? "Import EXE" : "Open XBE", importing ? "*.exe" : "*.xbe", [this, importing](std::string path)
+                         { choose(false, importing ? "Import EXE" : "Open XBE or Xbox ISO", importing ? "*.exe" : "*.xbe;*.iso;*.xiso", [this, importing](std::string path)
                                   { open_worker(path, importing); }); });
     }
 
@@ -1707,7 +1855,9 @@ class launcher_ui
 
     void open_worker(std::string path, bool importing)
     {
-        work(importing ? "Importing EXE" : "Opening XBE", [this, path, importing]
+        work(importing ? "Importing EXE" : is_disc_image(path) ? "Opening Xbox ISO"
+                                                               : "Opening XBE",
+             [this, path, importing]
              { session_.open(path, importing); }, [this, path, importing]
              {
             message(std::string(importing ? "Imported " : "Opened ") + utf8(file_name(path)));
@@ -2151,7 +2301,7 @@ class launcher_ui
 
     // States that need a deliberate setup to reach. Each is switched on,
     // captured, and switched back off, which also proves each transition runs.
-    static constexpr const char* kPreviews[] = { "busy", "error", "log", "running", "compact", "dark", "drop-target" };
+    static constexpr const char* kPreviews[] = { "busy", "error", "log", "running", "compact", "dark", "drop-target", "library-list", "no-matches" };
 
     void preview(size_t index, bool on)
     {
@@ -2190,6 +2340,50 @@ class launcher_ui
                 }
                 break;
             case 6: page_->set_highlighted(on); break;
+            case 7:
+                if(on)
+                {
+                    press(nk::KeyCode::F, nk::Modifiers::Ctrl);
+                    if(!has_flag(filter_->state_flags(), nk::StateFlags::Focused))
+                    {
+                        smoke_failed_ = true;
+                    }
+                    format_->set_selected_index(2);
+                    if(games_->children().size() != (session_.disc() ? 1u : 0u))
+                    {
+                        smoke_failed_ = true;
+                    }
+                    format_->set_selected_index(3);
+                    if(games_->children().size() != session_.preferences.recent_exe.size())
+                    {
+                        smoke_failed_ = true;
+                    }
+                    format_->set_selected_index(1);
+                    filter_->set_text("Sample gAmEs");
+                    order_->set_selected_index(1);
+                    view_->set_selected_index(1);
+                    const auto rows = games_->children();
+                    const auto* first = rows.empty() ? nullptr : dynamic_cast<const library_tile*>(rows.front().get());
+                    if(smoke_document_ && (rows.size() != 2 || !first || first->action() != actions_->find("recent-xbe-2").get()))
+                    {
+                        smoke_failed_ = true;
+                    }
+                }
+                else
+                {
+                    filter_->set_text({});
+                    format_->set_selected_index(0);
+                    order_->set_selected_index(0);
+                    view_->set_selected_index(0);
+                }
+                break;
+            case 8:
+                filter_->set_text(on ? "?" : "");
+                if(on && (!games_->children().empty() || !empty_->is_visible()))
+                {
+                    smoke_failed_ = true;
+                }
+                break;
             default: break;
         }
     }
@@ -2269,7 +2463,7 @@ class launcher_ui
                     }, "launcher-smoke-close"); }, "launcher-smoke-dialog");
                 return;
             case 5:
-                // A patched XBE must not close without asking, and Escape must
+                // Replacing a patched XBE must ask first, and Escape must
                 // keep both the document and the change.
                 if(!session_.loaded())
                 {
@@ -2284,7 +2478,11 @@ class launcher_ui
                         return;
                     }
                     capture("modified");
-                    dispatch("close");
+                    // Search hands focus to the first result. Activating that
+                    // result must go through the same dirty-document gate.
+                    press(nk::KeyCode::F, nk::Modifiers::Ctrl);
+                    press(nk::KeyCode::Return);
+                    press(nk::KeyCode::Return);
                     (void)app_.event_loop().set_timeout(150ms, [this]
                     {
                         if(!dialog_ || !dialog_->is_presented())
@@ -2351,6 +2549,13 @@ class launcher_ui
     // one drops a non-document, which must be refused without opening anything.
     void drop_smoke()
     {
+        // Closing an ISO removes its cache on a worker thread.
+        if(busy_)
+        {
+            (void)app_.event_loop().set_timeout(50ms, [this]
+                                                { drop_smoke(); }, "launcher-smoke-close-disc");
+            return;
+        }
         const bool reopening = smoke_document_ != nullptr;
         nk::DragDropEvent event{ .type = nk::DragDropEventType::Drop,
                                  .position = { 440, 330 },
@@ -2383,7 +2588,14 @@ int run_nodalkit(const char* initial_path, const char* log_file, bool smoke_test
     }
     catch(const std::exception& error)
     {
-        MessageBoxA(nullptr, error.what(), "CXBX launcher", MB_OK | MB_ICONERROR);
+        if(smoke_test)
+        {
+            fprintf(stderr, "CXBX launcher: %s\n", error.what());
+        }
+        else
+        {
+            MessageBoxA(nullptr, error.what(), "CXBX launcher", MB_OK | MB_ICONERROR);
+        }
         return 1;
     }
 }
