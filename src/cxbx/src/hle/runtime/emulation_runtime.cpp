@@ -98,6 +98,7 @@ namespace XTL
 #include <intrin.h>
 
 #include "hle_database.h"
+#include "D3D8.1.0.5849.h"
 
 // Forward-declare HostInput::Initialize to avoid pulling STL headers into the
 // XTL namespace scope (host_input.h includes <array>/<cstdint> which conflict
@@ -15982,6 +15983,68 @@ static void EmuStartThreadSampler()
     }
 }
 
+// Retail 5849 inlines deferred writes into the title. Recover the two
+// arrays from the stores in the non-inline setters before installing HLE.
+static void EmuLocateDeferredStates5849(const Xbe::Header* header)
+{
+    const uint32 lower = header->dwBaseAddr;
+    const uint32 upper = lower + header->dwSizeofImage;
+    const auto* tex = static_cast<const uint08*>(EmuLocateFunction(
+        reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetTextureState_TexCoordIndex_1_0_5849), lower, upper));
+    const auto* cull = static_cast<const uint08*>(EmuLocateFunction(
+        reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetRenderState_CullMode_1_0_5849), lower, upper));
+    // mov [stage * 128 + TEXCOORDINDEX], ebx and mov [CULLMODE], ecx.
+    if(!tex || !cull || tex[0x17] != 0x89 || tex[0x18] != 0x98 ||
+       cull[0x29] != 0x89 || cull[0x2a] != 0x0d)
+    {
+        return;
+    }
+    uint32 texCoordIndex = 0;
+    uint32 cullMode = 0;
+    memcpy(&texCoordIndex, tex + 0x19, sizeof(texCoordIndex));
+    memcpy(&cullMode, cull + 0x2b, sizeof(cullMode));
+    constexpr uint32 textureWords = 4 * 32;
+    constexpr uint32 fogEnable = 92;
+    constexpr uint32 renderWords = 136 - fogEnable;
+    const uint32 texture = texCoordIndex - 28 * 4;
+    const uint32 render = cullMode - (147 - fogEnable) * 4;
+    // The full render state array immediately follows the four texture
+    // stages. Require both independent operands to agree before writing.
+    if(texture < lower || render >= upper || (texture & 3) != 0 ||
+       render < texture || render - texture != (textureWords + fogEnable) * 4 ||
+       upper - render < renderWords * 4 || !EmuIsWritableHostRange(texture, textureWords * 4) ||
+       !EmuIsWritableHostRange(render, renderWords * 4))
+    {
+        return;
+    }
+    XTL::EmuD3DDeferredTextureState = reinterpret_cast<DWORD*>(texture);
+    XTL::EmuD3DDeferredRenderState = reinterpret_cast<DWORD*>(render);
+    // Inline stage getters also see this storage. Seed the device defaults
+    // directly so the guest never reads the HLE's unknown-state marker.
+    for(unsigned int stage = 0; stage < 4; ++stage)
+    {
+        DWORD* state = XTL::EmuD3DDeferredTextureState + stage * 32;
+        state[0] = state[1] = state[2] = XTL::D3DTADDRESS_WRAP;
+        state[3] = state[4] = XTL::D3DTEXF_POINT;
+        state[8] = 1; // max anisotropy
+        state[12] = stage == 0 ? XTL::D3DTOP_MODULATE : XTL::D3DTOP_DISABLE;
+        state[16] = stage == 0 ? XTL::D3DTOP_SELECTARG1 : XTL::D3DTOP_DISABLE;
+        state[14] = state[18] = D3DTA_TEXTURE;
+        state[13] = state[15] = state[17] = state[19] = state[20] = D3DTA_CURRENT;
+        state[28] = stage; // texcoord index
+    }
+    // Inline GetRenderState reads these same words. Lighting, fog enable
+    // and fog mode start at zero. Fog end and density default to 1.0f.
+    XTL::EmuD3DDeferredRenderState[3] = 0x3f800000;
+    XTL::EmuD3DDeferredRenderState[4] = 0x3f800000;
+    XTL::EmuD3DDeferredRenderState[24] = 0x3f800000; // point size
+    XTL::EmuD3DDeferredRenderState[25] = 0x3f800000; // minimum
+    XTL::EmuD3DDeferredRenderState[28] = 0x3f800000; // constant attenuation
+    XTL::EmuD3DDeferredRenderState[31] = 0x42800000; // maximum (64 pixels)
+    printf("Emu (0x%lX): 5849 deferred states: texture=0x%08lX render=0x%08lX\n",
+           GetCurrentThreadId(), texture, render);
+}
+
 // ******************************************************************
 // * func: EmuInit
 // ******************************************************************
@@ -16446,6 +16509,12 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                     found = true;
 
                     printf("Found\n");
+
+                    if(bXRefFirstPass && BuildVersion == 5849 && strcmp(szLibraryName, "D3D8") == 0 &&
+                       !XTL::EmuD3DDeferredTextureState && !XTL::EmuD3DDeferredRenderState)
+                    {
+                        EmuLocateDeferredStates5849(pXbeHeader);
+                    }
 
                     // XDK 5455 moved the process-heap operands relative to
                     // the older XapiInitProcess bodies. Capture them before
