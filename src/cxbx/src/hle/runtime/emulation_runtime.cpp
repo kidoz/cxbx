@@ -5348,12 +5348,34 @@ static bool EmuNv2aSetupSampler(
         EmuNv2aCaptureMemory(CaptureAddress, Source, S->Size);
     }
 
-    S->Pixels = new ULONG[S->Width * S->Height];
     // Swizzled dimensions are powers of two. Interleaving their last
     // coordinates yields disjoint masks, including for rectangular atlases.
     // Advance only one axis at a time, as in XGSwizzleRect.
     const ULONG XMask = EmuNv2aSwizzleTexelIndex(S->Width - 1, 0, S->LogW, S->LogH);
     const ULONG YMask = EmuNv2aSwizzleTexelIndex(0, S->Height - 1, S->LogW, S->LogH);
+    if(S->Kind == 5)
+    {
+        // P8 reads live indices, so only the address calculation is cached.
+        // A pair of disjoint axis tables replaces a full atlas of offsets.
+        S->Pixels = new ULONG[S->Width + S->Height];
+        ULONG U = 0;
+        for(ULONG X = 0; X < S->Width; ++X)
+        {
+            S->Pixels[X] = S->Swizzled ? U : X;
+            U = (U - XMask) & XMask;
+        }
+        ULONG V = 0;
+        for(ULONG Y = 0; Y < S->Height; ++Y)
+        {
+            S->Pixels[S->Width + Y] = S->Swizzled ? V : Y * S->SourcePitch;
+            V = (V - YMask) & YMask;
+        }
+        S->Source = Source;
+        S->OwnsSource = OwnsSource;
+        return true;
+    }
+
+    S->Pixels = new ULONG[S->Width * S->Height];
     ULONG V = 0;
     for(ULONG Y = 0; Y < S->Height; ++Y)
     {
@@ -5364,31 +5386,16 @@ static bool EmuNv2aSetupSampler(
                                          ? (U | V) * S->Bpp
                                          : Y * S->SourcePitch + X * S->Bpp;
             U = (U - XMask) & XMask;
-            if(S->Kind == 5)
+            ULONG Raw = 0;
+            for(ULONG Byte = 0; Byte < S->Bpp; ++Byte)
             {
-                S->Pixels[Y * S->Width + X] = ByteOffset;
+                Raw |= static_cast<ULONG>(Source[ByteOffset + Byte]) << (Byte * 8);
             }
-            else
-            {
-                ULONG Raw = 0;
-                for(ULONG Byte = 0; Byte < S->Bpp; ++Byte)
-                {
-                    Raw |= static_cast<ULONG>(Source[ByteOffset + Byte]) << (Byte * 8);
-                }
-                S->Pixels[Y * S->Width + X] = EmuNv2aUnpackTexel(Raw, S->Kind);
-            }
+            S->Pixels[Y * S->Width + X] = EmuNv2aUnpackTexel(Raw, S->Kind);
         }
         V = (V - YMask) & YMask;
     }
-    if(S->Kind == 5)
-    {
-        S->Source = Source;
-        S->OwnsSource = OwnsSource;
-    }
-    else
-    {
-        delete[] Source;
-    }
+    delete[] Source;
     return true;
 }
 
@@ -5412,13 +5419,12 @@ static ULONG EmuNv2aFetchTexel(const EmuNv2aSampler* S, int X, int Y)
         Y = static_cast<int>(S->Height) - 1;
     }
 
-    const ULONG Pixel = S->Pixels[static_cast<ULONG>(Y) * S->Width +
-                                  static_cast<ULONG>(X)];
     if(S->Kind == 5)
     {
-        return S->Palette[S->Source[Pixel]];
+        const ULONG Offset = S->Pixels[X] + S->Pixels[S->Width + Y];
+        return S->Palette[S->Source[Offset]];
     }
-    return Pixel;
+    return S->Pixels[static_cast<ULONG>(Y) * S->Width + static_cast<ULONG>(X)];
 }
 
 static const EmuNv2aSampler* EmuNv2aGetSampler(
