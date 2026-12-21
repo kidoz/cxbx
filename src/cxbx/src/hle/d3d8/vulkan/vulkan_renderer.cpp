@@ -1614,15 +1614,16 @@ VkSampler SamplerFor(unsigned int stage)
                 return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             case 4:
                 return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-            case 5:
-                return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+            case 5: // Xbox CLAMPTOEDGE
+                return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             default:
                 return VK_SAMPLER_ADDRESS_MODE_REPEAT;
         }
     };
     const auto filter = [](unsigned int value)
     {
-        return value == 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        // Approximate Xbox quincunx with linear filtering.
+        return value == 2 || value == 4 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     };
 
     VkSamplerCreateInfo samplerInfo = {};

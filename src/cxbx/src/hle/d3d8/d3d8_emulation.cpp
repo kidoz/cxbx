@@ -15395,11 +15395,10 @@ static void EmuUpdateDeferredStates()
                 fogWords[4]);
         }
 
-    if(XTL::EmuD3DDeferredRenderState[10] != X_D3DRS_UNK)
-    {
-        cxbx::d3d8::HostBackendRecordRenderState(D3DRS_LIGHTING,
-                                                 XTL::EmuD3DDeferredRenderState[10]);
-    }
+        if(XTL::EmuD3DDeferredRenderState[10] != X_D3DRS_UNK)
+        {
+            cxbx::d3d8::HostBackendRecordRenderState(D3DRS_LIGHTING, XTL::EmuD3DDeferredRenderState[10]);
+        }
 
         /** To check for unhandled RenderStates
         for(int v=0;v<117-82;v++)
@@ -15422,55 +15421,39 @@ static void EmuUpdateDeferredStates()
         {
             ::DWORD* pCur = &EmuD3DDeferredTextureState[v * 32];
 
+            // Xbox-only filters and combiner operations are guest state,
+            // even when the renderer can only approximate them.
             if(pCur[0] != X_D3DTSS_UNK)
             {
-                if(pCur[0] == 5)
-                    EmuCleanup("ClampToEdge is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSU, pCur[0]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 0, pCur[0]);
             }
 
             if(pCur[1] != X_D3DTSS_UNK)
             {
-                if(pCur[1] == 5)
-                    EmuCleanup("ClampToEdge is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSV, pCur[1]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 1, pCur[1]);
             }
 
             if(pCur[2] != X_D3DTSS_UNK)
             {
-                if(pCur[2] == 5)
-                    EmuCleanup("ClampToEdge is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSW, pCur[2]);
             }
 
             if(pCur[3] != X_D3DTSS_UNK)
             {
-                if(pCur[3] == 4)
-                    EmuCleanup("QuinCunx is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAGFILTER, pCur[3]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 2, pCur[3]);
             }
 
             if(pCur[4] != X_D3DTSS_UNK)
             {
-                if(pCur[4] == 4)
-                    EmuCleanup("QuinCunx is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MINFILTER, pCur[4]);
                 cxbx::d3d8::HostBackendSetSamplerState(v, 3, pCur[4]);
             }
 
             if(pCur[5] != X_D3DTSS_UNK)
             {
-                if(pCur[5] == 4)
-                    EmuCleanup("QuinCunx is unsupported (temporarily)");
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MIPFILTER, pCur[5]);
             }
 
@@ -15492,9 +15475,6 @@ static void EmuUpdateDeferredStates()
             // TODO: Use a lookup table, this is not always a 1:1 map
             if(pCur[12] != X_D3DTSS_UNK)
             {
-                if(pCur[12] > 12)
-                    EmuCleanup("(Temporarily) Unsupported D3DTSS_ALPHAOP Value (%d)", pCur[12]);
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLOROP, pCur[12]);
                 cxbx::d3d8::HostBackendSetTextureOp(v, 0, pCur[12]);
             }
@@ -15519,9 +15499,6 @@ static void EmuUpdateDeferredStates()
             // TODO: Use a lookup table, this is not always a 1:1 map (same as D3DTSS_COLOROP)
             if(pCur[16] != X_D3DTSS_UNK)
             {
-                if(pCur[16] > 12)
-                    EmuCleanup("(Temporarily) Unsupported D3DTSS_ALPHAOP Value (%d)", pCur[16]);
-
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAOP, pCur[16]);
             }
 
