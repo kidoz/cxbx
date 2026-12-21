@@ -59,9 +59,9 @@ TITLE_PROFILES: dict[str, dict[str, str]] = {
         "CXBX_HLE_SKIP": "XONLINES",
         "CXBX_NV2A_RASTER": "1",
     },
-    # King of Fighters 2002 (SN-006) also copies its rendered surface via NV09F.
+    # Keep KOF 2002's shader constants ordered with its native D3D draws.
     "534e0006": {
-        "CXBX_HLE_SKIP": "XONLINES",
+        "CXBX_HLE_SKIP": "XONLINES,D3D8",
         "CXBX_NV2A_RASTER": "1",
     },
 }

@@ -139,6 +139,13 @@ image blit. Between rounds, its native D3D code checks a fence tag in the
 pattern color register against a semaphore in guest memory. Updating only
 the semaphore left the game waiting at the loading screen.
 
+For King of Fighters 2002 (XDK 5849), the D3DX8 library also matches D3D8
+hooks. Applying shader constants in a hook can replace a stage transform
+before the GPU processes the draw that uses it. Keeping D3D submission
+native preserves the order of matrix updates and draws. The first stage
+also submits 5,277 vertices in one batch. Truncating it at 4,096 omitted
+part of the scenery.
+
 Use the [dated compatibility observations](../reference/compatibility.md) for title
 results and [title debugging](../how-to/debug-title.md) for current collection
 steps.

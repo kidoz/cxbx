@@ -14,10 +14,10 @@ import run_title  # noqa: E402
 
 
 class TitleProfileTests(unittest.TestCase):
-    def test_kof_uses_only_raw_raster_and_native_network(self) -> None:
+    def test_kof_uses_native_d3d_submission_and_network_startup(self) -> None:
         self.assertEqual(
             run_title.TITLE_PROFILES["534e0006"],
-            {"CXBX_HLE_SKIP": "XONLINES", "CXBX_NV2A_RASTER": "1"},
+            {"CXBX_HLE_SKIP": "XONLINES,D3D8", "CXBX_NV2A_RASTER": "1"},
         )
 
     def test_samurai_uses_morton_textures_and_native_network_startup(self) -> None:

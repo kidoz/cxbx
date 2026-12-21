@@ -15814,6 +15814,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // the first un-hooked guest method that receives it faults.
                 const bool nativeNetwork = snkProfile && BuildVersion == 5849 &&
                                            strcmp(szLibraryName, "XONLINES") == 0;
+                // D3DX8 also installs D3D8 wrappers. For KOF 2002 the
+                // constant setters must enqueue matrices alongside the draws
+                // that use them, before later submissions change the matrix.
+                const bool nativeGraphics = snkProfile && titleId == 0x534E0006u &&
+                                            BuildVersion == 5849 && strcmp(szLibraryName, "D3D8") == 0;
                 bool skipped_by_env = false;
                 {
                     const char* skip = getenv("CXBX_HLE_SKIP");
@@ -15821,7 +15826,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         skipped_by_env = true;
                 }
 
-                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork; d++)
+                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics; d++)
                 {
                     if(BuildVersion != HLEDataBase[d].BuildVersion || MinorVersion != HLEDataBase[d].MinorVersion || MajorVersion != HLEDataBase[d].MajorVersion || strcmp(szLibraryName, HLEDataBase[d].Library) != 0)
                         continue;
@@ -15885,11 +15890,21 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 }
 
                 if(skipped_by_env)
+                {
                     printf("Skipped (CXBX_HLE_SKIP)\n");
+                }
                 else if(nativeNetwork)
+                {
                     printf("Skipped (native network startup)\n");
+                }
+                else if(nativeGraphics)
+                {
+                    printf("Skipped (native D3D submission)\n");
+                }
                 else if(!found)
+                {
                     printf("Skipped\n");
+                }
 
                 if(bXRefFirstPass)
                 {
