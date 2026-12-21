@@ -3,7 +3,7 @@
 // *  Public API for the cxbx XISO tool (C++20). A XisoImage owns a
 // *  std::ifstream and validates the XDFS volume descriptor on
 // *  construction (RAII). All operations are free functions that take
-// *  a const XisoImage&. xiso.cpp implements them; main() dispatches.
+// *  a const XisoImage&. The launcher shares the read-only reader.
 // *
 // ******************************************************************
 #ifndef XISO_H
@@ -49,7 +49,11 @@ struct XisoResult
 // * Open and validate an XISO image. On success, fills out_img and
 // * returns a result with ok=true. Probes XGD offsets automatically.
 // ******************************************************************
-XisoResult xiso_open(const std::string& path, XisoImage& out_img);
+XisoResult xiso_open(const std::string& path, XisoImage& out_img, bool verbose = false);
+
+using XisoVisitor = std::function<void(const xiso_entry&, const std::string&, int)>;
+bool xiso_walk(const XisoImage& image, const XisoVisitor& visit);
+bool xiso_read_exact(std::ifstream& stream, void* buffer, std::size_t size);
 
 // Print the directory tree (path + size + type) to stdout.
 XisoResult xiso_list(const XisoImage& img);
