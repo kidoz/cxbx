@@ -329,6 +329,13 @@ static void VshMarkTempSource(const VshSrc& Source, std::array<bool, VSH_HOST_TE
     }
 }
 
+// A paired ILU writes R1 even when the MAC only writes an output
+// (for example dp4 oPos.x paired with rcc r1.x). OUT_R is the MAC's.
+static constexpr DWORD VshIluDestination(DWORD mac, DWORD outputR)
+{
+    return mac != MAC_NOP ? 1 : outputR;
+}
+
 static bool VshNeedsPairedIluScratch(const DWORD* Instruction, DWORD Mac, DWORD Ilu,
                                      DWORD MacMask, DWORD OutputR, DWORD OutputMask,
                                      const VshSrc& IluSource)
@@ -366,7 +373,7 @@ static bool VshNeedsDualDestinationScratch(const DWORD* Instruction, DWORD Mac, 
     }
     if(OutputMux == OMUX_ILU)
     {
-        const DWORD iluDestination = Mac != MAC_NOP && MacMask != 0 ? 1 : OutputR;
+        const DWORD iluDestination = VshIluDestination(Mac, OutputR);
         return Ilu != ILU_NOP && IluMask != 0 && iluDestination == 12 &&
                Sources[2].Mux == PARAM_R && Sources[2].R == 12;
     }
@@ -469,7 +476,7 @@ static VshScratchPlan VshBuildScratchPlan(const DWORD* XboxFunction,
         }
         if(iluMask != 0)
         {
-            const DWORD iluR = (mac != MAC_NOP && macMask != 0) ? 1 : outputR;
+            const DWORD iluR = VshIluDestination(mac, outputR);
             if(iluR == 12)
             {
                 plan.needsPosition = true;
@@ -591,7 +598,10 @@ static bool VshInstructionWritesPosition(const DWORD* Instruction)
     const DWORD macMask = VshGetField(Instruction, FLD_OUT_MAC_MASK);
     const DWORD iluMask = VshGetField(Instruction, FLD_OUT_ILU_MASK);
     const DWORD outputMask = VshGetField(Instruction, FLD_OUT_O_MASK);
-    return ((macMask != 0 || iluMask != 0) && VshGetField(Instruction, FLD_OUT_R) == 12) ||
+    const DWORD outputR = VshGetField(Instruction, FLD_OUT_R);
+    const DWORD mac = VshGetField(Instruction, FLD_MAC);
+    return (macMask != 0 && outputR == 12) ||
+           (iluMask != 0 && VshIluDestination(mac, outputR) == 12) ||
            (outputMask != 0 && VshGetField(Instruction, FLD_OUT_ORB) == OUTPUT_O &&
             VshGetField(Instruction, FLD_OUT_ADDRESS) == 0);
 }
@@ -672,7 +682,9 @@ static const char* VshTranslationFallbackReason(const DWORD* Instructions,
             return "unsupported_source_mux";
         }
 
-        if((macMask != 0 || iluMask != 0) && VshGetField(instruction, FLD_OUT_R) > 12)
+        const DWORD outputR = VshGetField(instruction, FLD_OUT_R);
+        if((macMask != 0 && outputR > 12) ||
+           (iluMask != 0 && VshIluDestination(mac, outputR) > 12))
         {
             return "unsupported_temp_register";
         }
@@ -767,7 +779,7 @@ static bool VshInstructionWritesTempMask(const DWORD* instruction, DWORD tempReg
 
     const DWORD ilu = VshGetField(instruction, FLD_ILU);
     const DWORD iluMask = VshGetField(instruction, FLD_OUT_ILU_MASK);
-    const DWORD iluRegister = mac != MAC_NOP && macMask != 0 ? 1 : outputRegister;
+    const DWORD iluRegister = VshIluDestination(mac, outputRegister);
     return ilu != ILU_NOP && iluRegister == tempRegister &&
            (iluMask & componentMask) != 0;
 }
@@ -2573,11 +2585,9 @@ XTL::VshDiagnostics::FunctionTranslationResult XTL::VshDiagnostics::TranslateXbo
                             Orb, OutAddr);
                     }
                 }
-                // Temp-register destination. When paired with an active MAC
-                // that also writes a temp, the hardware ILU target is R1.
                 if(IluMask != 0)
                 {
-                    DWORD IluR = (Mac != MAC_NOP && MacMask != 0) ? 1 : OutR;
+                    DWORD IluR = VshIluDestination(Mac, OutR);
                     if(IluR == 12)
                         NeedsPosEpilogue = true;
                     VshEmit(Out, &n, Opcode);
@@ -3609,7 +3619,7 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
         {
             float Ri[4];
             VshExecIlu(Ilu, C, Ri);
-            DWORD IluR = (Mac != MAC_NOP && MacMask != 0) ? 1 : OutR;
+            DWORD IluR = VshIluDestination(Mac, OutR);
             if(IluMask != 0)
                 VshExecWriteMasked(Reg[IluR > 12 ? 12 : IluR], Ri, IluMask);
             if(OMask != 0 && OutMux == OMUX_ILU && Orb == OUTPUT_O)

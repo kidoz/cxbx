@@ -2682,6 +2682,24 @@ int RunTests()
         delete[] r11R12Translation;
     }
 
+    // mov oD0, v0 + mov r1, v0, followed by mov oPos, r1. The MAC
+    // writes no temporary, but its OUT_R field is still reserved for it.
+    const NvTestSource vertex{ 2, 0, false, { 0, 1, 2, 3 } };
+    const NvTestSource r1{ 1, 1, false, { 0, 1, 2, 3 } };
+    std::vector<DWORD> outputOnlyPair{ 0x00022078u };
+    AppendNvTestInstruction(outputOnlyPair, EncodeNvTestInstruction(
+                                                1, 1, 0, vertex, {}, vertex, 0, 11,
+                                                0xF, 0xF, 3, 0, false));
+    AppendNvTestInstruction(outputOnlyPair, EncodeNvTestInstruction(
+                                                1, 0, 0, r1, {}, {}, 0, 0, 0, 0xF, 0, 0, true));
+    ShaderOutputs pairOutputs{};
+    Check(XTL::VshDiagnostics::ExecuteXboxVertexShader(
+              outputOnlyPair, rccConstants.data(), r11R12Inputs.data(),
+              pairOutputs.position.data(), pairOutputs.colors.data(), pairOutputs.colors.size(),
+              pairOutputs.texCoords.data(), pairOutputs.texCoords.size()) &&
+              std::equal(pairOutputs.position.begin(), pairOutputs.position.end(), r11R12Inputs.begin()),
+          "paired ILU writes R1 when MAC only writes an output");
+
     ShaderOutputs cpuPairedOutputs{};
     Check(XTL::VshDiagnostics::ExecuteXboxVertexShader(
               kPairedReadBeforeWriteProgram, rccConstants.data(), r11R12Inputs.data(),
