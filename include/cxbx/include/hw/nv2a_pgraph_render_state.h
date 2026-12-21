@@ -17,6 +17,7 @@ struct PgraphRenderStateMethod final
     static constexpr std::uint32_t SetBlendDestinationFactor = 0x0348u;
     static constexpr std::uint32_t SetBlendEquation = 0x0350u;
     static constexpr std::uint32_t SetDepthFunc = 0x0354u;
+    static constexpr std::uint32_t SetColorMask = 0x0358u;
     static constexpr std::uint32_t SetDepthMask = 0x035Cu;
     static constexpr std::uint32_t SetStencilMask = 0x0360u;
     static constexpr std::uint32_t SetStencilFunc = 0x0364u;
@@ -39,6 +40,7 @@ struct PgraphRenderState
 {
     bool depthTest = false;
     bool depthWrite = true;
+    std::uint32_t colorWriteMask = 0xFu;
     std::uint32_t depthFunc = 0x0201u;
     bool alphaTest = false;
     std::uint32_t alphaFunc = 0x0207u;

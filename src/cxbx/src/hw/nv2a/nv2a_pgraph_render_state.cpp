@@ -32,6 +32,14 @@ bool ApplyPgraphRenderStateMethod(
         case PgraphRenderStateMethod::SetDepthFunc:
             state.depthFunc = data;
             break;
+        case PgraphRenderStateMethod::SetColorMask:
+            // Kelvin enables BGRA channels in separate bytes. Pack RGBA
+            // into the four low bits used by the renderer.
+            state.colorWriteMask = ((data >> 16u) & 1u) |
+                                   (((data >> 8u) & 1u) << 1u) |
+                                   ((data & 1u) << 2u) |
+                                   (((data >> 24u) & 1u) << 3u);
+            break;
         case PgraphRenderStateMethod::SetDepthMask:
             state.depthWrite = data != 0;
             break;

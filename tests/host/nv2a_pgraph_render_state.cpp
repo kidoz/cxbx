@@ -66,6 +66,15 @@ int main() noexcept
         return 1;
     }
 
+    if(!ExpectEqual(state.colorWriteMask, 0xFu, "default color channels") ||
+       !cxbx::nv2a::ApplyPgraphRenderStateMethod(state, 0x0358u, 0x01010000u) ||
+       !ExpectEqual(state.colorWriteMask, 9u, "red and alpha writes") ||
+       !cxbx::nv2a::ApplyPgraphRenderStateMethod(state, 0x0358u, 0u) ||
+       !ExpectEqual(state.colorWriteMask, 0u, "depth-only pass"))
+    {
+        return 1;
+    }
+
     if(!cxbx::nv2a::ApplyPgraphRenderStateMethod(
            state, PgraphRenderStateMethod::SetDepthTestEnable, 1) ||
        !cxbx::nv2a::ApplyPgraphRenderStateMethod(
