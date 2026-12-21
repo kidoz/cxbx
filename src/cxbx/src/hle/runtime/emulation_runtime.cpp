@@ -12879,6 +12879,84 @@ static bool EmuTryEmulateGdtPatch(LPEXCEPTION_POINTERS e)
     return false;
 }
 
+// DSOUND submits voice parameters in bursts of absolute MOV stores,
+// interleaved with loads from the caller's stack. Dispatch these stores in
+// order without taking a Windows access violation for every register.
+// Stay on the faulting code page and the current stack page. Other
+// instructions and single-stepping continue through the normal handler.
+static bool EmuTryApuVoiceBurst(CONTEXT* Context, ULONG FaultAddress)
+{
+    constexpr ULONG VoicePage = EmuApuMmioBase + EmuApuVpBase;
+    constexpr ULONG PageMask = 0xFFFFF000u;
+    if((FaultAddress & PageMask) != VoicePage || (Context->EFlags & 0x100u) ||
+       EmuMmioTraceEnabled())
+    {
+        return false;
+    }
+
+    const ULONG Start = Context->Eip;
+    for(unsigned int i = 0; i < 16; ++i)
+    {
+        if((Context->Eip & PageMask) != (Start & PageMask) ||
+           (Context->Eip & 0xFFFu) > 4096 - 10)
+        {
+            break;
+        }
+        const auto* Code = reinterpret_cast<const BYTE*>(Context->Eip);
+        ULONG Address = 0;
+        ULONG Length = 0;
+        if(i && Code[0] == 0x8B)
+        {
+            const ULONG Register = (static_cast<ULONG>(Code[1]) >> 3u) & 7u;
+            if(Register == 4 || !EmuDecodeModRmAddress(Context, Code, &Address, &Length) ||
+               Address < Context->Esp || (Address & PageMask) != (Context->Esp & PageMask) ||
+               (Address & 0xFFFu) > 4096 - sizeof(ULONG))
+            {
+                break;
+            }
+            ULONG Value = 0;
+            memcpy(&Value, reinterpret_cast<const void*>(Address), sizeof(Value));
+            EmuSetContextRegister(Context, Register, Value);
+            Context->Eip += Length;
+            continue;
+        }
+
+        ULONG Value = 0;
+        if(Code[0] == 0xA3)
+        {
+            memcpy(&Address, Code + 1, sizeof(Address));
+            Value = Context->Eax;
+            Length = 5;
+        }
+        else if((Code[0] == 0x89 && (Code[1] & 0xC7u) == 5) ||
+                (Code[0] == 0xC7 && Code[1] == 5))
+        {
+            memcpy(&Address, Code + 2, sizeof(Address));
+            if(Code[0] == 0x89)
+            {
+                Value = EmuContextRegister(Context, (static_cast<ULONG>(Code[1]) >> 3u) & 7u);
+                Length = 6;
+            }
+            else
+            {
+                memcpy(&Value, Code + 6, sizeof(Value));
+                Length = 10;
+            }
+        }
+        else
+        {
+            break;
+        }
+        if((Address & (PageMask | 3u)) != VoicePage || (!i && Address != FaultAddress))
+        {
+            break;
+        }
+        EmuWriteMmio(Address, 4, Value);
+        Context->Eip += Length;
+    }
+    return Context->Eip != Start;
+}
+
 static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 {
     if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
@@ -12900,6 +12978,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
     __try
     {
         BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+
+        if(g_EmuSoulCaliburProfile && AccessType == 1 && EmuTryApuVoiceBurst(e->ContextRecord, FaultAddress))
+        {
+            return true;
+        }
 
         // F3 A5 / F3 A4 = rep movsd/movsb with either side in MMIO space: a
         // block transfer to or from a device aperture (EvolutionX's network
