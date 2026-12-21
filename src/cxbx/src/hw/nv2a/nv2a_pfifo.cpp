@@ -138,6 +138,20 @@ PfifoPusherStep StepPfifoPusher(PfifoPusherState& state,
     return { PfifoPusherStepKind::Error, PfifoPusherError::Reserved };
 }
 
+std::uint32_t ConsumePfifoRepeatedWords(
+    PfifoPusherState& state, std::uint32_t availableWords) noexcept
+{
+    const auto count = (state.methodState & MethodCountMask) >> MethodCountShift;
+    if((state.methodState & MethodTypeMask) == 0 || count > availableWords)
+    {
+        return 0;
+    }
+    state.get += count * DmaWordSize;
+    state.dataCount += count;
+    state.methodState &= ~MethodCountMask;
+    return count;
+}
+
 PfifoInsertedCallback ApplyPfifoInsertedCallbackMethod(
     PfifoInsertedCallbackState& state, std::uint32_t method,
     std::uint32_t data) noexcept

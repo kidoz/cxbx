@@ -78,6 +78,10 @@ struct PfifoInsertedCallback
     std::uint32_t methodState, PfifoPusherError error) noexcept;
 [[nodiscard]] PfifoPusherStep StepPfifoPusher(
     PfifoPusherState& state, std::uint32_t word) noexcept;
+// After dispatching the first word of a non-increasing packet, consume
+// the remaining payload only if the entire tail fits in the caller's span.
+[[nodiscard]] std::uint32_t ConsumePfifoRepeatedWords(
+    PfifoPusherState& state, std::uint32_t availableWords) noexcept;
 [[nodiscard]] PfifoInsertedCallback ApplyPfifoInsertedCallbackMethod(
     PfifoInsertedCallbackState& state, std::uint32_t method,
     std::uint32_t data) noexcept;

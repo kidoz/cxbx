@@ -41,6 +41,32 @@ int main() noexcept
     using cxbx::nv2a::PfifoPusherState;
     using cxbx::nv2a::PfifoPusherStepKind;
 
+    PfifoPusherState scalar{ 0x1000, 0, 0, 0x2001 };
+    static_cast<void>(StepPfifoPusher(scalar, 0x40107818));
+    static_cast<void>(StepPfifoPusher(scalar, 1));
+    auto bulk = scalar;
+    if(ConsumePfifoRepeatedWords(bulk, 2) != 0 ||
+       ConsumePfifoRepeatedWords(bulk, 3) != 3)
+    {
+        return 1;
+    }
+    for(std::uint32_t value = 2; value <= 4; ++value)
+    {
+        static_cast<void>(StepPfifoPusher(scalar, value));
+    }
+    if(!ExpectEqual(bulk.get, scalar.get, "bulk GET") ||
+       !ExpectEqual(bulk.methodState, scalar.methodState, "bulk method") ||
+       !ExpectEqual(bulk.dataCount, scalar.dataCount, "bulk DCOUNT") ||
+       !ExpectEqual(bulk.subroutine, scalar.subroutine, "bulk subroutine"))
+    {
+        return 1;
+    }
+    static_cast<void>(StepPfifoPusher(bulk, 0x00107818));
+    if(ConsumePfifoRepeatedWords(bulk, 4) != 0)
+    {
+        return 1;
+    }
+
     if(!cxbx::nv2a::IsPfifoDmaWordInRange(0, 3) ||
        !cxbx::nv2a::IsPfifoDmaWordInRange(4, 7) ||
        cxbx::nv2a::IsPfifoDmaWordInRange(4, 6) ||

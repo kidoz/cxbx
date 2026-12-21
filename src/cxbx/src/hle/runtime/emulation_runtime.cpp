@@ -2804,6 +2804,7 @@ static constexpr ULONG EmuNv2aTextureStageCount =
     static_cast<ULONG>(cxbx::nv2a::PgraphTextureStageCount);
 static ULONG g_EmuNv2aTextureDumpIndex = 0;
 static ULONG g_EmuNv2aTextureMethodLogCount = 0;
+static ULONG g_EmuNv2aMethodLogBudget = 0;
 static ULONG g_EmuNv2aScanoutDumpIndex = 0;
 static std::array<cxbx::nv2a::PfifoInsertedCallbackState, 8>
     g_EmuNv2aInsertedCallbackStates = {};
@@ -2999,7 +3000,7 @@ static void EmuNv2aRasterizeDrawArrays(
     const cxbx::nv2a::PgraphTransformState& TransformState,
     ULONG BeginOp, ULONG Start, ULONG Count,
     const std::uint32_t* Indices = nullptr,
-    const BYTE* InlineData = nullptr);
+    std::span<const BYTE> InlineData = {});
 static void EmuNv2aRasterizeInlineArray(
     const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp);
 static void EmuNv2aRasterizeImmediateVertices(
@@ -3257,19 +3258,20 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
     // prologue, which is not enough to tell whether a title's real drawing
     // work is 3D or 2D (EvolutionX binds the 2D blit classes first and only
     // then streams its blits). CXBX_NV2A_METHOD_LOG=<n> raises it.
-    static ULONG MethodLogBudget = 0;
-    if(MethodLogBudget == 0)
+    if(g_EmuNv2aMethodLogBudget == 0)
     {
         char Value[16] = { 0 };
-        MethodLogBudget =
+        g_EmuNv2aMethodLogBudget =
             GetEnvironmentVariableA("CXBX_NV2A_METHOD_LOG", Value, sizeof(Value)) != 0
                 ? (ULONG)strtoul(Value, NULL, 0)
                 : 64;
-        if(MethodLogBudget == 0)
-            MethodLogBudget = 64;
+        if(g_EmuNv2aMethodLogBudget == 0)
+        {
+            g_EmuNv2aMethodLogBudget = 64;
+        }
     }
 
-    if(g_EmuNv2aTextureMethodLogCount < MethodLogBudget && Method != 0)
+    if(g_EmuNv2aTextureMethodLogCount < g_EmuNv2aMethodLogBudget && Method != 0)
     {
         printf("Emu (0x%lX): PGRAPH method class=0x%.04lX m=0x%.04lX data=0x%.08lX\n",
                GetCurrentThreadId(), Class, Method, Data);
@@ -7288,7 +7290,7 @@ using EmuNv2aVertexAttributeScratchRow =
 
 struct EmuNv2aVertexAttributeMemoryContext
 {
-    const BYTE* InlineData;
+    std::span<const BYTE> InlineData;
     ULONG VertexBase;
     EmuNv2aVertexAttributeScratchRow* AttributeScratch;
 };
@@ -7301,28 +7303,6 @@ static ULONG EmuNv2aResolveVertexAttributeHost(
     if(!FetchRequest.fetchOffset.valid)
     {
         return 0;
-    }
-    if(FetchRequest.source ==
-       cxbx::nv2a::PgraphVertexFetchSource::Inline)
-    {
-        if(Context.InlineData == nullptr)
-        {
-            return 0;
-        }
-        const uintptr_t InlineBase =
-            reinterpret_cast<uintptr_t>(Context.InlineData);
-        if(FetchRequest.fetchOffset.relativeByteOffset >
-           (std::numeric_limits<uintptr_t>::max)() - InlineBase)
-        {
-            return 0;
-        }
-        const uintptr_t InlineAddress =
-            InlineBase + FetchRequest.fetchOffset.relativeByteOffset;
-        if(InlineAddress > (std::numeric_limits<ULONG>::max)())
-        {
-            return 0;
-        }
-        return static_cast<ULONG>(InlineAddress);
     }
     if(FetchRequest.source !=
        cxbx::nv2a::PgraphVertexFetchSource::VertexArray)
@@ -7412,6 +7392,15 @@ EmuNv2aReadVertexAttribute(
     ULONG Attribute,
     const cxbx::nv2a::PgraphVertexAttributeFetchRequest& FetchRequest)
 {
+    // Inline words already belong to this draw. Only guest arrays need
+    // address translation and a guarded host read for every component.
+    if(FetchRequest.source == cxbx::nv2a::PgraphVertexFetchSource::Inline)
+    {
+        EmuNv2aVertexAttributeReadResult Inline{};
+        Inline.Valid = cxbx::nv2a::ReadInlineVertexAttribute(
+            Context.InlineData, FetchRequest, Inline.Bytes);
+        return Inline;
+    }
     const ULONG HostAddress = EmuNv2aResolveVertexAttributeHost(
         Context, Attribute, FetchRequest);
     if(HostAddress == 0)
@@ -9619,8 +9608,9 @@ static void EmuNv2aRasterizeInlineArray(
         cxbx::nv2a::BuildPgraphInlineVertexFetchPlan(Layout),
         g_EmuNv2aTransformState,
         BeginOp, 0, VertexCount, nullptr,
-        reinterpret_cast<const BYTE*>(
-            g_EmuNv2aVertexSubmissionState.inlineWords.data()));
+        { reinterpret_cast<const BYTE*>(
+              g_EmuNv2aVertexSubmissionState.inlineWords.data()),
+          ByteCount });
 }
 
 static void EmuNv2aRasterizeImmediateVertices(
@@ -9651,8 +9641,9 @@ static void EmuNv2aRasterizeImmediateVertices(
         cxbx::nv2a::BuildPgraphInlineVertexFetchPlan(Layout),
         g_EmuNv2aTransformState,
         BeginOp, 0, VertexCount, nullptr,
-        reinterpret_cast<const BYTE*>(
-            g_EmuNv2aVertexSubmissionState.immediateWords.data()));
+        { reinterpret_cast<const BYTE*>(
+              g_EmuNv2aVertexSubmissionState.immediateWords.data()),
+          Batch.wordCount * sizeof(std::uint32_t) });
     g_EmuNv2aRasterizingImmediate = false;
 }
 
@@ -10112,7 +10103,7 @@ static void EmuNv2aRasterizeDrawArrays(
     const cxbx::nv2a::PgraphTransformState& TransformState,
     ULONG BeginOp, ULONG Start, ULONG Count,
     const std::uint32_t* Indices,
-    const BYTE* InlineData)
+    std::span<const BYTE> InlineData)
 {
     if(!EmuNv2aRasterEnabled() || BeginOp == 0 || Count < 3)
     {
@@ -10124,8 +10115,8 @@ static void EmuNv2aRasterizeDrawArrays(
     EmuNv2aRasterPerfScope PerfScope(EmuNv2aPerfEnabled());
 
     const char* DrawKind = g_EmuNv2aRasterizingImmediate ? "immediate"
-                                                         : (InlineData != nullptr ? "inline"
-                                                                                  : (Indices != nullptr ? "elements" : "draw_arrays"));
+                                                         : (!InlineData.empty() ? "inline"
+                                                                                : (Indices != nullptr ? "elements" : "draw_arrays"));
     if(!EmuNv2aDrawGate(DrawKind, BeginOp, Count))
     {
         return;
@@ -10305,14 +10296,9 @@ static void EmuNv2aRasterizeDrawArrays(
             .attributes[cxbx::nv2a::PgraphVertexPositionAttribute];
     ULONG VertexBase = EmuNv2aResolveDmaBase(
         static_cast<ULONG>(VertexFetchPlan.contextDmaVertex));
-    const bool Inline = InlineData != nullptr;
+    const bool Inline = !InlineData.empty();
     BYTE AttributeScratch[cxbx::nv2a::PgraphVertexAttributeCount]
                          [cxbx::nv2a::PgraphImmediateVertexAttributeStride] = {};
-    const EmuNv2aVertexAttributeMemoryContext AttributeMemory = {
-        InlineData,
-        VertexBase,
-        AttributeScratch,
-    };
     const ULONG PosStride = static_cast<ULONG>(Pos.stride);
     const ULONG PosType = static_cast<ULONG>(Pos.type);
     ULONG TexStride[EmuNv2aTextureStageCount] = {};
@@ -10561,7 +10547,7 @@ static void EmuNv2aRasterizeDrawArrays(
     }
 
     cxbx::nv2a::PalettedTextPass PalettedText = {};
-    PalettedText.inlineVertices = InlineData != nullptr;
+    PalettedText.inlineVertices = Inline;
     PalettedText.primitive = BeginOp;
     PalettedText.vertexCount = Count;
     PalettedText.textureOffset =
@@ -10957,24 +10943,11 @@ static void EmuNv2aRunPusher()
     g_EmuNv2aPusherRunCount++;
 
     ULONG GuardLimit = HostMode ? 0x100000 : 4096;
-    // Per-word EmuTryReadHost VirtualQuery's the address every 4-byte fetch --
-    // ~4M times per second at frame rate, which dominated the pusher. Resolve
-    // the host region once for this run and read words directly; words outside
-    // the region fall back to the general path.
-    BYTE* RunHostBase = nullptr;
-    ULONG RunHostEnd = 0;
-    if(HostMode)
-    {
-        MEMORY_BASIC_INFORMATION Info;
-        if(VirtualQuery((LPCVOID)Get, &Info, sizeof(Info)) == sizeof(Info) &&
-           Info.State == MEM_COMMIT &&
-           (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0)
-        {
-            RunHostBase = static_cast<BYTE*>(Info.BaseAddress);
-            RunHostEnd = static_cast<ULONG>(reinterpret_cast<uintptr_t>(Info.BaseAddress)) +
-                         static_cast<ULONG>(Info.RegionSize);
-        }
-    }
+    // CALL/JUMP can leave the ring for a long prebuilt command list. Cache
+    // the current readable region, refreshing on transitions in either
+    // direction so one out-of-ring call does not query every payload word.
+    ULONG RunHostBase = 0;
+    ULONG RunHostSize = 0;
     // The per-word flight record attaches a thread, reads the tick, and stores
     // into the crash ring -- hundreds of thousands of times per second at frame
     // rate. Unless the nv2a channel is actually tracing, skip it: the ring
@@ -11003,6 +10976,10 @@ static void EmuNv2aRunPusher()
             PusherState.methodState, PusherState.dataCount,
             PusherState.subroutine, Limit);
     }
+    const bool BatchInline = HostMode && !CXBX_NV2A_TRACE && !TracePush &&
+                             Capture == nullptr && !EmuNv2aMethodStatsEnabled() &&
+                             !cxbx::trace::IsEnabled(cxbx::trace::EventChannel(
+                                 cxbx::trace::Event::Nv2aMethod));
     for(ULONG Guard = 0; Guard < GuardLimit && PusherState.get != Put;
         Guard++)
     {
@@ -11017,13 +10994,26 @@ static void EmuNv2aRunPusher()
         }
 
         bool Fetched = false;
-        if(RunHostBase != nullptr &&
-           FetchAddress >= static_cast<ULONG>(reinterpret_cast<uintptr_t>(RunHostBase)) &&
-           FetchAddress + 4 <= RunHostEnd)
+        if(HostMode)
         {
-            Word = *reinterpret_cast<const ULONG*>(
-                RunHostBase + (FetchAddress - static_cast<ULONG>(reinterpret_cast<uintptr_t>(RunHostBase))));
-            Fetched = true;
+            if(RunHostSize < sizeof(Word) || FetchAddress < RunHostBase ||
+               FetchAddress - RunHostBase > RunHostSize - sizeof(Word))
+            {
+                MEMORY_BASIC_INFORMATION Info{};
+                RunHostSize = 0;
+                if(VirtualQuery(reinterpret_cast<LPCVOID>(FetchAddress), &Info, sizeof(Info)) == sizeof(Info) &&
+                   Info.State == MEM_COMMIT && (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0)
+                {
+                    RunHostBase = reinterpret_cast<ULONG>(Info.BaseAddress);
+                    RunHostSize = Info.RegionSize;
+                }
+            }
+            if(RunHostSize >= sizeof(Word) && FetchAddress >= RunHostBase &&
+               FetchAddress - RunHostBase <= RunHostSize - sizeof(Word))
+            {
+                memcpy(&Word, reinterpret_cast<const void*>(FetchAddress), sizeof(Word));
+                Fetched = true;
+            }
         }
         if(!Fetched &&
            (!cxbx::nv2a::IsPfifoDmaWordInRange(
@@ -11086,6 +11076,31 @@ static void EmuNv2aRunPusher()
                     static_cast<ULONG>(Step.subchannel),
                     static_cast<ULONG>(Step.method),
                     static_cast<ULONG>(Step.data));
+                // Only the first INLINE_ARRAY word has to pass through the
+                // callback state machine. The rest are contiguous vertex data.
+                // Retain scalar dispatch for partial packets and diagnostics.
+                if(BatchInline && Fetched &&
+                   Step.method == cxbx::nv2a::PgraphVertexSubmissionMethod::InlineArray &&
+                   g_EmuNv2aSubchannelClass[Step.subchannel] == NV_CLASS_KELVIN &&
+                   g_EmuNv2aTextureMethodLogCount >= g_EmuNv2aMethodLogBudget)
+                {
+                    auto& Vertices = g_EmuNv2aVertexSubmissionState;
+                    const ULONG Next = PusherState.get;
+                    const ULONG Remaining = RunHostSize - (FetchAddress - RunHostBase) - sizeof(Word);
+                    const auto Available = std::min<ULONG>({ Remaining / sizeof(Word), (Put - Next) / sizeof(Word),
+                                                             GuardLimit - Guard - 1,
+                                                             Vertices.inlineWords.size() - Vertices.inlineWordCount });
+                    const ULONG Words = cxbx::nv2a::ConsumePfifoRepeatedWords(PusherState, Available);
+                    if(Words != 0)
+                    {
+                        auto* Target = Vertices.inlineWords.data() + Vertices.inlineWordCount;
+                        memcpy(Target, reinterpret_cast<const void*>(Next), Words * sizeof(Word));
+                        Vertices.inlineWordCount += Words;
+                        EmuNv2aStoreRegister(NV_PGRAPH + Step.method, Target[Words - 1]);
+                        InterlockedExchangeAdd(&g_EmuPerfWords, Words);
+                        Guard += Words;
+                    }
+                }
             }
             if(PerfWord)
             {

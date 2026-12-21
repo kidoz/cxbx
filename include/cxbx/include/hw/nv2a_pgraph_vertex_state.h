@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace cxbx::nv2a
 {
@@ -122,6 +123,12 @@ struct PgraphVertexAttributeFetchRequest
 
 using PgraphVertexAttributeBytes =
     std::array<std::uint8_t, PgraphImmediateVertexAttributeStride>;
+
+[[nodiscard]] bool ReadInlineVertexAttribute(
+    std::span<const std::uint8_t> batch,
+    const PgraphVertexAttributeFetchRequest& request,
+    PgraphVertexAttributeBytes& bytes) noexcept;
+
 using PgraphVertexComponents =
     std::array<float, PgraphVertexAttributeComponentCount>;
 

@@ -70,6 +70,36 @@ void WriteAttributeFloat(
 
 int main() noexcept
 {
+    {
+        std::array<std::uint8_t, 20> batch{};
+        batch[4] = 0x11;
+        batch[8] = 0x22;
+        batch[12] = 0x33;
+        batch[16] = 0x44;
+        cxbx::nv2a::PgraphVertexAttributeFetchRequest request{};
+        request.source = cxbx::nv2a::PgraphVertexFetchSource::Inline;
+        request.fetchOffset = { true, 4 };
+        request.accessPlan.readPlan = { 0xB, 4, 0xFF };
+        cxbx::nv2a::PgraphVertexAttributeBytes bytes{};
+        if(!Expect(ReadInlineVertexAttribute(batch, request, bytes), "inline batch end") ||
+           !Expect(bytes[0] == 0x11 && bytes[4] == 0x22 && bytes[8] == 0xFF &&
+                       bytes[12] == 0x44,
+                   "inline component mask"))
+        {
+            return 1;
+        }
+        request.fetchOffset.relativeByteOffset = 5;
+        if(!Expect(!ReadInlineVertexAttribute(batch, request, bytes), "truncated inline batch"))
+        {
+            return 1;
+        }
+        request.fetchOffset.relativeByteOffset = UINT32_MAX;
+        if(!Expect(!ReadInlineVertexAttribute(batch, request, bytes), "inline offset overflow"))
+        {
+            return 1;
+        }
+    }
+
     using cxbx::nv2a::PgraphVertexMethod;
     using cxbx::nv2a::PgraphVertexState;
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <limits>
 
 namespace cxbx::nv2a
@@ -322,6 +323,31 @@ PgraphVertexAttributeBytes InitializePgraphVertexAttributeBytes(
     PgraphVertexAttributeBytes bytes{};
     bytes.fill(plan.initialByte);
     return bytes;
+}
+
+bool ReadInlineVertexAttribute(
+    std::span<const std::uint8_t> batch,
+    const PgraphVertexAttributeFetchRequest& request,
+    PgraphVertexAttributeBytes& bytes) noexcept
+{
+    const auto offset = request.fetchOffset.relativeByteOffset;
+    const auto& plan = request.accessPlan.readPlan;
+    if(!request.fetchOffset.valid || offset > batch.size() ||
+       GetPgraphVertexReadByteCount(plan.componentMask) > batch.size() - offset)
+    {
+        return false;
+    }
+    bytes.fill(plan.initialByte);
+    for(std::uint32_t i = 0; i < PgraphVertexAttributeComponentCount; ++i)
+    {
+        if((plan.componentMask & (1u << i)) != 0)
+        {
+            const auto start = i * sizeof(std::uint32_t);
+            std::memcpy(bytes.data() + start, batch.data() + offset + start,
+                        sizeof(std::uint32_t));
+        }
+    }
+    return true;
 }
 
 PgraphVertexAttributeByteSpan BuildPgraphVertexAttributeByteSpan(
