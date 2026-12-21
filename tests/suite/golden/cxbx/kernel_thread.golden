@@ -12,4 +12,7 @@ CHK ke.wait_notification_success PASS
 CHK ke.wait_notification_retained PASS
 CHK ke.wait_zero_timeout PASS
 CHK ke.delay_success PASS
-#result kernel_thread verdict=PASS checks=12 fail=0
+CHK rtl.cs_recursive_try PASS
+CHK rtl.cs_still_held PASS
+CHK rtl.cs_released PASS
+#result kernel_thread verdict=PASS checks=15 fail=0

@@ -3,7 +3,8 @@
 // kernel_thread - kernel threading / dispatcher-object HLE conformance. v1
 // self-checks the Ke*/Nt* dispatcher-object exports that CXBX patches via the
 // kernel thunk table: KeGetCurrentThread, KeInitializeEvent, KeSetEvent,
-// KeResetEvent, KeWaitForSingleObject, and KeDelayExecutionThread.
+// KeResetEvent, KeWaitForSingleObject, KeDelayExecutionThread, and recursive
+// Rtl critical-section ownership.
 //
 // This is a kernel-HLE probe (like kernel_cov), so it is untagged and runs
 // everywhere -- no GPU, no XDK libraries. Ground truth is encoded as checks
@@ -105,6 +106,20 @@ int main(void)
     NTSTATUS delay_st = KeDelayExecutionThread(KernelMode, FALSE, &delay);
     xt_ev("KeDelayExecutionThread = 0x%08lX", (unsigned long)delay_st);
     xt_check_u32("ke.delay_success", (uint32_t)STATUS_SUCCESS, (uint32_t)delay_st);
+
+    // Blocking and nonblocking entry must recognize the same thread.
+    RTL_CRITICAL_SECTION cs;
+    RtlInitializeCriticalSection(&cs);
+    RtlEnterCriticalSection(&cs);
+    BOOLEAN recursive = RtlTryEnterCriticalSection(&cs);
+    xt_check_bool("rtl.cs_recursive_try", 1, recursive != FALSE);
+    if(recursive)
+    {
+        RtlLeaveCriticalSection(&cs);
+    }
+    xt_check_u32("rtl.cs_still_held", 1u, (uint32_t)cs.RecursionCount);
+    RtlLeaveCriticalSection(&cs);
+    xt_check_u32("rtl.cs_released", 0u, (uint32_t)cs.RecursionCount);
 
     return xt_end();
 }

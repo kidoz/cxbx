@@ -3539,7 +3539,10 @@ extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_S
 // indefinitely. A host critical section blocks waiters on an event that the
 // releasing thread signals, so a waiter always gets through. The guest-visible
 // LockCount/RecursionCount/OwningThread fields are still mirrored for titles
-// that peek at them.
+// that peek at them. Both the table lock and the per-address lock require
+// host FS. In content-swap mode the Xbox IRQL slot overlays the Windows
+// thread ID, so a lock taken with guest FS can appear recursively owned
+// by another thread.
 struct EmuHostCriticalSectionEntry
 {
     ULONG GuestAddress;
@@ -3604,6 +3607,7 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
     }
 
     ULONG CurrentThread = (ULONG)(::ULONG_PTR)EmuGetCurrentThread();
+    EmuSwapFS(); // Host FS for table lookup and acquisition.
     CRITICAL_SECTION* HostLock = EmuHostLockForGuestCriticalSection((ULONG)CriticalSection);
 
     // A guest critical section is the one blocking primitive the SYNC wait
@@ -3623,9 +3627,7 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
         fflush(stdout);
     }
 
-    EmuSwapFS(); // Win2k/XP FS: the wait can block on the host lock's event
     EnterCriticalSection(HostLock);
-    EmuSwapFS(); // Xbox FS
 
     CriticalSection->OwningThread = CurrentThread;
     CriticalSection->RecursionCount++;
@@ -3638,6 +3640,7 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
                (LONG)CriticalSection->RecursionCount);
         fflush(stdout);
     }
+    EmuSwapFS(); // Xbox FS
 }
 
 extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION CriticalSection)
@@ -3646,9 +3649,11 @@ extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_S
         return FALSE;
 
     ULONG CurrentThread = (ULONG)(::ULONG_PTR)EmuGetCurrentThread();
+    EmuSwapFS(); // Host FS
     CRITICAL_SECTION* HostLock = EmuHostLockForGuestCriticalSection((ULONG)CriticalSection);
-
-    if(!TryEnterCriticalSection(HostLock))
+    const BOOL Acquired = TryEnterCriticalSection(HostLock);
+    EmuSwapFS(); // Xbox FS
+    if(!Acquired)
         return FALSE;
 
     CriticalSection->OwningThread = CurrentThread;
@@ -3702,7 +3707,9 @@ extern "C" VOID NTAPI EmuRtlLeaveCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
         CriticalSection->RecursionCount--;
     }
 
+    EmuSwapFS(); // Host FS
     LeaveCriticalSection(EmuHostLockForGuestCriticalSection((ULONG)CriticalSection));
+    EmuSwapFS(); // Xbox FS
 }
 
 extern "C" VOID NTAPI EmuRtlLeaveCriticalSectionAndRegion(xboxkrnl::PRTL_CRITICAL_SECTION CriticalSection)
