@@ -83,6 +83,7 @@
 #define NV_PGRAPH_INTR                 0x400100u
 #define NV_PGRAPH_INTR_EN              0x400140u
 #define NV_PGRAPH_STATUS               0x400700u // busy/idle
+#define NV_PGRAPH_PATT_COLOR0          0x400B10u
 #define NV_PGRAPH_FIFO                 0x400720u
 #define NV_PGRAPH_CTX_CONTROL          0x400144u
 #define NV_PFB_CFG0                    0x100200u
@@ -188,6 +189,7 @@ static inline const char* nv2a_reg_name(uint32_t off)
         { NV_PGRAPH_INTR, "PGRAPH_INTR" },
         { NV_PGRAPH_INTR_EN, "PGRAPH_INTR_EN" },
         { NV_PGRAPH_STATUS, "PGRAPH_STATUS" },
+        { NV_PGRAPH_PATT_COLOR0, "PGRAPH_PATT_COLOR0" },
         { NV_PGRAPH_FIFO, "PGRAPH_FIFO" },
         { NV_PGRAPH_CTX_CONTROL, "PGRAPH_CTX_CONTROL" },
         { NV_PFB_CFG0, "PFB_CFG0" },

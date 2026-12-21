@@ -3508,7 +3508,17 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
         EmuNv2aCopyImage(Blit, Data);
     }
 
-    EmuNv2aStoreRegister(NV_PGRAPH + (Method & 0x1FFC), Data);
+    // Native D3D pairs NV044_SET_MONOCHROME_COLOR0 with a backend
+    // semaphore and polls the pattern register for the same fence tag.
+    const ULONG Register = NV_PGRAPH + (Method & 0x1FFC);
+    if(Class == NV_CLASS_PATTERN && Method == 0x0310)
+    {
+        EmuNv2aStoreRegister(NV_PGRAPH_PATT_COLOR0, Data);
+    }
+    else if(Register != NV_PGRAPH_PATT_COLOR0)
+    {
+        EmuNv2aStoreRegister(Register, Data);
+    }
     EmuNv2aDispatchInsertedCallback(Subchannel, Method, Data);
 
     if(Class == NV_CLASS_KELVIN && Method == NV097_NO_OPERATION && Data != 0)
