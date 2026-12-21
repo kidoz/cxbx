@@ -52,9 +52,11 @@ error and when output goes to a file, and otherwise leaves the page the whole
 window. Recoverable failures are reported inline, because they can be read in
 context and dismissed; only decisions stay modal.
 
-The launcher applies a rose accent and a matching banner tint to the Windows
-light and dark themes. High contrast keeps the toolkit's system palette.
-Notice fills use the current window background as their base.
+The light and dark themes use the [CXBX cube](../branding/cxbx-icon.svg)
+palette. Navy and lime mark the primary action. Library tiles use mint for
+XBE files, blue for ISOs and lime for EXEs. Each tile also names the format.
+High contrast keeps the toolkit's system palette. Notice fills use the
+current window background as their base.
 
 ## Rendering ownership
 

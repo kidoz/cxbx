@@ -7,8 +7,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
-#include <iterator>
 #include <string>
 #include <utility>
 
@@ -72,17 +70,15 @@ class library_tile final : public nk::Button
             const nk::Rect cover{ a.x, a.y, a.width, 88 };
             ctx.push_rounded_clip(a, 14);
             ctx.push_rounded_clip(cover, 0);
-            // Stable colors distinguish files even when their names are similar.
-            static constexpr nk::Color hues[] = {
-                nk::Color::from_rgb(83, 171, 235), nk::Color::from_rgb(253, 113, 141),
-                nk::Color::from_rgb(145, 117, 244), nk::Color::from_rgb(34, 182, 149),
-                nk::Color::from_rgb(246, 147, 68)
-            };
-            const auto hue = hues[std::hash<std::string>{}(path_) % std::size(hues)];
+            // Match the three cube faces. The label also identifies the
+            // format when high contrast replaces the decorative colors.
+            const auto hue = theme_color(type_ == "XBE" ? "disc-xbe" : type_ == "ISO" ? "disc-iso"
+                                                                                      : "disc-exe",
+                                         surface);
             ctx.add_linear_gradient(cover, surface, hue, nk::Orientation::Horizontal);
             const float cx = cover.right() - 55, cy = cover.y + 56;
             auto groove = surface;
-            groove.a = 0.6F;
+            groove.a = 0.72F;
             ctx.add_rounded_rect({ cx - 52, cy - 52, 104, 104 }, groove, 52);
             for(float radius : { 12.F, 36.F, 39.F, 42.F, 45.F, 50.F })
             {
@@ -98,7 +94,7 @@ class library_tile final : public nk::Button
         const float width = std::max(0.F, a.right() - x - 12);
         const nk::FontDescriptor small{ .size = 11, .weight = nk::FontWeight::Bold };
         const float type_y = list_ ? a.y + (a.height - measure_text(type_, small).height) / 2 : a.y + 12;
-        ctx.add_text({ a.x + 14, type_y }, type_, is_sensitive() ? accent : ink, small);
+        ctx.add_text({ a.x + 14, type_y }, type_, ink, small);
         add_text_elided(ctx, { x, y }, label(), width, ink, font_);
         if(list_)
         {

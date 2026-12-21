@@ -417,12 +417,17 @@ class banner : public container
         ctx.add_linear_gradient(a, base, theme_color("banner-end", base), nk::Orientation::Horizontal);
         const float side = std::min(140.F, a.width * 0.21F);
         const float x = a.right() - 96, y = a.y + a.height * 0.5F;
-        auto ring = theme_color("accent", {});
-        ring.a = 0.11F;
-        for(int i = 0; i < 9; ++i)
+        // Follow the six edges of the cube. Fade the contours before they
+        // reach the banner text, even at the minimum window width.
+        auto line = theme_color("banner-line", nk::Color{ 0, 0, 0, 0 });
+        for(int i = 0; i < 6 && line.a > 0; ++i)
         {
-            const float radius = side * 0.56F + static_cast<float>(i * 10);
-            ctx.add_border({ x - radius, y - radius, 2 * radius, 2 * radius }, ring, 1, radius);
+            const float h = side * 0.56F + static_cast<float>(i * 13);
+            const float w = h * 0.88F;
+            ctx.add_path({ .points = { { x, y - h }, { x + w, y - h / 2 }, { x + w, y + h / 2 }, { x, y + h }, { x - w, y + h / 2 }, { x - w, y - h / 2 } },
+                           .closed = true },
+                         line, 1.25F);
+            line.a *= 0.75F;
         }
         if(!emblem_.empty())
         {
@@ -986,7 +991,9 @@ class launcher_ui
         emblem_pixels_ = load_emblem();
         auto body = std::make_shared<banner>(emblem_pixels_);
         auto heading = box(nk::Orientation::Horizontal, 10);
-        heading->append_child(nk::Badge::create("XBOX"));
+        auto platform = nk::Badge::create("XBOX");
+        platform->add_style_class("platform");
+        heading->append_child(platform);
         meta_ = nk::Label::create();
         meta_->add_style_class("muted");
         heading->append_child(meta_);
@@ -1120,6 +1127,59 @@ class launcher_ui
                                                            : std::to_string(count) + (count == 1 ? " match" : " matches"));
     }
 
+    static void install_palette(nk::Theme& theme, bool dark)
+    {
+        // The four colors of docs/branding/cxbx-icon.svg. Use dark ink on
+        // bright fills, and deeper shades for small text on light surfaces.
+        constexpr auto navy = nk::Color::from_rgb(16, 23, 50);
+        constexpr auto lime = nk::Color::from_rgb(189, 255, 55);
+        constexpr auto mint = nk::Color::from_rgb(50, 239, 182);
+        constexpr auto blue = nk::Color::from_rgb(91, 155, 255);
+        constexpr auto white = nk::Color::from_rgb(246, 249, 255);
+
+        const auto window = dark ? nk::Color::from_rgb(10, 16, 35) : white;
+        const auto card = dark ? nk::Color::from_rgb(22, 32, 60) : nk::Color::from_rgb(255, 255, 255);
+        const auto ink = dark ? white : navy;
+        const auto accent = dark ? mint : nk::Color::from_rgb(23, 80, 167);
+        const auto selection = over(card, blue, dark ? 0.24F : 0.16F);
+        theme.set_token("window-bg", window);
+        theme.set_token("layer-command-bg", card);
+        theme.set_token("layer-status-bg", window);
+        theme.set_token("surface-card", card);
+        theme.set_token("surface-panel", over(window, ink, 0.05F));
+        theme.set_token("surface-raised", dark ? over(card, blue, 0.08F) : card);
+        theme.set_token("surface-field", card);
+        theme.set_token("surface-hover", over(card, blue, 0.14F));
+        theme.set_token("surface-pressed", selection);
+        theme.set_token("border-subtle", over(card, ink, 0.14F));
+        theme.set_token("border-field", over(card, ink, 0.24F));
+        theme.set_token("border-strong", over(card, ink, 0.38F));
+        theme.set_token("text-primary", ink);
+        theme.set_token("text-secondary", over(ink, card, 0.32F));
+        theme.set_token("text-disabled", over(ink, card, 0.48F));
+        theme.set_token("focus-ring", dark ? blue : accent);
+        theme.set_token("accent", accent);
+        theme.set_token("accent-bg", dark ? lime : navy);
+        theme.set_token("accent-contrast", dark ? navy : white);
+        theme.set_token("accent-hover", dark ? over(lime, mint, 0.32F) : over(navy, blue, 0.26F));
+        theme.set_token("accent-pressed", dark ? mint : over(navy, blue, 0.42F));
+        theme.set_token("accent-soft", selection);
+        theme.set_token("banner-end", over(card, blue, dark ? 0.31F : 0.23F));
+        theme.set_token("banner-line", nk::Color{ blue.r, blue.g, blue.b, dark ? 0.60F : 0.54F });
+        theme.set_token("disc-xbe", over(card, mint, 0.62F));
+        theme.set_token("disc-iso", over(card, blue, 0.72F));
+        theme.set_token("disc-exe", over(card, lime, 0.60F));
+        theme.add_rule({ { .classes = { "badge", "platform" } }, { { "background", mint }, { "text-color", navy } } });
+        theme.add_rule({ { .classes = { "segmented-control" } },
+                         { { "selected-background", selection }, { "selected-border-color", over(card, blue, 0.55F) } } });
+        if(!dark)
+        {
+            theme.add_rule({ { .classes = { "button", "banner-action", "suggested" } }, { { "text-color", lime } } });
+        }
+        theme.add_rule({ { .classes = { "button", "banner-action", "suggested" }, .pseudo_state = nk::StateFlags::Disabled },
+                         { { "text-color", std::string("text-disabled") }, { "background", std::string("surface-panel") }, { "border-color", std::string("border-subtle") } } });
+    }
+
     void install_theme_rules()
     {
         // NodalKit 0.2.0's log view falls back to a dark background even under
@@ -1133,18 +1193,7 @@ class launcher_ui
         const auto scheme = nk::resolve_theme_selection(app_.theme_selection(), app_.system_preferences());
         if(!scheme.high_contrast)
         {
-            const bool dark = scheme.color_scheme == nk::ColorScheme::Dark;
-            const auto accent = dark ? nk::Color::from_rgb(255, 121, 160) : nk::Color::from_rgb(165, 29, 82);
-            theme->set_token("window-bg", dark ? nk::Color::from_rgb(15, 15, 21) : nk::Color::from_rgb(246, 244, 249));
-            theme->set_token("surface-card", dark ? nk::Color::from_rgb(33, 32, 43) : nk::Color::from_rgb(255, 255, 255));
-            theme->set_token("accent", accent);
-            theme->set_token("accent-bg", accent);
-            theme->set_token("focus-ring", accent);
-            theme->set_token("accent-hover", over(accent, token_color("text-primary", accent), 0.12F));
-            theme->set_token("accent-pressed", over(accent, token_color("text-primary", accent), 0.24F));
-            const auto tint = dark ? nk::Color::from_rgb(80, 36, 65) : nk::Color::from_rgb(252, 215, 231);
-            theme->set_token("accent-soft", tint);
-            theme->set_token("banner-end", tint);
+            install_palette(*theme, scheme.color_scheme == nk::ColorScheme::Dark);
         }
         theme->add_rule({ { .classes = { "button", "banner-action" } },
                           { { "corner-radius", 20.F }, { "min-height", 40.F }, { "min-width", 104.F } } });
