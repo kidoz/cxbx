@@ -95,6 +95,32 @@ int main() noexcept
         return 1;
     }
 
+    // A pre-scaled composite matrix still needs the perspective divide
+    // and subpixel viewport offset when the XDK clears the scale vector.
+    PgraphTransformState prescaled{};
+    prescaled.compositeMatrix[5] = 1.75f;
+    prescaled.viewportOffset = { 0.03125f, 28.5f, 0.0f, 0.0f };
+    for(const auto& scale : { std::array{ 0.0f, -0.0f, 0.0f, 0.0f },
+                              std::array{ 320.0f, -398.5f, 1.0f, 0.0f } })
+    {
+        prescaled.viewportScale = scale;
+        const auto projected = cxbx::nv2a::TransformPgraphFixedFunctionPosition(
+            prescaled, { { 480.0f, 160.0f, 1.0f, 2.0f }, true });
+        if(projected.screenPosition != std::array{ 240.03125f, 168.5f, 0.5f })
+        {
+            std::fprintf(stderr, "pre-scaled composite position changed\n");
+            return 1;
+        }
+    }
+
+    const auto clip = cxbx::nv2a::TransformPgraphFixedFunctionPosition(
+        prescaled, { { 1.0f, 0.0f, 1.0f, 2.0f } });
+    if(clip.screenPosition != std::array{ 160.03125f, 28.5f, 0.5f })
+    {
+        std::fprintf(stderr, "clip-space viewport scale was ignored\n");
+        return 1;
+    }
+
     PgraphTransformState transformState{};
     transformState.compositeMatrix = {
         1.0f,

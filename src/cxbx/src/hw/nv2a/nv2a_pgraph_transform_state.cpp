@@ -149,18 +149,13 @@ PgraphFixedFunctionTransformResult TransformPgraphFixedFunctionPosition(
     {
         result.inverseW = 1.0f / homogeneousW;
     }
-    // Hardware model (uniform for fixed-function, program, and pass-through
-    // output): homogeneous clip -> perspective divide -> viewport scale ->
-    // viewport offset. Probes pin this for clip-space inputs (nv2a_transform,
-    // nv2a_vp); nv2a_fixed folds the scale into its composite matrix and
-    // pushes an identity-ish clip mapping.
+    // Some XDK composites already incorporate the viewport scale. The
+    // registers may still contain values from a programmable draw.
+    const float scaleX = input.viewportScaleBakedIn ? 1.0f : state.viewportScale[0];
+    const float scaleY = input.viewportScaleBakedIn ? 1.0f : state.viewportScale[1];
     result.screenPosition = {
-        result.homogeneousPosition[0] * result.inverseW *
-                state.viewportScale[0] +
-            state.viewportOffset[0],
-        result.homogeneousPosition[1] * result.inverseW *
-                state.viewportScale[1] +
-            state.viewportOffset[1],
+        result.homogeneousPosition[0] * result.inverseW * scaleX + state.viewportOffset[0],
+        result.homogeneousPosition[1] * result.inverseW * scaleY + state.viewportOffset[1],
         result.homogeneousPosition[2] * result.inverseW,
     };
     return result;

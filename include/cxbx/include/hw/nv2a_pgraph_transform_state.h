@@ -57,6 +57,7 @@ struct PgraphTransformState
 struct PgraphFixedFunctionTransformInput
 {
     std::array<float, PgraphTransformVectorComponentCount> position{};
+    bool viewportScaleBakedIn = false;
 };
 
 struct PgraphFixedFunctionTransformResult

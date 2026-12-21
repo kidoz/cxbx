@@ -7954,7 +7954,7 @@ EmuNv2aBuildFixedFunctionRasterVertex(
     const cxbx::nv2a::PgraphTransformState& TransformState)
 {
     const cxbx::nv2a::PgraphFixedFunctionTransformInput
-        TransformInput{ Input.position };
+        TransformInput{ Input.position, g_EmuSoulCaliburProfile };
     const cxbx::nv2a::PgraphFixedFunctionTransformResult Transform =
         cxbx::nv2a::TransformPgraphFixedFunctionPosition(
             TransformState, TransformInput);
