@@ -294,6 +294,8 @@ void main()
     }
     vec4 regs[16];
     for(uint i = 0u; i < 16u; ++i) { regs[i] = vec4(0); }
+    // FOG.a is the blend factor in the final register combiner.
+    regs[3].a = clamp(fogValue, 0.0, 1.0);
     regs[4] = color;
     for(uint i = 0u; i < 4u; ++i) { regs[8u + i] = sampled[i]; }
     regs[12].a = sampled[0].a;

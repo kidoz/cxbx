@@ -408,7 +408,18 @@ bool Run(const char* scenario)
         }
         // Disabling fog leaves the raw shade even with a fogged vertex.
         vk::RendererSetFogState(0, 0, 0u, 0x3F800000u, 0x3F800000u);
-        return fogQuad(136, 8, 0.0f) && Pixel(140, 16, Red);
+        if(!fogQuad(136, 8, 0.0f) || !Pixel(140, 16, Red))
+        {
+            return false;
+        }
+        // FOG.a * diffuse + (1 - FOG.a) * FOG.rgb. Without a fog
+        // coordinate the combiner should retain the diffuse color.
+        std::array<std::uint32_t, 60> shader = {};
+        shader[53] = 1;
+        shader[8] = 0x13040300;
+        shader[9] = 0x00001400;
+        vk::RendererSetPixelShader(shader.data());
+        return Draw(168, 8, Red) && Pixel(176, 16, Red);
     }
     if(std::strcmp(scenario, "cube") == 0)
     {

@@ -8283,7 +8283,11 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     {
         Color = EmuNv2aRunStage0Combiner(Target, Diffuse, Textures);
     }
-    if(Target->FinalCombiner && Target->CombinerMode != EmuNv2aCombinerMaskedModulate)
+    // With no fog input, fog.a * constant0 + (1 - fog.a) * r0
+    // passes R0 through unchanged when G also selects R0.a.
+    if(Target->FinalCombiner && Target->CombinerMode != EmuNv2aCombinerMaskedModulate &&
+       !(Target->FinalCombinerCw0 == 0x13010C00u &&
+         ((Target->FinalCombinerCw1 >> 8) & 0xFFu) == 0x1Cu))
     {
         cxbx::nv2a::FinalCombinerRegisters Registers = {};
         Registers.constant0 = Target->CombinerFactor0;
