@@ -3833,6 +3833,7 @@ static volatile LONG g_EmuSystemMemoryArenaState = 0;
 // into an unrelated allocation (and NFS Underground's GPU-idle poll of
 // "physical" 0x00100410 was the same collision from the other side).
 static ULONG g_EmuNextContiguousPhysicalAddress = 0x02000000;
+static std::mutex g_EmuContiguousAllocationMutex;
 static const ULONG EmuPageSize = 0x1000;
 static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
 // Texture and palette allocations can occupy a single page each. Keep a
@@ -4228,6 +4229,7 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
         Address = VirtualAlloc(NULL, Size, MEM_COMMIT | MEM_RESERVE,
                                PAGE_READWRITE);
     }
+    EmuTrackContiguousMemoryAllocation(Address, Size);
     return Address;
 }
 
@@ -4256,9 +4258,7 @@ extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alig
         return NULL;
     }
 
-    PVOID Address = EmuAllocateContiguous(AllocationSize, Alignment);
-    EmuTrackContiguousMemoryAllocation(Address, AllocationSize);
-    return Address;
+    return EmuAllocateContiguous(AllocationSize, Alignment);
 }
 
 static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
@@ -9254,7 +9254,6 @@ XBSYSAPI EXPORTNUM(165) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     {
         pRet = EmuAllocateContiguous(AllocationSize, 0x4000);
     }
-    EmuTrackContiguousMemoryAllocation(pRet, AllocationSize);
 
     // Large contiguous blocks are display/render surfaces (D3D8 front/back
     // buffers). The framebuffer-sized one (~640x480xbpp) is where the frame
@@ -9315,7 +9314,6 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     {
         pRet = EmuAllocateContiguous(AllocationSize, Alignment);
     }
-    EmuTrackContiguousMemoryAllocation(pRet, AllocationSize);
 
     // Large contiguous blocks are display/render surfaces (D3D8 front/back
     // buffers). The framebuffer-sized one (~640x480xbpp) is where the frame
@@ -9531,7 +9529,12 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
     }
 #endif
 
-    PVOID AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
+    PVOID AllocationAddress;
+    {
+        const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
+        AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
+        EmuUntrackContiguousMemoryAllocation(AllocationAddress);
+    }
     if(AllocationAddress == NULL)
     {
         static ULONG UnknownFreeLogCount = 0;
@@ -9560,7 +9563,6 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
         fflush(stdout);
     }
 
-    EmuUntrackContiguousMemoryAllocation(AllocationAddress);
     if(EmuIsLowXboxRam(AllocationAddress))
     {
         // Deliberately keep the pages committed. Two reasons:
