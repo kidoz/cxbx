@@ -2080,6 +2080,7 @@ static void EmuAppendRecordedDraw(EmuRecordedPushBuffer& recording,
 // Byte offset of EmuVshCpuVertex::fogValue (declared below the recorded-draw
 // replay that consumes it); pinned to the layout by the static_assert at the
 // definition.
+constexpr unsigned int kEmuVshCpuVertexSpecularOffset = 24;
 constexpr unsigned int kEmuVshCpuVertexFogOffset = 140;
 
 static void EmuRecordPushBufferDraw(XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
@@ -2149,7 +2150,7 @@ static bool EmuReplayRecordedDraws(const EmuRecordedPushBuffer& recording)
                                           draw.primitiveCount,
                                           draw.vertices.data(), draw.stride,
                                           20, 28, 4,
-                                          kEmuVshCpuVertexFogOffset);
+                                          kEmuVshCpuVertexFogOffset, kEmuVshCpuVertexSpecularOffset);
         }
         return true;
     }
@@ -16190,11 +16191,11 @@ struct EmuVshCpuVertex
     float clipPosition[4];
     float diffuseComponents[4];
     float specularComponents[4];
-    // The program's o[FOG] output (raw float; specular alpha keeps the packed
-    // copy). The backend draw reads it at this offset.
+    // o[FOG] and oD1.a are independent program outputs.
     float fogValue;
 };
 
+static_assert(offsetof(EmuVshCpuVertex, specular) == kEmuVshCpuVertexSpecularOffset);
 static_assert(offsetof(EmuVshCpuVertex, fogValue) ==
                   kEmuVshCpuVertexFogOffset,
               "recorded draws replay with a baked-in fog offset");
@@ -16923,7 +16924,7 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                 cxbx::d3d8::HostBackendDrawUP(
                     primitiveType, primitiveCount, drawVertices,
                     sizeof(EmuVshCpuVertex), 20, 28 /*texCoords[0]*/, 4,
-                    offsetof(EmuVshCpuVertex, fogValue));
+                    offsetof(EmuVshCpuVertex, fogValue), offsetof(EmuVshCpuVertex, specular));
                 result = D3D_OK;
             }
             if(SUCCEEDED(result))
@@ -17120,9 +17121,8 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
         std::copy(std::begin(position), std::end(position), vertex.clipPosition);
         std::copy(&colors[0], &colors[4], vertex.diffuseComponents);
         std::copy(&colors[4], &colors[8], vertex.specularComponents);
-        vertex.specularComponents[3] = XTL::VshDiagnostics::SelectRasterOutput(
+        vertex.fogValue = XTL::VshDiagnostics::SelectRasterOutput(
             rasterOutputs.fog, rasterOutputs.fogWriteMask, 1.0f);
-        vertex.fogValue = vertex.specularComponents[3];
         const float pointSize = XTL::VshDiagnostics::SelectRasterOutput(
             rasterOutputs.pointSize, rasterOutputs.pointSizeWriteMask, defaultPointSize);
         vertex.pointSize = XTL::VshDiagnostics::ClampPointSize(

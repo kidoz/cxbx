@@ -470,13 +470,13 @@ void HostBackendDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                        unsigned int diffuseOffset,
                        unsigned int texCoordOffset,
                        unsigned int texCoordSets,
-                       unsigned int fogOffset)
+                       unsigned int fogOffset, unsigned int specularOffset)
 {
     if(HostBackendRenders())
     {
         vulkan::RendererDrawUP(primitiveType, primitiveCount, data, stride,
                                diffuseOffset, texCoordOffset, texCoordSets,
-                               fogOffset);
+                               fogOffset, specularOffset);
     }
 }
 

@@ -67,7 +67,8 @@ void HostBackendClear(unsigned int flags, unsigned int color, float z,
 // Draws CPU vertices: position float4 (x, y, z, rhw) at offset 0, optional
 // D3DCOLOR diffuse at diffuseOffset (0xFFFFFFFF = none), optional float2
 // texcoord at texCoordOffset (0xFFFFFFFF = none), and an optional per-vertex
-// o[FOG] float at fogOffset (0xFFFFFFFF = none: the draw cannot fog).
+// o[FOG] float at fogOffset. Optional secondary D3DCOLOR uses the same
+// absent offset, 0xFFFFFFFF.
 // primitiveType uses the host D3DPRIMITIVETYPE enumeration and
 // primitiveCount follows DrawPrimitiveUP semantics. Unsupported layouts are
 // dropped with a one-time warning.
@@ -76,7 +77,8 @@ void HostBackendDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                        unsigned int diffuseOffset,
                        unsigned int texCoordOffset,
                        unsigned int texCoordSets,
-                       unsigned int fogOffset);
+                       unsigned int fogOffset,
+                       unsigned int specularOffset = 0xFFFFFFFFu);
 
 // Draws indexed CPU vertices: same vertex layout rules as
 // HostBackendDrawUP with vertexCount vertices in the block, indexCount

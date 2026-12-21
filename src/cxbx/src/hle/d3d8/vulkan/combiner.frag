@@ -23,6 +23,7 @@ layout(push_constant) uniform DrawState
 layout(location = 0) in vec4 color;
 layout(location = 1) in vec4 texCoord[4];
 layout(location = 5) in float fogValue;
+layout(location = 6) in vec4 specular;
 layout(location = 0) out vec4 outColor;
 
 vec4 constantColor(uint packed, uint mapping)
@@ -302,6 +303,7 @@ void main()
     // The final combiner can read both the fog color and its blend factor.
     regs[3] = fogRegister();
     regs[4] = color;
+    regs[5] = specular;
     for(uint i = 0u; i < 4u; ++i) { regs[8u + i] = sampled[i]; }
     regs[12].a = sampled[0].a;
     for(uint stage = 0u; stage < min(comb.meta.x & 15u, 8u); ++stage)

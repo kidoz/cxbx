@@ -1065,7 +1065,7 @@ bool Run(const char* scenario)
                 v.rhw = 0.0016238f;
                 v.pointSize = 1.0f;
                 v.diffuse = 0xFF000000u; // r0 = t0 never reads it
-                v.specular = 0xFF000000u;
+                v.specular = 0x804080C0u;
                 for(std::uint32_t set = 0; set < 4; ++set)
                 {
                     // Only set 0 is sampled; the rest must stay inert even
@@ -1086,7 +1086,7 @@ bool Run(const char* scenario)
             return vk::RendererDrawUP(4, 2, verts.data(), sizeof(CpuVertex),
                                       offsetof(CpuVertex, diffuse),
                                       offsetof(CpuVertex, texCoords), 4,
-                                      offsetof(CpuVertex, fogValue));
+                                      offsetof(CpuVertex, fogValue), offsetof(CpuVertex, specular));
         };
         const float quadrant[4][4] = { { 0, 0, 0, 1 }, { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 1, 1, 0, 1 } };
         const float whiteTexel[4][4] = { { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 }, { 0.75f, 0.75f, 0, 1 } };
@@ -1123,8 +1123,19 @@ bool Run(const char* scenario)
             return false;
         }
         vk::RendererSetRasterState(22, 1); // D3DCULL_NONE
-        return quad(16, 176, 0.9998686f, quadrant, 1.0f, true) &&
-               Pixel(48, 208, Red);
+        if(!quad(16, 176, 0.9998686f, quadrant, 1.0f, true) || !Pixel(48, 208, Red))
+        {
+            return false;
+        }
+        // The secondary color feeds V1 independently of the fog coordinate.
+        // Blend V1 * T0 with green via FOG.a, preserving V1.a.
+        shader[34] = 0x05200000;
+        shader[8] = 0x130F0300;
+        shader[9] = 0x0C081500;
+        vk::RendererSetPixelShader(shader.data());
+        vk::RendererSetFogState(1, 0, 0, 0x3F800000u, 0x3F800000u);
+        return quad(176, 176, 0.5f, whiteTexel, 0.25f, false) &&
+               Pixel(208, 208, 0x8010DF30u, true, 1);
     }
     return false;
 }

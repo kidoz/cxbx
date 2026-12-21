@@ -37,6 +37,7 @@ constexpr unsigned int kTriangleList = 4;
 constexpr unsigned int kTriangleStrip = 5;
 constexpr unsigned int kTriangleFan = 6;
 constexpr unsigned int kNoDiffuse = 0xFFFFFFFFu;
+constexpr unsigned int kNoSpecular = 0xFFFFFFFFu;
 constexpr unsigned int kNoFog = 0xFFFFFFFFu;
 constexpr unsigned int kNoTexCoord = 0xFFFFFFFFu;
 constexpr unsigned int kVertexStagingInitial = 256 * 1024;
@@ -53,7 +54,7 @@ constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kMaxDescriptorSets = 512;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
-using PipelineKey = std::array<unsigned int, 12>;
+using PipelineKey = std::array<unsigned int, 13>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
 constexpr unsigned int kDefaultColorOp = 4;    // D3DTOP_MODULATE
@@ -384,14 +385,14 @@ VkBlendFactor BlendFactor(unsigned int value)
 bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
                     unsigned int stride, bool hasDiffuse,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset)
+                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
 {
     VkVertexInputBindingDescription binding = {};
     binding.binding = 0;
     binding.stride = stride;
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    VkVertexInputAttributeDescription attributes[7] = {};
+    VkVertexInputAttributeDescription attributes[8] = {};
     attributes[0].location = 0;
     attributes[0].binding = 0;
     attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -448,7 +449,7 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     // The CPU vertex execution's o[FOG] output rides a trailing float
     // (EmuVshCpuVertex::fogValue); raw FVF draws have none and bind the
     // same one-byte pad -- the vertex shader substitutes a no-fog 1.0
-    // through the fogBits push constant.
+    // through the attributeBits push constant.
     attributes[attributeCount].location = 6;
     attributes[attributeCount].binding = 0;
     if(fogOffset != kNoFog)
@@ -461,6 +462,13 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
         attributes[attributeCount].format = VK_FORMAT_R8_UNORM;
         attributes[attributeCount].offset = 0;
     }
+    ++attributeCount;
+
+    attributes[attributeCount].location = 7;
+    attributes[attributeCount].binding = 0;
+    attributes[attributeCount].format =
+        specularOffset != kNoSpecular ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
+    attributes[attributeCount].offset = specularOffset != kNoSpecular ? specularOffset : 0;
     ++attributeCount;
 
     VkPipelineVertexInputStateCreateInfo vertexInput = {};
@@ -595,7 +603,7 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
 
 VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                        unsigned int diffuseOffset, unsigned int texCoordOffset,
-                       unsigned int texCoordSets, unsigned int fogOffset)
+                       unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
 {
     VkPrimitiveTopology topology;
     switch(primitiveType)
@@ -623,7 +631,7 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                               diffuseOffset, texCoordOffset, g_R.blendEnable ? 1u : 0u,
                               g_R.sourceBlend, g_R.destinationBlend, g_R.blendOp,
                               g_R.colorWriteMask, g_R.cullMode, texCoordSets,
-                              fogOffset };
+                              fogOffset, specularOffset };
     auto found = g_R.pipelines.find(key);
     if(found != g_R.pipelines.end())
     {
@@ -631,7 +639,7 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
     }
     return CreatePipeline(key, topology, stride, diffuseOffset != kNoDiffuse,
                           diffuseOffset, texCoordOffset, texCoordSets,
-                          fogOffset)
+                          fogOffset, specularOffset)
                ? g_R.pipelines[key]
                : VK_NULL_HANDLE;
 }
@@ -1967,7 +1975,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     // by the vertex (viewport) and fragment (stage cascade) stages.
     VkPushConstantRange pushRanges[2] = {};
     // The vertex SPIR-V declares the viewport, the per-draw texcoord layout
-    // mode at 96, and the fog-supplied flag at 100 (one block, [0,104)). The
+    // mode at 96, and the attribute flags at 100 (one block, [0,104)). The
     // fragment SPIR-V declares the full block over [0,96]. Two ranges, one
     // per stage; the overlap in [0,96] is legal because the stages differ.
     pushRanges[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
@@ -2955,11 +2963,13 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
 static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
                             unsigned int diffuseOffset,
                             unsigned int texCoordOffset, unsigned int texCoordSets,
-                            unsigned int fogOffset,
+                            unsigned int fogOffset, unsigned int specularOffset,
                             const void* data, VkDeviceSize bytes,
                             VkDeviceSize* outOffset)
 {
-    if((stride < 16) || (diffuseOffset != kNoDiffuse && diffuseOffset + 4 > stride))
+    if(stride < 16 || (diffuseOffset != kNoDiffuse && diffuseOffset > stride - 4) ||
+       (specularOffset != kNoSpecular && specularOffset > stride - 4) ||
+       (fogOffset != kNoFog && fogOffset > stride - 4))
     {
         if(!g_R.unsupportedLogged)
         {
@@ -3083,7 +3093,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     }
 
     VkPipeline pipeline = PipelineFor(primitiveType, stride, diffuseOffset,
-                                      texCoordOffset, texCoordSets, fogOffset);
+                                      texCoordOffset, texCoordSets, fogOffset, specularOffset);
     if(pipeline == VK_NULL_HANDLE)
     {
         return false;
@@ -3114,9 +3124,10 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     const std::uint32_t texCoordSetsPush = texCoordSets;
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT, 96, 4, &texCoordSetsPush);
-    const std::uint32_t fogBitsPush = fogOffset != kNoFog ? 1u : 0u;
+    const std::uint32_t attributeBits = (fogOffset != kNoFog ? 1u : 0u) |
+                                        (specularOffset != kNoSpecular ? 2u : 0u);
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
-                       VK_SHADER_STAGE_VERTEX_BIT, 100, 4, &fogBitsPush);
+                       VK_SHADER_STAGE_VERTEX_BIT, 100, 4, &attributeBits);
 
     // Fresh descriptor set per draw (pool resets after each frame submit):
     // the four stage textures plus the combiner-config UBO slot.
@@ -3255,7 +3266,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
 bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     const void* data, unsigned int stride,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset)
+                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || data == nullptr || primitiveCount == 0 || stride == 0)
@@ -3287,7 +3298,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
     }
     VkDeviceSize offset = 0;
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
-                        texCoordSets, fogOffset, data,
+                        texCoordSets, fogOffset, specularOffset, data,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
                         &offset))
     {
@@ -3406,7 +3417,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     // RecordDrawState may itself submit on vertex/constant-ring exhaustion.
     VkDeviceSize offset = 0;
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
-                        texCoordSets, fogOffset, vertexData,
+                        texCoordSets, fogOffset, kNoSpecular, vertexData,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
                         &offset))
     {
