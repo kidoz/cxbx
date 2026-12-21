@@ -53,6 +53,8 @@ XisoResult xiso_open(const std::string& path, XisoImage& out_img, bool verbose =
 
 using XisoVisitor = std::function<void(const xiso_entry&, const std::string&, int)>;
 bool xiso_walk(const XisoImage& image, const XisoVisitor& visit);
+// Scan only the root table for launch metadata, without touching subdirectories.
+bool xiso_walk_root(const XisoImage& image, const XisoVisitor& visit);
 bool xiso_read_exact(std::ifstream& stream, void* buffer, std::size_t size);
 
 // Print the directory tree (path + size + type) to stdout.

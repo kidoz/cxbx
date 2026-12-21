@@ -16,12 +16,15 @@ error preservation, EXE import, patch and save/reopen PE equivalence, logo I/O,
 information dumps, and the title, title ID, and header flags reported before
 and after each patch and after close. Its synthetic Xbox disc checks boot
 selection, directory metadata, on-demand reads, failed opens, Save As and
-cache cleanup. `launcher-ui-smoke` and
+cache cleanup. Separate preview checks cover DXT1 and swizzled icons,
+thumbnail changes, duplicate title IDs, malformed resources, and disk cache
+reuse and recovery. `launcher-ui-smoke` and
 `launcher-ui-document` exercise real windows, settings dialogs, Escape
 cancellation, dirty-document prompts, the log shortcut, and a dropped file.
 They use an isolated in-memory history and suppress configuration persistence.
 The document run adds sample paths to test type filters, case-insensitive
-search, sorting, view changes and keyboard activation of a library entry.
+search, title ID lookup, sorting, view changes and keyboard activation of a
+library entry. Smoke tests skip the persistent artwork cache.
 The `ui` suite requires a desktop session. Use `--no-suite ui` for host-only
 checks.
 

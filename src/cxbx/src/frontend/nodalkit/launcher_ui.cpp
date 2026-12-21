@@ -400,6 +400,12 @@ std::shared_ptr<container> spacer()
 class banner : public container
 {
   public:
+    void set_preview(preview_ptr value)
+    {
+        preview_ = std::move(value);
+        queue_redraw();
+    }
+
     explicit banner(const std::vector<std::uint32_t>& pixels) : emblem_(pixels)
     {
         auto layout = std::make_unique<nk::BoxLayout>(nk::Orientation::Vertical);
@@ -417,21 +423,30 @@ class banner : public container
         ctx.add_linear_gradient(a, base, theme_color("banner-end", base), nk::Orientation::Horizontal);
         const float side = std::min(140.F, a.width * 0.21F);
         const float x = a.right() - 96, y = a.y + a.height * 0.5F;
-        // Follow the six edges of the cube. Fade the contours before they
-        // reach the banner text, even at the minimum window width.
-        auto line = theme_color("banner-line", nk::Color{ 0, 0, 0, 0 });
-        for(int i = 0; i < 6 && line.a > 0; ++i)
+        if(const auto* icon = title_icon(preview_))
         {
-            const float h = side * 0.56F + static_cast<float>(i * 13);
-            const float w = h * 0.88F;
-            ctx.add_path({ .points = { { x, y - h }, { x + w, y - h / 2 }, { x + w, y + h / 2 }, { x, y + h }, { x - w, y + h / 2 }, { x - w, y - h / 2 } },
-                           .closed = true },
-                         line, 1.25F);
-            line.a *= 0.75F;
+            const nk::Rect frame{ x - side / 2, y - side / 2, side, side };
+            ctx.add_rounded_rect({ frame.x - 4, frame.y - 4, side + 8, side + 8 }, base, 21);
+            draw_art(ctx, preview_, *icon, frame, 18);
         }
-        if(!emblem_.empty())
+        else
         {
-            ctx.add_image({ x - side / 2, y - side / 2, side, side }, emblem_.data(), kEmblemSource, kEmblemSource, nk::ScaleMode::Bilinear);
+            // Follow the six edges of the cube. Fade the contours before they
+            // reach the banner text, even at the minimum window width.
+            auto line = theme_color("banner-line", nk::Color{ 0, 0, 0, 0 });
+            for(int i = 0; i < 6 && line.a > 0; ++i)
+            {
+                const float h = side * 0.56F + static_cast<float>(i * 13);
+                const float w = h * 0.88F;
+                ctx.add_path({ .points = { { x, y - h }, { x + w, y - h / 2 }, { x + w, y + h / 2 }, { x, y + h }, { x - w, y + h / 2 }, { x - w, y - h / 2 } },
+                               .closed = true },
+                             line, 1.25F);
+                line.a *= 0.75F;
+            }
+            if(!emblem_.empty())
+            {
+                ctx.add_image({ x - side / 2, y - side / 2, side, side }, emblem_.data(), kEmblemSource, kEmblemSource, nk::ScaleMode::Bilinear);
+            }
         }
         ctx.pop_container();
         container::snapshot(ctx);
@@ -439,6 +454,7 @@ class banner : public container
 
   private:
     const std::vector<std::uint32_t>& emblem_;
+    preview_ptr preview_;
 };
 
 // A themed surface around one child that lays itself out. With the "card"
@@ -535,14 +551,6 @@ class surface : public nk::Widget
     float minimum_ = std::numeric_limits<float>::infinity();
     float natural_ = std::numeric_limits<float>::infinity();
     float width_slack_ = 0.0F;
-};
-
-// Two integer steps keep the 100 x 17 logo crisp in the compact banner.
-class logo_view : public nk::ImageView
-{
-  public:
-    logo_view() = default;
-    nk::SizeRequest measure(const nk::Constraints&) const override { return { 202, 36, 202, 36 }; }
 };
 
 class emblem_view : public nk::ImageView
@@ -713,7 +721,8 @@ class launcher_ui
     std::shared_ptr<surface> page_, pane_;
     std::shared_ptr<nk::ScrollArea> viewport_;
     std::shared_ptr<nk::Button> welcome_open_, import_, settings_, open_, save_, start_;
-    std::shared_ptr<logo_view> logo_;
+    std::shared_ptr<banner> banner_;
+    std::shared_ptr<title_banner> thumbnail_;
     std::shared_ptr<display_label> title_, path_;
     std::shared_ptr<nk::Label> meta_;
     std::shared_ptr<nk::Badge> modified_;
@@ -723,8 +732,12 @@ class launcher_ui
     struct library_entry
     {
         std::string label, path, command;
-        std::string type;
+        std::string type, id;
+        preview_ptr preview;
     };
+    using previews = std::vector<preview_ptr>;
+    std::future<previews> preview_job_;
+    bool previews_pending_ = false;
     std::vector<library_entry> library_;
     std::shared_ptr<nk::SearchField> filter_;
     std::shared_ptr<nk::SegmentedControl> format_, order_, view_;
@@ -966,7 +979,7 @@ class launcher_ui
         brand->set_vertical_size_policy(nk::SizePolicy::Expanding);
         bar->append_child(brand);
         filter_ = nk::SearchField::create("Search library");
-        filter_->set_tooltip("Find a file or folder (Ctrl+F)");
+        filter_->set_tooltip("Search by title, ID or path (Ctrl+F)");
         filter_->add_style_class("library-search");
         filter_->set_horizontal_size_policy(nk::SizePolicy::Expanding);
         (void)filter_->on_text_changed().connect([this](std::string_view)
@@ -990,6 +1003,7 @@ class launcher_ui
     {
         emblem_pixels_ = load_emblem();
         auto body = std::make_shared<banner>(emblem_pixels_);
+        banner_ = body;
         auto heading = box(nk::Orientation::Horizontal, 10);
         auto platform = nk::Badge::create("XBOX");
         platform->add_style_class("platform");
@@ -1009,11 +1023,8 @@ class launcher_ui
         path_->add_style_class("muted");
         body->append_child(path_);
 
-        logo_ = std::make_shared<logo_view>();
-        logo_->set_scale_mode(nk::ScaleMode::IntegerNearest);
-        logo_->set_preserve_aspect_ratio(true);
-        logo_->set_tooltip("The title's logo, as stored in the XBE");
-        body->append_child(logo_);
+        thumbnail_ = std::make_shared<title_banner>();
+        body->append_child(thumbnail_);
 
         flags_ = box(nk::Orientation::Horizontal, 18);
         limit_ = nk::CheckBox::create("Limit memory to 64 MB");
@@ -1239,13 +1250,112 @@ class launcher_ui
             const auto& paths = exe ? session_.preferences.recent_exe : session_.preferences.recent_xbe;
             for(size_t index = 0; index < paths.size(); ++index)
             {
-                library_.push_back({ utf8(recent_label(paths[index])), utf8(paths[index]),
-                                     (exe ? "recent-exe-" : "recent-xbe-") + std::to_string(index),
-                                     exe ? "EXE" : is_disc_image(paths[index]) ? "ISO"
-                                                                               : "XBE" });
+                const auto type = exe ? "EXE" : is_disc_image(paths[index]) ? "ISO"
+                                                                            : "XBE";
+                const auto action = (exe ? "recent-exe-" : "recent-xbe-") + std::to_string(index);
+                library_.push_back({ utf8(recent_label(paths[index])), utf8(paths[index]), action, type, {}, {} });
             }
         }
+        previews_pending_ = true;
+        poll_previews();
         show_library();
+    }
+
+    // Only the worker touches media or cache files. It owns a copy of the
+    // paths. If history changes in flight, drop that batch before publishing.
+    void poll_previews()
+    {
+        if(preview_job_.valid())
+        {
+            if(preview_job_.wait_for(0ms) != std::future_status::ready)
+            {
+                return;
+            }
+            auto results = preview_job_.get();
+            if(!previews_pending_)
+            {
+                for(size_t i = 0; i < results.size(); ++i)
+                {
+                    if(!results[i])
+                    {
+                        continue;
+                    }
+                    auto& entry = library_[i];
+                    entry.preview = std::move(results[i]);
+                    if(!entry.preview->name.empty())
+                    {
+                        entry.label = narrow(entry.preview->name);
+                    }
+                    char id[9];
+                    snprintf(id, sizeof(id), "%08X", static_cast<unsigned>(entry.preview->id));
+                    entry.id = id;
+                }
+                show_library();
+                show_artwork();
+            }
+        }
+        if(previews_pending_)
+        {
+            previews_pending_ = false;
+            auto paths = session_.preferences.recent_xbe;
+            if(paths.empty())
+            {
+                return;
+            }
+            if(smoke_test_)
+            {
+                paths.resize(1); // The other smoke entries are fictitious.
+            }
+            preview_job_ = std::async(std::launch::async, scan_library, std::move(paths), smoke_test_);
+        }
+    }
+
+    static previews scan_library(std::vector<std::string> paths, bool smoke)
+    {
+        std::filesystem::path cache;
+        wchar_t local[MAX_PATH]{};
+        const auto count = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+        if(!smoke && count && count < MAX_PATH)
+        {
+            cache = std::filesystem::path(local) / "CXBX" / "Artwork";
+        }
+        previews results;
+        for(const auto& path : paths)
+        {
+            results.emplace_back(read_title_preview(path, cache));
+        }
+        return results;
+    }
+
+    void show_artwork()
+    {
+        preview_ptr preview;
+        const auto path = utf8(session_.path());
+        for(const auto& entry : library_)
+        {
+            if(entry.path == path)
+            {
+                preview = entry.preview;
+                break;
+            }
+        }
+        banner_->set_preview(preview);
+        thumbnail_->set_preview(preview);
+        if(preview && !preview->name.empty())
+        {
+            const auto title = narrow(preview->name);
+            title_->set_text(title);
+            title_->set_tooltip(title);
+        }
+        std::string details;
+        if(preview)
+        {
+            char text[96];
+            snprintf(text, sizeof(text), "Version %u    Disc %u    Region mask %08X",
+                     static_cast<unsigned>(preview->version), static_cast<unsigned>(preview->disc), static_cast<unsigned>(preview->region));
+            details = text;
+        }
+        meta_->set_tooltip(details);
     }
 
     void show_library()
@@ -1261,7 +1371,7 @@ class launcher_ui
             }
             if(!query.empty())
             {
-                const auto path = wide_text(entry.path);
+                const auto path = wide_text(entry.path + "\n" + entry.label + "\n" + entry.id);
                 if(FindNLSStringEx(LOCALE_NAME_USER_DEFAULT, FIND_FROMSTART | NORM_IGNORECASE, path.c_str(), -1,
                                    query.c_str(), -1, nullptr, nullptr, nullptr, 0) < 0)
                 {
@@ -1281,7 +1391,7 @@ class launcher_ui
         games_->set_list(list);
         for(const auto* entry : matches)
         {
-            auto tile = std::make_shared<library_tile>(entry->label, entry->path, entry->type, list);
+            auto tile = std::make_shared<library_tile>(entry->label, entry->path, entry->type, list, entry->preview, entry->id);
             tile->set_action(actions_->find(entry->command));
             games_->append_child(tile);
         }
@@ -1363,7 +1473,6 @@ class launcher_ui
         modified_->set_visible(session_.dirty());
         if(!loaded)
         {
-            logo_->set_visible(false);
             title_->set_text(session_.preferences.recent_xbe.empty() && session_.preferences.recent_exe.empty() ? "Welcome to CXBX" : "Choose a game");
             title_->set_tooltip({});
             meta_->set_text("Original Xbox emulator");
@@ -1382,15 +1491,6 @@ class launcher_ui
             if(!info.title.empty())
             {
                 name = info.title;
-            }
-            auto pixels = session_.logo();
-            // A logo with no detail would only draw a black bar.
-            const bool blank = std::all_of(pixels.begin(), pixels.end(), [&](std::uint32_t pixel)
-                                           { return pixel == pixels.front(); });
-            logo_->set_visible(!blank);
-            if(!blank)
-            {
-                logo_->update_pixel_buffer(pixels.data(), 100, 17);
             }
             title_->set_text(utf8(name));
             title_->set_tooltip(utf8(name));
@@ -1429,6 +1529,7 @@ class launcher_ui
             rebuild_menu();
             rebuild_recents();
         }
+        show_artwork();
         sync_actions(available, document, info);
         sync_log();
         sync_status();
@@ -1651,6 +1752,10 @@ class launcher_ui
             work("Saving XBE", [this, path]
                  { session_.save(path); }, [this, after, path]
                  {
+                if(!preview_job_.valid())
+                {
+                    previews_pending_ = true;
+                }
                 message(std::string("Saved ") + utf8(file_name(path)));
                 if(after)
                 {
@@ -1909,6 +2014,11 @@ class launcher_ui
              [this, path, importing]
              { session_.open(path, importing); }, [this, path, importing]
              {
+            // Reopening the newest entry leaves the history unchanged.
+            if(!importing && !preview_job_.valid())
+            {
+                previews_pending_ = true;
+            }
             message(std::string(importing ? "Imported " : "Opened ") + utf8(file_name(path)));
             start_->grab_focus(); });
     }
@@ -2304,6 +2414,10 @@ class launcher_ui
             }
             tail_log();
             sync_log();
+            if(!busy_)
+            {
+                poll_previews();
+            }
             if(smoke_drop_pending_ && !busy_)
             {
                 smoke_drop_pending_ = false;
@@ -2409,6 +2523,17 @@ class launcher_ui
                     {
                         smoke_failed_ = true;
                     }
+                    if(smoke_document_)
+                    {
+                        char id[9];
+                        snprintf(id, sizeof(id), "%08X", static_cast<unsigned>(session_.info().title_id));
+                        filter_->set_text(id);
+                        if(library_.empty() || library_.front().id != id || games_->children().empty())
+                        {
+                            smoke_failed_ = true;
+                        }
+                        filter_->set_text({});
+                    }
                     format_->set_selected_index(2);
                     if(games_->children().size() != (session_.disc() ? 1u : 0u))
                     {
@@ -2429,6 +2554,10 @@ class launcher_ui
                     {
                         smoke_failed_ = true;
                     }
+                    // Capture the real title icon and path in list mode too.
+                    filter_->set_text({});
+                    format_->set_selected_index(0);
+                    order_->set_selected_index(0);
                 }
                 else
                 {
@@ -2475,7 +2604,7 @@ class launcher_ui
             app_.quit(1);
             return;
         }
-        if(session_.running() || busy_)
+        if(session_.running() || busy_ || preview_job_.valid())
         {
             smoke_pending_ = true;
             return;

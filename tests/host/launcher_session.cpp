@@ -2,7 +2,9 @@
 #include "../../src/cxbx/src/frontend/launcher_session.h"
 #include "../../src/cxbx/src/platform/win32/disc_image.h"
 #include "../../src/cxbx/src/frontend/win32/guest_process.h"
+#include "../../src/cxbx/src/frontend/title_preview.h"
 #include "core/exe.h"
+#include <chrono>
 #include "core/xbe.h"
 #include "shared_runtime_state.h"
 #include <array>
@@ -11,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -147,7 +150,8 @@ static void check_guest_ownership(const std::string& root)
 
 // Independent XDVDFS fixture. The root has a right child (Assets), whose
 // directory table contains one data file. No external xiso executable is needed.
-static void disc_fixture(const std::string& path, const std::string& boot, unsigned data_sector = 40)
+static void disc_fixture(const std::string& path, const std::string& boot, unsigned data_sector = 40,
+                         const std::array<char, 8192>& image = fixture_image(), std::span<const unsigned char> thumbnail = {})
 {
     std::ofstream out(path, std::ios::binary);
     constexpr std::streamoff sector = 2048;
@@ -173,14 +177,106 @@ static void disc_fixture(const std::string& path, const std::string& boot, unsig
     out.write(magic, 20);
     record(boot, 36, 8192, false, 8);
     out.seekp(33 * sector + 32);
-    record("Assets", 34, sector, true, 0);
+    record("Assets", 34, sector, true, thumbnail.empty() ? 0 : 16);
+    if(!thumbnail.empty())
+    {
+        out.seekp(33 * sector + 64);
+        record("Default.TBN", 35, static_cast<unsigned>(thumbnail.size()), false, 0);
+        out.seekp(35 * sector);
+        out.write(reinterpret_cast<const char*>(thumbnail.data()), thumbnail.size());
+    }
     out.seekp(34 * sector);
     record("World.dat", data_sector, 5, false, 0);
     out.seekp(36 * sector);
-    const auto image = fixture_image();
     out.write(image.data(), image.size());
     out.write("hello", 5);
     require(out.good(), "write disc fixture");
+}
+
+// Miniature XPR0 sections with a single 4x4 level. Exercise both layouts
+// without linking a renderer or relying on installed games.
+static void check_previews(const std::string& root)
+{
+    using cxbx::frontend::read_title_preview;
+    namespace fs = std::filesystem;
+    const auto cache = fs::path(root) / "previews";
+    const auto loose = root + "one.xbe";
+    const auto other = root + "two.xbe";
+    const auto disc = root + "test.xiso";
+    auto image = fixture_image();
+    write_image(loose, image);
+    const auto plain = read_title_preview(loose, {});
+    require(plain && plain->name == L"Launcher regression" && plain->id == 0x12345678 && plain->icon.pixels.empty(), "missing image metadata");
+    require(!read_title_preview(disc, cache), "missing disc produced a preview");
+
+    auto& cert = *reinterpret_cast<Xbe::Certificate*>(image.data() + 0x200);
+    cert.dwVersion = 7;
+    cert.dwDiskNumber = 2;
+    cert.dwGameRegion = 4;
+    memcpy(image.data() + 0x500, "$$XTIMAGE", 10);
+    const std::uint32_t xpr[] = { 0x30525058, 40, 32, 0x40001, 0, 0, 0x02210C20, 0, 0x0000F800, 0 };
+    memcpy(image.data() + 4096, xpr, sizeof(xpr));
+    write_image(loose, image);
+    const auto red = read_title_preview(loose, cache);
+    require(red && red->disc == 2 && red->region == 4 && red->version == 7 && red->icon.width == 4 &&
+                red->icon.pixels == std::vector<std::uint32_t>(16, 0xffff0000),
+            "DXT1 icon or metadata");
+    const auto slot = fs::directory_iterator(cache)->path();
+    const auto before = fs::last_write_time(slot);
+    const auto cached = read_title_preview(loose, cache);
+    require(cached && cached->icon.pixels == red->icon.pixels && fs::last_write_time(slot) == before, "cache not reused");
+    fs::resize_file(slot, 8);
+    const auto repaired = read_title_preview(loose, cache);
+    require(repaired && repaired->icon.pixels == red->icon.pixels && fs::file_size(slot) > 8, "truncated cache not rebuilt");
+
+    disc_fixture(disc, "Default.XBE", 40, image);
+    const auto from_disc = read_title_preview(disc, cache);
+    require(from_disc && from_disc->id == red->id && from_disc->icon.pixels == red->icon.pixels, "disc preview differs");
+
+    // Same ID and version, different installation. The fifth swizzled
+    // texel is at x=2,y=0, not x=0,y=1.
+    const std::uint32_t argb[] = { 0x30525058, 96, 32, 0x40001, 0, 0, 0x02210620, 0, 0, 0, 0, 0, 0x8000ff00 };
+    memcpy(image.data() + 4096, argb, sizeof(argb));
+    write_image(other, image);
+    const auto green = read_title_preview(other, cache);
+    require(green && green->id == red->id && green->icon.pixels.size() == 16 && green->icon.pixels[2] == 0x80008000 &&
+                green->icon.pixels[4] == 0,
+            "swizzled icon or installation identity");
+    const auto old = fs::last_write_time(loose);
+    write_image(loose, image);
+    fs::last_write_time(loose, old + std::chrono::seconds(3));
+    const auto changed = read_title_preview(loose, cache);
+    require(changed && changed->icon.pixels == green->icon.pixels, "stale preview");
+
+    // A PNG thumbnail can appear after the XBE has already been cached.
+    const unsigned char png[] = { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x7b, 0x40, 0xe8, 0xdd, 0x00, 0x00, 0x00, 0x0f, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xc0, 0xf0, 0x9f, 0x01, 0x00, 0x07, 0xff, 0x01, 0xff, 0x01, 0x7f, 0x89, 0xa7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82 };
+    const auto thumbnail = root + "default.tbn";
+    std::ofstream(thumbnail, std::ios::binary).write(reinterpret_cast<const char*>(png), sizeof(png));
+    const auto banner = read_title_preview(loose, cache);
+    require(banner && banner->banner.width == 2 && banner->banner.height == 1 && banner->banner.pixels[0] == 0xffff0000, "PNG banner");
+    disc_fixture(disc, "Default.XBE", 40, image, png);
+    const auto disc_banner = read_title_preview(disc, {});
+    require(disc_banner && disc_banner->banner.pixels == banner->banner.pixels, "disc thumbnail");
+    std::ofstream(thumbnail, std::ios::binary) << "broken";
+    const auto broken = read_title_preview(loose, cache);
+    require(broken && broken->banner.pixels.empty() && broken->icon.pixels == green->icon.pixels, "bad thumbnail affected icon");
+    fs::remove(thumbnail);
+
+    memcpy(image.data() + 0x500, "$$XSIMAGE", 10);
+    write_image(other, image);
+    const auto save = read_title_preview(other, {});
+    require(save && save->icon.pixels == green->icon.pixels, "save artwork fallback");
+    image_section(image).dwSizeofRaw = 39;
+    write_image(other, image);
+    const auto short_resource = read_title_preview(other, {});
+    require(short_resource && short_resource->icon.pixels.empty(), "truncated XPR accepted");
+    image_section(image).dwRawAddr = 0xfffffff0;
+    write_image(other, image);
+    const auto overflow = read_title_preview(other, {});
+    require(overflow && overflow->icon.pixels.empty(), "invalid section extent");
+    image_header(image).dwCertificateAddr = 0;
+    write_image(other, image);
+    require(!read_title_preview(other, {}), "invalid certificate address");
 }
 
 static void check_disc(const std::string& root)
@@ -258,6 +354,7 @@ int main(int argc, char** argv)
         std::string root = std::string(argv[1]) + "\\";
         check_guest_ownership(root);
         check_disc(root);
+        check_previews(root);
         fixture(root + "source.xbe");
         launcher_session session;
         session.preferences.kernel_debug = 0;

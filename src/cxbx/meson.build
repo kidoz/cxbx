@@ -520,6 +520,7 @@ cxbx_launcher_src = files(
   'src/platform/win32/shared_runtime_state_launcher.cpp',
   'src/platform/win32/shared_video_config.cpp',
   'src/frontend/launcher_session.cpp',
+  'src/frontend/title_preview.cpp',
   'src/frontend/win32/guest_process.cpp',
   'src/frontend/launcher_settings.cpp',
   'src/frontend/win32/xbe_to_pe_converter.cpp',
@@ -529,6 +530,7 @@ cxbx_launcher_src = files(
 cxbx_launcher_service = static_library(
   'cxbx_launcher_service',
   cxbx_launcher_src,
+  include_directories : include_directories('../xiso', '../../include/common'),
   dependencies : [
     cxbx_disc_dep,
     cxbx_platform_win32_dep,
@@ -543,6 +545,8 @@ cxbx_launcher_service = static_library(
 cxbx_launcher_service_dep = declare_dependency(
   link_whole : cxbx_launcher_service,
   dependencies : [
+    meson.get_compiler('cpp').find_library('ole32'),
+    meson.get_compiler('cpp').find_library('windowscodecs'),
     cxbx_platform_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_core_dep.partial_dependency(links : true),
   ],

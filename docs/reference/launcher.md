@@ -12,8 +12,9 @@ cannot shrink below 600 × 520 logical pixels.
 
 - With no title open, choose **Open game…** for an XBE or Xbox ISO, or
   **Import EXE…** for a converted executable.
-- With a title open, the banner shows the title, title ID, file path, XBE logo
-  when present, and memory and debug flags. Choose **Play** to start emulation.
+- With a title open, the banner shows the title, title ID, file path, available
+  artwork, and memory and debug flags. Hover over the title ID to see the
+  certificate version, disc number and region mask. Choose **Play** to start emulation.
   **Save** appears when the document has unsaved changes.
 - Emulation running: a notice bar says so, and document and start commands stay
   disabled until the guest exits. The exit code is then reported.
@@ -43,14 +44,28 @@ use disc data again.
 
 The library shares ten recent slots between XBEs and ISOs, plus ten for EXE
 imports. **Recent** shows games first, then EXEs, newest first within each group.
-**A-Z** sorts both groups together by name. A `default.xbe` entry uses its
-parent folder's name. **Grid** shows tiles and **List** includes paths.
-Hover over an entry for its full path.
+**A-Z** sorts both groups together by name. CXBX reads the title from the
+XBE certificate. If unavailable, it uses the file name or the parent folder
+for `default.xbe`. Installations with the same title ID remain separate.
+**Grid** shows tiles and **List** includes paths. Hover for the title ID and path.
 
-Use **Ctrl+F** to search file and folder names. **All**, **XBE**, **ISO** and **EXE**
+Use **Ctrl+F** to search titles, eight-digit hexadecimal title IDs, file names
+and folders. **All**, **XBE**, **ISO** and **EXE**
 filter the results by type. Press **Enter** in the search field to focus the
 first result, then **Enter** again to open it. Opening a file replaces the
 current document after any unsaved changes are resolved. Press **F5** to play.
+
+### Artwork
+
+CXBX reads the title icon from the XBE, including the root `default.xbe` in
+an Xbox ISO. If absent, it tries the save icon. A PNG or JPEG named
+`default.tbn` beside the XBE or in the disc root adds a banner if it is at
+least twice as wide as it is tall. Other proportions can supply a missing
+icon. Without usable art, the launcher keeps its cube and disc designs.
+The **XBE** menu still imports and exports the separate boot logo.
+
+Artwork is read offline. To clear saved previews, close CXBX and delete
+`%LOCALAPPDATA%\CXBX\Artwork`. CXBX rebuilds the cache on demand.
 
 ## Menus and shortcuts
 

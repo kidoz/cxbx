@@ -1,6 +1,8 @@
 #ifndef CXBX_FRONTEND_NODALKIT_LIBRARY_WIDGETS_H
 #define CXBX_FRONTEND_NODALKIT_LIBRARY_WIDGETS_H
 
+#include "../title_preview.h"
+
 #include <nk/render/snapshot_context.h>
 #include <nk/widgets/button.h>
 #include <nk/widgets/label.h>
@@ -39,15 +41,82 @@ class display_label final : public nk::Label
     nk::FontDescriptor font_;
 };
 
+using preview_ptr = std::shared_ptr<const title_preview>;
+
+inline bool wide_banner(const title_preview& preview)
+{
+    return preview.banner.height && preview.banner.width >= 2 * preview.banner.height;
+}
+
+inline const preview_image* title_icon(const preview_ptr& preview)
+{
+    if(!preview)
+    {
+        return nullptr;
+    }
+    if(!preview->icon.pixels.empty())
+    {
+        return &preview->icon;
+    }
+    return !preview->banner.pixels.empty() && !wide_banner(*preview) ? &preview->banner : nullptr;
+}
+
+// An aliasing shared_ptr lets the snapshot retain the immutable pixels even
+// when a new library scan replaces the preview during a later frame.
+inline void draw_art(nk::SnapshotContext& ctx, const preview_ptr& owner, const preview_image& image, nk::Rect area, float radius)
+{
+    const auto width = static_cast<float>(image.width);
+    const auto height = static_cast<float>(image.height);
+    const auto scale = std::min(area.width / width, area.height / height);
+    const auto w = width * scale, h = height * scale;
+    const nk::Rect dest{ area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h };
+    ctx.push_rounded_clip(dest, radius);
+    ctx.add_image(dest, std::shared_ptr<const std::vector<std::uint32_t>>(owner, &image.pixels),
+                  static_cast<int>(image.width), static_cast<int>(image.height), nk::ScaleMode::Bilinear);
+    ctx.pop_container();
+}
+
+class title_banner final : public nk::Widget
+{
+  public:
+    title_banner()
+    {
+        set_horizontal_size_policy(nk::SizePolicy::Expanding);
+        set_visible(false);
+    }
+
+    void set_preview(preview_ptr value)
+    {
+        preview_ = std::move(value);
+        set_visible(preview_ && wide_banner(*preview_));
+        queue_redraw();
+    }
+
+    nk::SizeRequest measure(const nk::Constraints&) const override { return { 0, 40, 260, 40 }; }
+
+    void snapshot(nk::SnapshotContext& ctx) const override
+    {
+        if(preview_ && wide_banner(*preview_))
+        {
+            auto a = allocation();
+            a.width = std::min(a.width, a.height * static_cast<float>(preview_->banner.width) / static_cast<float>(preview_->banner.height));
+            draw_art(ctx, preview_, preview_->banner, a, 8);
+        }
+    }
+
+  private:
+    preview_ptr preview_;
+};
+
 // Keep Button's activation, keyboard handling, accessible name and action state
 // for both views. The disc is decorative and requires no game files or downloads.
 class library_tile final : public nk::Button
 {
   public:
-    library_tile(std::string name, std::string path, std::string type, bool list)
-        : Button(std::move(name)), path_(std::move(path)), type_(std::move(type)), list_(list)
+    library_tile(std::string name, std::string path, std::string type, bool list, preview_ptr preview, std::string id)
+        : Button(std::move(name)), path_(std::move(path)), type_(std::move(type)), list_(list), preview_(std::move(preview)), id_(std::move(id))
     {
-        set_tooltip(path_);
+        set_tooltip(id_.empty() ? path_ : "Title ID " + id_ + "\n" + path_);
         ensure_accessible().set_description(path_);
     }
 
@@ -65,36 +134,63 @@ class library_tile final : public nk::Button
         const auto accent = theme_color("accent", {});
         const auto surface = theme_color("background", {});
         ctx.add_rounded_rect(a, surface, 14);
+        const auto* icon = title_icon(preview_);
+        // Match the three cube faces. The label also identifies the
+        // format when high contrast replaces the decorative colors.
+        const auto hue = theme_color(type_ == "XBE" ? "disc-xbe" : type_ == "ISO" ? "disc-iso"
+                                                                                  : "disc-exe",
+                                     surface);
         if(!list_)
         {
             const nk::Rect cover{ a.x, a.y, a.width, 88 };
             ctx.push_rounded_clip(a, 14);
             ctx.push_rounded_clip(cover, 0);
-            // Match the three cube faces. The label also identifies the
-            // format when high contrast replaces the decorative colors.
-            const auto hue = theme_color(type_ == "XBE" ? "disc-xbe" : type_ == "ISO" ? "disc-iso"
-                                                                                      : "disc-exe",
-                                         surface);
             ctx.add_linear_gradient(cover, surface, hue, nk::Orientation::Horizontal);
-            const float cx = cover.right() - 55, cy = cover.y + 56;
-            auto groove = surface;
-            groove.a = 0.72F;
-            ctx.add_rounded_rect({ cx - 52, cy - 52, 104, 104 }, groove, 52);
-            for(float radius : { 12.F, 36.F, 39.F, 42.F, 45.F, 50.F })
+            if(icon)
             {
-                ctx.add_border({ cx - radius, cy - radius, 2 * radius, 2 * radius }, hue, 1, radius);
+                draw_art(ctx, preview_, *icon, { cover.right() - 86, 6 + cover.y, 76, 76 }, 10);
             }
-            ctx.add_rounded_rect({ cx - 7, cy - 7, 14, 14 }, hue, 7);
+            else
+            {
+                const float cx = cover.right() - 55, cy = cover.y + 56;
+                auto groove = surface;
+                groove.a = 0.72F;
+                ctx.add_rounded_rect({ cx - 52, cy - 52, 104, 104 }, groove, 52);
+                for(float radius : { 12.F, 36.F, 39.F, 42.F, 45.F, 50.F })
+                {
+                    ctx.add_border({ cx - radius, cy - radius, 2 * radius, 2 * radius }, hue, 1, radius);
+                }
+                ctx.add_rounded_rect({ cx - 7, cy - 7, 14, 14 }, hue, 7);
+            }
             ctx.pop_container();
             ctx.pop_container();
         }
         ctx.add_border(a, active ? accent : theme_color("border-color", {}), active ? 2 : 1, 14);
-        const float x = a.x + (list_ ? measure_text("XBE", font_).width + 30 : 14);
+        const float icon_space = list_ ? 52.F : 0.F;
+        if(list_)
+        {
+            const nk::Rect thumb{ a.x + 10, a.y + (a.height - 42) / 2, 42, 42 };
+            if(icon)
+            {
+                draw_art(ctx, preview_, *icon, thumb, 7);
+            }
+            else
+            {
+                ctx.add_rounded_rect(thumb, hue, 21);
+                ctx.add_border({ thumb.x + 4, thumb.y + 4, 34, 34 }, surface, 1, 17);
+                ctx.add_rounded_rect({ thumb.x + 15, thumb.y + 15, 12, 12 }, surface, 6);
+            }
+        }
+        const float x = a.x + icon_space + (list_ ? measure_text("XBE", font_).width + 30 : 14);
         const float y = a.y + (list_ ? 9.F : 92.F);
         const float width = std::max(0.F, a.right() - x - 12);
         const nk::FontDescriptor small{ .size = 11, .weight = nk::FontWeight::Bold };
         const float type_y = list_ ? a.y + (a.height - measure_text(type_, small).height) / 2 : a.y + 12;
-        ctx.add_text({ a.x + 14, type_y }, type_, ink, small);
+        ctx.add_text({ a.x + 14 + icon_space, type_y }, type_, ink, small);
+        if(!list_ && !id_.empty() && measure_text(id_, small).width + 106 <= a.width)
+        {
+            ctx.add_text({ a.x + 14, type_y + measure_text(type_, small).height + 4 }, id_, ink, small);
+        }
         add_text_elided(ctx, { x, y }, label(), width, ink, font_);
         if(list_)
         {
@@ -106,6 +202,8 @@ class library_tile final : public nk::Button
     const nk::FontDescriptor font_{ .size = 15, .weight = nk::FontWeight::SemiBold };
     std::string path_, type_;
     bool list_;
+    preview_ptr preview_;
+    std::string id_;
 };
 
 // The viewport constrains width and scrolls vertically. Reflow the existing

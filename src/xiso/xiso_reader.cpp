@@ -187,7 +187,7 @@ using VisitedDirectories = std::set<std::pair<std::uint32_t, std::uint32_t>>;
 static bool walk(const XisoImage& img, std::uint32_t dir_sector,
                  std::uint32_t dir_size, const std::string& base_path,
                  int depth, const XisoVisitor& visit,
-                 VisitedDirectories& visited_directories)
+                 VisitedDirectories& visited_directories, bool recursive = true)
 {
     if(depth > kMaxDirectoryDepth)
     {
@@ -272,7 +272,7 @@ static bool walk(const XisoImage& img, std::uint32_t dir_sector,
         visit(e, child_path, depth);
 
         // Recurse into subdirectory.
-        if(e.is_dir() && e.file_size > 0 &&
+        if(recursive && e.is_dir() && e.file_size > 0 &&
            !walk(img, e.start_sector, e.file_size, child_path, depth + 1, visit, visited_directories))
         {
             return false;
@@ -285,4 +285,10 @@ bool xiso_walk(const XisoImage& image, const XisoVisitor& visit)
 {
     VisitedDirectories visited;
     return walk(image, image.root_dir_sector, image.root_dir_size, "", 0, visit, visited);
+}
+
+bool xiso_walk_root(const XisoImage& image, const XisoVisitor& visit)
+{
+    VisitedDirectories visited;
+    return walk(image, image.root_dir_sector, image.root_dir_size, "", 0, visit, visited, false);
 }

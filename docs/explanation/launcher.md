@@ -35,7 +35,7 @@ the temporary directory after the guest stops.
 ## Interface structure
 
 The launcher keeps the library on screen when a title opens. The banner above
-it changes from file actions to the title's logo, metadata, flags and Play
+it changes from file actions to the title's artwork, metadata, flags and Play
 button. The toolbar, banner and library scroll together so the menu, notices,
 log drawer and status bar remain accessible in small windows.
 
@@ -43,7 +43,20 @@ The library uses the session's two recent-file lists. The UI copies the paths
 and their command IDs when the history changes. Searching and sorting work on
 that copy, so the UI can filter results while a worker owns the session. A
 tile keeps its original command ID regardless of its position in the results.
-The grid draws decorative discs locally and reflows on resize.
+The grid reflows on resize.
+
+A separate worker reads the certificate and artwork from copied paths. It
+scans only the root directory of an ISO and reads the required byte ranges
+without mounting the disc. History changes discard stale results. The cache
+uses 256 slots and verifies the full path, size and modification time of the
+source and any external thumbnail. This keeps installations distinct even
+when their title IDs and version fields match.
+
+The reader checks the full nine-character XBE section names `$$XTIMAGE`
+and `$$XSIMAGE` for title and save icons. It decodes square XPR0 DXT1 and
+swizzled A8R8G8B8 images up to 256 pixels per side. Optional thumbnails are
+limited to 4 MiB encoded, 1024 pixels per side and 524288 pixels in total.
+An unsupported image leaves the game available to open.
 
 Every command is one action in a single group. The menu, the buttons, and the
 shortcuts bind to that action, so a command's enabled and checked state is set
