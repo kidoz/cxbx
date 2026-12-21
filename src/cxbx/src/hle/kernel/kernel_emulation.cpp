@@ -3811,7 +3811,6 @@ struct EmuMmStatistics
 };
 
 static EmuSystemMemoryAllocation g_EmuSystemMemoryAllocations[128] = {};
-static EmuContiguousMemoryAllocation g_EmuContiguousMemoryAllocations[1024] = {};
 static EmuIoSpaceMapping g_EmuIoSpaceMappings[64] = {};
 static EmuKernelStackAllocation g_EmuKernelStackAllocations[64] = {};
 static const ULONG EmuSystemMemoryBase = cxbx::core::SystemMemoryBase;
@@ -3829,6 +3828,12 @@ static volatile LONG g_EmuSystemMemoryArenaState = 0;
 static ULONG g_EmuNextContiguousPhysicalAddress = 0x02000000;
 static const ULONG EmuPageSize = 0x1000;
 static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
+// Texture and palette allocations can occupy a single page each. Keep a
+// slot per possible page and index low host addresses directly for NV2A.
+static constexpr ULONG EmuContiguousPageCount = EmuXboxPhysicalMemoryBytes / EmuPageSize;
+static EmuContiguousMemoryAllocation g_EmuContiguousMemoryAllocations[EmuContiguousPageCount] = {};
+static EmuContiguousMemoryAllocation* g_EmuLowContiguousPages[EmuContiguousPageCount] = {};
+static ULONG g_EmuContiguousHighWater = 0;
 static const ULONG EmuMmioPassthroughBase = 0xF0000000;
 
 static bool EmuIsValidSystemMemoryProtect(ULONG Protect)
@@ -4103,20 +4108,40 @@ static ULONG EmuQueryAddressProtect(PVOID VirtualAddress)
     return MemoryInfo.Protect;
 }
 
+static void EmuIndexContiguousPages(ULONG Base, ULONG Size, EmuContiguousMemoryAllocation* Entry)
+{
+    if(Base < EmuXboxPhysicalMemoryBytes && Size <= EmuXboxPhysicalMemoryBytes - Base)
+    {
+        for(ULONG Offset = 0; Offset < Size; Offset += EmuPageSize)
+        {
+            g_EmuLowContiguousPages[(Base + Offset) / EmuPageSize] = Entry;
+        }
+    }
+}
+
 static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
 {
     if(Address == NULL)
+    {
         return;
+    }
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < EmuContiguousPageCount; ++i)
     {
         if(g_EmuContiguousMemoryAllocations[i].Address != NULL)
+        {
             continue;
+        }
 
         g_EmuContiguousMemoryAllocations[i].Address = Address;
         g_EmuContiguousMemoryAllocations[i].Size = Size;
         g_EmuContiguousMemoryAllocations[i].PhysicalAddress = g_EmuNextContiguousPhysicalAddress;
         g_EmuNextContiguousPhysicalAddress += EmuRoundToPageSize(Size);
+        EmuIndexContiguousPages((ULONG)Address, Size, &g_EmuContiguousMemoryAllocations[i]);
+        if(i >= g_EmuContiguousHighWater)
+        {
+            g_EmuContiguousHighWater = i + 1;
+        }
         return;
     }
 
@@ -4233,8 +4258,7 @@ static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) /
-                             sizeof(g_EmuContiguousMemoryAllocations[0]);
+    for(ULONG i = 0; i < g_EmuContiguousHighWater;
         i++)
     {
         if((ULONG)g_EmuContiguousMemoryAllocations[i].Address == Value)
@@ -4250,8 +4274,7 @@ static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
     }
 
     const ULONG AliasOffset = Value & 0x0FFFFFFF;
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) /
-                             sizeof(g_EmuContiguousMemoryAllocations[0]);
+    for(ULONG i = 0; i < g_EmuContiguousHighWater;
         i++)
     {
         EmuContiguousMemoryAllocation* Allocation =
@@ -4270,13 +4293,18 @@ static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
 static void EmuUntrackContiguousMemoryAllocation(PVOID Address)
 {
     if(Address == NULL)
+    {
         return;
+    }
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         if(g_EmuContiguousMemoryAllocations[i].Address != Address)
+        {
             continue;
+        }
 
+        EmuIndexContiguousPages((ULONG)Address, g_EmuContiguousMemoryAllocations[i].Size, nullptr);
         g_EmuContiguousMemoryAllocations[i].Address = NULL;
         g_EmuContiguousMemoryAllocations[i].Size = 0;
         g_EmuContiguousMemoryAllocations[i].PhysicalAddress = 0;
@@ -4304,13 +4332,15 @@ static ULONG EmuQueryContiguousMemoryPhysicalAddress(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
         const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
 
         if(Base != 0 && Value >= Base && Value < Base + Size)
+        {
             return g_EmuContiguousMemoryAllocations[i].PhysicalAddress + (Value - Base);
+        }
     }
 
     return 0;
@@ -4320,13 +4350,15 @@ static ULONG EmuQueryContiguousMemoryAllocationSize(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
         const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
 
         if(Base != 0 && Value >= Base && Value < Base + Size)
+        {
             return Size - (Value - Base);
+        }
     }
 
     return 0;
@@ -4342,7 +4374,20 @@ static ULONG EmuQueryContiguousMemoryAllocationSize(PVOID Address)
 // ---------------------------------------------------------------------------
 extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
 {
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    if(HostAddress < EmuXboxPhysicalMemoryBytes)
+    {
+        const auto* Entry = g_EmuLowContiguousPages[HostAddress / EmuPageSize];
+        if(Entry == nullptr)
+        {
+            return 0;
+        }
+        if(BlockSize != nullptr)
+        {
+            *BlockSize = Entry->Size;
+        }
+        return (ULONG)Entry->Address;
+    }
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
         const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
@@ -4350,7 +4395,9 @@ extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
         if(Base != 0 && HostAddress >= Base && HostAddress < Base + Size)
         {
             if(BlockSize != NULL)
+            {
                 *BlockSize = Size;
+            }
             return Base;
         }
     }
@@ -4360,7 +4407,7 @@ extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
 
 extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
 {
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
     {
         const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
         const ULONG Phys = g_EmuContiguousMemoryAllocations[i].PhysicalAddress;
@@ -4422,8 +4469,10 @@ static ULONG EmuCommittedContiguousMemoryBytes()
 {
     ULONG Total = 0;
 
-    for(ULONG i = 0; i < sizeof(g_EmuContiguousMemoryAllocations) / sizeof(g_EmuContiguousMemoryAllocations[0]); i++)
+    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
+    {
         Total += g_EmuContiguousMemoryAllocations[i].Size;
+    }
 
     return Total;
 }
