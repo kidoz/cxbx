@@ -7673,6 +7673,7 @@ struct EmuNv2aRasterVertex
     std::array<float, EmuNv2aTextureStageCount> TextureQ{};
     float InverseW = 1.0f;
     ULONG DiffuseColor = 0xFFFFFFFF;
+    ULONG SecondaryColor = 0;
 };
 
 static EmuNv2aRasterVertex
@@ -7702,6 +7703,11 @@ EmuNv2aBuildVertexProgramRasterVertex(
     Result.Position[3] =
         cxbx::nv2a::NeutralizeDegenerateScreenSpaceW(W);
     Result.DiffuseColor = VertexProgram.DiffuseColor;
+    const auto& Colors = VertexProgram.Colors;
+    Result.SecondaryColor = (EmuNv2aClampByte(Colors[7] * 255.0f) << 24) |
+                            (EmuNv2aClampByte(Colors[4] * 255.0f) << 16) |
+                            (EmuNv2aClampByte(Colors[5] * 255.0f) << 8) |
+                            EmuNv2aClampByte(Colors[6] * 255.0f);
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
     {
         const ULONG FirstComponent =
@@ -7794,7 +7800,7 @@ struct EmuNv2aRasterVertexStorage
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureU;
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureV;
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureInverseW;
-    std::vector<ULONG> DiffuseColor;
+    std::vector<ULONG> DiffuseColor, SecondaryColor;
 
     // Inline arrays can span many packets in a single BEGIN/END. Grow
     // before lending pointers to the workers and retain the high-water size.
@@ -7808,6 +7814,7 @@ struct EmuNv2aRasterVertexStorage
         Z.resize(Count);
         W.resize(Count);
         DiffuseColor.resize(Count);
+        SecondaryColor.resize(Count);
         for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
         {
             TextureU[Stage].resize(Count);
@@ -7840,6 +7847,7 @@ static void EmuNv2aCommitRasterVertex(
                 .interpolationWeight;
     }
     Storage.DiffuseColor[Index] = Vertex.DiffuseColor;
+    Storage.SecondaryColor[Index] = Vertex.SecondaryColor;
 }
 
 // Where the current draw's pixels land: color surface + optional bound depth
@@ -7871,6 +7879,7 @@ struct EmuNv2aRasterTarget
     ULONG CombinerColorOcw, CombinerAlphaOcw;
     ULONG CombinerFactor0, CombinerFactor1;
     ULONG CombinerMode;
+    const ULONG* SecondaryColor;
     ULONG FinalCombinerCw0, FinalCombinerCw1;
     bool FinalCombiner;
     bool StencilTest;
@@ -7894,6 +7903,9 @@ enum EmuNv2aCombinerMode : ULONG
     EmuNv2aCombinerDiffuse,
     EmuNv2aCombinerTexture,
     EmuNv2aCombinerModulate,
+    EmuNv2aCombinerModulate2X,
+    EmuNv2aCombinerSpecularModulate,
+    EmuNv2aCombinerMaskedModulate,
 };
 
 // The blend factor for one channel (all normalized 0..1). SRC/DST_COLOR use the
@@ -8044,6 +8056,8 @@ static ULONG EmuNv2aRunStage0Combiner(const EmuNv2aRasterTarget* Target,
             return Diffuse;
         case EmuNv2aCombinerTexture:
             return Texture;
+        case EmuNv2aCombinerModulate2X:
+            return cxbx::nv2a::ScaleArgb2(cxbx::nv2a::ModulateArgb(Diffuse, Texture));
         case EmuNv2aCombinerModulate:
         {
             return cxbx::nv2a::ModulateArgb(Diffuse, Texture);
@@ -8083,8 +8097,42 @@ static ULONG EmuNv2aRunStage0Combiner(const EmuNv2aRasterTarget* Target,
     return (static_cast<ULONG>(A) << 24) | (R0 & 0x00FFFFFFu);
 }
 
-static ULONG EmuNv2aClassifyStage0Combiner(const EmuNv2aRasterTarget* Target)
+static ULONG EmuNv2aClassifyCombiner(const EmuNv2aRasterTarget* Target)
 {
+    const auto& State = g_EmuNv2aCombinerState;
+    const auto& A = State.stages[0];
+    const auto& B = State.stages[1];
+    const auto& C = State.stages[2];
+    // Match all live inputs and destinations before folding register
+    // stages. Inputs whose products are discarded do not affect R0/R1.
+    if((State.control & 0xFFu) == 2 &&
+       A.colorIcw == 0x0520090Au && A.colorOcw == 0xC00 &&
+       A.alphaIcw == 0x18143030u && A.alphaOcw == 0x100C0 &&
+       B.colorIcw == 0x0C1C0408u && B.colorOcw == 0x10C00 && B.alphaOcw == 0)
+    {
+        return EmuNv2aCombinerSpecularModulate;
+    }
+    if((State.control & 0x1FFu) == 0x103 &&
+       A.colorIcw == 0x08040809u && A.colorOcw == 0x100CD &&
+       A.alphaIcw == 0x18140A30u && A.alphaOcw == 0xDC &&
+       B.colorIcw == 0x00000D15u && B.colorOcw == 0x4D00 && B.alphaOcw == 0 &&
+       C.colorIcw == 0x0D05200Cu && C.colorOcw == 0xC00 &&
+       C.alphaIcw == 0x1D301010u && C.alphaOcw == 0x100D0 &&
+       cxbx::nv2a::IsPgraphFinalCombinerComplete(State) &&
+       State.finalCombinerCw0 == 0x13010C00u && State.finalCombinerCw1 == 0x00101D00u)
+    {
+        return EmuNv2aCombinerMaskedModulate;
+    }
+    // AB = texture0 * primary, with only the scaled AB output routed
+    // to R0. CD is discarded regardless of its input selectors.
+    if((Target->CombinerControl & 0xFFu) == 1u &&
+       (Target->CombinerColorIcw >> 16) == 0x0804 &&
+       (Target->CombinerAlphaIcw >> 16) == 0x1814 &&
+       Target->CombinerColorOcw == 0x000100C0u &&
+       Target->CombinerAlphaOcw == 0x000100C0u)
+    {
+        return EmuNv2aCombinerModulate2X;
+    }
     if((Target->CombinerControl & 0xFFu) != 1u ||
        Target->CombinerColorOcw != 0x00000C00u ||
        Target->CombinerAlphaOcw != 0x00000C00u)
@@ -8181,7 +8229,7 @@ static bool EmuNv2aPixelStatsEnabled()
 
 static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
                               float Z, ULONG Diffuse, const float* U,
-                              const float* V)
+                              const float* V, ULONG Secondary = 0)
 {
     if(X < Target->ClipMinX || X >= Target->ClipMaxX ||
        Y < Target->ClipMinY || Y >= Target->ClipMaxY)
@@ -8220,13 +8268,28 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         }
         g_EmuNv2aPixelStats.TexelOpaque++;
     }
-    ULONG Color = EmuNv2aRunStage0Combiner(Target, Diffuse, Textures);
-    if(Target->FinalCombiner)
+    ULONG Color;
+    if(Target->CombinerMode == EmuNv2aCombinerSpecularModulate)
+    {
+        Color = cxbx::nv2a::CombineSpecularModulate(
+            Diffuse, Secondary, Textures[0], Textures[1], Textures[2]);
+    }
+    else if(Target->CombinerMode == EmuNv2aCombinerMaskedModulate)
+    {
+        Color = cxbx::nv2a::CombineMaskedModulate(
+            Diffuse, Secondary, Textures[0], Textures[1], Textures[2]);
+    }
+    else
+    {
+        Color = EmuNv2aRunStage0Combiner(Target, Diffuse, Textures);
+    }
+    if(Target->FinalCombiner && Target->CombinerMode != EmuNv2aCombinerMaskedModulate)
     {
         cxbx::nv2a::FinalCombinerRegisters Registers = {};
         Registers.constant0 = Target->CombinerFactor0;
         Registers.constant1 = Target->CombinerFactor1;
         Registers.primary = Diffuse;
+        Registers.secondary = Secondary;
         Registers.texture0 = Textures[0];
         Registers.texture1 = Textures[1];
         Registers.texture2 = Textures[2];
@@ -9204,7 +9267,19 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
                 }
                 else
                 {
-                    EmuNv2aShadePixel(T, X, Y, z, Color, U, V);
+                    ULONG Secondary = 0;
+                    if(const ULONG* Colors = T->SecondaryColor)
+                    {
+                        for(ULONG Shift = 0; Shift < 32; Shift += 8)
+                        {
+                            const ULONG Value = EmuNv2aClampByte(
+                                la * ((Colors[i0] >> Shift) & 255) +
+                                lb * ((Colors[i1] >> Shift) & 255) +
+                                lc * ((Colors[i2] >> Shift) & 255));
+                            Secondary |= Value << Shift;
+                        }
+                    }
+                    EmuNv2aShadePixel(T, X, Y, z, Color, U, V, Secondary);
                 }
             }
             laAcc += laStepX;
@@ -9226,8 +9301,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
                                        const EmuNv2aTextureCoordinateArrays* TexCoords,
                                        const ULONG* VC, ULONG Base)
 {
-    if(!cxbx::nv2a::CanRasterizeHomogeneousTriangle(
-           VW[Base], VW[Base + 1], VW[Base + 2]) ||
+    if(Target->SecondaryColor || !cxbx::nv2a::CanRasterizeHomogeneousTriangle(VW[Base], VW[Base + 1], VW[Base + 2]) ||
        !cxbx::nv2a::CanRasterizeHomogeneousTriangle(
            VW[Base], VW[Base + 2], VW[Base + 3]))
     {
@@ -10323,7 +10397,7 @@ static void EmuNv2aRasterizeDrawArrays(
     Target.CombinerAlphaOcw = Stage0Combiner.alphaOcw;
     Target.CombinerFactor0 = Stage0Combiner.factor0;
     Target.CombinerFactor1 = Stage0Combiner.factor1;
-    Target.CombinerMode = EmuNv2aClassifyStage0Combiner(&Target);
+    Target.CombinerMode = EmuNv2aClassifyCombiner(&Target);
     Target.FinalCombinerCw0 = g_EmuNv2aCombinerState.finalCombinerCw0;
     Target.FinalCombinerCw1 = g_EmuNv2aCombinerState.finalCombinerCw1;
     Target.FinalCombiner = cxbx::nv2a::IsPgraphFinalCombinerComplete(
@@ -10438,6 +10512,11 @@ static void EmuNv2aRasterizeDrawArrays(
     // RasterVertices lives at file scope: the parallel transform workers and
     // this function must commit into and read from the same storage.
     RasterVertices.EnsureSize(Count);
+    if(Target.CombinerMode == EmuNv2aCombinerSpecularModulate ||
+       Target.CombinerMode == EmuNv2aCombinerMaskedModulate)
+    {
+        Target.SecondaryColor = RasterVertices.SecondaryColor.data();
+    }
     float* const VX = RasterVertices.X.data();
     float* const VY = RasterVertices.Y.data();
     float* const VZ = RasterVertices.Z.data();

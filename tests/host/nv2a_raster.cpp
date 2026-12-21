@@ -26,6 +26,17 @@ int main()
     static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 8, 108, 16));
     static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 0, 100, 16));
     static_assert(cxbx::nv2a::RasterSpansOverlap(UINTPTR_MAX - 3, 4, UINTPTR_MAX, 1));
+    static_assert(cxbx::nv2a::ScaleArgb2(0x007F80FFu) == 0x00FEFFFFu);
+    static_assert(cxbx::nv2a::AddArgb(0xFE018080u, 0x02017F81u) == 0xFF02FFFFu);
+    static_assert(cxbx::nv2a::CombineSpecularModulate(
+                      0xFFFFFFFFu, 0x00000800u, 0xFF200000u, 0x00000010u, 0xFFFFFFFFu) ==
+                  0xFF401020u);
+    static_assert(cxbx::nv2a::CombineMaskedModulate(
+                      0xFFFFFFFFu, 0xFFFFFFFFu, 0x40102040u, 0x00000000u, 0x7Fu) ==
+                  0x80000000u);
+    static_assert(cxbx::nv2a::CombineMaskedModulate(
+                      0xFFFFFFFFu, 0xFFFFFFFFu, 0x40102040u, 0x00000000u, 0x80u) ==
+                  0x80102040u);
     static_assert(cxbx::nv2a::ModulateArgb(0xFFFFFFFFu, 0x0080A0FFu) == 0x0080A0FFu);
     static_assert(cxbx::nv2a::ModulateArgb(0x808000FFu, 0x80FFFFFFu) == 0x408000FFu);
     static_assert(cxbx::nv2a::ModulateArgb(0xFF010203u, 0xFF808080u) == 0xFF000101u);

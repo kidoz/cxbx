@@ -291,6 +291,49 @@ inline constexpr std::uint32_t ModulateArgb(std::uint32_t diffuse, std::uint32_t
     return result;
 }
 
+// Apply the output scale after the register combiner's integer products.
+// Saturate each component separately, including the alpha channel.
+inline constexpr std::uint32_t ScaleArgb2(std::uint32_t color) noexcept
+{
+    const auto highBits = color & 0x80808080u;
+    return ((color & 0x7F7F7F7Fu) << 1) | ((highBits >> 7) * 255u);
+}
+
+// Add two packed unsigned colors, saturating without carrying into
+// adjacent channels.
+inline constexpr std::uint32_t AddArgb(std::uint32_t a, std::uint32_t b) noexcept
+{
+    const auto sum = (a & 0x7F7F7F7Fu) + (b & 0x7F7F7F7Fu);
+    const auto carry = ((a & b) | ((a | b) & sum)) & 0x80808080u;
+    return (sum ^ ((a ^ b) & 0x80808080u)) | ((carry >> 7) * 255u);
+}
+
+// Two stages. R0 receives secondary + T1*T2 and doubled T0.a*primary.a.
+// The next stage uses that alpha to weight the first result.
+inline constexpr std::uint32_t CombineSpecularModulate(
+    std::uint32_t primary, std::uint32_t secondary, std::uint32_t t0,
+    std::uint32_t t1, std::uint32_t t2) noexcept
+{
+    const auto diffuse = ModulateArgb(t0, primary);
+    const auto alpha = ScaleArgb2(diffuse) >> 24;
+    const auto specular = AddArgb(secondary, ModulateArgb(t1, t2));
+    const auto weighted = ModulateArgb(specular, alpha * 0x01010101u);
+    return (ScaleArgb2(AddArgb(weighted, diffuse)) & 0xFFFFFFu) | (alpha << 24);
+}
+
+// Three stages. R0.a selects the R1 product for the last multiply-add.
+// The final combiner selects R0.rgb and R1.a with a zero fog factor.
+inline constexpr std::uint32_t CombineMaskedModulate(
+    std::uint32_t primary, std::uint32_t secondary, std::uint32_t t0,
+    std::uint32_t t1, std::uint32_t t2) noexcept
+{
+    const auto r0 = ScaleArgb2(ModulateArgb(t0, t1));
+    const auto r1 = ModulateArgb(t0, primary);
+    const auto selected = (t2 & 0x80u) ? ModulateArgb(r1, (secondary >> 24) * 0x01010101u) : 0u;
+    const auto rgb = AddArgb(r0, ModulateArgb(selected, secondary));
+    return (rgb & 0xFFFFFFu) | (ScaleArgb2(r1) & 0xFF000000u);
+}
+
 inline constexpr std::uint32_t BlendSourceAlpha(
     std::uint32_t source, std::uint32_t destination) noexcept
 {
