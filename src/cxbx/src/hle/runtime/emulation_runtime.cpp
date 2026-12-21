@@ -4951,7 +4951,7 @@ static ULONG EmuNv2aLog2(ULONG Value)
 
 // Decode a KELVIN texture color format code to bytes-per-texel, an unpack kind
 // (0=A8R8G8B8/X8R8G8B8, 1=R5G6B5, 2=A1R5G5B5, 3=A4R4G4B4, 4=Y8,
-// 5=P8 palette index), and whether it
+// 5=P8 palette index, 6=A8B8G8R8), and whether it
 // is swizzled (Morton) or linear. Returns false for unsupported codes.
 //
 // Opt-in linear override (CXBX_NV2A_TEXTURE_LINEAR=1): on hardware, a guest
@@ -5058,6 +5058,11 @@ static bool EmuNv2aTextureFormatCodeInfo(
             *Kind = 0;
             *Swizzled = false;
             return true; // LU_A8B8G8R8 approx
+        case 0x3F:
+            *Bpp = 4;
+            *Kind = 6;
+            *Swizzled = false;
+            return true; // LU_A8B8G8R8
         default: return false;
     }
 }
@@ -5078,8 +5083,7 @@ static bool EmuNv2aTextureFormatInfo(
     return true;
 }
 
-// Unpack one raw texel (per the format Kind) to 0xAARRGGBB. Alpha is opaque
-// except for the A8R8G8B8 kind, which carries it in the high byte.
+// Unpack one raw texel (per the format Kind) to 0xAARRGGBB.
 static ULONG EmuNv2aUnpackTexel(ULONG Raw, ULONG Kind)
 {
     ULONG R = 0, G = 0, B = 0, A = 0xFF;
@@ -5109,6 +5113,7 @@ static ULONG EmuNv2aUnpackTexel(ULONG Raw, ULONG Kind)
             B = (Raw & 0xF) << 4;
             break;
         case 4: R = G = B = Raw & 0xFF; break;
+        case 6: return cxbx::nv2a::AbgrToArgb(Raw);
     }
     return (A << 24) | (R << 16) | (G << 8) | B;
 }
@@ -10457,6 +10462,23 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.Inline = Inline;
         Serial.AnySamplerReady = AnySamplerReady;
         EmuNv2aTransformVertexRange(&Serial);
+    }
+
+    // Linear ABGR rectangles use texel coordinates. Normalize before
+    // interpolation so wrapping and filtering see the same units as P8.
+    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
+    {
+        const auto* Sampler = Target.Sampler[Stage];
+        if(Sampler != nullptr && Sampler->Kind == 6)
+        {
+            for(ULONG Index = 0; Index < Count; ++Index)
+            {
+                VU[Stage][Index] = cxbx::nv2a::NormalizeLinearTextureCoordinate(
+                    VU[Stage][Index], Sampler->Width);
+                VV[Stage][Index] = cxbx::nv2a::NormalizeLinearTextureCoordinate(
+                    VV[Stage][Index], Sampler->Height);
+            }
+        }
     }
 
     // The XDK display-filter pass relies on pixel state restored from its GPU

@@ -7,6 +7,11 @@
 namespace cxbx::nv2a
 {
 
+inline constexpr std::uint32_t AbgrToArgb(std::uint32_t color) noexcept
+{
+    return (color & 0xFF00FF00u) | ((color & 0xFFu) << 16) | ((color >> 16) & 0xFFu);
+}
+
 // Half-open clip rows owned by one participant in a parallel draw. Each
 // participant processes the entire primitive list in submission order.
 struct RasterRows
