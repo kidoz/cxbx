@@ -43,10 +43,12 @@ namespace xboxkrnl
 };
 
 #include "emulation_runtime.h"
+#include "../d3d8/host_backend.h"
 #include "fs_emulation.h"
 #include "seh_chain_policy.h"
 #include "nv2a_logging.h"
 #include "core/d3d_push_buffer.h"
+#include "core/d3d_texture.h"
 #include "core/nv2a_capture.h"
 #include "core/nv2a_raster.h"
 #include "core/nvnet.h"
@@ -5113,6 +5115,7 @@ struct EmuNv2aSampler
     ULONG* Pixels;
     BYTE* Source;
     ULONG Size, Width, Height, SourcePitch, Bpp, Kind, LogW, LogH;
+    ULONG DxtFormat, BlockBytes;
     ULONG Palette[256];
     ULONG Address;
     ULONG Control0;
@@ -5266,7 +5269,15 @@ static bool EmuNv2aSetupSampler(
     ULONG SizeU = (Format >> 20) & 0xF;
     ULONG SizeV = (Format >> 24) & 0xF;
     ULONG ImageRect = static_cast<ULONG>(Texture.imageRect);
-    if(!EmuNv2aTextureFormatInfo(Color, &S->Bpp, &S->Kind, &S->Swizzled))
+    // DXT has normalized coordinates like swizzled textures, but its
+    // storage is a linear array of 4x4 blocks.
+    if(Color == 0x0C || Color == 0x0E || Color == 0x0F)
+    {
+        S->DxtFormat = Color == 0x0C ? 0x31545844u : (Color == 0x0E ? 0x33545844u : 0x35545844u);
+        S->BlockBytes = Color == 0x0C ? 8 : 16;
+        S->Swizzled = true;
+    }
+    else if(!EmuNv2aTextureFormatInfo(Color, &S->Bpp, &S->Kind, &S->Swizzled))
     {
         return false;
     }
@@ -5311,12 +5322,24 @@ static bool EmuNv2aSetupSampler(
     S->Size = S->Swizzled
                   ? S->Width * S->Height * S->Bpp
                   : S->SourcePitch * S->Height;
+    if(S->DxtFormat)
+    {
+        S->Size = cxbx::d3d::CompressedTextureLevelSize(S->Width, S->Height, S->BlockBytes);
+    }
     ULONG Host = EmuNv2aHostPointer(Address);
     BYTE* Source = nullptr;
     bool OwnsSource = true;
     bool Loaded = false;
     bool LoadedFromHost = false;
-    if(S->Kind == 5 && Host != 0)
+    if((S->Kind == 5 || S->DxtFormat) && Host != 0 &&
+       EmuNv2aPushHostSpan(Address, S->Size) == Host)
+    {
+        Source = reinterpret_cast<BYTE*>(Host);
+        Loaded = true;
+        OwnsSource = false;
+        LoadedFromHost = true;
+    }
+    else if(S->Kind == 5 && Host != 0)
     {
         BYTE Probe = 0;
         Loaded = EmuNv2aReadTextureBytes(Host, &Probe, sizeof(Probe)) &&
@@ -5332,7 +5355,15 @@ static bool EmuNv2aSetupSampler(
     if(Source == nullptr)
     {
         Source = new BYTE[S->Size];
-        Loaded = Host != 0 && EmuTryReadHost(Host, Source, S->Size);
+        if(Host && EmuNv2aPushHostSpan(Address, S->Size) == Host)
+        {
+            memcpy(Source, reinterpret_cast<const void*>(Host), S->Size);
+            Loaded = true;
+        }
+        else
+        {
+            Loaded = Host != 0 && EmuTryReadHost(Host, Source, S->Size);
+        }
         LoadedFromHost = Loaded;
         if(!Loaded)
         {
@@ -5356,6 +5387,13 @@ static bool EmuNv2aSetupSampler(
                                          : EmuPhysicalMapBase +
                                                (Address & EmuPhysicalRamMirrorMask);
         EmuNv2aCaptureMemory(CaptureAddress, Source, S->Size);
+    }
+
+    if(S->DxtFormat)
+    {
+        S->Source = Source;
+        S->OwnsSource = OwnsSource;
+        return true;
     }
 
     // Swizzled dimensions are powers of two. Interleaving their last
@@ -5433,6 +5471,29 @@ static ULONG EmuNv2aFetchTexel(const EmuNv2aSampler* S, int X, int Y)
     {
         const ULONG Offset = S->Pixels[X] + S->Pixels[S->Width + Y];
         return S->Palette[S->Source[Offset]];
+    }
+    if(S->DxtFormat)
+    {
+        // Only decode blocks that reach the screen. Comparing the block
+        // contents keeps the worker-local cache valid across rebindings
+        // and guest writes, even when the allocator reuses an address.
+        struct DecodedBlock
+        {
+            ULONG Format;
+            BYTE Bytes[16];
+            std::uint32_t Pixels[16];
+        };
+        static thread_local DecodedBlock Cache[64] = {};
+        const ULONG BlockIndex = (Y / 4) * ((S->Width + 3) / 4) + X / 4;
+        const BYTE* Block = S->Source + BlockIndex * S->BlockBytes;
+        auto& Entry = Cache[(BlockIndex ^ (BlockIndex >> 6)) & 63];
+        if(Entry.Format != S->DxtFormat || memcmp(Entry.Bytes, Block, S->BlockBytes) != 0)
+        {
+            Entry.Format = S->DxtFormat;
+            memcpy(Entry.Bytes, Block, S->BlockBytes);
+            cxbx::d3d::DecodeDxtBlock(Block, Entry.Format, Entry.Pixels);
+        }
+        return Entry.Pixels[(Y & 3) * 4 + (X & 3)];
     }
     return S->Pixels[static_cast<ULONG>(Y) * S->Width + static_cast<ULONG>(X)];
 }
