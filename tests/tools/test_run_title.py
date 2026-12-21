@@ -14,6 +14,12 @@ import run_title  # noqa: E402
 
 
 class TitleProfileTests(unittest.TestCase):
+    def test_kof_uses_only_raw_raster_and_native_network(self) -> None:
+        self.assertEqual(
+            run_title.TITLE_PROFILES["534e0006"],
+            {"CXBX_HLE_SKIP": "XONLINES", "CXBX_NV2A_RASTER": "1"},
+        )
+
     def test_samurai_uses_morton_textures_and_native_network_startup(self) -> None:
         profile = run_title.TITLE_PROFILES["534e0004"]
         self.assertEqual(profile["CXBX_NV2A_RASTER"], "1")

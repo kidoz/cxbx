@@ -18,7 +18,7 @@ game is playable.
 | Big Mutha Truckers | Crashes | Exits during startup without a confirmed game frame. |
 | Bloody Roar Extreme | Crashes | Exits before the first frame can be captured. |
 | Capcom Fighting Evolution | Crashes | Exits during startup without a confirmed game frame. |
-| King of Fighters 2002 | Crashes | Shows a black screen before exiting. |
+| King of Fighters 2002 | Completed offline Single Play and Team Play matches | Rechecked 2026-12-21. Title ID `534E0006` defaults to the raw NV2A software renderer and native network startup. Keyboard input (`CXBX_KEYBOARD_PAD=1`) controlled movement and attacks. Single Play reached Continue and Game Over. Team Play reached the result screen after three fighters, with audio output during combat. Combat ran at about 20–22 frames per second on the test host. **Option → Graphic → Mode → Arcade** improved the background and round text on the first stage. |
 | Metal Slug 3 | Black screen | Remains running for the full test without visible game output. |
 | Mortal Kombat: Deception Kollector's Edition | Crashes | Exits before the first frame can be captured. |
 | Need For Speed: Underground | Crashes | Becomes unresponsive, shows a black screen, and then exits. |

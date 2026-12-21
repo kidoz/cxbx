@@ -15632,8 +15632,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     {
         printf("Emu (0x%X): Detected Microsoft XDK application...\n", GetCurrentThreadId());
 
-        // Samurai Shodown V submits raw NV2A commands through inlined LTCG
-        // code. Its native XNET consumers also require the original startup
+        // Samurai Shodown V and King of Fighters 2002 submit raw NV2A commands
+        // through inlined LTCG code. Their XNET consumers require native startup
         // objects. Keep these defaults local to this guest and overridable.
         // The PE still covers the guest certificate at this point. Use the
         // saved XBE header, as for the launch-data page.
@@ -15646,9 +15646,9 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             memcpy(&titleId, reinterpret_cast<const BYTE*>(pXbeHeader) + certificateOffset + offsetof(Xbe::Certificate, dwTitleId),
                    sizeof(titleId));
         }
-        const bool samurai = titleId == 0x534E0004u &&
-                             GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
-        if(samurai && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
+        const bool snkProfile = (titleId == 0x534E0004u || titleId == 0x534E0006u) &&
+                                GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
+        if(snkProfile && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
         {
             g_bEmuNv2aRaster = true;
             g_bEmuNv2aRasterChecked = true;
@@ -15718,7 +15718,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // A partially-hooked library is often worse than an unhooked
                 // one: an HLE'd create hands out an emulator-owned object and
                 // the first un-hooked guest method that receives it faults.
-                const bool nativeNetwork = samurai && BuildVersion == 5849 &&
+                const bool nativeNetwork = snkProfile && BuildVersion == 5849 &&
                                            strcmp(szLibraryName, "XONLINES") == 0;
                 bool skipped_by_env = false;
                 {

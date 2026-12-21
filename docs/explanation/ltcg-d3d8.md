@@ -132,8 +132,14 @@ The early investigation recorded two bring-up limitations:
   `INLINE_ARRAY`). It had not reached its render loop, so the device-init
   handshake was still incomplete in that run.
 
-Samurai Shodown V subsequently completed an offline Arcade match. Use the
-[dated compatibility observations](../reference/compatibility.md) for title
+Samurai Shodown V subsequently completed an offline Arcade match. King of
+Fighters 2002 completed an offline Single Play match. It draws into an
+offscreen surface and copies the result to the display buffer with an NV2A
+image blit. Between rounds, its native D3D code checks a fence tag in the
+pattern color register against a semaphore in guest memory. Updating only
+the semaphore left the game waiting at the loading screen.
+
+Use the [dated compatibility observations](../reference/compatibility.md) for title
 results and [title debugging](../how-to/debug-title.md) for current collection
 steps.
 
