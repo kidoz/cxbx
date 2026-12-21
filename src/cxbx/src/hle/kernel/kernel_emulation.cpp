@@ -5459,8 +5459,13 @@ static void EmuInitializeListHead(xboxkrnl::LIST_ENTRY* List)
     }
 }
 
+// LTCG can inline a later BlockUntilVerticalBlank into the title's .text.
+// Remember only an event already paced for native D3D, until reinitialized.
+static PVOID volatile g_EmuPacedDisplayEvent = nullptr;
+
 static void EmuInitializeDispatcherHeader(xboxkrnl::DISPATCHER_HEADER* Header, UCHAR Type, LONG SignalState)
 {
+    InterlockedCompareExchangePointer(&g_EmuPacedDisplayEvent, nullptr, Header);
     if(Header == NULL || !EmuIsWritableMemoryRange(Header, sizeof(*Header)))
         return;
 
@@ -9021,9 +9026,12 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     const DWORD TimeoutMilliseconds =
         HasTimeout ? EmuDispatcherTimeoutMilliseconds(*Timeout) : 0;
     const ULONG Caller = (ULONG)_ReturnAddress();
-    const bool NativeD3dVblankWait =
-        !HasTimeout && !Alertable && WaitMode == 1 && EmuNv2aRenderStarted() &&
-        EmuIsNativeD3dWaitCaller(Caller);
+    const bool DisplayWait = !HasTimeout && !Alertable && WaitMode == 1 && EmuNv2aRenderStarted();
+    const bool D3dCaller = DisplayWait && EmuIsNativeD3dWaitCaller(Caller);
+    const bool DisplayEvent = DisplayWait && WaitReason == 6 && Header->Type <= 1;
+    const bool NativeD3dVblankWait = D3dCaller ||
+                                     (DisplayEvent && InterlockedCompareExchangePointer(
+                                                          &g_EmuPacedDisplayEvent, nullptr, nullptr) == Object);
 
     for(;;)
     {
@@ -9046,6 +9054,10 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         // single-core title. Pace the wait in the calling guest thread instead.
         if(NativeD3dVblankWait && GetTickCount() - Started >= 16)
         {
+            if(D3dCaller && DisplayEvent)
+            {
+                InterlockedExchangePointer(&g_EmuPacedDisplayEvent, Object);
+            }
             static volatile LONG PacedSatisfies = 0;
             const LONG Call = InterlockedIncrement(&PacedSatisfies);
             InterlockedIncrement(&g_EmuPerfPacedSatisfies);
