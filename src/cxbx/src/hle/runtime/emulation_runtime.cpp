@@ -77,7 +77,9 @@ namespace XTL
 #include "d3d8_emulation.h"
 }; // namespace XTL
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <clocale>
 #include <cmath>
 #include <cstdlib>
@@ -7515,6 +7517,32 @@ EmuNv2aReadVertexAttribute(
             Context.InlineData, FetchRequest, Inline.Bytes);
         return Inline;
     }
+    // Copy dense components only when the complete span belongs to a
+    // tracked contiguous allocation. Keep the fault-tolerant component
+    // reads for partial spans, physical shadow memory and capture.
+    const auto Mask = FetchRequest.accessPlan.readPlan.componentMask;
+    if(FetchRequest.source == cxbx::nv2a::PgraphVertexFetchSource::VertexArray &&
+       FetchRequest.fetchOffset.valid && Mask && (Mask & (Mask + 1)) == 0 &&
+       !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
+    {
+        const ULONGLONG Address = static_cast<ULONGLONG>(Context.VertexBase) +
+                                  FetchRequest.fetchOffset.relativeByteOffset;
+        const ULONG Size = std::popcount(Mask) * sizeof(std::uint32_t);
+        if(Address <= MAXDWORD && Size <= cxbx::nv2a::PgraphVertexAttributeBytes{}.size())
+        {
+            const ULONG Host = EmuNv2aPushHostSpan(static_cast<ULONG>(Address), Size);
+            if(Host)
+            {
+                EmuNv2aVertexAttributeReadResult Result = {
+                    true,
+                    cxbx::nv2a::InitializePgraphVertexAttributeBytes(
+                        FetchRequest.accessPlan.readPlan),
+                };
+                memcpy(Result.Bytes.data(), reinterpret_cast<const void*>(Host), Size);
+                return Result;
+            }
+        }
+    }
     const ULONG HostAddress = EmuNv2aResolveVertexAttributeHost(
         Context, Attribute, FetchRequest);
     if(HostAddress == 0)
@@ -9972,10 +10000,38 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
         *Ctx->TransformState;
     const EmuNv2aTextureModes& TextureMode = *Ctx->TextureMode;
 
+    // Repeated indices in a draw reference the same inputs and constants.
+    // Scope validity to this worker's range so later draws see guest writes.
+    const bool Reuse = Ctx->Indices && !Ctx->Inline &&
+                       !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
+    ULONG Previous[64] = {};
     InterlockedExchangeAdd(&g_EmuPerfVertices, Ctx->End - Ctx->Begin);
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
         ULONG Index = Ctx->Indices == nullptr ? Ctx->Start + i : Ctx->Indices[i];
+        if(Reuse)
+        {
+            ULONG& Slot = Previous[Index % std::size(Previous)];
+            if(Slot && Ctx->Indices[Slot - 1] == Index)
+            {
+                const ULONG From = Slot - 1;
+                auto& V = RasterVertices;
+                V.X[i] = V.X[From];
+                V.Y[i] = V.Y[From];
+                V.Z[i] = V.Z[From];
+                V.W[i] = V.W[From];
+                V.DiffuseColor[i] = V.DiffuseColor[From];
+                V.SecondaryColor[i] = V.SecondaryColor[From];
+                for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
+                {
+                    V.TextureU[Stage][i] = V.TextureU[Stage][From];
+                    V.TextureV[Stage][i] = V.TextureV[Stage][From];
+                    V.TextureInverseW[Stage][i] = V.TextureInverseW[Stage][From];
+                }
+                continue;
+            }
+            Slot = i + 1;
+        }
         EmuNv2aRasterVertex Vertex{};
         cxbx::nv2a::PgraphVertexComponents RawPosition{};
 
