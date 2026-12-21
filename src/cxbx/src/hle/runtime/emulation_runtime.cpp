@@ -5167,6 +5167,12 @@ static void EmuNv2aInvalidateFrameSamplers()
 // contiguous RAM mapping. Keep the prefix/zero-fill path for partial reads.
 static bool EmuNv2aReadTextureBytes(ULONG Address, void* Destination, ULONG Size)
 {
+    if(Address && EmuNv2aPushHostSpan(Address, Size) == Address)
+    {
+        memcpy(Destination, reinterpret_cast<const void*>(Address), Size);
+        EmuNv2aCaptureMemory(Address, Destination, Size);
+        return true;
+    }
     SIZE_T Copied = 0;
     if(ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(Address),
                          Destination, Size, &Copied) &&
@@ -5424,6 +5430,12 @@ static bool EmuNv2aSetupSampler(
     }
 
     S->Pixels = new ULONG[S->Width * S->Height];
+    if(!S->Swizzled && S->Kind == 0 && S->SourcePitch == S->Width * sizeof(ULONG))
+    {
+        memcpy(S->Pixels, Source, S->Size);
+        delete[] Source;
+        return true;
+    }
     ULONG V = 0;
     for(ULONG Y = 0; Y < S->Height; ++Y)
     {
