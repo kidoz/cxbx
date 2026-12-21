@@ -82,6 +82,10 @@ struct PfifoInsertedCallback
 // the remaining payload only if the entire tail fits in the caller's span.
 [[nodiscard]] std::uint32_t ConsumePfifoRepeatedWords(
     PfifoPusherState& state, std::uint32_t availableWords) noexcept;
+// Increasing packets also advance the method address. The caller limits
+// availableWords to the remaining aliases of the same upload bank.
+[[nodiscard]] std::uint32_t ConsumePfifoIncreasingWords(
+    PfifoPusherState& state, std::uint32_t availableWords) noexcept;
 [[nodiscard]] PfifoInsertedCallback ApplyPfifoInsertedCallbackMethod(
     PfifoInsertedCallbackState& state, std::uint32_t method,
     std::uint32_t data) noexcept;

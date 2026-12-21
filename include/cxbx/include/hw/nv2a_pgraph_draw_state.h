@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace cxbx::nv2a
 {
@@ -52,6 +53,9 @@ struct PgraphDrawStep
     PgraphDrawStepKind kind = PgraphDrawStepKind::Unhandled;
     PgraphDrawAction action{};
 };
+
+void AppendPackedIndices(PgraphDrawState& state,
+                         std::span<const std::uint32_t> words) noexcept;
 
 [[nodiscard]] PgraphDrawStep ApplyPgraphDrawMethod(
     PgraphDrawState& state, std::uint32_t method,

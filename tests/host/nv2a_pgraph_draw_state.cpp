@@ -166,6 +166,18 @@ int main() noexcept
         return 1;
     }
 
+    // A prior 32-bit element can leave only half a packed word free.
+    constexpr std::uint32_t packed[] = { 0x1234FFFFu, 0x56780000u };
+    state.elementIndexCount = PgraphDrawIndexCapacity - 3;
+    cxbx::nv2a::AppendPackedIndices(state, packed);
+    if(!ExpectSize(state.elementIndexCount, PgraphDrawIndexCapacity, "packed count") ||
+       !ExpectEqual(state.elementIndices[PgraphDrawIndexCapacity - 3], 0xFFFFu, "packed low") ||
+       !ExpectEqual(state.elementIndices[PgraphDrawIndexCapacity - 2], 0x1234u, "packed high") ||
+       !ExpectEqual(state.elementIndices.back(), 0, "last packed low"))
+    {
+        return 1;
+    }
+
     const PgraphDrawState beforeUnknown = state;
     const auto holeStep = cxbx::nv2a::ApplyPgraphDrawMethod(
         state, PgraphDrawMethod::ArrayElement16 + 4u, 0xFFFFFFFFu);

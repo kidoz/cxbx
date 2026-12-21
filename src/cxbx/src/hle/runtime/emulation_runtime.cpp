@@ -11071,10 +11071,10 @@ static void EmuNv2aRunPusher()
             PusherState.methodState, PusherState.dataCount,
             PusherState.subroutine, Limit);
     }
-    const bool BatchInline = HostMode && !CXBX_NV2A_TRACE && !TracePush &&
-                             Capture == nullptr && !EmuNv2aMethodStatsEnabled() &&
-                             !cxbx::trace::IsEnabled(cxbx::trace::EventChannel(
-                                 cxbx::trace::Event::Nv2aMethod));
+    const bool BatchPayload = HostMode && !CXBX_NV2A_TRACE && !TracePush &&
+                              Capture == nullptr && !EmuNv2aMethodStatsEnabled() &&
+                              !cxbx::trace::IsEnabled(cxbx::trace::EventChannel(
+                                  cxbx::trace::Event::Nv2aMethod));
     for(ULONG Guard = 0; Guard < GuardLimit && PusherState.get != Put;
         Guard++)
     {
@@ -11171,27 +11171,58 @@ static void EmuNv2aRunPusher()
                     static_cast<ULONG>(Step.subchannel),
                     static_cast<ULONG>(Step.method),
                     static_cast<ULONG>(Step.data));
-                // Only the first INLINE_ARRAY word has to pass through the
-                // callback state machine. The rest are contiguous vertex data.
-                // Retain scalar dispatch for partial packets and diagnostics.
-                if(BatchInline && Fetched &&
-                   Step.method == cxbx::nv2a::PgraphVertexSubmissionMethod::InlineArray &&
+                // The first payload word has already reset the callback state.
+                // Consume only complete packets within a single method bank
+                // and mapped span. Capture and method tracing stay scalar.
+                const bool Inline = Step.method == cxbx::nv2a::PgraphVertexSubmissionMethod::InlineArray;
+                const bool Packed = Step.method == cxbx::nv2a::PgraphDrawMethod::ArrayElement16;
+                constexpr auto Constants = cxbx::nv2a::PgraphTransformMethod::SetTransformConstant0;
+                const bool Upload = Step.method == Constants;
+                if(BatchPayload && Fetched && (Inline || Packed || Upload) &&
                    g_EmuNv2aSubchannelClass[Step.subchannel] == NV_CLASS_KELVIN &&
                    g_EmuNv2aTextureMethodLogCount >= g_EmuNv2aMethodLogBudget)
                 {
                     auto& Vertices = g_EmuNv2aVertexSubmissionState;
+                    auto& Draw = g_EmuNv2aDrawState;
+                    const ULONG Capacity = Upload   ? cxbx::nv2a::TransformUploadMethodCount - 1
+                                           : Inline ? Vertices.inlineWords.size() - Vertices.inlineWordCount
+                                                    : (Draw.elementIndices.size() - Draw.elementIndexCount) / 2;
                     const ULONG Next = PusherState.get;
                     const ULONG Remaining = RunHostSize - (FetchAddress - RunHostBase) - sizeof(Word);
                     const auto Available = std::min<ULONG>({ Remaining / sizeof(Word), (Put - Next) / sizeof(Word),
-                                                             GuardLimit - Guard - 1,
-                                                             Vertices.inlineWords.size() - Vertices.inlineWordCount });
-                    const ULONG Words = cxbx::nv2a::ConsumePfifoRepeatedWords(PusherState, Available);
+                                                             GuardLimit - Guard - 1, Capacity });
+                    const ULONG Words = Upload ? cxbx::nv2a::ConsumePfifoIncreasingWords(PusherState, Available)
+                                               : cxbx::nv2a::ConsumePfifoRepeatedWords(PusherState, Available);
                     if(Words != 0)
                     {
-                        auto* Target = Vertices.inlineWords.data() + Vertices.inlineWordCount;
-                        memcpy(Target, reinterpret_cast<const void*>(Next), Words * sizeof(Word));
-                        Vertices.inlineWordCount += Words;
-                        EmuNv2aStoreRegister(NV_PGRAPH + Step.method, Target[Words - 1]);
+                        const auto* Source = reinterpret_cast<const std::uint32_t*>(Next);
+                        if(Upload)
+                        {
+                            // Each alias advances the constant cursor and has
+                            // its own readable PGRAPH register.
+                            for(ULONG i = 0; i < Words; ++i)
+                            {
+                                const ULONG Method = Constants + (i + 1) * sizeof(Word);
+                                const ULONG Data = Source[i];
+                                static_cast<void>(cxbx::nv2a::ApplyPgraphTransformMethod(
+                                    g_EmuNv2aTransformState, Method, Data));
+                                EmuNv2aStoreRegister(NV_PGRAPH + Method, Data);
+                            }
+                        }
+                        else
+                        {
+                            if(Inline)
+                            {
+                                memcpy(Vertices.inlineWords.data() + Vertices.inlineWordCount,
+                                       Source, Words * sizeof(Word));
+                                Vertices.inlineWordCount += Words;
+                            }
+                            else
+                            {
+                                cxbx::nv2a::AppendPackedIndices(Draw, { Source, Words });
+                            }
+                            EmuNv2aStoreRegister(NV_PGRAPH + Step.method, Source[Words - 1]);
+                        }
                         InterlockedExchangeAdd(&g_EmuPerfWords, Words);
                         Guard += Words;
                     }

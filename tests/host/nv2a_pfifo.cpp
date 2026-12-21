@@ -45,7 +45,8 @@ int main() noexcept
     static_cast<void>(StepPfifoPusher(scalar, 0x40107818));
     static_cast<void>(StepPfifoPusher(scalar, 1));
     auto bulk = scalar;
-    if(ConsumePfifoRepeatedWords(bulk, 2) != 0 ||
+    if(ConsumePfifoIncreasingWords(bulk, 3) != 0 ||
+       ConsumePfifoRepeatedWords(bulk, 2) != 0 ||
        ConsumePfifoRepeatedWords(bulk, 3) != 3)
     {
         return 1;
@@ -58,6 +59,25 @@ int main() noexcept
        !ExpectEqual(bulk.methodState, scalar.methodState, "bulk method") ||
        !ExpectEqual(bulk.dataCount, scalar.dataCount, "bulk DCOUNT") ||
        !ExpectEqual(bulk.subroutine, scalar.subroutine, "bulk subroutine"))
+    {
+        return 1;
+    }
+    static_cast<void>(StepPfifoPusher(bulk, 0x00106B80));
+    static_cast<void>(StepPfifoPusher(bulk, 1));
+    scalar = bulk;
+    if(ConsumePfifoIncreasingWords(bulk, 2) != 0 ||
+       ConsumePfifoIncreasingWords(bulk, 3) != 3)
+    {
+        return 1;
+    }
+    for(std::uint32_t value = 2; value <= 4; ++value)
+    {
+        static_cast<void>(StepPfifoPusher(scalar, value));
+    }
+    if(!ExpectEqual(bulk.get, scalar.get, "constant GET") ||
+       !ExpectEqual(bulk.methodState, scalar.methodState, "constant method") ||
+       !ExpectEqual(bulk.dataCount, scalar.dataCount, "constant DCOUNT") ||
+       !ExpectEqual(bulk.subroutine, scalar.subroutine, "constant subroutine"))
     {
         return 1;
     }

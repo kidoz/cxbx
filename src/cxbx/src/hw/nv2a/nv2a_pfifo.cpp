@@ -152,6 +152,22 @@ std::uint32_t ConsumePfifoRepeatedWords(
     return count;
 }
 
+std::uint32_t ConsumePfifoIncreasingWords(
+    PfifoPusherState& state, std::uint32_t availableWords) noexcept
+{
+    const auto count = (state.methodState & MethodCountMask) >> MethodCountShift;
+    if((state.methodState & MethodTypeMask) != 0 || count > availableWords)
+    {
+        return 0;
+    }
+    const auto nextMethod = (state.methodState & MethodMask) + count * DmaWordSize;
+    state.get += count * DmaWordSize;
+    state.dataCount += count;
+    state.methodState &= ~(MethodMask | MethodCountMask);
+    state.methodState |= nextMethod & MethodMask;
+    return count;
+}
+
 PfifoInsertedCallback ApplyPfifoInsertedCallbackMethod(
     PfifoInsertedCallbackState& state, std::uint32_t method,
     std::uint32_t data) noexcept

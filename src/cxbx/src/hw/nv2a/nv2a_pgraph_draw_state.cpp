@@ -17,6 +17,16 @@ void AppendElementIndex(
 
 } // namespace
 
+void AppendPackedIndices(PgraphDrawState& state,
+                         std::span<const std::uint32_t> words) noexcept
+{
+    for(const auto word : words)
+    {
+        AppendElementIndex(state, word & 0xFFFFu);
+        AppendElementIndex(state, word >> 16);
+    }
+}
+
 PgraphDrawStep ApplyPgraphDrawMethod(
     PgraphDrawState& state, std::uint32_t method,
     std::uint32_t data) noexcept
@@ -46,8 +56,7 @@ PgraphDrawStep ApplyPgraphDrawMethod(
             return { PgraphDrawStepKind::End, action };
         }
         case PgraphDrawMethod::ArrayElement16:
-            AppendElementIndex(state, data & 0xFFFFu);
-            AppendElementIndex(state, data >> 16);
+            AppendPackedIndices(state, { &data, 1 });
             return { PgraphDrawStepKind::State, {} };
         case PgraphDrawMethod::ArrayElement32:
             AppendElementIndex(state, data);

@@ -18,6 +18,8 @@ inline constexpr std::uint32_t PgraphTransformConstantCount = 192;
 inline constexpr std::uint32_t PgraphTransformConstantComponentCount =
     PgraphTransformConstantCount * PgraphTransformVectorComponentCount;
 
+inline constexpr std::uint32_t TransformUploadMethodCount = 32u;
+
 struct PgraphTransformMethod final
 {
     static constexpr std::uint32_t SetCompositeMatrix0 = 0x0680u;

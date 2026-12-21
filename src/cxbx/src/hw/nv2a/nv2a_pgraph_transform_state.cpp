@@ -10,7 +10,6 @@ namespace
 {
 
 constexpr std::uint32_t TransformMethodStride = 4u;
-constexpr std::uint32_t TransformUploadMethodCount = 32u;
 constexpr float FixedFunctionMinimumDivisorMagnitude = 1.0e-6f;
 
 bool DecodeTransformElement(
