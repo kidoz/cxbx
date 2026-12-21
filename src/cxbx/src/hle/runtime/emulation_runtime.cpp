@@ -84,6 +84,7 @@ namespace XTL
 #include <io.h>
 #include <limits>
 #include <tlhelp32.h>
+#include <vector>
 #ifdef _DEBUG
 #include <crtdbg.h>
 #endif
@@ -7774,29 +7775,34 @@ EmuNv2aProjectRasterVertexTextures(
     return Result;
 }
 
-static constexpr std::size_t
-    EmuNv2aRasterVertexCapacity = 4096;
-
 struct EmuNv2aRasterVertexStorage
 {
-    std::array<float, EmuNv2aRasterVertexCapacity> X{};
-    std::array<float, EmuNv2aRasterVertexCapacity> Y{};
-    std::array<float, EmuNv2aRasterVertexCapacity> Z{};
-    std::array<float, EmuNv2aRasterVertexCapacity> W{};
-    std::array<
-        std::array<float, EmuNv2aRasterVertexCapacity>,
-        EmuNv2aTextureStageCount>
-        TextureU{};
-    std::array<
-        std::array<float, EmuNv2aRasterVertexCapacity>,
-        EmuNv2aTextureStageCount>
-        TextureV{};
-    std::array<
-        std::array<float, EmuNv2aRasterVertexCapacity>,
-        EmuNv2aTextureStageCount>
-        TextureInverseW{};
-    std::array<ULONG, EmuNv2aRasterVertexCapacity>
-        DiffuseColor{};
+    std::vector<float> X, Y, Z, W;
+    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureU;
+    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureV;
+    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureInverseW;
+    std::vector<ULONG> DiffuseColor;
+
+    // Inline arrays can span many packets in a single BEGIN/END. Grow
+    // before lending pointers to the workers and retain the high-water size.
+    void EnsureSize(std::size_t Count)
+    {
+        if(Count <= X.size())
+        {
+            return;
+        }
+        Y.resize(Count);
+        Z.resize(Count);
+        W.resize(Count);
+        DiffuseColor.resize(Count);
+        for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
+        {
+            TextureU[Stage].resize(Count);
+            TextureV[Stage].resize(Count);
+            TextureInverseW[Stage].resize(Count);
+        }
+        X.resize(Count);
+    }
 };
 
 static void EmuNv2aCommitRasterVertex(
@@ -10350,6 +10356,7 @@ static void EmuNv2aRasterizeDrawArrays(
 
     // RasterVertices lives at file scope: the parallel transform workers and
     // this function must commit into and read from the same storage.
+    RasterVertices.EnsureSize(Count);
     float* const VX = RasterVertices.X.data();
     float* const VY = RasterVertices.Y.data();
     float* const VZ = RasterVertices.Z.data();
@@ -10358,12 +10365,6 @@ static void EmuNv2aRasterizeDrawArrays(
     auto& VV = RasterVertices.TextureV;
     auto& VIW = RasterVertices.TextureInverseW;
     ULONG* const VC = RasterVertices.DiffuseColor.data();
-    if(static_cast<std::size_t>(Count) >
-       EmuNv2aRasterVertexCapacity)
-    {
-        Count = static_cast<ULONG>(
-            EmuNv2aRasterVertexCapacity);
-    }
 
     if(ImmediateVertexTraceEnabled < 0)
     {
