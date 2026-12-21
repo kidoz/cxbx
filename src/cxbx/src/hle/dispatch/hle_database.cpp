@@ -156,6 +156,12 @@ HLEData HLEDataBase[] = {
         1, 0, 5455,
         XAPI_1_0_5455,
         XAPI_1_0_5455_SIZE },
+    // Retail 5558 shares the 5659 heap, startup, timer and input signatures.
+    {
+        "XAPILIB",
+        1, 0, 5558,
+        XAPI_1_0_5659,
+        XAPI_1_0_5659_SIZE },
     // Xapilib Version 1.0.5659
     {
         "XAPILIB",
