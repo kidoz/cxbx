@@ -8,6 +8,13 @@ permissions. The launcher job controls lifetime. The scenario runner gives
 each attempt temporary title data, but the XBE directory remains accessible
 to the guest. Keep plans, SDK paths, images, traces and results local.
 
+For a game fix, start with the [impact report](#choose-games-and-probes).
+Capture the broken scene and at least one working game that exercises
+the same subsystem. [Check both builds](#check-an-emulation-fix-in-one-session)
+with the same inputs. Add a [focused regression test](#keep-a-fast-test-for-the-shared-behavior)
+before accepting the fix. For intermittent results, [check repeatability](#check-repeatability)
+before starting a [revision search](#find-the-first-failing-revision).
+
 ## Run a repeatable scenario
 
 The [example plan](../../tools/compatibility.example.toml) exercises
@@ -35,7 +42,9 @@ applies. Keep diagnostic overrides and scene setup identical.
 - Choose `expect` from `deadline`, `clean exit` and `reboot`. A probe can
   finish its checks and request a reboot. Require its passing result line.
 - Specify ordered literal `checkpoints` that distinguish progress, one per
-  log line. Missing checkpoints fail. A run without requested checkpoints
+  log line. Missing checkpoints fail. A deadline before an expected probe
+  starts leaves the result inconclusive. An explicit guest crash still
+  fails. A run without requested checkpoints
   only records an observation. A matching startup says nothing about later
   gameplay.
 - A deadline can discard the end of a buffered log. If a visible milestone
@@ -176,7 +185,17 @@ for precise performance profiling.
 
 Build the trusted `ds_tone` probe and run the [audio plan](../../tools/audio_regression.example.toml)
 with a working Windows playback device. The example uses
-`audio_source = "process"` to isolate the runner and its children. The
+`audio_source = "process"` to record the guest directly. The runner
+identifies the child by launcher PID and executable name. Rebuild
+`ds_tone` and the helper together. With `audio_prime = true` the probe
+waits in isolated title storage for the recorder to receive a second of
+PCM without a packet gap over 100 ms. The recorder discards that startup
+silence and sends a readiness signal through the runner. The helper has
+16 seconds to start and the guest waits at most 18 seconds. The summary
+must show `log.capture_ready` before a run can pass. Standalone runs
+retain the 2.5-second startup delay. A
+capture missing more than half a second of PCM after attachment is
+inconclusive. For other titles this mode can miss startup audio. The
 [Windows process loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
 requires Windows build 20348 or later. Meson builds
 `tests/host/process_loopback.exe` under the emulator build directory
@@ -206,14 +225,17 @@ silence fails the active sound and tone checks.
 
 ## Inspect progress across attempts
 
-Build the five trusted probes in `tools/regression.example.toml`. Each runs
-three times. The checks cover controller replay, thread references, an
-NV2A triangle and quad, D3D8 clear and swap readback, and DirectSound
-stream completion and flush callbacks. The graphics checks require a
-Vulkan presenter. Use the separate audio plan to verify audible output.
+Build the 24 trusted probes in `tools/regression.example.toml`. Each runs
+three times. The checks cover controller reconnection, thread references,
+event reuse, NV2A register and vertex program behavior, D3D8 readback,
+filtering, texture swizzling, independent mip levels, blending, depth,
+stencil, render targets, copies, vertex and pixel shaders and state block
+restoration. DirectSound checks cover playback,
+submix routing, notifications and stream callbacks. The graphics checks
+require a Vulkan presenter. Use the separate tone plan for audible output.
 
 ```powershell
-uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference nv2a_demo d3d_clear_present ds_stream
+uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference kernel_thread nv2a_demo nv2a_vp nv2a_pgraph_bind d3d_clear_present d3d_texture d3d_vsh_translated ds_stream ds_status ds_mixin_buffer ds_notify nv2a_filter d3d_tex_swizzle d3d_blend_op d3d_depth d3d_stencil_state d3d_render_to_texture d3d_rt_copyrects d3d_pixel_shader d3d_state_block d3d_blend_constant nv2a_stencil
 uv run python tools/compatibility.py tools/regression.example.toml --diagnose --dashboard
 uv run python tools/compatibility.py tools/regression.example.toml --report-against path/to/batch.json
 ```
@@ -236,6 +258,15 @@ Mixed passing and failing baseline attempts are rejected. Keep using
 `--baseline` for the strict gate and `--fix-target` when only one named
 failure is allowed.
 
+The dashboard reports the first observed frame difference across the
+compared CRCs, draw counts and selected presents. The scenario summary
+keeps the earliest such frame across attempts. For a changed capture,
+open **Compare images** to view the baseline and candidate side by side.
+Orange marks pixels above the channel tolerance. If the dimensions differ,
+inspect the originals separately. A sparse capture only establishes the
+first *sampled* difference. To narrow the interval, capture consecutive
+presents around it on both builds with the same replay and settings.
+
 The dashboard separates guest startup and visible samples. Use checkpoints
 or a manual review goal for menus and gameplay. With file tracing enabled,
 the dashboard reports successful reads and writes on the guest user-data
@@ -247,8 +278,17 @@ when available. See [Inspect an HLE frame](diagnose-title.md#inspect-an-hle-fram
 ## Check changes before committing
 
 The [regression gate](../../tools/regression_gate.py) builds the current
-checkout, then runs the input translation and NV2A transform host tests.
-Use repeated `--test` options to choose different Meson host tests. Set
+checkout and selects Meson host tests from changed native source paths.
+It includes staged, unstaged and untracked files in a local run. The hook
+uses the staged diff. Both keep input translation and NV2A transform as
+controls. D3D8 and NV2A edits select related graphics tests together.
+Audio, input and kernel changes select their corresponding host tests.
+Build changes and unmapped native files select all ordinary host tests.
+GPU, UI and performance suites remain separate. See `tests.json` in the
+gate results directory for the exact selection.
+
+Use repeated `--test` options to override selection. Bisect uses a fixed
+selection across revisions, defaulting to the two controls. Set
 both the plan and the reviewed baseline to include guest comparisons.
 
 ```powershell
@@ -269,31 +309,176 @@ because Meson builds from the working directory. Untracked files remain
 visible. In a new shell the default is host checks only unless the two
 guest variables are set again.
 
+### Choose games and probes
+
+Run `uv run python tools/regression_gate.py --impact` to preview the
+recommendations without building anything. Add `--pre-commit` for the
+staged changes. Normal gate runs also write `impact.json`.
+
+A change to NV2A prioritizes the games configured for raw rasterization.
+D3D8 changes prioritize games that use the high-level path. Both include
+the other graphics probes and retain the other games as controls. Common
+code and build changes cover every scenario. The priorities use the
+default title profiles. Adjust the selection when a private plan overrides
+them. The report never launches a game.
+
 ### Find the first failing revision
 
-Keep the runner, probe binaries, plan and baseline fixed outside the
-checkout being bisected. Use an isolated, clean worktree for the search
-and trusted revisions with the same build configuration. In PowerShell,
-start from the current checkout with the plan and baseline set as above.
-Set `$bad` and `$good` to revisions verified with that check.
+Use trusted commits with the same build configuration. Set `$good` and
+`$bad` to an ancestor and a descendant. Keep the runner, plan, reviewed
+batch and guest binaries in the original checkout or another fixed
+location. Choose a new output directory with room for a build per revision.
 
 ```powershell
-$gate = (Resolve-Path tools/regression_gate.py).Path
-$python = uv run python -c "import sys; print(sys.executable)"
-git worktree add --detach ../cxbx-search $bad
-Set-Location ../cxbx-search
-meson setup build-min --cross-file cross/i686-windows-clang.ini --buildtype debugoptimized
-git bisect start $bad $good
-git bisect run $python $gate --bisect --build-dir build-min
-git bisect log
-git bisect reset
+$search = Join-Path $env:LOCALAPPDATA ("Cxbx/bisect/" + (Get-Date -Format yyyyMMdd-HHmmss))
+uv run python tools/bisect_regression.py --good $good --bad $bad --out $search --test host-vsh-recompiler
 ```
 
-Each revision gets its own results directory inside the build tree. The
-gate returns 0 for passing checks, 1 for a failing host test or a consistent
-guest regression, and 125 for missing tests, broken builds, mixed repeats
-or inconclusive evidence. Skipped revisions can leave several candidates.
-Reproduce the difference at the reported revision and its parent.
+For a guest comparison, pass `--plan $env:CXBX_GATE_PLAN --baseline
+$env:CXBX_GATE_BASELINE`. You can combine this with repeated `--test`
+options. The search uses a detached worktree and runs the same gate twice
+at each revision. It requires two good passes and the same failure twice
+at the bad endpoint. An unbuildable revision, a different failure or
+mixed repeats cause a skip. The standalone gate's `--bisect` mode uses
+[Git's skip code 125](https://git-scm.com/docs/git-bisect).
+
+Check `bisect.json` for revision IDs, trial folders, the first failing
+commit, the first observed differing frame when available and suggested
+subsystems. These are clues for diagnosis. Inspect the corresponding logs
+and images. A successful search returns 0. An ambiguous search or invalid
+endpoint returns 2 and leaves the culprit unset.
+
+## Compare gameplay frame times across titles
+
+Copy the [frame timing plan](../../tools/frame_times.example.toml) beside
+your local `games` directory and adjust the XBE paths. It runs each of two
+titles twice for 100 seconds per build. Use the same host and power
+settings and close other GPU workloads when possible. Keep the logs beside
+the summaries. Leave enough time between the last input and the deadline to cover startup.
+
+### Replay by swap
+
+Use this mode with HLE XInput games that keep presenting frames during
+startup. The swapchain counts successful presentations, including video
+overlays. Repeated controller reads cannot advance the sequence.
+Both builds must support `CXBX_INPUT_SWAP_SEQUENCE`.
+
+```powershell
+uv run python tools/compatibility.py path/to/frame_times.toml --swap-input --exe path/to/before/cxbx.exe --out results/before
+uv run python tools/compatibility.py path/to/frame_times.toml --swap-input --exe path/to/after/cxbx.exe --out results/after
+uv run python tools/compare_frame_times.py path/to/before/batch.json path/to/after/batch.json --frame-range 2700 3700 --max-slowdown 10
+```
+
+Use the printed batch paths. The runner rounds milliseconds to the nearest
+60 Hz presentation, starting at zero on the first port-zero read. A 30 Hz
+movie takes twice as long to reach the same count. Two changes cannot
+share a swap. A skipped or late read, missing transition or different pad
+value makes replay inconclusive. The `timed input injection active`
+checkpoint in the plan changes automatically for each replay mode.
+
+The example selects Training in Bloody Roar Extreme, with Yugo facing
+Shina at Asian Gate. Check the stage and fighters in the screenshots
+before comparing frames 2700 through 3700. The route relies on the
+presentation count during the opening movie.
+
+To check pixels with the same inputs, copy the plan, remove
+`performance = true` and add a list such as
+`visual_frames = [2700, 2910, 3200, 3400]` to the scenario. Run both builds
+with `--swap-input` again. Keep these batches separate from timing runs
+because reading back frames changes the workload.
+
+### Check arcade game progression
+
+Copy the [arcade plan](../../tools/arcade_progress.example.toml), set both
+XBE paths and run the same `--swap-input` command. Inspect the screenshots
+from each attempt. Metal Slug 3 should reach Mission 1 with Marco.
+King of Fighters 2002 should reach the first fight after team and order
+selection. The opposing team can change even when every input matches.
+
+For a late press, the batch reports the requested swap, the observed
+swap and the controller poll. When the game skipped reads, move the press
+and release together outside the reported interval and rerun both builds.
+If a run ended before the last change, increase the deadline instead.
+Frame comparisons require the same first controller read presentation
+when either run records it.
+
+### Compare games that present a raw framebuffer
+
+Use the [scanout timing plan](../../tools/scanout_times.example.toml) with
+the same two `--swap-input` commands above. Adjust both XBE paths and use
+the same client size and display scaling on each build. Compare the
+resulting batches with `--frame-range 550 900` for raw copy costs. The
+counters matched across repeats in this window. WhiteOut plays its
+opening movie here. Different images can have identical copy costs.
+
+For Samurai Shodown V, `--frame-range 1600 2300` also covers the
+opening dialogue. WhiteOut can reach different Quick Race menus during
+this later interval with the same inputs. Use it for diagnosis and check
+the screenshots before drawing conclusions about rendering performance.
+
+A controller transition during a loading screen can arrive late. Treat an
+incomplete replay as inconclusive. Keep the two builds on the same input
+schedule when adjusting a transition. A raw framebuffer can change while
+draw counts stay at zero. Inspect saved images as well as the resolution
+and upload counters.
+
+### Replay by controller read
+
+For games with consistent polling, record one timed attempt per title and
+reuse the same recording batch on both builds. Inspect the screenshots
+before selecting a recording. The runner checks the XBE, input schedule and
+returned states. It rejects a missed press even if the run reached its deadline.
+
+```powershell
+uv run python tools/compatibility.py path/to/frame_times.toml --record-input --exe path/to/before/cxbx.exe --out results/input
+uv run python tools/compatibility.py path/to/frame_times.toml --replay-input path/to/input/batch.json --exe path/to/before/cxbx.exe --out results/before
+uv run python tools/compatibility.py path/to/frame_times.toml --replay-input path/to/input/batch.json --exe path/to/after/cxbx.exe --out results/after
+```
+
+### Check comparability and slow frames
+
+`--frame-range FIRST LAST` includes both presentation numbers, starting
+at 1. It requires verified replay. The report compares each attempt with
+the first baseline attempt for that title. Check `workload` for the number
+of frames with equal draw counts, uploads, uploaded bytes, readbacks and
+raw scanout dimensions, and the first difference. When counts diverge, a requested slowdown check
+returns 2 and retains the JSON diagnostics. Matching counts cannot guarantee
+identical geometry or game state. Check screenshots and shader costs too.
+An optimization that removes uploads can trigger this check even with
+identical pixels. Compare the saved frames and draw counts separately
+and report the change in uploads alongside any timing observations.
+The `cost_medians` section includes uploads, bytes, submissions and the
+[2D texture counters](../reference/title-run.md) as medians of attempt
+averages. A missing measurement in any attempt leaves its median null.
+
+For timed runs omit the replay flags and `--frame-range`. The comparison
+selects intervals ending after 45 seconds and through 80 seconds from
+the first presentation. Change the window with `--start` and `--end` in
+seconds. This mode does not check frame-by-frame workload agreement.
+
+The JSON report includes each attempt's costs, frame count and GPU sample
+count. Check `worst` for the slowest frame in the window, its costs and the
+line in `run.log`. A single stall can shift the mean without moving p95.
+`slowest_percent` covers the slowest 1% of intervals, rounded up. It lists
+up to five examples with log lines and the shader of the longest transform.
+For matching replay windows, `recurring_frames` identifies examples above
+p99 that appear in every attempt on both builds. A workload mismatch makes
+this field `null`. Compare the average costs of the slowest intervals with
+the full window. CPU draw time includes
+vertex work, and GPU execution can overlap CPU waits. The
+`cost_medians` table summarizes average draw counts, completion waits,
+GPU time, CPU draw time and vertex transform time across attempts.
+Missing measurements appear as `null`. The slowdown check compares
+the median of the attempt means and the median of the 95th percentiles for
+each title. The 99th percentile is informational. Omit `--max-slowdown` to
+report changes without enforcing a limit. The example uses 10 percent.
+Choose a threshold based on repeated measurements on your host.
+
+Exit code 0 means the comparison completed within any requested limit.
+Code 1 flags a slowdown over the limit on either measured statistic.
+Code 2 means the evidence is inconclusive, including failed attempts,
+different hosts or inputs, incomplete timing records or fewer than
+`--min-frames` intervals in the requested window (default 300).
 
 ## Check a new build
 
@@ -378,15 +563,39 @@ game, scene, renderer, repeat count and observed results in the pull request.
 Hosted CI runs host and automation tests. The game comparison runs locally
 with trusted images.
 
+## Check repeatability
+
+Build the 25 probes listed below and use a single build throughout.
+
+```powershell
+$checks = Join-Path $env:LOCALAPPDATA ("Cxbx/stability/" + (Get-Date -Format yyyyMMdd-HHmmss))
+uv run python tools/check_stability.py --exe build/src/cxbx/cxbx.exe --out $checks
+```
+
+The default ten rounds run each scenario once per round, including live
+sound. Each passing probe must match its golden trace and the original
+launcher, DLL and XBE hashes. The first complete passing round becomes the
+reference for subsequent comparisons. Every round remains in `stability.md`
+with a dashboard link. A failure or difference returns 1. Incomplete
+evidence returns 2 if there were no failures. A later pass never clears
+an earlier issue.
+
+To investigate short recordings, inspect `audio.capture_diagnostic` in
+`summary.json`. Compare the first packet delay, the longest packet gap
+and its start time, the longest interval between reader polls and any
+discontinuities. The helper requests the Windows Audio scheduling class
+and reports whether registration succeeded in `mmcss`. The time spent
+waiting for continuous packets appears separately as `prime_ms`.
+
 ## Run a local nightly comparison
 
 Keep a trusted reference build with its matching `Cxbx.dll` in a separate
 directory. Build the candidate and its process loopback helper. Build the
-six probes once with the configured nxdk and XDK tools so both emulators
+25 probes once with the configured nxdk and XDK tools so both emulators
 receive identical guest binaries.
 
 ```powershell
-uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference nv2a_demo d3d_clear_present ds_stream ds_tone
+uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference kernel_thread nv2a_demo nv2a_vp nv2a_pgraph_bind d3d_clear_present d3d_texture d3d_vsh_translated ds_stream ds_status ds_mixin_buffer ds_notify nv2a_filter d3d_tex_swizzle d3d_blend_op d3d_depth d3d_stencil_state d3d_render_to_texture d3d_rt_copyrects d3d_pixel_shader d3d_state_block d3d_blend_constant nv2a_stencil ds_tone
 if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
 $run = Join-Path $env:LOCALAPPDATA ("Cxbx/nightly/" + (Get-Date -Format yyyyMMdd-HHmmss))
 uv run python tools/nightly_regression.py --exe build/src/cxbx/cxbx.exe --reference D:/reference/cxbx.exe --games D:/private/games.toml --baseline D:/private/reviewed/batch.json --out $run
@@ -397,10 +606,20 @@ The local command runs once. It accepts `CXBX_NIGHTLY_REFERENCE`,
 corresponding paths. Use a new output directory each time. Open
 `summary.md` there to reach each dashboard or setup log.
 
-The five shared scenarios run three times on each build. If the reference
+The 24 shared scenarios run three times on each build. If the reference
 is missing or fails, the candidate still gets standalone functional checks.
 The two live tone checks run independently. Silent host playback leaves
 sound quality inconclusive even when stream callbacks pass.
+
+Validate the private plan and reviewed batch without starting a game.
+
+```powershell
+uv run python tools/nightly_regression.py --check-games --games D:/private/games.toml --baseline D:/private/reviewed/batch.json
+```
+
+The 18 attempts must share one host and launcher/DLL pair. Each summary
+must match the title ID, executable hash, replay and scene goal for the
+corresponding game. Review the scene visually before accepting a baseline.
 
 For games, start with the six names and title IDs in the
 [game plan](../../tools/game_regression.example.toml). Replace timed inputs
@@ -478,6 +697,13 @@ illustrate how to pair input sequences with expected guest output. A matching
 emulator baseline alone cannot establish hardware accuracy.
 
 ## Investigate a stalled run
+
+The runner records `thread_sample` after a presentation stall or a missed
+exit deadline. Open `threads.txt` from the dashboard when available.
+The [MSVC thread-name notification](https://learn.microsoft.com/en-us/visualstudio/debugger/tips-for-debugging-threads)
+uses exception code `406D1388`. Comparisons ignore variations in that
+notification count. The raw counts, guest exit status and fatal messages
+remain in each summary.
 
 The hang report lists consecutive runs of the same polling line, counts across
 interruptions, the last logged progress, and file operations grouped by observed
