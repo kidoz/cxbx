@@ -32,6 +32,23 @@ the file and report names, event counts, recorded losses and validation
 messages. Capture failures retain the run outcome and include diagnostic
 details. See [Inspect host traces](../how-to/inspect-host-traces.md).
 
+## Controller replay
+
+For HLE XInput, `CXBX_INPUT_SWAP_SEQUENCE` uses the same controller state
+format as `CXBX_INPUT_POLL_SEQUENCE`. Its positions count successful
+swapchain presentations since the first connected port-zero read. Movie
+overlays also advance this count. The first state starts at zero.
+
+The runner records `log.input_swaps` as triples of sequence index, relative
+presentation count and absolute controller poll. The absolute presentation
+at the first read is `log.swap_origin`. Each entry in `log.swap_previous`
+gives the relative presentation at the read immediately before that change.
+The first entry is zero. The runner checks returned states
+in `log.recorded_pad` against those polls when comparing runs. Presentation
+counts are independent of the number of input reads and of wall time.
+See [Compare gameplay frame times](../how-to/compare-title-runs.md#compare-gameplay-frame-times-across-titles)
+for recording and replay commands.
+
 ## Frame performance
 
 Use `--frame-profile` to record individual Vulkan render intervals and
@@ -51,8 +68,46 @@ per swap. `longest` gives the duration of the largest individual transform
 call and `Shader` identifies its shader by hash. CPU draw and texture
 times include waits inside those calls. GPU execution can overlap CPU work.
 Wall time includes pacing. Adding these columns together gives a misleading
-total. Queue waits lasting at least one millisecond and half the interval
+total. The `wait` column measures time spent checking and waiting for batch
+completion, including fence reset. A paced swap can overlap GPU execution
+with its deadline wait, so a short fence wait can accompany a longer GPU
+time. Queue waits lasting at least one millisecond and half the interval
 are counted as a diagnostic hint.
+
+For 2D textures, the optional `VKTEXCOST|` record refers to the Vulkan
+interval with the same frame number. Older logs leave these fields blank.
+
+- `hits` counts binds that matched the resident image. `cold`, `changed`
+  and `uncached` count uploads with no comparable snapshot, different
+  contents and a source ineligible for caching, respectively.
+- `reuploads` counts further uploads to the same entry in that interval.
+  `superseded` counts pending updates replaced before a draw. Restoring
+  the resident contents can count both a superseded update and a hit.
+- `indexed` counts uploads decoded from indices by Vulkan. `palette_changes`
+  counts those with identical indices and a different palette or offset
+  table. Textures expanded earlier in the HLE arrive as ordinary pixels.
+- `drains` counts batches submitted to reclaim space for a 2D upload.
+  `decode` and `copy` measure CPU microseconds spent converting pixels
+  and writing staging memory. A draw can trigger a deferred upload, so
+  draw and texture times can overlap.
+
+Overall uploads and bytes also include cube and volume textures. When
+the renderer decodes linear palette indices directly into staging memory,
+the same work appears in both decode and copy.
+
+The optional `D3DTEX|` record counts byte texture binds, the subset using
+a palette and the number of source texels across those binds. `expand`
+measures CPU microseconds spent converting pixels in the HLE. A bind
+passed to the renderer as indices can contribute texels with zero HLE
+conversion time. Check `indexed` and `decode` for the renderer work.
+
+For a raw framebuffer, `VKSCANOUT|` records the source width, height and
+CPU microseconds spent scaling and copying into staging. The report calls
+this time `scanout`. The raw copy has no GPU timestamp. When a complete
+profile has only raw intervals, the runner groups them into consecutive
+128-frame windows and drops the incomplete tail. Comparisons require
+three complete windows on each side and a common timing source. No HLE
+draw time is inferred from a raw frame.
 
 The CPU measurements cover the thread that calls `Swap`. Each
 `D3DCOST|` record summarizes one swap interval. Vulkan intervals end at
@@ -101,6 +156,26 @@ exceeds the threshold and the 500 ms reporting allowance, the runner saves
 the latest 64 KiB of the log in `stall.log` once. The sample must still be
 in that log window. The full log supplies the eventual regression verdict.
 Presentation can continue even when the game repeats a frozen image.
+
+An observed presentation stall also triggers a short thread sample. Use
+`--sample-timeout` for a guest expected to exit before its deadline. The
+compatibility runner sets this for exit and reboot scenarios. The runner
+checks the guest PID and launcher relationship before sampling and records
+the outcome in `thread_sample`. Inspect `threads.txt` for instruction
+addresses, including waits. A late exit during sampling still counts as a
+missed deadline. For probes, `log.probe_started` and `log.last_passed_check`
+distinguish a startup timeout from a hang during a check.
+
+## Diagnose startup waits and black frames
+
+Use short diagnostic runs because tracing can change timing and produce large logs.
+
+| Symptom | Option for `run_title.py` | What to check |
+| --- | --- | --- |
+| The main thread waits indefinitely | `--env CXBX_SYNC_TRACE=1` | Match `SYNC\| set-event` to the waiting handle. For alertable waits, `queue-apc` reports the target handle, three arguments and whether the host accepted the request. |
+| A draw produces a single point | `--env CXBX_D3D_DRAW_TRACE=1` | Compare `VSH\| load` and `VSH\| state` slots. A state program must load before it can write constants. Check changed registers against `cpu_geometry` bounds. |
+| A target disappears after a switch | `--env CXBX_SURFACE_CONTAINER_TRACE=1` | Follow the color and depth pointers in `SURFACE\|` records through binding, queries and release. A null depth pointer is valid. |
+| Geometry covers the viewport but stays invisible | `--env CXBX_VK_DRAW_TRACE=1` | Compare `VKVTX\|` positions and texture coordinates with `VKTEX\|` alpha counts and `VKDRAW\|` blend factors. |
 
 ## Termination and capture
 
