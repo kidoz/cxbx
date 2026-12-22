@@ -3122,47 +3122,38 @@ void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float outp
 }
 } // namespace
 
-bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
-                                           const VertexStreamView* streams,
-                                           std::size_t streamCount, std::size_t vertexIndex,
-                                           float* inputRegisters, std::size_t inputFloatCount)
+// The inline-array packet has no stride field. Share the token walker with
+// normal stream decoding so that skips and embedded constants agree.
+template<bool measure>
+static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
+                          const XTL::VshDiagnostics::VertexStreamView* streams,
+                          std::size_t streamCount, std::size_t vertexIndex,
+                          float* inputRegisters, std::size_t& stride)
 {
-    if(xboxDeclaration.empty() || streams == nullptr || inputRegisters == nullptr ||
-       inputFloatCount < 16 * 4)
-    {
-        return false;
-    }
-
-    for(std::size_t reg = 0; reg < 16; ++reg)
-    {
-        inputRegisters[reg * 4] = 0.0f;
-        inputRegisters[reg * 4 + 1] = 0.0f;
-        inputRegisters[reg * 4 + 2] = 0.0f;
-        inputRegisters[reg * 4 + 3] = 1.0f;
-    }
-
+    using XTL::VshDiagnostics::VertexStreamView;
     std::array<std::size_t, 16> streamOffsets{};
     DWORD currentStream = 0;
     const auto consumeStreamBytes = [&](DWORD streamIndex, std::size_t byteCount)
     {
-        if(streamIndex >= streamCount)
+        if constexpr(measure)
         {
-            return false;
+            if(streamIndex != 0)
+                return false;
+            stride += byteCount;
+            return true;
         }
+        if(streamIndex >= streamCount)
+            return false;
         const VertexStreamView& stream = streams[streamIndex];
         if(stream.data == nullptr || stream.stride == 0 ||
            vertexIndex > (std::numeric_limits<std::size_t>::max)() / stream.stride)
-        {
             return false;
-        }
         const std::size_t vertexOffset = vertexIndex * stream.stride;
         const std::size_t streamOffset = streamOffsets[streamIndex];
         if(streamOffset > stream.stride || byteCount > stream.stride - streamOffset ||
            vertexOffset > stream.byteSize || streamOffset > stream.byteSize - vertexOffset ||
            byteCount > stream.byteSize - vertexOffset - streamOffset)
-        {
             return false;
-        }
         streamOffsets[streamIndex] += byteCount;
         return true;
     };
@@ -3231,6 +3222,8 @@ bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
             return false;
         }
 
+        if constexpr(measure)
+            continue;
         const VertexStreamView& stream = streams[currentStream];
         const std::size_t vertexOffset = vertexIndex * stream.stride;
         const std::uint8_t* source = static_cast<const std::uint8_t*>(stream.data) + vertexOffset +
@@ -3238,6 +3231,36 @@ bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
         VshDecodeXboxVertexValue(source, type, &inputRegisters[reg * 4]);
     }
     return false;
+}
+
+std::size_t XTL::VshDiagnostics::InlineVertexStride(ShaderWordView xboxDeclaration)
+{
+    std::size_t stride = 0;
+    return VshWalkVertex<true>(xboxDeclaration, nullptr, 0, 0, nullptr, stride) ? stride : 0;
+}
+
+bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
+                                           const VertexStreamView* streams,
+                                           std::size_t streamCount, std::size_t vertexIndex,
+                                           float* inputRegisters, std::size_t inputFloatCount)
+{
+    if(xboxDeclaration.empty() || streams == nullptr || inputRegisters == nullptr ||
+       inputFloatCount < 16 * 4)
+    {
+        return false;
+    }
+
+    for(std::size_t reg = 0; reg < 16; ++reg)
+    {
+        inputRegisters[reg * 4] = 0.0f;
+        inputRegisters[reg * 4 + 1] = 0.0f;
+        inputRegisters[reg * 4 + 2] = 0.0f;
+        inputRegisters[reg * 4 + 3] = 1.0f;
+    }
+
+    std::size_t unused = 0;
+    return VshWalkVertex<false>(xboxDeclaration, streams, streamCount, vertexIndex,
+                                inputRegisters, unused);
 }
 
 // ******************************************************************

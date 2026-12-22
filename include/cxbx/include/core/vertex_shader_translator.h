@@ -103,6 +103,8 @@ float SelectRasterOutput(const float values[4], std::uint8_t writeMask, float fa
 float ClampPointSize(float pointSize, float fallback, float maximum);
 std::uint32_t PackD3DColor(const float color[4]);
 std::uint32_t PackD3DSpecularFog(const float specular[4], const RasterOutputs& rasterOutputs);
+// Returns zero for malformed declarations or more than one vertex stream.
+std::size_t InlineVertexStride(ShaderWordView xboxDeclaration);
 bool DecodeXboxVertex(ShaderWordView xboxDeclaration, const VertexStreamView* streams,
                       std::size_t streamCount, std::size_t vertexIndex,
                       float* inputRegisters, std::size_t inputFloatCount);

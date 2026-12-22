@@ -3007,6 +3007,11 @@ int RunTests()
         0xFFFFFFFFu,
     };
     const std::array<float, 4> skippedVertex = { 1.0f, 99.0f, 98.0f, 7.0f };
+    Check(XTL::VshDiagnostics::InlineVertexStride(skippedDeclaration) == sizeof(skippedVertex),
+          "inline array stride includes skipped words");
+    Check(XTL::VshDiagnostics::InlineVertexStride(
+              XTL::VshDiagnostics::ShaderWordView(skippedDeclaration).first(4)) == 0,
+          "inline array stride rejects unterminated declarations");
     const XTL::VshDiagnostics::VertexStreamView skippedStream = {
         skippedVertex.data(),
         sizeof(skippedVertex),
@@ -3030,6 +3035,8 @@ int RunTests()
         0xFFFFFFFFu,
     };
     const float streamZeroValue = 3.0f;
+    Check(XTL::VshDiagnostics::InlineVertexStride(multiStreamDeclaration) == 0,
+          "inline arrays reject multiple vertex streams");
     const float streamOneValue = 5.0f;
     const std::array<XTL::VshDiagnostics::VertexStreamView, 2> multiStreams = { {
         { &streamZeroValue, sizeof(streamZeroValue), sizeof(streamZeroValue) },

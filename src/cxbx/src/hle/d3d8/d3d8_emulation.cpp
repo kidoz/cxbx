@@ -15912,6 +15912,9 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
     }
 }
 
+static bool EmuVshTryDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
+                               UINT primitiveCount, UINT vertexCount, const void* data, UINT stride);
+
 static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                                    const EmuRecordedPushBuffer* recording)
 {
@@ -15935,6 +15938,7 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
     }
 
     std::uint32_t beginEndOperation = 0;
+    std::vector<std::uint32_t> inlineWords;
     std::size_t drawIndex = 0;
     try
     {
@@ -15946,7 +15950,7 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                             sizeof(word));
                 return true;
             },
-            [&indices, &beginEndOperation, &drawIndex, recording](
+            [&indices, &inlineWords, &beginEndOperation, &drawIndex, recording](
                 std::uint32_t, std::uint32_t method, std::uint32_t data)
             {
                 constexpr std::uint32_t setBeginEnd = 0x17FCu;
@@ -15960,11 +15964,26 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                     {
                         beginEndOperation = data;
                         indices.clear();
+                        inlineWords.clear();
                         return true;
                     }
 
-                    const cxbx::d3d::IndexedBatch batch = cxbx::d3d::ClassifyIndexedBatch(
-                        beginEndOperation, static_cast<std::uint32_t>(indices.size()));
+                    UINT stride = 0;
+                    UINT vertices = static_cast<UINT>(indices.size());
+                    if(!inlineWords.empty())
+                    {
+                        const auto* shader = XTL::VshShaderRegistry::Current();
+                        if(!shader || !indices.empty())
+                            return false;
+                        stride = static_cast<UINT>(XTL::VshDiagnostics::InlineVertexStride(
+                            { shader->declaration.data(), shader->declarationTokenCount }));
+                        const UINT bytes = static_cast<UINT>(inlineWords.size() * sizeof(DWORD));
+                        if(!stride || bytes % stride)
+                            return false;
+                        vertices = bytes / stride;
+                    }
+                    const cxbx::d3d::IndexedBatch batch =
+                        cxbx::d3d::ClassifyIndexedBatch(beginEndOperation, vertices);
                     XTL::D3DPRIMITIVETYPE primitiveType = XTL::D3DPT_FORCE_DWORD;
                     bool quadList = false;
                     switch(batch.topology)
@@ -16025,13 +16044,14 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                         {
                             const XTL::VshCpuDeviceState::IndexBinding indexBinding =
                                 XTL::VshCpuDeviceState::IndexBuffer();
-                            rendered = EmuVshTryDrawCpuBound(
-                                quadList, primitiveType, batch.primitiveCount,
-                                indexBinding.baseVertex,
-                                static_cast<UINT>(indices.size()), indices.data());
+                            rendered = stride
+                                ? EmuVshTryDrawCpuUp(quadList, primitiveType, batch.primitiveCount,
+                                                     vertices, inlineWords.data(), stride)
+                                : EmuVshTryDrawCpuBound(quadList, primitiveType, batch.primitiveCount,
+                                                        indexBinding.baseVertex, vertices, indices.data());
                             EmuVshLogCpuDraw(
                                 "RunPushBuffer", beginEndOperation,
-                                static_cast<UINT>(indices.size()), rendered,
+                                vertices, rendered,
                                 rendered ? "none" : "cpu_push_draw_failed");
                             if(rendered)
                             {
@@ -16042,10 +16062,17 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
 
                     beginEndOperation = 0;
                     indices.clear();
+                    inlineWords.clear();
                     return true;
                 }
 
-                if(beginEndOperation != 0 && method == arrayElement16)
+                if(beginEndOperation != 0 && method == 0x1818u) // NV097_INLINE_ARRAY
+                {
+                    if(inlineWords.size() >= cxbx::d3d::PushBufferMaxBytes / sizeof(DWORD))
+                        return false;
+                    inlineWords.push_back(data);
+                }
+                else if(beginEndOperation != 0 && method == arrayElement16)
                 {
                     const auto packedIndices = cxbx::d3d::DecodeArrayElement16(data);
                     if(indices.size() > maximumIndices - packedIndices.size())
@@ -16074,6 +16101,56 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
 }
 
 // ******************************************************************
+// BeginPush reserves DWORDs for immediate submission. EndPush points one
+// past the last written word and can finish short of the reservation.
+static thread_local std::vector<DWORD> g_ImmediatePush;
+
+DWORD* WINAPI XTL::EmuIDirect3DDevice8_BeginPush(DWORD count)
+{
+    EmuSwapFS();
+    D3D_TRACE("BeginPush");
+    DWORD* result = nullptr;
+    if(count && count <= cxbx::d3d::PushBufferMaxBytes / sizeof(DWORD) &&
+       g_ImmediatePush.empty())
+    {
+        try
+        {
+            g_ImmediatePush.resize(count);
+            result = g_ImmediatePush.data();
+        }
+        catch(const std::bad_alloc&)
+        {
+            EmuWarning("BeginPush allocation failed");
+        }
+    }
+    EmuSwapFS();
+    return result;
+}
+
+VOID WINAPI XTL::EmuIDirect3DDevice8_EndPush(DWORD* end)
+{
+    EmuSwapFS();
+    D3D_TRACE("EndPush");
+    const auto bytes = reinterpret_cast<std::uintptr_t>(end) -
+                       reinterpret_cast<std::uintptr_t>(g_ImmediatePush.data());
+    if(g_ImmediatePush.empty() || bytes > g_ImmediatePush.size() * sizeof(DWORD) ||
+       bytes % sizeof(DWORD))
+    {
+        EmuWarning("EndPush outside the active reservation");
+    }
+    else if(bytes)
+    {
+        EmuUpdateDeferredStates();
+        const bool ok = XTL::VshShaderRegistry::Current()
+            ? EmuReplayHlePushBuffer(g_ImmediatePush.data(), static_cast<DWORD>(bytes), nullptr)
+            : EmuNv2aExecutePushBuffer(g_ImmediatePush.data(), static_cast<DWORD>(bytes));
+        if(!ok)
+            EmuWarning("EndPush rejected the immediate command stream");
+    }
+    g_ImmediatePush.clear();
+    EmuSwapFS();
+}
+
 HRESULT WINAPI XTL::EmuIDirect3DDevice8_RunPushBuffer(
     X_D3DPushBuffer* pPushBuffer,
     PVOID pFixup)

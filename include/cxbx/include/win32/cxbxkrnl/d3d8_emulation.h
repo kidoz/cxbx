@@ -1398,6 +1398,9 @@ VOID WINAPI EmuIDirect3DDevice8_DrawIndexedVertices(
     CONST PWORD pIndexData);
 
 // ******************************************************************
+DWORD* WINAPI EmuIDirect3DDevice8_BeginPush(DWORD count);
+VOID WINAPI EmuIDirect3DDevice8_EndPush(DWORD* end);
+
 // * func: EmuIDirect3DDevice8_RunPushBuffer
 // ******************************************************************
 HRESULT WINAPI EmuIDirect3DDevice8_RunPushBuffer(
