@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -103,11 +104,65 @@ float SelectRasterOutput(const float values[4], std::uint8_t writeMask, float fa
 float ClampPointSize(float pointSize, float fallback, float maximum);
 std::uint32_t PackD3DColor(const float color[4]);
 std::uint32_t PackD3DSpecularFog(const float specular[4], const RasterOutputs& rasterOutputs);
+// Bytes consumed per vertex in each stream, including declaration skips.
+bool VertexStreamWidths(ShaderWordView declaration, std::span<std::size_t, 16> widths);
+struct VertexDrawRange
+{
+    std::uint32_t first;
+    std::uint32_t count;
+    std::uint32_t indexBase;
+};
+
+// Compute the source range before expanding quads into triangle indices.
+bool GetVertexDrawRange(std::uint32_t base, std::uint32_t count, const std::uint32_t* indices,
+                        VertexDrawRange& range);
+bool SelectVertexWindow(VertexStreamView& stream, std::size_t first, std::size_t count,
+                        std::size_t width);
 // Returns zero for malformed declarations or more than one vertex stream.
 std::size_t InlineVertexStride(ShaderWordView xboxDeclaration);
+inline constexpr std::size_t MaxDeclarationTokens = 128;
+
+// Borrows the active streams for one draw. Prepare again after rebinding.
+class VertexDecoder
+{
+  public:
+    bool Prepare(ShaderWordView declaration, std::span<const VertexStreamView> streams);
+    bool Decode(std::size_t vertexIndex, std::span<float, 16 * 4> inputs) const;
+
+  private:
+    struct Field
+    {
+        const std::uint8_t* source;
+        std::size_t stride;
+        std::uint8_t type;
+        std::uint8_t reg;
+    };
+    std::array<Field, MaxDeclarationTokens> fields;
+    std::size_t fieldCount = 0;
+    std::size_t lastVertex = 0;
+    bool ready = false;
+};
+
 bool DecodeXboxVertex(ShaderWordView xboxDeclaration, const VertexStreamView* streams,
                       std::size_t streamCount, std::size_t vertexIndex,
                       float* inputRegisters, std::size_t inputFloatCount);
+struct VertexShaderOutput
+{
+    float position[4];
+    float colors[8];
+    float texCoords[16];
+    RasterOutputs raster;
+};
+
+// Four independent invocations share the program and constants of a draw.
+// Each input points to a complete bank of 16 float4 registers.
+bool ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
+                                  const float* const (&inputs)[4], VertexShaderOutput (&outputs)[4]);
+// The eight-vertex overload uses AVX only when both CPU and OS support it.
+// Otherwise it runs two ordinary groups.
+bool WideVertexGroupsEnabled();
+bool ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
+                                  const float* const (&inputs)[8], VertexShaderOutput (&outputs)[8]);
 bool ExecuteXboxVertexShader(ShaderWordView xboxFunction, const float* constants,
                              const float* inputRegisters, float* outputPosition,
                              float* outputColors, std::size_t outputColorFloatCount,

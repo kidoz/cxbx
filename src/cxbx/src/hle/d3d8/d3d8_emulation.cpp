@@ -16618,35 +16618,49 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
 
     // Positions are already projected. Most triangles require no clipping,
     // so classify each vertex once before copying any polygon attributes.
-    std::vector<std::uint8_t> outside;
-    std::vector<EmuVshCpuVertex> clipped;
-    try
+    const auto classify = [](const EmuVshCpuVertex& vertex)
     {
-        outside.resize(requiredVertices);
-    }
-    catch(...)
-    {
-        return false;
-    }
-
-    bool needsClipping = false;
-    for(UINT i = 0; i < requiredVertices; ++i)
-    {
+        std::uint8_t mask = 0;
         for(std::size_t plane = 0; plane < 6; ++plane)
         {
-            const float distance = EmuVshClipDistance(vertices[i], plane);
+            const float distance = EmuVshClipDistance(vertex, plane);
             if(!std::isfinite(distance) || distance < 0.0f)
             {
-                needsClipping = true;
-                outside[i] |= static_cast<std::uint8_t>(1u << plane);
+                mask |= static_cast<std::uint8_t>(1u << plane);
             }
         }
+        return mask;
+    };
+    // Defer allocating outcodes until a vertex actually needs clipping.
+    // The inside prefix has all-zero masks and never needs a second scan.
+    std::vector<std::uint8_t> outside;
+    for(UINT i = 0; i < requiredVertices; ++i)
+    {
+        const auto mask = classify(vertices[i]);
+        if(mask == 0)
+        {
+            continue;
+        }
+        try
+        {
+            outside.resize(requiredVertices);
+        }
+        catch(...)
+        {
+            return false;
+        }
+        outside[i] = mask;
+        for(++i; i < requiredVertices; ++i)
+        {
+            outside[i] = classify(vertices[i]);
+        }
+        break;
     }
-
-    if(!needsClipping)
+    if(outside.empty())
     {
         return true;
     }
+    std::vector<EmuVshCpuVertex> clipped;
     try
     {
         clipped.reserve(static_cast<std::size_t>(primitiveCount) * 3);
@@ -16697,8 +16711,12 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
             continue;
         }
 
-        std::array<EmuVshCpuVertex, 12> polygon{};
-        std::array<EmuVshCpuVertex, 12> scratch{};
+        // Only the active prefix is read. Swap buffers after each plane
+        // instead of copying the entire clipped polygon back each time.
+        constexpr std::size_t capacity = 12;
+        EmuVshCpuVertex buffers[2][capacity];
+        auto* polygon = buffers[0];
+        auto* scratch = buffers[1];
         polygon[0] = vertices[a];
         polygon[1] = vertices[b];
         polygon[2] = vertices[c];
@@ -16706,8 +16724,8 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
         for(std::size_t plane = 0; plane < 6 && polygonSize != 0; ++plane)
         {
             std::size_t scratchSize = 0;
-            EmuVshCpuVertex previous = polygon[polygonSize - 1];
-            float previousDistance = EmuVshClipDistance(previous, plane);
+            const auto* previous = &polygon[polygonSize - 1];
+            float previousDistance = EmuVshClipDistance(*previous, plane);
             bool previousInside = std::isfinite(previousDistance) && previousDistance >= 0.0f;
             for(std::size_t vertexIndex = 0; vertexIndex < polygonSize; ++vertexIndex)
             {
@@ -16721,26 +16739,26 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
                     const float amount = denominator == 0.0f
                                              ? 0.0f
                                              : previousDistance / denominator;
-                    if(scratchSize >= scratch.size())
+                    if(scratchSize >= capacity)
                     {
                         return false;
                     }
                     scratch[scratchSize++] =
-                        EmuVshInterpolateCpuVertex(previous, current, amount);
+                        EmuVshInterpolateCpuVertex(*previous, current, amount);
                 }
                 if(currentInside)
                 {
-                    if(scratchSize >= scratch.size())
+                    if(scratchSize >= capacity)
                     {
                         return false;
                     }
                     scratch[scratchSize++] = current;
                 }
-                previous = current;
+                previous = &current;
                 previousDistance = currentDistance;
                 previousInside = currentInside;
             }
-            std::copy_n(scratch.begin(), scratchSize, polygon.begin());
+            std::swap(polygon, scratch);
             polygonSize = scratchSize;
         }
 
@@ -17348,7 +17366,7 @@ static void EmuVshLogCpuDraw(const char* api, XTL::X_D3DPRIMITIVETYPE primitiveT
 
 static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamView* streams,
                                        std::size_t streamCount, const std::uint32_t* indices,
-                                       UINT firstVertex, UINT vertexCount,
+                                       UINT indexBase, UINT vertexCount,
                                        std::vector<EmuVshCpuVertex>& output)
 {
     LARGE_INTEGER transformStart;
@@ -17383,6 +17401,9 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
     {
         return false;
     }
+    XTL::VshDiagnostics::VertexDecoder decoder;
+    if(!decoder.Prepare(xboxDeclaration, { streams, streamCount }))
+        return false;
     output.resize(vertexCount);
 
     // Indexed draws repeat vertices across adjacent triangles. The CPU fallback
@@ -17405,18 +17426,13 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
 
     using Input = std::array<float, 16 * 4>;
     const float maxPointSize = g_D3DCaps.MaxPointSize;
-    const auto transform = [&](const Input& input, UINT outputIndex)
+    using ShaderOutput = XTL::VshDiagnostics::VertexShaderOutput;
+    const auto project = [&](const ShaderOutput& result, UINT outputIndex)
     {
-        float position[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        float colors[2 * 4] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        float texCoords[4 * 4] = {};
-        XTL::VshDiagnostics::RasterOutputs rasterOutputs{};
-        if(!XTL::VshDiagnostics::ExecuteXboxVertexShader(
-               xboxFunction, shaderConstants.data(), input.data(), position, colors, 2 * 4,
-               texCoords, 4 * 4, &rasterOutputs))
-        {
-            return false;
-        }
+        const auto& position = result.position;
+        const auto& colors = result.colors;
+        const auto& texCoords = result.texCoords;
+        const auto& rasterOutputs = result.raster;
         EmuVshCpuVertex& vertex = output[outputIndex];
         std::copy(std::begin(position), std::end(position), vertex.clipPosition);
         std::copy(&colors[0], &colors[4], vertex.diffuseComponents);
@@ -17433,41 +17449,89 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
                       vertex.texCoords[texCoord]);
         }
         EmuVshProjectCpuVertex(vertex, viewport);
-        return true;
     };
 
-    // Decode guest memory on the submitting thread. Large draws can run
-    // the independent shader invocations concurrently on host-owned inputs.
+    // Decode guest memory on the submitting thread. Workers receive only
+    // host-owned inputs. Each group writes to distinct original draw indices.
     struct Invocation
     {
         Input input;
         UINT outputIndex;
     };
+    struct Group
+    {
+        Invocation vertices[8];
+        UINT count;
+    };
     constexpr UINT batchSize = 1024;
     constexpr UINT parallelThreshold = 256;
-    static thread_local std::vector<Invocation> batch(batchSize);
+    static const bool scalar = EmuD3DEnvironmentEnabled("CXBX_VSH_SCALAR");
+    static const UINT width = !scalar && XTL::VshDiagnostics::WideVertexGroupsEnabled() ? 8u : 4u;
+    static thread_local std::vector<Group> batch(batchSize / width);
     UINT pending = 0;
+    UINT executed = 0;
+    double executeNs = 0;
     const auto flush = [&]()
     {
-        const auto run = [&](const Invocation& invocation) noexcept
+        const auto run = [&](const Group& item) noexcept
         {
-            // Exceptions escaping a parallel algorithm terminate the host.
-            // Shader classification can allocate on a worker's first use.
+            // Classification can allocate on a worker's first use.
             try
             {
-                return transform(invocation.input, invocation.outputIndex);
+                const auto& group = item.vertices;
+                const auto count = item.count;
+                if(!scalar && count >= 2)
+                {
+                    const auto execute = [&]<UINT lanes>()
+                    {
+                        const float* inputs[lanes]{};
+                        for(UINT i = 0; i < count; ++i)
+                            inputs[i] = group[i].input.data();
+                        // Repeat a valid input for inactive lanes. Only the
+                        // active prefix has an output index or is projected.
+                        for(UINT i = count; i < lanes; ++i)
+                            inputs[i] = inputs[0];
+                        ShaderOutput results[lanes];
+                        if(!XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(
+                               xboxFunction, shaderConstants.data(), inputs, results))
+                            return false;
+                        for(UINT i = 0; i < count; ++i)
+                            project(results[i], group[i].outputIndex);
+                        return true;
+                    };
+                    return count > 4 ? execute.operator()<8>() : execute.operator()<4>();
+                }
+                else
+                {
+                    for(UINT i = 0; i < count; ++i)
+                    {
+                        ShaderOutput result;
+                        if(!XTL::VshDiagnostics::ExecuteXboxVertexShader(
+                               xboxFunction, shaderConstants.data(), group[i].input.data(),
+                               result.position, result.colors, 8, result.texCoords, 16, &result.raster))
+                            return false;
+                        project(result, group[i].outputIndex);
+                    }
+                }
+                return true;
             }
             catch(...)
             {
                 return false;
             }
         };
-        const auto end = batch.cbegin() + static_cast<std::ptrdiff_t>(pending);
+        const auto end = batch.cbegin() + static_cast<std::ptrdiff_t>((pending + width - 1) / width);
+        LARGE_INTEGER start;
         if(g_FrameProfile.enabled)
-            g_FrameProfile.shaderVertices += pending;
+        {
+            QueryPerformanceCounter(&start);
+            executed += pending;
+        }
         const bool ok = pending < parallelThreshold
                             ? std::all_of(batch.cbegin(), end, run)
                             : std::all_of(std::execution::par, batch.cbegin(), end, run);
+        if(g_FrameProfile.enabled)
+            EmuFrameProfileAccumulate(executeNs, start);
         pending = 0;
         return ok;
     };
@@ -17476,7 +17540,7 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
     for(UINT outputIndex = 0; outputIndex < vertexCount; ++outputIndex)
     {
         const UINT relativeIndex = indices == nullptr ? outputIndex : indices[outputIndex];
-        if(relativeIndex > (std::numeric_limits<UINT>::max)() - firstVertex)
+        if(relativeIndex < indexBase)
         {
             return false;
         }
@@ -17490,11 +17554,12 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
             transformedVertexGenerations[relativeIndex] = transformedVertexGeneration;
         }
 
-        Invocation& invocation = batch[pending++];
+        auto& group = batch[pending / width];
+        group.count = pending % width + 1;
+        Invocation& invocation = group.vertices[pending % width];
+        ++pending;
         invocation.outputIndex = outputIndex;
-        if(!XTL::VshDiagnostics::DecodeXboxVertex(
-               xboxDeclaration, streams, streamCount, firstVertex + relativeIndex,
-               invocation.input.data(), invocation.input.size()))
+        if(!decoder.Decode(relativeIndex - indexBase, invocation.input))
         {
             return false;
         }
@@ -17566,7 +17631,35 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
             metadata->collapseCaptureLogged = collapsed;
         }
     }
-    EmuFrameProfileAccumulate(g_FrameProfile.transformNs, transformStart);
+    if(g_FrameProfile.enabled)
+    {
+        double elapsed = 0;
+        EmuFrameProfileAccumulate(elapsed, transformStart);
+        g_FrameProfile.shaderVertices += executed;
+        auto& shaders = g_FrameProfile.shaders;
+        auto slot = std::find_if(shaders.begin(), shaders.end(), [&](const EmuShaderCosts& entry)
+                                 { return !entry.draws || entry.hash == metadata->hash; });
+        if(slot != shaders.end())
+        {
+            slot->hash = metadata->hash;
+            ++slot->draws;
+            slot->changes += g_FrameProfile.lastShader != metadata->hash;
+            slot->vertices += executed;
+            slot->tail += executed % 4;
+            slot->transformNs += elapsed;
+            slot->executeNs += executeNs;
+        }
+        else
+            ++g_FrameProfile.otherShaders;
+        g_FrameProfile.lastShader = metadata->hash;
+        g_FrameProfile.transformNs += elapsed;
+        g_FrameProfile.swapTransformNs += elapsed;
+        if(elapsed > g_FrameProfile.longestTransformNs)
+        {
+            g_FrameProfile.longestTransformNs = elapsed;
+            g_FrameProfile.longestShader = metadata->hash;
+        }
+    }
     return true;
 }
 
@@ -17601,21 +17694,38 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
                                std::size_t streamZeroBytes = 0,
                                UINT streamZeroStride = 0)
 {
+    XTL::VshDiagnostics::VertexDrawRange range{};
+    if(!XTL::VshDiagnostics::GetVertexDrawRange(firstVertex, vertexCount, indices, range))
+        return false;
     std::vector<std::uint32_t> expandedIndices;
     if(!EmuVshExpandCpuQuadTopology(quadList, primitiveType, primitiveCount, vertexCount,
                                     indices, expandedIndices))
     {
         return false;
     }
+    const auto* metadata = XTL::VshShaderRegistry::Current();
+    std::array<std::size_t, 16> widths{};
+    if(!metadata || !vertexCount || vertexCount > 65536 ||
+       !XTL::VshDiagnostics::VertexStreamWidths(
+           { metadata->declaration.data(), metadata->declarationTokenCount }, widths))
+        return false;
+
+    // All streams use the same source range. Keep small guest copies alive
+    // through projection and retain the original indices for clipping.
+    std::array<std::vector<BYTE>, 16> copies;
     std::array<EmuVshLockedStream, 16> locked{};
     EmuVshLockedStreamsGuard lockedStreamsGuard(locked);
     std::array<XTL::VshDiagnostics::VertexStreamView, 16> streams{};
     bool lockedAll = true;
     for(std::size_t stream = 0; stream < streams.size(); ++stream)
     {
+        if(!widths[stream])
+            continue;
         if(stream == 0 && streamZeroData != nullptr)
         {
             streams[0] = { streamZeroData, streamZeroBytes, streamZeroStride };
+            if(!XTL::VshDiagnostics::SelectVertexWindow(streams[0], range.first, range.count, widths[0]))
+                return false;
             continue;
         }
         const XTL::VshCpuDeviceState::StreamBinding binding =
@@ -17627,15 +17737,24 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
         }
         const EmuRegisteredVertexBuffer* registration =
             EmuFindRegisteredVertexBuffer(resource);
-        if(registration != nullptr && registration->guestData != nullptr &&
-           EmuD3DIsReadableRange(registration->guestData, registration->byteSize))
+        if(registration && registration->guestData)
         {
-            streams[stream] = {
-                registration->guestData,
-                registration->byteSize,
-                binding.stride,
-            };
-            continue;
+            auto& view = streams[stream];
+            view = { registration->guestData, registration->byteSize, binding.stride };
+            if(!XTL::VshDiagnostics::SelectVertexWindow(
+                   view, range.first, range.count, widths[stream]))
+                return false;
+            if(view.byteSize <= 64 * 1024)
+            {
+                auto& copy = copies[stream];
+                copy.resize(view.byteSize);
+                if(!EmuD3DReadGuest(view.data, copy.data(), view.byteSize, EmuReadKind::Vertices))
+                    return false;
+                view.data = copy.data();
+                continue;
+            }
+            if(EmuD3DIsReadableRange(view.data, static_cast<DWORD>(view.byteSize)))
+                continue;
         }
         locked[stream].buffer = resource->EmuVertexBuffer8;
         if(locked[stream].buffer == nullptr ||
@@ -17649,6 +17768,9 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
             locked[stream].byteSize,
             binding.stride,
         };
+        if(!XTL::VshDiagnostics::SelectVertexWindow(
+               streams[stream], range.first, range.count, widths[stream]))
+            return false;
     }
 
     std::vector<EmuVshCpuVertex> vertices;
@@ -17656,7 +17778,7 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
     if(lockedAll)
     {
         transformed = EmuVshTransformCpuVertices(streams.data(), streams.size(), indices,
-                                                 firstVertex, vertexCount, vertices);
+                                                 range.indexBase, vertexCount, vertices);
     }
     lockedStreamsGuard.Unlock();
     if(!transformed || !EmuVshClipCpuTriangles(primitiveType, primitiveCount, vertices))

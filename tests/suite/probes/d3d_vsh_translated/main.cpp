@@ -20,6 +20,8 @@
 //                          scale that ignored the aspect ratio shows.
 //   40..160 x 360..420    white triangle straight from user memory
 //                          (DrawVerticesUP)
+//   480..600 x 360..420   red triangle from a nonzero first vertex
+//   480..600 x 45..105    green triangle after editing that same range
 //   everything else         stays blue (untouched clear)
 //
 // Readback discipline: all drawing happens before the single readback at the
@@ -43,7 +45,7 @@ struct VERTEX
 #define VB_DATA_OFFSET 128
 #define IB_DATA_OFFSET 128
 
-static const VERTEX VERTICES[6] = {
+static const VERTEX VERTICES[9] = {
     // Lower-left triangle: (240,300), (400,300), (240,180). Red.
     { -1.0f, -1.0f, 0.0f, COL_LOWER },
     { 1.0f, -1.0f, 0.0f, COL_LOWER },
@@ -52,6 +54,9 @@ static const VERTEX VERTICES[6] = {
     { 1.0f, -1.0f, 0.0f, COL_UPPER },
     { 1.0f, 1.0f, 0.0f, COL_UPPER },
     { -1.0f, 1.0f, 0.0f, COL_UPPER },
+    { 2.0f, -2.0f, 0.0f, COL_LOWER },
+    { 2.0f, -3.0f, 0.0f, COL_LOWER },
+    { 3.5f, -3.0f, 0.0f, COL_LOWER },
 };
 
 static const WORD INDICES[6] = { 0, 1, 2, 3, 4, 5 };
@@ -161,6 +166,18 @@ void __cdecl main()
     D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 3, NULL);
     D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 3, (CONST WORD*)6);
 
+    // A second draw must observe new bytes at the same address without
+    // registering or rebinding the stream again.
+    D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 6, 3);
+    D3DDevice_BlockUntilIdle();
+    VERTEX* live = (VERTEX*)(vbBlock + VB_DATA_OFFSET);
+    for(UINT i = 6; i < 9; ++i)
+    {
+        live[i].y += 5.25f;
+        live[i].color = COL_UPPER;
+    }
+    D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 6, 3);
+
     // The same program over caller memory.
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 3, UP_VERTICES,
                              sizeof(VERTEX));
@@ -193,6 +210,10 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 390, 172));
             xt_chk_u32("vsh.clear_below_square", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 250, 310));
+            xt_chk_u32("vsh.offset_red", COL_LOWER & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 510, 405));
+            xt_chk_u32("vsh.live_green", COL_UPPER & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 510, 90));
             xt_chk_u32("vsh.up_white", COL_UP & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 70, 405));
             xt_chk_u32("vsh.clear", COL_CLEAR & 0xFFFFFF,

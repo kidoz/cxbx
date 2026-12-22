@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -746,6 +747,63 @@ void ReportDifferentialMatrixFailure(std::size_t caseId, const char* stage,
     PrintShaderOutputs("d3d8", hostOutputs);
 }
 
+// Compare every exported component, including untouched channels, with
+// independent scalar runs. Different lane inputs expose cross-vertex leaks.
+template <std::size_t Width>
+bool CheckGroupWidth(XTL::VshDiagnostics::ShaderWordView program,
+                     const float* constants, const float* inputs)
+{
+    using namespace XTL::VshDiagnostics;
+    float banks[Width][16 * 4];
+    const float* pointers[Width]{};
+    constexpr float addresses[] = { -100.0f, -0.25f, 1.75f, 150.0f, -100.0f, 0.0f, 0.25f, 7.0f };
+    for(std::size_t lane = 0; lane < Width; ++lane)
+    {
+        pointers[lane] = banks[lane];
+        std::copy_n(inputs, 16 * 4, banks[lane]);
+        if(lane != 0)
+        {
+            for(float& component : banks[lane])
+                component += static_cast<float>(lane) * 0.125f;
+            banks[lane][0] = addresses[lane];
+        }
+    }
+    // Keep signed zero and NaN representations visible to this comparison.
+    const auto sameBits = []<std::size_t N>(const float (&a)[N], const float (&b)[N])
+    {
+        for(std::size_t i = 0; i < N; ++i)
+            if(std::bit_cast<DWORD>(a[i]) != std::bit_cast<DWORD>(b[i]))
+                return false;
+        return true;
+    };
+    VertexShaderOutput group[Width]{};
+    if(!ExecuteXboxVertexShaderGroup(program, constants, pointers, group))
+        return false;
+    for(std::size_t lane = 0; lane < Width; ++lane)
+    {
+        VertexShaderOutput ref{};
+        const auto& out = group[lane];
+        if(!ExecuteXboxVertexShader(program, constants, pointers[lane], ref.position, ref.colors,
+                                    8, ref.texCoords, 16, &ref.raster) ||
+           !sameBits(ref.position, out.position) ||
+           !sameBits(ref.colors, out.colors) ||
+           !sameBits(ref.texCoords, out.texCoords) ||
+           !sameBits(ref.raster.fog, out.raster.fog) ||
+           !sameBits(ref.raster.pointSize, out.raster.pointSize) ||
+           ref.raster.fogWriteMask != out.raster.fogWriteMask ||
+           ref.raster.pointSizeWriteMask != out.raster.pointSizeWriteMask)
+            return false;
+    }
+    return true;
+}
+
+bool GroupMatchesScalar(XTL::VshDiagnostics::ShaderWordView program,
+                        const float* constants, const float* inputs)
+{
+    return CheckGroupWidth<4>(program, constants, inputs) &&
+           CheckGroupWidth<8>(program, constants, inputs);
+}
+
 bool RunDifferentialMatrixCase(std::size_t caseId, bool reportFailure,
                                const std::vector<DWORD>& program,
                                const float* hardwareConstants, const float* hostConstants,
@@ -755,7 +813,8 @@ bool RunDifferentialMatrixCase(std::size_t caseId, bool reportFailure,
 {
     ShaderOutputs cpuOutputs{};
     XTL::VshDiagnostics::RasterOutputs rasterOutputs{};
-    if(!XTL::VshDiagnostics::ExecuteXboxVertexShader(
+    if(!GroupMatchesScalar(program, hardwareConstants, inputs) ||
+       !XTL::VshDiagnostics::ExecuteXboxVertexShader(
            program, hardwareConstants, inputs, cpuOutputs.position.data(),
            cpuOutputs.colors.data(), cpuOutputs.colors.size(), cpuOutputs.texCoords.data(),
            cpuOutputs.texCoords.size(), &rasterOutputs))
@@ -913,7 +972,8 @@ DifferentialFailureStage EvaluateSequenceProgram(std::size_t caseId, bool report
 {
     ShaderOutputs cpuOutputs{};
     XTL::VshDiagnostics::RasterOutputs rasterOutputs{};
-    if(!XTL::VshDiagnostics::ExecuteXboxVertexShader(
+    if(!GroupMatchesScalar(program, hardwareConstants, inputs) ||
+       !XTL::VshDiagnostics::ExecuteXboxVertexShader(
            program, hardwareConstants, inputs, cpuOutputs.position.data(),
            cpuOutputs.colors.data(), cpuOutputs.colors.size(), cpuOutputs.texCoords.data(),
            cpuOutputs.texCoords.size(), &rasterOutputs))
@@ -1291,6 +1351,36 @@ int ReplayCapture(const ReplayCaptureRecord& record, bool benchmark = false)
             std::printf("VSHBENCH| hash=%08X iterations=%u ns_per_vertex=%.2f\n",
                         record.hash, iterations,
                         std::chrono::duration<double, std::nano>(elapsed).count() / iterations);
+        if(completed == iterations)
+        {
+            if(!GroupMatchesScalar(record.function, hardwareConstants.data(), record.inputs.data()))
+            {
+                std::fprintf(stderr, "VSHREPLAY| replay hash=%08X status=fail stage=group_output\n",
+                             record.hash);
+                return 1;
+            }
+            const auto timeGroup = [&]<unsigned width>(const char* label)
+            {
+                const float* inputs[width]{};
+                std::fill_n(inputs, width, record.inputs.data());
+                XTL::VshDiagnostics::VertexShaderOutput results[width]{};
+                const auto groupStart = std::chrono::steady_clock::now();
+                for(unsigned i = 0; i < iterations; i += width)
+                {
+                    if(!XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(
+                           record.function, hardwareConstants.data(), inputs, results))
+                        return false;
+                }
+                const auto duration = std::chrono::steady_clock::now() - groupStart;
+                std::printf("%s| hash=%08X vertices=%u ns_per_vertex=%.2f\n",
+                            label, record.hash, iterations,
+                            std::chrono::duration<double, std::nano>(duration).count() / iterations);
+                return true;
+            };
+            if(!timeGroup.operator()<4>("VSHGROUP") ||
+               (XTL::VshDiagnostics::WideVertexGroupsEnabled() && !timeGroup.operator()<8>("VSHWIDE")))
+                return 1;
+        }
     }
 
     std::array<float, 96 * 4> hostConstants{};
@@ -2261,6 +2351,36 @@ int RunTests()
               name.c_str());
     }
 
+    // Exercise both halves of the wide group with dark lanes, fractional
+    // exponents, the lighting power clamp, and underflow/overflow guards.
+    const auto lighting = BuildIluDifferentialProgram(7, vertex0);
+    for(float diffuse : { -1.0f, -0.0f, 0.125f, 2.0f })
+    {
+        for(float base : { -0.25f, 0.0f, 0.001f, 0.5f, 0.75f, 1.0f, 2.0f, 16.0f })
+        {
+            for(float power : { -200.0f, -126.0f, -0.25f, 0.0f, 1.5f, 126.0f, 200.0f, std::numeric_limits<float>::quiet_NaN() })
+            {
+                auto values = opcodeInputs;
+                values[0] = diffuse;
+                values[1] = base;
+                values[3] = power;
+                Check(GroupMatchesScalar(lighting, opcodeHardwareConstants.data(), values.data()),
+                      "packed lighting preserves scalar clamp and exponent rounding");
+            }
+        }
+    }
+    for(DWORD op : { 2u, 3u, 4u })
+    {
+        const auto reciprocal = BuildIluDifferentialProgram(op, vertex0);
+        for(float value : { -0.0f, 0.0f, -0x1p-80f, 0x1p-80f, -2.0f, 3.125f })
+        {
+            auto values = opcodeInputs;
+            values[0] = value;
+            Check(GroupMatchesScalar(reciprocal, opcodeHardwareConstants.data(), values.data()),
+                  "packed reciprocal operations preserve signed zero and tiny magnitudes");
+        }
+    }
+
     const NvTestSource temporary1{ 1, 1, false, { 0, 1, 2, 3 } };
     const NvTestSource temporary1ReverseNegated{ 1, 1, true, { 3, 2, 1, 0 } };
     const NvTestSource temporary2Swizzled{ 1, 2, false, { 1, 0, 3, 2 } };
@@ -2617,6 +2737,26 @@ int RunTests()
                 static_cast<float>(constant * 10 + component);
         }
     }
+    rccInputs[0] = -100.0f;
+    Check(GroupMatchesScalar(kRelativeConstantProgram, rccConstants.data(), rccInputs.data()),
+          "grouped ARL addresses are independent and clamp per vertex");
+    for(float value : { 0.0f, -0.0f, 0x1p-80f, -0x1p-80f })
+    {
+        rccInputs[0] = value;
+        Check(GroupMatchesScalar(kRccProgram, rccConstants.data(), rccInputs.data()),
+              "grouped reciprocal clamps match scalar execution");
+    }
+    {
+        const float* banks[4] = { rccInputs.data(), rccInputs.data(), nullptr, rccInputs.data() };
+        XTL::VshDiagnostics::VertexShaderOutput outputs[4]{};
+        Check(!XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(
+                  kRccProgram, rccConstants.data(), banks, outputs),
+              "grouped execution rejects a missing input bank");
+        banks[2] = rccInputs.data();
+        Check(!XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(
+                  {}, rccConstants.data(), banks, outputs),
+              "grouped execution rejects a missing program");
+    }
     const auto checkRelativeConstant = [&](float address, std::size_t expectedConstant,
                                            const char* name)
     {
@@ -2932,6 +3072,28 @@ int RunTests()
           "indexed quad expands");
     Check(quadIndices == std::vector<std::uint32_t>({ 9, 2, 7, 9, 7, 4 }),
           "indexed quad preserves source indices");
+    {
+        using namespace XTL::VshDiagnostics;
+        VertexDrawRange range{};
+        Check(GetVertexDrawRange(6, 4, nullptr, range) && range.first == 6 &&
+                  range.count == 4 && range.indexBase == 0,
+              "sequential quads need four source vertices even when expanded to six indices");
+        Check(GetVertexDrawRange(5, 4, indexedQuad, range) && range.first == 7 &&
+                  range.count == 8 && range.indexBase == 2,
+              "an indexed quad selects the range between the smallest and largest indices");
+        for(const auto index : quadIndices)
+            Check(index >= range.indexBase && index - range.indexBase < range.count &&
+                      range.first + (index - range.indexBase) == 5 + index,
+                  "rebasing preserves the source of each expanded index");
+        constexpr auto maxIndex = (std::numeric_limits<std::uint32_t>::max)();
+        const std::uint32_t extreme[] = { maxIndex, 0 };
+        Check(!GetVertexDrawRange(0, 0, nullptr, range) &&
+                  !GetVertexDrawRange(maxIndex, 2, nullptr, range) &&
+                  !GetVertexDrawRange(maxIndex - 8, 4, indexedQuad, range) &&
+                  !GetVertexDrawRange(0, 2, extreme, range) &&
+                  !GetVertexDrawRange(0, 65537, nullptr, range),
+              "draw range rejects empty, oversized and wrapping spans");
+    }
     quadIndices.assign({ 99, 100 });
     Check(!XTL::VshDiagnostics::ExpandQuadListIndices(nullptr, 5, quadIndices),
           "incomplete quad is rejected");
@@ -3047,6 +3209,64 @@ int RunTests()
               cpuInputs.data(), cpuInputs.size()) &&
               cpuInputs[0] == streamZeroValue && cpuInputs[4] == streamOneValue,
           "CPU declaration decoder maintains independent stream offsets");
+
+    {
+        using namespace XTL::VshDiagnostics;
+        std::array<std::size_t, 16> widths{};
+        Check(VertexStreamWidths(skippedDeclaration, widths) && widths[0] == 16,
+              "stream widths include skipped words");
+        Check(VertexStreamWidths(multiStreamDeclaration, widths) &&
+                  widths[0] == 4 && widths[1] == 4 && widths[2] == 0,
+              "stream widths clear unused bindings");
+        const DWORD withConstants[] = {
+            0x82000000u,
+            0xFFFFFFFFu,
+            0x20000001u,
+            0x40120001u,
+            0,
+            0x2000000Fu,
+            0x40120000u,
+            0xFFFFFFFFu,
+        };
+        Check(VertexStreamWidths(withConstants, widths) && widths[15] == 4 && !widths[1],
+              "constant payloads do not declare extra streams");
+        Check(!VertexStreamWidths(ShaderWordView(withConstants).first(4), widths),
+              "stream widths reject truncated constants");
+        float padded[] = { 1, 0, 3, 0, 5 };
+        VertexStreamView source{ padded, sizeof(padded), 8 };
+        const auto limit = (std::numeric_limits<std::size_t>::max)();
+        Check(!SelectVertexWindow(source, 1, 3, 4) &&
+                  !SelectVertexWindow(source, limit, 2, 4) &&
+                  !SelectVertexWindow(source, 0, limit, 4) &&
+                  !SelectVertexWindow(source, 0, 1, 9) &&
+                  !SelectVertexWindow(source, 0, 1, 0) &&
+                  !SelectVertexWindow(source, 0, 0, 4) &&
+                  source.data == padded && source.byteSize == sizeof(padded),
+              "invalid windows leave the source unchanged");
+        Check(SelectVertexWindow(source, 1, 2, 4) && source.byteSize == 12 &&
+                  source.data == padded + 2 && source.stride == 8,
+              "nonzero first vertex needs no padding after the last attribute");
+        const DWORD single[] = { 0x20000000u, 0x40120000u, 0xFFFFFFFFu };
+        Check(DecodeXboxVertex(single, &source, 1, 1, cpuInputs.data(), cpuInputs.size()) &&
+                  cpuInputs[0] == 5 && !DecodeXboxVertex(single, &source, 1, 2, cpuInputs.data(), cpuInputs.size()),
+              "rebased stream cannot read past the draw");
+
+        VertexDecoder decoder;
+        std::array<VertexStreamView, 2> views = { source, source };
+        Check(!decoder.Decode(0, cpuInputs) && decoder.Prepare(multiStreamDeclaration, views) &&
+                  decoder.Decode(1, cpuInputs) && cpuInputs[0] == 5 && cpuInputs[4] == 5 &&
+                  !decoder.Decode(limit, cpuInputs),
+              "prepared streams handle non-sequential indices and reject overflow");
+        padded[2] = 7;
+        Check(decoder.Decode(0, cpuInputs) && cpuInputs[0] == 7 && cpuInputs[4] == 7,
+              "preparing fields does not cache vertex bytes");
+        views[1].byteSize = 11;
+        Check(decoder.Prepare(multiStreamDeclaration, views) && decoder.Decode(0, cpuInputs) &&
+                  !decoder.Decode(1, cpuInputs),
+              "the shortest stream bounds the draw even without final padding");
+        Check(!decoder.Prepare(skippedDeclaration, views) && !decoder.Decode(0, cpuInputs),
+              "failed preparation invalidates the previous fields");
+    }
 
     const DWORD packedDeclaration[] = {
         0x20000000u,

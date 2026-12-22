@@ -34,6 +34,12 @@ constexpr DWORD FALSE = 0;
 #include <iomanip>
 #include <limits>
 #include <sstream>
+#include <type_traits>
+
+#if defined(__clang__) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#define CXBX_VSH_AVX 1
+#endif
 
 // ******************************************************************
 // * NV2A microcode field layout (from nxdk vp20compiler main.c)
@@ -2725,7 +2731,7 @@ XTL::VshDiagnostics::FunctionTranslationResult XTL::VshDiagnostics::TranslateXbo
 // ******************************************************************
 namespace
 {
-constexpr std::size_t VSH_MAX_DECLARATION_TOKENS = 128;
+constexpr std::size_t VSH_MAX_DECLARATION_TOKENS = XTL::VshDiagnostics::MaxDeclarationTokens;
 
 bool VshMapHostVertexType(DWORD xboxType, DWORD& hostType)
 {
@@ -3124,37 +3130,17 @@ void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float outp
 
 // The inline-array packet has no stride field. Share the token walker with
 // normal stream decoding so that skips and embedded constants agree.
-template<bool measure>
-static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
-                          const XTL::VshDiagnostics::VertexStreamView* streams,
-                          std::size_t streamCount, std::size_t vertexIndex,
-                          float* inputRegisters, std::size_t& stride)
+template <typename Visitor>
+static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration, Visitor visit)
 {
-    using XTL::VshDiagnostics::VertexStreamView;
     std::array<std::size_t, 16> streamOffsets{};
     DWORD currentStream = 0;
-    const auto consumeStreamBytes = [&](DWORD streamIndex, std::size_t byteCount)
+    const auto consume = [&](std::size_t size, DWORD reg, DWORD type)
     {
-        if constexpr(measure)
-        {
-            if(streamIndex != 0)
-                return false;
-            stride += byteCount;
-            return true;
-        }
-        if(streamIndex >= streamCount)
+        auto& offset = streamOffsets[currentStream];
+        if(!visit(currentStream, offset, size, reg, type))
             return false;
-        const VertexStreamView& stream = streams[streamIndex];
-        if(stream.data == nullptr || stream.stride == 0 ||
-           vertexIndex > (std::numeric_limits<std::size_t>::max)() / stream.stride)
-            return false;
-        const std::size_t vertexOffset = vertexIndex * stream.stride;
-        const std::size_t streamOffset = streamOffsets[streamIndex];
-        if(streamOffset > stream.stride || byteCount > stream.stride - streamOffset ||
-           vertexOffset > stream.byteSize || streamOffset > stream.byteSize - vertexOffset ||
-           byteCount > stream.byteSize - vertexOffset - streamOffset)
-            return false;
-        streamOffsets[streamIndex] += byteCount;
+        offset += size;
         return true;
     };
     const std::size_t declarationTokenLimit =
@@ -3166,7 +3152,7 @@ static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
         {
             return true;
         }
-        const DWORD tokenType = token >> 29;
+        const DWORD tokenType = token >> 29u;
         if(tokenType == 1u)
         {
             if((token & 0x10000000u) != 0)
@@ -3182,7 +3168,7 @@ static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
         }
         if(tokenType == 4u)
         {
-            const std::size_t payloadCount = static_cast<std::size_t>((token >> 25) & 0xFu) * 4;
+            const std::size_t payloadCount = static_cast<std::size_t>((token >> 25u) & 0xFu) * 4;
             if(payloadCount >= declarationTokenLimit - tokenIndex)
             {
                 return false;
@@ -3196,8 +3182,8 @@ static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
         }
         if((token & 0x10000000u) != 0)
         {
-            const std::size_t skipBytes = static_cast<std::size_t>((token >> 16) & 0xFu) * 4;
-            if(!consumeStreamBytes(currentStream, skipBytes))
+            const std::size_t skipBytes = static_cast<std::size_t>((token >> 16u) & 0xFu) * 4;
+            if(!consume(skipBytes, 16, 0))
             {
                 return false;
             }
@@ -3205,7 +3191,7 @@ static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
         }
 
         const DWORD reg = token & 0x1Fu;
-        const DWORD type = (token >> 16) & 0xFFu;
+        const DWORD type = (token >> 16u) & 0xFFu;
         const std::size_t valueSize = VshXboxVertexTypeSize(type);
         if(reg >= 16 || valueSize == (std::numeric_limits<std::size_t>::max)())
         {
@@ -3216,27 +3202,120 @@ static bool VshWalkVertex(XTL::VshDiagnostics::ShaderWordView xboxDeclaration,
             continue;
         }
 
-        const std::size_t sourceOffset = streamOffsets[currentStream];
-        if(!consumeStreamBytes(currentStream, valueSize))
-        {
+        if(!consume(valueSize, reg, type))
             return false;
-        }
-
-        if constexpr(measure)
-            continue;
-        const VertexStreamView& stream = streams[currentStream];
-        const std::size_t vertexOffset = vertexIndex * stream.stride;
-        const std::uint8_t* source = static_cast<const std::uint8_t*>(stream.data) + vertexOffset +
-                                     sourceOffset;
-        VshDecodeXboxVertexValue(source, type, &inputRegisters[reg * 4]);
     }
     return false;
+}
+
+static bool VshMeasureStreams(XTL::VshDiagnostics::ShaderWordView declaration,
+                              std::span<std::size_t> widths)
+{
+    std::fill(widths.begin(), widths.end(), 0);
+    return VshWalkVertex(declaration, [&](DWORD stream, std::size_t offset, std::size_t size, DWORD, DWORD)
+                         {
+        if(stream >= widths.size())
+            return false;
+        widths[stream] = offset + size;
+        return true; });
 }
 
 std::size_t XTL::VshDiagnostics::InlineVertexStride(ShaderWordView xboxDeclaration)
 {
     std::size_t stride = 0;
-    return VshWalkVertex<true>(xboxDeclaration, nullptr, 0, 0, nullptr, stride) ? stride : 0;
+    return VshMeasureStreams(xboxDeclaration, { &stride, 1 }) ? stride : 0;
+}
+
+bool XTL::VshDiagnostics::VertexStreamWidths(ShaderWordView declaration,
+                                             std::span<std::size_t, 16> widths)
+{
+    return VshMeasureStreams(declaration, widths);
+}
+
+bool XTL::VshDiagnostics::GetVertexDrawRange(std::uint32_t base, std::uint32_t count,
+                                             const std::uint32_t* indices, VertexDrawRange& range)
+{
+    if(!count || count > 65536)
+        return false;
+    std::uint32_t low = 0;
+    std::uint32_t high = count - 1;
+    if(indices)
+    {
+        const auto bounds = std::minmax_element(indices, indices + count);
+        low = *bounds.first;
+        high = *bounds.second;
+    }
+    const auto limit = (std::numeric_limits<std::uint32_t>::max)();
+    if(high > limit - base || high - low == limit)
+        return false;
+    range = { base + low, high - low + 1, low };
+    return true;
+}
+
+bool XTL::VshDiagnostics::SelectVertexWindow(VertexStreamView& stream, std::size_t first,
+                                             std::size_t count, std::size_t width)
+{
+    // Match the decoder's bounds. The last vertex need not include padding.
+    if(!stream.data || !count || !width || width > stream.stride || width > stream.byteSize)
+        return false;
+    const auto last = (stream.byteSize - width) / stream.stride;
+    if(first > last || count - 1 > last - first)
+        return false;
+    const auto offset = first * stream.stride;
+    const auto bytes = (count - 1) * stream.stride + width;
+    const auto address = reinterpret_cast<std::uintptr_t>(stream.data);
+    if(address > (std::numeric_limits<std::uintptr_t>::max)() - offset - bytes)
+        return false;
+    stream.data = reinterpret_cast<const void*>(address + offset);
+    stream.byteSize = bytes;
+    return true;
+}
+
+bool XTL::VshDiagnostics::VertexDecoder::Prepare(ShaderWordView declaration,
+                                                 std::span<const VertexStreamView> streams)
+{
+    fieldCount = 0;
+    lastVertex = (std::numeric_limits<std::size_t>::max)();
+    ready = VshWalkVertex(declaration, [&](DWORD index, std::size_t offset, std::size_t size,
+                                           DWORD reg, DWORD type)
+                          {
+        if(index >= streams.size())
+            return false;
+        const auto& stream = streams[index];
+        const auto end = offset + size;
+        if(!stream.data || !stream.stride || end > stream.stride || end > stream.byteSize)
+            return false;
+        // The last vertex may omit stride padding. Skips also consume bytes.
+        lastVertex = std::min(lastVertex, (stream.byteSize - end) / stream.stride);
+        if(reg < 16)
+        {
+            fields[fieldCount++] = { static_cast<const std::uint8_t*>(stream.data) + offset,
+                                     stream.stride, static_cast<std::uint8_t>(type),
+                                     static_cast<std::uint8_t>(reg) };
+        }
+        return true; });
+    return ready;
+}
+
+bool XTL::VshDiagnostics::VertexDecoder::Decode(std::size_t vertexIndex,
+                                                std::span<float, 16 * 4> inputs) const
+{
+    if(!ready || vertexIndex > lastVertex)
+        return false;
+    for(std::size_t reg = 0; reg < 16; ++reg)
+    {
+        inputs[reg * 4] = 0.0f;
+        inputs[reg * 4 + 1] = 0.0f;
+        inputs[reg * 4 + 2] = 0.0f;
+        inputs[reg * 4 + 3] = 1.0f;
+    }
+    for(std::size_t i = 0; i < fieldCount; ++i)
+    {
+        const auto& field = fields[i];
+        VshDecodeXboxVertexValue(field.source + vertexIndex * field.stride,
+                                 field.type, &inputs[field.reg * 4]);
+    }
+    return true;
 }
 
 bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
@@ -3250,17 +3329,9 @@ bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
         return false;
     }
 
-    for(std::size_t reg = 0; reg < 16; ++reg)
-    {
-        inputRegisters[reg * 4] = 0.0f;
-        inputRegisters[reg * 4 + 1] = 0.0f;
-        inputRegisters[reg * 4 + 2] = 0.0f;
-        inputRegisters[reg * 4 + 3] = 1.0f;
-    }
-
-    std::size_t unused = 0;
-    return VshWalkVertex<false>(xboxDeclaration, streams, streamCount, vertexIndex,
-                                inputRegisters, unused);
+    VertexDecoder decoder;
+    return decoder.Prepare(xboxDeclaration, { streams, streamCount }) &&
+           decoder.Decode(vertexIndex, std::span<float, 16 * 4>(inputRegisters, 16 * 4));
 }
 
 // ******************************************************************
@@ -3302,52 +3373,87 @@ static VshOperand VshDecodeOperand(const DWORD* instruction, int operand)
     return result;
 }
 
-static void VshExecReadSrc(const VshOperand& operand, int relativeOffset,
-                           const float Reg[13][4], const float* Const,
-                           const float* Input, float Out[4])
+// One component per vertex. A packed register holds independent
+// vertices, so a swizzle only selects components and never permutes lanes.
+#if defined(__clang__)
+using VshQuad = float __attribute__((ext_vector_type(4)));
+#endif
+
+template<typename T>
+inline constexpr std::size_t VshLaneCount = sizeof(T) / sizeof(float);
+
+template<>
+inline constexpr std::size_t VshLaneCount<float> = 1;
+
+// Inline the vector kernels into the selected target. The baseline entry
+// points must remain usable without AVX, including on 32-bit Windows.
+#ifdef CXBX_VSH_AVX
+#define VSH_INLINE __attribute__((always_inline))
+#else
+#define VSH_INLINE
+#endif
+
+template <typename T>
+static inline VSH_INLINE void VshExecReadSrc(const VshOperand& operand, const int* offsets,
+                           const T Reg[13][4], const float* Const, const T* Input, T Out[4])
 {
-    static constexpr float Zero[4] = {};
-    const float* Source = Zero;
+    static constexpr T Zero[4] = {};
+    const T* source = Zero;
+    T constant[4];
     switch(operand.mux)
     {
-        case PARAM_R: Source = Reg[operand.index]; break;
-        case PARAM_V: Source = &Input[operand.index * 4]; break;
+        case PARAM_R: source = Reg[operand.index]; break;
+        case PARAM_V: source = &Input[operand.index * 4]; break;
         case PARAM_C:
         {
-            const int Index = operand.index + relativeOffset;
-            Source = &Const[std::clamp(Index, 0, 191) * 4];
+            if constexpr(std::is_same_v<T, float>)
+            {
+                const int index = operand.index + (offsets ? offsets[0] : 0);
+                source = &Const[std::clamp(index, 0, 191) * 4];
+            }
+            else
+            {
+                if(offsets)
+                {
+                    for(std::size_t lane = 0; lane < VshLaneCount<T>; ++lane)
+                    {
+                        const int index = std::clamp(operand.index + offsets[lane], 0, 191);
+                        for(int c = 0; c < 4; ++c)
+                            constant[c][lane] = Const[index * 4 + c];
+                    }
+                }
+                else
+                {
+                    const int index = std::min<int>(operand.index, 191);
+                    for(int c = 0; c < 4; ++c)
+                        constant[c] = Const[index * 4 + c];
+                }
+                source = constant;
+            }
             break;
         }
     }
 
-    // Most matrix transforms read whole vectors. Materialize all inputs
-    // before either instruction writes to the shared temporary bank.
+    // Materialize all inputs before either pipeline writes to shared registers.
     if(operand.identity)
-    {
-        std::memcpy(Out, Source, 4 * sizeof(float));
-    }
+        std::memcpy(Out, source, 4 * sizeof(T));
     else
-    {
         for(int c = 0; c < 4; ++c)
-        {
-            Out[c] = Source[operand.swizzle[c]];
-        }
-    }
+            Out[c] = source[operand.swizzle[c]];
     if(operand.negate)
     {
         for(int c = 0; c < 4; ++c)
-        {
             Out[c] = -Out[c];
-        }
     }
 }
 
 // NV2A write mask: bit3=X bit2=Y bit1=Z bit0=W.
-static void VshExecWriteMasked(float Dst[4], const float Src[4], DWORD NvMask)
+template<typename T>
+static inline VSH_INLINE void VshExecWriteMasked(T Dst[4], const T Src[4], DWORD NvMask)
 {
     if(NvMask == 0xF)
     {
-        std::memcpy(Dst, Src, 4 * sizeof(float));
+        std::memcpy(Dst, Src, 4 * sizeof(T));
         return;
     }
     if(NvMask & 0x8) Dst[0] = Src[0];
@@ -3356,7 +3462,8 @@ static void VshExecWriteMasked(float Dst[4], const float Src[4], DWORD NvMask)
     if(NvMask & 0x1) Dst[3] = Src[3];
 }
 
-static void VshExecMac(DWORD Op, const float A[4], const float B[4], const float C[4], float R[4])
+template<typename T>
+static inline VSH_INLINE void VshExecMac(DWORD Op, const T A[4], const T B[4], const T C[4], T R[4])
 {
     switch(Op)
     {
@@ -3380,19 +3487,19 @@ static void VshExecMac(DWORD Op, const float A[4], const float B[4], const float
             break;
         case MAC_DP3:
         {
-            float d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2];
+            T d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2];
             R[0] = R[1] = R[2] = R[3] = d;
         }
         break;
         case MAC_DP4:
         {
-            float d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + A[3] * B[3];
+            T d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + A[3] * B[3];
             R[0] = R[1] = R[2] = R[3] = d;
         }
         break;
         case MAC_DPH:
         {
-            float d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + B[3];
+            T d = A[0] * B[0] + A[1] * B[1] + A[2] * B[2] + B[3];
             R[0] = R[1] = R[2] = R[3] = d;
         }
         break;
@@ -3430,6 +3537,36 @@ static int VshFloorI(float x)
     return i;
 }
 
+template <typename T>
+static inline VSH_INLINE T VshLogSeries(T m)
+{
+    const T y = (m - 1.0f) / (m + 1.0f);
+    const T y2 = y * y;
+    const T series =
+        y * (1.0f + y2 * (1.0f / 3.0f +
+                          y2 * (1.0f / 5.0f +
+                                y2 * (1.0f / 7.0f +
+                                      y2 * (1.0f / 9.0f + y2 * (1.0f / 11.0f))))));
+    return 2.8853900818f * series;
+}
+
+template <typename T>
+static inline VSH_INLINE T VshExpSeries(T fraction)
+{
+    return 1.0f +
+           fraction *
+               (0.6931471806f +
+                fraction *
+                    (0.2402265070f +
+                     fraction *
+                         (0.0555041087f +
+                          fraction *
+                              (0.0096181291f +
+                               fraction *
+                                   (0.0013333558f +
+                                    fraction * (0.0001540353f + fraction * 0.0000152527f))))));
+}
+
 static float VshLog2(float x)
 {
     if(x <= 0.0f)
@@ -3442,19 +3579,13 @@ static float VshLog2(float x)
     bits = (bits & 0x807FFFFFu) | 0x3F800000u; // mantissa m in [1,2)
     float m;
     memcpy(&m, &bits, 4);
-    const float y = (m - 1.0f) / (m + 1.0f);
-    const float y2 = y * y;
-    const float series =
-        y * (1.0f + y2 * (1.0f / 3.0f +
-                          y2 * (1.0f / 5.0f +
-                                y2 * (1.0f / 7.0f +
-                                      y2 * (1.0f / 9.0f + y2 * (1.0f / 11.0f))))));
-    return static_cast<float>(exponent) + 2.8853900818f * series;
+    return static_cast<float>(exponent) + VshLogSeries(m);
 }
 
 static float VshExp2(float x)
 {
-    if(x < -126.0f)
+    // Reject unordered input before converting the exponent to an integer.
+    if(!(x >= -126.0f))
     {
         return 0.0f;
     }
@@ -3464,23 +3595,10 @@ static float VshExp2(float x)
     }
     const int integer = VshFloorI(x);
     const float fraction = x - static_cast<float>(integer);
-    const float polynomial =
-        1.0f +
-        fraction *
-            (0.6931471806f +
-             fraction *
-                 (0.2402265070f +
-                  fraction *
-                      (0.0555041087f +
-                       fraction *
-                           (0.0096181291f +
-                            fraction *
-                                (0.0013333558f +
-                                 fraction * (0.0001540353f + fraction * 0.0000152527f))))));
     const int bits = (integer + 127) << 23;
     float scale;
     memcpy(&scale, &bits, 4);
-    return polynomial * scale;
+    return VshExpSeries(fraction) * scale;
 }
 
 // ILU scalar op on the C source (already swizzled). LIT writes a full vec4.
@@ -3539,10 +3657,88 @@ static void VshExecIlu(DWORD Op, const float C[4], float R[4])
     R[0] = R[1] = R[2] = R[3] = r;
 }
 
+template <typename T>
+static inline VSH_INLINE void VshExecIlu(DWORD op, const T C[4], T R[4])
+{
+    if(op == ILU_MOV)
+    {
+        std::copy_n(C, 4, R);
+        return;
+    }
+#if defined(__clang__) && __has_builtin(__builtin_elementwise_sqrt)
+    if(op == ILU_LIT)
+    {
+        const auto lit = (C[0] > 0.0f) & (C[1] > 0.0f);
+        R[0] = R[3] = 1.0f;
+        R[1] = C[0] > 0.0f ? C[0] : 0.0f;
+        R[2] = 0.0f;
+        if(!__builtin_reduce_or(lit))
+            return;
+
+        // Evaluate the same polynomials as the scalar executor. Inactive
+        // lanes use a neutral base and exponent before conversion to int.
+        using Int = decltype(C[0] > 0.0f);
+        const T base = lit ? C[1] : 1.0f;
+        const Int bits = __builtin_bit_cast(Int, base);
+        const Int exponent = (bits >> 23) - 127;
+        const T mantissa = __builtin_bit_cast(T, (bits & 0x7FFFFF) | 0x3F800000);
+        T power = lit ? C[3] : 0.0f;
+        power = power < -127.9961f ? -127.9961f : power;
+        power = power > 127.9961f ? 127.9961f : power;
+        const T x = power * (__builtin_convertvector(exponent, T) + VshLogSeries(mantissa));
+        const T bounded = ((x >= -126.0f) & (x <= 126.0f)) ? x : 0.0f;
+        Int integer = __builtin_convertvector(bounded, Int);
+        // Vector comparisons use -1 for true, so this rounds down.
+        integer += __builtin_convertvector(integer, T) > bounded;
+        const T fraction = bounded - __builtin_convertvector(integer, T);
+        const T scale = __builtin_bit_cast(T, (integer + 127) << 23);
+        const T result = x > 126.0f ? 3.4e38f : VshExpSeries(fraction) * scale;
+        R[2] = (lit & (x >= -126.0f)) ? result : 0.0f;
+        return;
+    }
+    if(op == ILU_RCP)
+    {
+        const auto valid = C[0] != 0.0f;
+        R[0] = R[1] = R[2] = R[3] = valid ? 1.0f / (valid ? C[0] : 1.0f) : 0.0f;
+        return;
+    }
+    if(op == ILU_RCC)
+    {
+        constexpr float minimum = 0x1p-64f;
+        const T divisor = __builtin_elementwise_abs(C[0]) < minimum
+                              ? (C[0] < 0.0f ? -minimum : minimum)
+                              : C[0];
+        R[0] = R[1] = R[2] = R[3] = 1.0f / divisor;
+        return;
+    }
+    // Keep the scalar zero and unordered cases. A harmless denominator
+    // avoids a divide-by-zero exception on lanes that return zero.
+    if(op == ILU_RSQ)
+    {
+        const T magnitude = __builtin_elementwise_abs(C[0]);
+        const auto valid = magnitude > 0.0f;
+        const T root = __builtin_elementwise_sqrt(valid ? magnitude : 1.0f);
+        R[0] = R[1] = R[2] = R[3] = valid ? 1.0f / root : 0.0f;
+        return;
+    }
+#endif
+    // The remaining operations use the scalar implementation per lane.
+    for(std::size_t lane = 0; lane < VshLaneCount<T>; ++lane)
+    {
+        float input[4], output[4];
+        for(int c = 0; c < 4; ++c)
+            input[c] = C[c][lane];
+        VshExecIlu(op, input, output);
+        for(int c = 0; c < 4; ++c)
+            R[c][lane] = output[c];
+    }
+}
+
 // Destination vector for an output-register address (NV2A HardwareOutputRegisters
 // order). oPos is the R12 alias so later instructions can read it back.
-static float* VshExecOutputDst(DWORD Addr, float Reg[13][4], float Col[2][4],
-                               float Tex[4][4], float Fog[4], float Pts[4])
+template <typename T>
+static inline VSH_INLINE T* VshExecOutputDst(DWORD Addr, T Reg[13][4], T Col[2][4],
+                           T Tex[4][4], T Fog[4], T Pts[4])
 {
     switch(Addr)
     {
@@ -3562,9 +3758,19 @@ static float* VshExecOutputDst(DWORD Addr, float Reg[13][4], float Col[2][4],
 // Kill-switch for the per-program-analysis memoization below, so the pre-memo
 // per-vertex re-analysis cost can be A/B'd against a live title without a
 // rebuild (CXBX_NO_VSH_MEMO forces every call to miss the cache).
+static bool VshEnvironmentSet(const char* name)
+{
+#ifdef _MSC_VER
+    std::size_t size = 0;
+    return getenv_s(&size, nullptr, 0, name) == 0 && size != 0;
+#else
+    return std::getenv(name) != nullptr;
+#endif
+}
+
 static bool VshMemoDisabled()
 {
-    static const bool disabled = std::getenv("CXBX_NO_VSH_MEMO") != nullptr;
+    static const bool disabled = VshEnvironmentSet("CXBX_NO_VSH_MEMO");
     return disabled;
 }
 
@@ -3576,35 +3782,101 @@ struct VshProgramKey
     std::size_t count = 0;
     std::array<DWORD, 1 + VSH_MAX_XBOX_INSTRUCTIONS * 4> words{};
 
-    bool matches(const DWORD* program, std::size_t size)
+    bool equal(const DWORD* program, std::size_t size) const
+    {
+        return program == data && size == count &&
+               std::memcmp(words.data(), program, size * sizeof(DWORD)) == 0;
+    }
+
+    void assign(const DWORD* program, std::size_t size)
     {
         if(VshMemoDisabled() || size > words.size())
         {
             data = nullptr;
-            return false;
+            return;
         }
-        if(program == data && size == count &&
-           std::memcmp(words.data(), program, size * sizeof(DWORD)) == 0)
-            return true;
         std::copy_n(program, size, words.begin());
         data = program;
         count = size;
-        return false;
     }
 };
 
-static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int Start,
-                                      const float* Const, const float* Input,
-                                      float* OutPos, float* OutColors,
-                                      std::size_t OutColorFloatCount, float* OutTexCoords,
-                                      std::size_t OutTexCoordFloatCount,
-                                      XTL::VshDiagnostics::RasterOutputs* OutRaster,
-                                      bool ElideViewportTransform)
+struct VshInstruction
+{
+    VshOperand sources[3];
+    std::uint8_t mac, ilu, macMask, iluMask, outputMask, reg, address;
+    bool output, iluOutput, relative, final;
+};
+
+static VshInstruction VshDecodeInstruction(const DWORD* words)
+{
+    const auto field = [words](VshField id) { return static_cast<std::uint8_t>(VshGetField(words, id)); };
+    return VshInstruction{
+        {VshDecodeOperand(words, 0), VshDecodeOperand(words, 1), VshDecodeOperand(words, 2)},
+        field(FLD_MAC), field(FLD_ILU), field(FLD_OUT_MAC_MASK), field(FLD_OUT_ILU_MASK),
+        field(FLD_OUT_O_MASK), field(FLD_OUT_R), field(FLD_OUT_ADDRESS),
+        field(FLD_OUT_ORB) == OUTPUT_O, field(FLD_OUT_MUX) == OMUX_ILU,
+        field(FLD_A0X) != 0, field(FLD_FINAL) != 0};
+}
+
+// Scalar tails and both vector widths use identical control fields. Share
+// the last few programs on this thread, but never their constants or inputs.
+struct VshExecutionPlan
+{
+    VshProgramKey key;
+    VshScreenSpaceSuffix suffix;
+    VshViewportPair viewport{};
+    std::array<VshInstruction, VSH_MAX_XBOX_INSTRUCTIONS> code{};
+};
+
+static const VshExecutionPlan& VshPlanFor(const DWORD* program, std::size_t count)
+{
+    static thread_local std::array<VshExecutionPlan, 4> plans{};
+    static thread_local std::size_t recent = 0;
+    static thread_local std::size_t next = 0;
+    const auto size = count * 4;
+    if(!VshMemoDisabled() && count <= VSH_MAX_XBOX_INSTRUCTIONS)
+    {
+        for(std::size_t n = 0; n < plans.size(); ++n)
+        {
+            const auto index = (recent + n) % plans.size();
+            const auto& key = plans[index].key;
+            if(key.equal(program, size))
+            {
+                recent = index;
+                return plans[index];
+            }
+        }
+    }
+
+    recent = next;
+    next = (next + 1) % plans.size();
+    auto& plan = plans[recent];
+    if(count <= VSH_MAX_XBOX_INSTRUCTIONS)
+        plan.key.assign(program, size);
+    else
+        plan.key.data = nullptr;
+    plan.suffix = VshClassifyScreenSpaceSuffix(program, count);
+    plan.viewport = VshFindViewportScaleAddPair(program, count);
+    if(plan.key.data)
+        for(std::size_t pc = 0; pc < count; ++pc)
+            plan.code[pc] = VshDecodeInstruction(program + pc * 4);
+    return plan;
+}
+
+template <typename T>
+static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int Start,
+                                                        const float* Const, const T* Input,
+                                                        T* OutPos, T* OutColors,
+                                                        std::size_t OutColorFloatCount, T* OutTexCoords,
+                                                        std::size_t OutTexCoordFloatCount,
+                                                        XTL::VshDiagnostics::RasterOutputs* OutRaster,
+                                                        bool ElideViewportTransform)
 {
     if(Program == NULL || InstrCount <= 0)
         return false;
 
-    float Reg[13][4];
+    T Reg[13][4];
     for(int r = 0; r < 13; r++)
     {
         Reg[r][0] = Reg[r][1] = Reg[r][2] = Reg[r][3] = 0.0f;
@@ -3613,38 +3885,19 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
     Reg[12][1] = Input[1];
     Reg[12][2] = Input[2];
     Reg[12][3] = Input[3];
-    float Col[2][4] = { { 0, 0, 0, 1 }, { 0, 0, 0, 1 } };
-    float Tex[4][4] = { { 0 } };
-    float Fog[4] = { 0, 0, 0, 0 };
-    float Pts[4] = { 0, 0, 0, 0 };
+    T Col[2][4]{};
+    Col[0][3] = Col[1][3] = 1.0f;
+    T Tex[4][4]{};
+    T Fog[4]{};
+    T Pts[4]{};
     std::uint8_t FogWriteMask = 0;
     std::uint8_t PtsWriteMask = 0;
-    int A0 = 0;
+    int A0[VshLaneCount<T>]{};
 
-    // Both scans are pure functions of (Program, InstrCount) and identical for
-    // every vertex of a draw, so memoize them the same way ExecuteXboxVertexShader
-    // memoizes classification -- otherwise the per-vertex path rescans the whole
-    // program twice per vertex.
-    static thread_local VshProgramKey s_ScanKey;
-    using Sources = std::array<VshOperand, 3>;
-    static thread_local std::array<Sources, VSH_MAX_XBOX_INSTRUCTIONS> s_Sources;
-    static thread_local VshScreenSpaceSuffix s_ScanSuffix{};
-    static thread_local VshViewportPair s_ScanViewport{};
-    if(!s_ScanKey.matches(Program, static_cast<std::size_t>(InstrCount) * 4))
-    {
-        s_ScanSuffix = VshClassifyScreenSpaceSuffix(Program, static_cast<std::size_t>(InstrCount));
-        s_ScanViewport = VshFindViewportScaleAddPair(Program, static_cast<std::size_t>(InstrCount));
-        // Only the source selectors are invariant. Relative addressing,
-        // constants and register values still resolve for every vertex.
-        if(s_ScanKey.data)
-        {
-            for(int pc = 0; pc < InstrCount; ++pc)
-                for(int operand = 0; operand < 3; ++operand)
-                    s_Sources[pc][operand] = VshDecodeOperand(Program + pc * 4, operand);
-        }
-    }
-    const VshScreenSpaceSuffix screenSpaceSuffix = s_ScanSuffix;
-    const VshViewportPair viewportPair = s_ScanViewport;
+    const auto& plan = VshPlanFor(Program, static_cast<std::size_t>(InstrCount));
+    const auto& screenSpaceSuffix = plan.suffix;
+    const auto& viewportPair = plan.viewport;
+    VshInstruction local{};
 
     if(Start < 0) Start = 0;
     for(int pc = Start; pc < InstrCount; pc++)
@@ -3662,59 +3915,52 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
             break;
         }
 
-        const DWORD* I = &Program[pc * 4];
-
-        DWORD Mac = VshGetField(I, FLD_MAC);
-        DWORD Ilu = VshGetField(I, FLD_ILU);
-        DWORD MacMask = VshGetField(I, FLD_OUT_MAC_MASK);
-        DWORD IluMask = VshGetField(I, FLD_OUT_ILU_MASK);
-        DWORD OMask = VshGetField(I, FLD_OUT_O_MASK);
-        DWORD OutR = VshGetField(I, FLD_OUT_R);
-        DWORD Orb = VshGetField(I, FLD_OUT_ORB);
-        DWORD OutAddr = VshGetField(I, FLD_OUT_ADDRESS);
-        DWORD OutMux = VshGetField(I, FLD_OUT_MUX);
-        bool Relative = VshGetField(I, FLD_A0X) != 0;
-        bool Final = VshGetField(I, FLD_FINAL) != 0;
-        if(ElideViewportTransform &&
-           static_cast<std::size_t>(pc) == viewportPair.scale)
+        if(!plan.key.data)
         {
-            OMask = 0;
+            local = VshDecodeInstruction(Program + pc * 4);
         }
-
-        Sources local;
-        const auto& sources = s_ScanKey.data ? s_Sources[pc] : local;
-        if(!s_ScanKey.data)
-        {
-            for(int operand = 0; operand < 3; ++operand)
-                local[operand] = VshDecodeOperand(I, operand);
-        }
-        float A[4], B[4], C[4];
+        const auto& inst = plan.key.data ? plan.code[pc] : local;
+        const auto& sources = inst.sources;
+        const DWORD Mac = inst.mac;
+        const DWORD Ilu = inst.ilu;
+        const DWORD MacMask = inst.macMask;
+        const DWORD IluMask = inst.iluMask;
+        const DWORD OutR = inst.reg;
+        const DWORD OutAddr = inst.address;
+        const bool Relative = inst.relative;
+        const DWORD OMask = inst.output && !(ElideViewportTransform &&
+                            static_cast<std::size_t>(pc) == viewportPair.scale) ? inst.outputMask : 0;
+        T A[4], B[4], C[4];
         if(Mac != MAC_NOP)
         {
-            VshExecReadSrc(sources[0], Relative ? A0 : 0, Reg, Const, Input, A);
+            VshExecReadSrc(sources[0], Relative ? A0 : nullptr, Reg, Const, Input, A);
         }
         if(Mac != MAC_NOP && Mac != MAC_MOV && Mac != MAC_ADD && Mac != MAC_ARL)
         {
-            VshExecReadSrc(sources[1], Relative ? A0 : 0, Reg, Const, Input, B);
+            VshExecReadSrc(sources[1], Relative ? A0 : nullptr, Reg, Const, Input, B);
         }
         if(Mac == MAC_ADD || Mac == MAC_MAD || Ilu != ILU_NOP)
         {
-            VshExecReadSrc(sources[2], Relative ? A0 : 0, Reg, Const, Input, C);
+            VshExecReadSrc(sources[2], Relative ? A0 : nullptr, Reg, Const, Input, C);
         }
 
         if(Mac == MAC_ARL)
         {
-            A0 = VshFloorI(A[0]);
+            if constexpr(std::is_same_v<T, float>)
+                A0[0] = VshFloorI(A[0]);
+            else
+                for(std::size_t lane = 0; lane < VshLaneCount<T>; ++lane)
+                    A0[lane] = VshFloorI(A[0][lane]);
         }
         else if(Mac != MAC_NOP)
         {
-            float Rm[4];
+            T Rm[4];
             VshExecMac(Mac, A, B, C, Rm);
             if(MacMask != 0)
                 VshExecWriteMasked(Reg[OutR > 12 ? 12 : OutR], Rm, MacMask);
-            if(OMask != 0 && OutMux == OMUX_MAC && Orb == OUTPUT_O)
+            if(OMask != 0 && !inst.iluOutput)
             {
-                float* d = VshExecOutputDst(OutAddr, Reg, Col, Tex, Fog, Pts);
+                T* d = VshExecOutputDst(OutAddr, Reg, Col, Tex, Fog, Pts);
                 if(d != nullptr)
                 {
                     VshExecWriteMasked(d, Rm, OMask);
@@ -3732,14 +3978,14 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
 
         if(Ilu != ILU_NOP)
         {
-            float Ri[4];
+            T Ri[4];
             VshExecIlu(Ilu, C, Ri);
             DWORD IluR = VshIluDestination(Mac, OutR);
             if(IluMask != 0)
                 VshExecWriteMasked(Reg[IluR > 12 ? 12 : IluR], Ri, IluMask);
-            if(OMask != 0 && OutMux == OMUX_ILU && Orb == OUTPUT_O)
+            if(OMask != 0 && inst.iluOutput)
             {
-                float* d = VshExecOutputDst(OutAddr, Reg, Col, Tex, Fog, Pts);
+                T* d = VshExecOutputDst(OutAddr, Reg, Col, Tex, Fog, Pts);
                 if(d != nullptr)
                 {
                     VshExecWriteMasked(d, Ri, OMask);
@@ -3755,7 +4001,7 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
             }
         }
 
-        if(Final)
+        if(inst.final)
             break;
     }
 
@@ -3767,14 +4013,27 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
     if(OutColors != nullptr)
     {
         const std::size_t copyCount = std::min<std::size_t>(OutColorFloatCount, 2 * 4);
-        std::memcpy(OutColors, Col, copyCount * sizeof(float));
+        std::memcpy(OutColors, Col, copyCount * sizeof(T));
     }
     if(OutTexCoords != nullptr)
     {
         const std::size_t copyCount = std::min<std::size_t>(OutTexCoordFloatCount, 4 * 4);
-        std::memcpy(OutTexCoords, Tex, copyCount * sizeof(float));
+        std::memcpy(OutTexCoords, Tex, copyCount * sizeof(T));
     }
-    if(OutRaster != nullptr)
+    if constexpr(!std::is_same_v<T, float>)
+    {
+        for(std::size_t lane = 0; lane < VshLaneCount<T>; ++lane)
+        {
+            for(int c = 0; c < 4; ++c)
+            {
+                OutRaster[lane].fog[c] = Fog[c][lane];
+                OutRaster[lane].pointSize[c] = Pts[c][lane];
+            }
+            OutRaster[lane].fogWriteMask = FogWriteMask;
+            OutRaster[lane].pointSizeWriteMask = PtsWriteMask;
+        }
+    }
+    else if(OutRaster != nullptr)
     {
         std::memcpy(OutRaster->fog, Fog, sizeof(Fog));
         std::memcpy(OutRaster->pointSize, Pts, sizeof(Pts));
@@ -3804,20 +4063,11 @@ extern "C" bool EmuVshExecuteProgramRaster(const DWORD* Program, int InstrCount,
                                      nullptr, false);
 }
 
-bool XTL::VshDiagnostics::ExecuteXboxVertexShader(ShaderWordView xboxFunction,
-                                                  const float* constants,
-                                                  const float* inputRegisters, float* outputPosition,
-                                                  float* outputColors, std::size_t outputColorFloatCount,
-                                                  float* outputTexCoords,
-                                                  std::size_t outputTexCoordFloatCount,
-                                                  RasterOutputs* outputRaster)
+static int VshValidatedCount(XTL::VshDiagnostics::ShaderWordView xboxFunction)
 {
-    if(xboxFunction.empty() || constants == nullptr || inputRegisters == nullptr ||
-       outputPosition == nullptr || outputColors == nullptr ||
-       (xboxFunction[0] & 0xFFFFu) != VSH_XBOX_VERSION)
-    {
-        return false;
-    }
+    using namespace XTL::VshDiagnostics;
+    if(xboxFunction.empty() || (xboxFunction[0] & 0xFFFFu) != VSH_XBOX_VERSION)
+        return 0;
     // The vertices of one draw are executed back-to-back with the same program,
     // so ClassifyXboxFunction -- which heap-allocates a std::string and scans
     // the whole program -- and VshXboxInstructionCount are invariant across
@@ -3830,21 +4080,143 @@ bool XTL::VshDiagnostics::ExecuteXboxVertexShader(ShaderWordView xboxFunction,
         std::size_t instructionCount = 0;
     };
     static thread_local ClassifyMemo memo{};
-    if(!memo.key.matches(xboxFunction.data(), xboxFunction.size()))
+    if(!memo.key.equal(xboxFunction.data(), xboxFunction.size()))
     {
+        memo.key.assign(xboxFunction.data(), xboxFunction.size());
         memo.rejected = true;
         std::string dispositionReason;
         memo.rejected =
             ClassifyXboxFunction(xboxFunction, dispositionReason) == XboxFunctionDisposition::Reject;
         memo.instructionCount = VshXboxInstructionCount(xboxFunction);
     }
-    if(memo.rejected)
-    {
+    return memo.rejected ? 0 : static_cast<int>(memo.instructionCount);
+}
+
+bool XTL::VshDiagnostics::ExecuteXboxVertexShader(ShaderWordView xboxFunction,
+                                                  const float* constants,
+                                                  const float* inputRegisters, float* outputPosition,
+                                                  float* outputColors, std::size_t outputColorFloatCount,
+                                                  float* outputTexCoords,
+                                                  std::size_t outputTexCoordFloatCount,
+                                                  RasterOutputs* outputRaster)
+{
+    if(!constants || !inputRegisters || !outputPosition || !outputColors)
         return false;
-    }
+    const int count = VshValidatedCount(xboxFunction);
+    if(!count)
+        return false;
     return VshExecuteProgramInternal(xboxFunction.data() + 1,
-                                     static_cast<int>(memo.instructionCount), 0, constants,
+                                     count, 0, constants,
                                      inputRegisters, outputPosition, outputColors,
                                      outputColorFloatCount, outputTexCoords,
                                      outputTexCoordFloatCount, outputRaster, true);
+}
+
+#if defined(__clang__)
+template <typename T>
+static inline VSH_INLINE bool VshRunGroup(XTL::VshDiagnostics::ShaderWordView xboxFunction,
+                                          const float* constants, const float* const* inputs,
+                                          XTL::VshDiagnostics::VertexShaderOutput* outputs)
+{
+    constexpr auto lanes = VshLaneCount<T>;
+    const int count = VshValidatedCount(xboxFunction);
+    if(!count)
+        return false;
+    T input[16 * 4], position[4], colors[8], texCoords[16];
+    for(int i = 0; i < 16 * 4; ++i)
+        for(std::size_t lane = 0; lane < lanes; ++lane)
+            input[i][lane] = inputs[lane][i];
+
+    XTL::VshDiagnostics::RasterOutputs raster[lanes];
+    if(!VshExecuteProgramInternal(xboxFunction.data() + 1, count, 0, constants, input,
+                                  position, colors, 8, texCoords, 16, raster, true))
+        return false;
+    for(std::size_t lane = 0; lane < lanes; ++lane)
+    {
+        auto& out = outputs[lane];
+        for(int i = 0; i < 4; ++i)
+            out.position[i] = position[i][lane];
+        for(int i = 0; i < 8; ++i)
+            out.colors[i] = colors[i][lane];
+        for(int i = 0; i < 16; ++i)
+            out.texCoords[i] = texCoords[i][lane];
+        out.raster = raster[lane];
+    }
+    return true;
+}
+#endif
+#undef VSH_INLINE
+
+bool XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
+                                                       const float* const (&inputs)[4],
+                                                       VertexShaderOutput (&outputs)[4])
+{
+    if(!constants || !inputs[0] || !inputs[1] || !inputs[2] || !inputs[3])
+        return false;
+#if defined(__clang__)
+    return VshRunGroup<VshQuad>(xboxFunction, constants, inputs, outputs);
+#else
+    for(int lane = 0; lane < 4; ++lane)
+    {
+        auto& out = outputs[lane];
+        if(!ExecuteXboxVertexShader(xboxFunction, constants, inputs[lane], out.position, out.colors, 8,
+                                    out.texCoords, 16, &out.raster))
+            return false;
+    }
+    return true;
+#endif
+}
+
+#ifdef CXBX_VSH_AVX
+__attribute__((target("xsave"))) static bool VshOsSavesYmm()
+{
+    return (_xgetbv(0) & 6u) == 6u;
+}
+
+__attribute__((target("avx"))) static bool VshRunWide(XTL::VshDiagnostics::ShaderWordView program,
+                                                      const float* constants, const float* const* inputs,
+                                                      XTL::VshDiagnostics::VertexShaderOutput* outputs)
+{
+    using Wide = float __attribute__((ext_vector_type(8)));
+    return VshRunGroup<Wide>(program, constants, inputs, outputs);
+}
+#endif
+
+bool XTL::VshDiagnostics::WideVertexGroupsEnabled()
+{
+#ifdef CXBX_VSH_AVX
+    static const bool enabled = []
+    {
+        int regs[4]{};
+        __cpuid(regs, 1);
+        constexpr unsigned avxAndOsXsave = (1u << 28u) | (1u << 27u);
+        return (static_cast<unsigned>(regs[2]) & avxAndOsXsave) == avxAndOsXsave &&
+               VshOsSavesYmm() && !VshEnvironmentSet("CXBX_VSH_NO_AVX");
+    }();
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+bool XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
+                                                       const float* const (&inputs)[8],
+                                                       VertexShaderOutput (&outputs)[8])
+{
+    if(!constants || std::find(std::begin(inputs), std::end(inputs), nullptr) != std::end(inputs))
+        return false;
+#ifdef CXBX_VSH_AVX
+    if(WideVertexGroupsEnabled())
+        return VshRunWide(xboxFunction, constants, inputs, outputs);
+#endif
+    for(int base : { 0, 4 })
+    {
+        const float* group[4]{};
+        std::copy_n(inputs + base, 4, group);
+        VertexShaderOutput results[4];
+        if(!ExecuteXboxVertexShaderGroup(xboxFunction, constants, group, results))
+            return false;
+        std::copy_n(results, 4, outputs + base);
+    }
+    return true;
 }
