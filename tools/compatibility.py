@@ -445,7 +445,11 @@ def aggregate(attempts: list[Row]) -> dict[str, Row]:
         outcomes = [r.get("outcome", "error") for r in runs]
         medians = [r["timing"]["frame"]["median"] for r in runs if r.get("timing")]
         labels = {change_label(r) for r in runs}
+        frames = [
+            frame for r in runs if (frame := r.get("comparison", {}).get("first_frame")) is not None
+        ]
         groups[name] = {
+            "first_frame": min(frames, default=None),
             "change": next(iter(labels)) if len(labels) == 1 else "mixed",
             "attempts": len(runs),
             "outcomes": {k: outcomes.count(k) for k in sorted(set(outcomes))},
@@ -639,6 +643,9 @@ def execute(
                                 "present_stall", outcome
                             )
                     attempt["comparison"] = result
+                    if dashboard and (diff := result.get("changes", {}).get("visual")):
+                        compat_dashboard.compare_images(trial, old, run, diff["frame"])
+                        attempt["image_comparison"] = "compare.html"
                     if attempt["status"] == "pass" and result["verdict"] not in ("match", "fixed"):
                         attempt["status"] = result["verdict"]
                 if attempt["status"] not in {"pass", "observed"}:

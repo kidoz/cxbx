@@ -8,6 +8,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import zlib
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 import compare_runs
+import compat_dashboard
 import compatibility
 import run_title
 import visual_frames
@@ -115,6 +117,41 @@ class VisualTests(unittest.TestCase):
             report = compare_runs.compare(before, compare_runs.load(folder))
             self.assertEqual(report["verdict"], "inconclusive")
             path.unlink(missing_ok=True)
+
+    def test_dashboard_marks_only_pixels_above_tolerance_and_shows_earliest_frame(self) -> None:
+        before, after = self.run_data(1, tolerance=[2, 0]), self.run_data(4, tolerance=[2, 0])
+        before["log"]["nv2a_draws_per_frame"] = {"0": 1}
+        after["log"]["nv2a_draws_per_frame"] = {"0": 2}
+        result = compare_runs.compare(before, after)
+        self.assertEqual(result["first_frame"], 0)
+        self.assertEqual(result["changes"]["visual"]["frame"], 7)
+        trial = self.root / "trial"
+        trial.mkdir()
+        compat_dashboard.compare_images(trial, before, after, 7)
+        page = (trial / "compare.html").read_text()
+        for name in ("baseline", "candidate", "difference"):
+            self.assertIn(f'src="{name}.png"', page)
+            self.assertTrue((trial / f"{name}.png").is_file())
+        png = (trial / "difference.png").read_bytes()
+        pixels = zlib.decompress(png[png.index(b"IDAT") + 4 :])
+        offset = 3 * (8 * 3 + 1) + 1 + 6 * 3
+        self.assertEqual(pixels, bytes(offset) + b"\xff\x91\0" + bytes(200 - offset - 3))
+        attempts = [
+            {
+                "name": "demo",
+                "attempt": 1,
+                "directory": "trial",
+                "status": "different",
+                "comparison": result,
+                "image_comparison": "compare.html",
+            }
+        ]
+        groups = compatibility.aggregate(attempts)
+        self.assertEqual(groups["demo"]["first_frame"], 0)
+        compat_dashboard.write(self.root, {"attempts": attempts, "scenarios": groups})
+        dashboard = (self.root / "dashboard.html").read_text()
+        self.assertIn("trial/compare.html", dashboard)
+        self.assertIn("first observed difference at frame 0", dashboard)
 
     def test_missing_or_malformed_captures(self) -> None:
         run = self.run_data()

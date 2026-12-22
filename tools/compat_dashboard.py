@@ -6,7 +6,56 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import capture_window
+import visual_frames
+
 type Row = dict[str, Any]
+
+
+def compare_images(folder: Path, old: Row, new: Row, frame: int) -> None:
+    """Keep the first changed pair and a thresholded mask with the candidate."""
+    panels = []
+
+    def panel(stem: str, label: str, width: int, height: int, bgr: bytearray) -> None:
+        bgra = bytearray(width * height * 4)
+        for channel in range(3):
+            bgra[channel::4] = bgr[channel::3]
+        capture_window.save_png(folder / f"{stem}.png", width, height, bytes(bgra))
+        panels.append(
+            f"<figure><figcaption>{label} &middot; {width} &times; {height}</figcaption>"
+            f'<a href="{stem}.png"><img src="{stem}.png" alt="{label}"></a></figure>'
+        )
+
+    def pixels(run: Row, label: str) -> tuple[int, int, bytearray]:
+        record = next(item for item in run["visual_frames"] if item["frame"] == frame)
+        data = visual_frames.pixels_for(run, record)
+        width, height = record["width"], record["height"]
+        source = escape(record["source"])
+        panel(label.lower(), f"{label} ({source})", width, height, data)
+        return width, height, data
+
+    width, height, before = pixels(old, "Baseline")
+    w, h, after = pixels(new, "Candidate")
+    note = "Dimensions differ. Pixel positions cannot be aligned."
+    if (width, height) == (w, h):
+        delta = old["settings"].get("visual_tolerance", [0, 0])[0]
+        mask = bytearray(len(before))
+        for i in range(0, len(before), 3):
+            if (
+                abs(before[i] - after[i]) > delta
+                or abs(before[i + 1] - after[i + 1]) > delta
+                or abs(before[i + 2] - after[i + 2]) > delta
+            ):
+                mask[i : i + 3] = b"\x00\x91\xff"
+        panel("difference", "Difference", width, height, mask)
+        note = f"Orange marks pixels with a channel difference above {delta}."
+    (folder / "compare.html").write_text(
+        HEAD + f"<header><h1>First changed capture &middot; present {frame}</h1>"
+        '<a href="../dashboard.html">Back to runs</a></header>'
+        f"<p>{note} Open an image to inspect it at full resolution.</p>"
+        f'<div class="comparison">{"".join(panels)}</div></body></html>',
+        encoding="utf-8",
+    )
 
 
 def details(run: Row, report: Row) -> Row:
@@ -116,6 +165,10 @@ def render_row(folder: Path, attempt: Row) -> str:
     )
     comparison = attempt.get("comparison", {})
     notes = [*info.get("findings", []), *comparison.get("reasons", [])]
+    if comparison.get("first_frame") is not None:
+        notes.append(f"First observed difference at frame {comparison['first_frame']}")
+    if attempt.get("image_comparison"):
+        links.append(link(folder, trial / "compare.html", "Compare images"))
     if goal := attempt.get("review_goal"):
         notes.insert(0, f"Check manually for {goal}")
     notes.extend(attempt.get("visual_issues", []))
@@ -194,11 +247,14 @@ def write(folder: Path, batch: Row) -> None:
         f"<option>{escape(s)}</option>" for s in sorted({a["status"] for a in attempts})
     )
     rows = "".join(render_row(folder, a) for a in attempts)
-    changes = "".join(
-        f"<li><strong>{escape(name)}</strong> · {escape(group['change'])}</li>"
-        for name, group in batch["scenarios"].items()
-        if group.get("change") and group["change"] != "uncompared"
-    )
+    changes = ""
+    for name, group in batch["scenarios"].items():
+        if group.get("change") and group["change"] != "uncompared":
+            first = group.get("first_frame")
+            detail = f" · first observed difference at frame {first}" if first is not None else ""
+            changes += (
+                f"<li><strong>{escape(name)}</strong> · {escape(group['change'])}{detail}</li>"
+            )
     overview = f"<h2>Changes by scenario</h2><ul>{changes}</ul>" if changes else ""
     (folder / "dashboard.html").write_text(
         HEAD
@@ -235,6 +291,9 @@ th{white-space:nowrap}td{min-width:140px;max-width:380px;overflow-wrap:anywhere}
 th,small,output{color:#a7bbcf}small{font-family:monospace}
 a{color:#88ceff;text-underline-offset:3px}nav{gap:4px 12px;font-size:13px;margin-top:8px}
 img{width:142px;max-height:105px;object-fit:contain;margin-top:8px;border-radius:5px}
+.comparison{display:flex;gap:14px;flex-wrap:wrap}
+.comparison figure{flex:1;min-width:min(300px,100%);margin:0}
+.comparison img{width:100%;max-height:none;image-rendering:pixelated}
 .ok{color:#67e7bc}.bad{color:#ff998b}.warn{color:#fdd080}
 </style><body>"""
 
