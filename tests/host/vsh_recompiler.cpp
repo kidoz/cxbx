@@ -3325,6 +3325,61 @@ int RunTests()
 
     std::vector<DWORD> fusedViewportPairProgram = viewportPairProgram;
     const NvTestSource positionWSource{ 1, 12, false, { 3, 3, 3, 3 } };
+    // The viewport scale and offset use only xyz. RCC reads the unchanged
+    // position.w while the paired MOV writes the diffuse color.
+    const NvTestSource positionXYZ{ 1, 12, false, { 0, 1, 2, 2 } };
+    const NvTestSource constantXYZ{ 3, 0, false, { 0, 1, 2, 2 } };
+    std::vector<DWORD> splitViewport{ 0x00042078u };
+    AppendNvTestInstruction(splitViewport,
+        EncodeNvTestInstruction(1, 0, 0, vertexPositionSource, {}, {},
+                                0, 0, 0, 0xF, 0, 0, false));
+    AppendNvTestInstruction(splitViewport,
+        EncodeNvTestInstruction(2, 0, 0, positionXYZ, constantXYZ, {},
+                                0, 0, 0, 0xE, 0, 0, false, 188));
+    AppendNvTestInstruction(splitViewport,
+        EncodeNvTestInstruction(1, 3, 0, vertexColorSource, {}, positionWSource,
+                                0, 7, 0x8, 0xF, 3, 0, false));
+    AppendNvTestInstruction(splitViewport,
+        EncodeNvTestInstruction(4, 0, 0, positionXYZ, reciprocalWSource, constantXYZ,
+                                0, 0, 0, 0xE, 0, 0, true, 189));
+    auto splitConstants = differentialHardwareConstants;
+    splitConstants[188 * 4] = 320.0f;
+    splitConstants[188 * 4 + 1] = -240.0f;
+    splitConstants[188 * 4 + 2] = 65535.0f;
+    splitConstants[189 * 4] = 320.0f;
+    ShaderOutputs splitOutputs{};
+    const auto runSplit = [&](const std::vector<DWORD>& program) {
+        return XTL::VshDiagnostics::ExecuteXboxVertexShader(
+            program, splitConstants.data(), differentialInputs.data(), splitOutputs.position.data(),
+            splitOutputs.colors.data(), splitOutputs.colors.size(), splitOutputs.texCoords.data(),
+            splitOutputs.texCoords.size());
+    };
+    Check(runSplit(splitViewport) && PositionsEqual(splitOutputs, cpuEpilogueOutputs) &&
+              NearlyEqual(splitOutputs.colors[0], differentialInputs[0]),
+          "split RCC removes viewport projection and preserves paired color");
+    auto earlyReciprocal = splitViewport;
+    std::swap_ranges(earlyReciprocal.begin() + 5, earlyReciprocal.begin() + 9,
+                     earlyReciprocal.begin() + 9);
+    Check(runSplit(earlyReciprocal) && PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "RCC can precede viewport scale");
+    auto standaloneReciprocal = splitViewport;
+    const auto standalone = EncodeNvTestInstruction(
+        0, 3, 0, {}, {}, positionWSource, 0, 11, 0x8, 0, 0, 0, false);
+    const auto useR11 = EncodeNvTestInstruction(
+        4, 0, 0, positionXYZ, { 1, 11, false, { 0, 0, 0, 0 } }, constantXYZ,
+        0, 0, 0, 0xE, 0, 0, true, 189);
+    std::copy(standalone.begin(), standalone.end(), standaloneReciprocal.begin() + 9);
+    std::copy(useR11.begin(), useR11.end(), standaloneReciprocal.begin() + 13);
+    Check(runSplit(standaloneReciprocal) && PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "standalone RCC writes the explicitly selected temporary");
+    Check(runSplit(splitViewport) && PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "prime the shader cache before an in-place edit");
+    const auto reciprocalX = EncodeNvTestInstruction(
+        1, 3, 0, vertexColorSource, {}, { 1, 12, false, { 0, 0, 0, 0 } },
+        0, 7, 0x8, 0xF, 3, 0, false);
+    std::copy(reciprocalX.begin(), reciprocalX.end(), splitViewport.begin() + 9);
+    Check(runSplit(splitViewport) && !PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "in-place edit to read scaled position.x keeps the guest computation");
     const std::array<DWORD, 4> fusedViewportScale = EncodeNvTestInstruction(
         2, 3, 0, viewportPositionSource, constantSource, positionWSource, 0, 7, 0x8,
         0xE, 0, 0, false, 58);

@@ -10,6 +10,10 @@ namespace
 {
 
 constexpr std::uint32_t TransformMethodStride = 4u;
+// The viewport methods address the same XF context vectors used by
+// programmable vertex shaders for their final scale and offset.
+constexpr std::uint32_t ViewportScaleBase = 0x3Au * PgraphTransformVectorComponentCount;
+constexpr std::uint32_t ViewportOffsetBase = 0x3Bu * PgraphTransformVectorComponentCount;
 constexpr float FixedFunctionMinimumDivisorMagnitude = 1.0e-6f;
 
 bool DecodeTransformElement(
@@ -102,6 +106,7 @@ bool ApplyPgraphTransformMethod(
            PgraphTransformVectorComponentCount, element))
     {
         StoreFloat(state.viewportOffset, element, data);
+        StoreFloat(state.constants, ViewportOffsetBase + element, data);
         return true;
     }
     if(DecodeTransformElement(
@@ -109,6 +114,7 @@ bool ApplyPgraphTransformMethod(
            PgraphTransformVectorComponentCount, element))
     {
         StoreFloat(state.viewportScale, element, data);
+        StoreFloat(state.constants, ViewportScaleBase + element, data);
         return true;
     }
 

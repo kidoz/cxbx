@@ -409,7 +409,11 @@ int main() noexcept
            !ExpectFloatBits(state.viewportOffset[component], offsetBits,
                             "viewport-offset component") ||
            !ExpectFloatBits(state.viewportScale[component], scaleBits,
-                            "viewport-scale component"))
+                            "viewport-scale component") ||
+           !ExpectFloatBits(state.constants[58u * 4u + component], scaleBits,
+                            "vertex program viewport scale") ||
+           !ExpectFloatBits(state.constants[59u * 4u + component], offsetBits,
+                            "vertex program viewport offset"))
         {
             return 1;
         }

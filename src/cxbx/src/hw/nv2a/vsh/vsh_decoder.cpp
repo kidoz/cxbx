@@ -784,6 +784,38 @@ static bool VshInstructionWritesTempMask(const DWORD* instruction, DWORD tempReg
            (iluMask & componentMask) != 0;
 }
 
+// Look for the last writer of the reciprocal consumed by MAD. The scheduler
+// may place RCC on either side of the scale, which never changes position.w.
+static std::size_t VshViewportReciprocal(const DWORD* instructions, std::size_t scale,
+                                         std::size_t offset, DWORD reg)
+{
+    for(std::size_t i = offset; i-- > 0;)
+    {
+        const DWORD* op = instructions + i * 4;
+        if(i != scale && VshInstructionWritesPosition(op))
+            break;
+        if(!VshInstructionWritesTempMask(op, reg, 0x8))
+            continue;
+        const DWORD mac = VshGetField(op, FLD_MAC);
+        if(VshGetField(op, FLD_ILU) != ILU_RCC ||
+           VshGetField(op, FLD_OUT_ILU_MASK) != 0x8 ||
+           VshIluDestination(mac, VshGetField(op, FLD_OUT_R)) != reg)
+            break;
+        VshSrc a{}, b{}, c{};
+        VshDecodeSrc(op, 0, &a);
+        VshDecodeSrc(op, 1, &b);
+        VshDecodeSrc(op, 2, &c);
+        if(i > scale && mac != MAC_NOP &&
+           ((a.Mux == PARAM_R && a.R == 12) || (b.Mux == PARAM_R && b.R == 12)))
+            break;
+        if(c.Mux == PARAM_R && c.R == 12 && !c.Neg &&
+           c.Swz[0] == 3 && c.Swz[1] == 3 && c.Swz[2] == 3 && c.Swz[3] == 3)
+            return i;
+        break;
+    }
+    return offset;
+}
+
 static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
                                                    std::size_t instructionCount)
 {
@@ -802,16 +834,23 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
         VshDecodeSrc(scale, 2, &scaleC);
         const bool noScaleIlu = VshGetField(scale, FLD_ILU) == ILU_NOP &&
                                 VshGetField(scale, FLD_OUT_ILU_MASK) == 0;
+        // XDK shaders also use c[92:93] (hardware slots 188:189).
+        // Only xyz are written, so a replicated z in the w lane is immaterial.
+        const DWORD scaleSlot = VshGetField(scale, FLD_CONST);
+        const auto identityXYZ = [](const VshSrc& src) {
+            return !src.Neg && src.Swz[0] == 0 && src.Swz[1] == 1 && src.Swz[2] == 2;
+        };
         const bool scaleShape =
             VshGetField(scale, FLD_MAC) == MAC_MUL &&
-            VshGetField(scale, FLD_CONST) == 58 &&
+            (scaleSlot == 58 || scaleSlot == 188) &&
+            VshGetField(scale, FLD_A0X) == 0 &&
             VshGetField(scale, FLD_OUT_MAC_MASK) == 0 &&
             VshGetField(scale, FLD_OUT_O_MASK) == 0xE &&
             VshGetField(scale, FLD_OUT_ORB) == OUTPUT_O &&
             VshGetField(scale, FLD_OUT_ADDRESS) == 0 &&
             VshGetField(scale, FLD_OUT_MUX) == OMUX_MAC && scaleA.Mux == PARAM_R &&
-            scaleA.R == 12 && VshIsIdentitySource(scaleA) && scaleB.Mux == PARAM_C &&
-            VshIsIdentitySource(scaleB);
+            scaleA.R == 12 && identityXYZ(scaleA) && scaleB.Mux == PARAM_C &&
+            identityXYZ(scaleB);
         if(!scaleShape)
         {
             continue;
@@ -825,17 +864,11 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
             VshDecodeSrc(offset, 0, &offsetA);
             VshDecodeSrc(offset, 1, &offsetB);
             VshDecodeSrc(offset, 2, &offsetC);
-            const bool fusedReciprocal =
-                VshGetField(scale, FLD_ILU) == ILU_RCC &&
-                VshGetField(scale, FLD_OUT_ILU_MASK) == 0x8 &&
-                offsetB.Mux == PARAM_R && offsetB.R == 1 &&
-                scaleC.Mux == PARAM_R && scaleC.R == 12 &&
-                scaleC.Swz[0] == 3 && scaleC.Swz[1] == 3 &&
-                scaleC.Swz[2] == 3 && scaleC.Swz[3] == 3;
             const bool exactPair =
                 VshGetField(offset, FLD_MAC) == MAC_MAD &&
                 VshGetField(offset, FLD_ILU) == ILU_NOP &&
-                VshGetField(offset, FLD_CONST) == 59 &&
+                VshGetField(offset, FLD_CONST) == scaleSlot + 1 &&
+                VshGetField(offset, FLD_A0X) == 0 &&
                 VshGetField(offset, FLD_OUT_MAC_MASK) == 0 &&
                 VshGetField(offset, FLD_OUT_ILU_MASK) == 0 &&
                 VshGetField(offset, FLD_OUT_O_MASK) == 0xE &&
@@ -843,27 +876,21 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
                 VshGetField(offset, FLD_OUT_ADDRESS) == 0 &&
                 VshGetField(offset, FLD_OUT_MUX) == OMUX_MAC &&
                 offsetA.Mux == PARAM_R && offsetA.R == 12 &&
-                VshIsIdentitySource(offsetA) && offsetB.Mux == PARAM_R &&
-                offsetB.R == 1 && offsetB.Swz[0] == 0 && offsetB.Swz[1] == 0 &&
+                identityXYZ(offsetA) && offsetB.Mux == PARAM_R && !offsetB.Neg &&
+                (offsetB.R == 1 || (scaleSlot == 188 && offsetB.R == 11)) &&
+                offsetB.Swz[0] == 0 && offsetB.Swz[1] == 0 &&
                 offsetB.Swz[2] == 0 && offsetB.Swz[3] == 0 &&
-                offsetC.Mux == PARAM_C && VshIsIdentitySource(offsetC);
+                offsetC.Mux == PARAM_C && identityXYZ(offsetC);
             if(!exactPair)
             {
                 continue;
             }
 
-            bool reciprocalOverwritten = false;
-            if(fusedReciprocal)
-            {
-                for(std::size_t intervening = scaleIndex + 1; intervening < offsetIndex;
-                    ++intervening)
-                {
-                    reciprocalOverwritten = reciprocalOverwritten ||
-                                            VshInstructionWritesTempMask(
-                                                &instructions[intervening * 4], 1, 0x8);
-                }
-            }
-            if(reciprocalOverwritten)
+            const auto reciprocal = VshViewportReciprocal(instructions, scaleIndex,
+                                                          offsetIndex, offsetB.R);
+            const bool fusedReciprocal = reciprocal == scaleIndex;
+            if((scaleSlot == 188 || VshGetField(scale, FLD_ILU) == ILU_RCC) &&
+               reciprocal == offsetIndex)
             {
                 continue;
             }
@@ -872,7 +899,7 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
             for(std::size_t trailing = scaleIndex + 1; trailing < instructionCount;
                 ++trailing)
             {
-                if(trailing == offsetIndex)
+                if(trailing == offsetIndex || trailing == reciprocal)
                 {
                     continue;
                 }
