@@ -6117,7 +6117,9 @@ extern "C" int EmuNv2aVblankEnabled();
 extern "C" int EmuNv2aRenderStarted();
 
 static const ULONG EmuDisplayInterruptLevel = 3;
-static volatile LONG g_EmuVblankThreadStarted = 0;
+static bool g_EmuVblankThreadStarted = false;
+
+extern "C" void EmuD3DVerticalBlankTick();
 
 static DWORD WINAPI EmuVblankThread(LPVOID)
 {
@@ -6126,9 +6128,19 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
     printf("EmuKrnl (0x%lX): vblank thread started.\n", GetCurrentThreadId());
     fflush(stdout);
 
+    // Native display ISRs still require driver state that HLE may lack.
+    // Registering a D3D callback alone must never opt into that path.
+    const bool nativeInterrupts = getenv("CXBX_ENABLE_VBLANK") != nullptr;
     for(;;)
     {
-        Sleep(16); // ~60 Hz
+        // Align to the same 60 Hz clock as GetDisplayFieldStatus. If a
+        // callback runs long, skip elapsed periods without a catch-up burst.
+        const auto now = GetTickCount64();
+        const auto next = ((now * 60 / 1000 + 1) * 1000 + 59) / 60;
+        Sleep(static_cast<DWORD>(next - now));
+        EmuD3DVerticalBlankTick();
+        if(!nativeInterrupts)
+            continue;
 
         EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuDisplayInterruptLevel];
         if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
@@ -6168,22 +6180,21 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
     return 0;
 }
 
-static void EmuStartVblankThread()
+extern "C" void EmuStartVblankThread()
 {
-    // Opt-in: synthesizing vblanks lets a natively-running XDK title advance past
-    // BlockUntilVerticalBlank into its frame loop, but the native D3D8 display ISR
-    // still expects driver-side state this HLE does not fully provide, so firing it
-    // can destabilize the title. Off by default (clean stall, probes unaffected);
-    // set CXBX_ENABLE_VBLANK=1 to drive it while iterating on the ISR path.
-    if(getenv("CXBX_ENABLE_VBLANK") == NULL)
+    static std::mutex startMutex;
+    const std::lock_guard lock(startMutex);
+    if(g_EmuVblankThreadStarted)
         return;
 
-    if(InterlockedExchange(&g_EmuVblankThreadStarted, 1) == 0)
+    HANDLE thread = CreateThread(nullptr, 0, EmuVblankThread, nullptr, 0, nullptr);
+    if(thread == nullptr)
     {
-        printf("EmuKrnl (0x%lX): starting vblank delivery thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuVblankThread, NULL, 0, NULL);
+        EmuWarning("Could not start vertical blank delivery (error %lu)", GetLastError());
+        return;
     }
+    CloseHandle(thread);
+    g_EmuVblankThreadStarted = true;
 }
 
 // The APU/audio interrupt (bus levels 5/6) is edge-driven by buffer completion on
@@ -6890,7 +6901,8 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
     printf("EmuKrnl (0x%lX): KeConnectInterrupt interrupt=0x%.08lX level=0x%lX connected=%lu.\n",
            GetCurrentThreadId(), (ULONG)InterruptObject, Level, (ULONG)Connected);
 
-    if(Connected && Interrupt->BusInterruptLevel == EmuDisplayInterruptLevel)
+    if(Connected && Interrupt->BusInterruptLevel == EmuDisplayInterruptLevel &&
+       getenv("CXBX_ENABLE_VBLANK") != nullptr)
         EmuStartVblankThread();
 
     if(Connected && Level == EmuNvnetInterruptLevel)

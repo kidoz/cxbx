@@ -651,8 +651,73 @@ extern "C" bool EmuHostBackendPresentRawFrame(const void* pixels,
                                                        pitch);
 }
 
+// Xbox D3DVBLANKDATA and its cdecl callback ABI.
+struct EmuVBlankData
+{
+    DWORD vblank;
+    DWORD swap;
+    DWORD flags;
+};
+using EmuVBlankCallback = void(__cdecl*)(EmuVBlankData*);
+
+extern "C" void EmuStartVblankThread();
+static std::recursive_mutex g_VBlankMutex;
+static EmuVBlankCallback g_VBlankCallback = nullptr;
+static std::atomic<DWORD> g_CompletedSwaps{ 0 };
+static DWORD g_LastVBlankSwap = 0;
+
+static bool EmuCallVBlankCallback(EmuVBlankCallback callback, EmuVBlankData* data)
+{
+    bool succeeded = true;
+    EmuSwapFS(); // Xbox FS
+    __try
+    {
+        callback(data);
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+        succeeded = false;
+    }
+    EmuSwapFS(); // Win2k/XP FS
+    return succeeded;
+}
+
+extern "C" void EmuD3DVerticalBlankTick()
+{
+    // Serialize unregister with delivery. A callback can also remove itself.
+    const std::lock_guard lock(g_VBlankMutex);
+    const auto callback = g_VBlankCallback;
+    if(callback == nullptr)
+        return;
+
+    const DWORD swap = g_CompletedSwaps.load(std::memory_order_relaxed);
+    constexpr DWORD swapDone = 1;
+    EmuVBlankData data = {
+        static_cast<DWORD>(GetTickCount64() * 60 / 1000),
+        swap, swap != g_LastVBlankSwap ? swapDone : 0UL
+    };
+    g_LastVBlankSwap = swap;
+    if(!EmuCallVBlankCallback(callback, &data))
+    {
+        if(g_VBlankCallback == callback)
+            g_VBlankCallback = nullptr;
+        EmuWarning("Vertical blank callback faulted");
+    }
+}
+
+static void EmuSetVBlankCallback(PVOID callback)
+{
+    const std::lock_guard lock(g_VBlankMutex);
+    if(g_VBlankCallback == nullptr)
+        g_LastVBlankSwap = g_CompletedSwaps.load(std::memory_order_relaxed);
+    g_VBlankCallback = reinterpret_cast<EmuVBlankCallback>(callback);
+    if(callback != nullptr)
+        EmuStartVblankThread();
+}
+
 static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinationRect,
-                                    HWND destinationWindow, const RGNDATA* dirtyRegion)
+                                    HWND destinationWindow, const RGNDATA* dirtyRegion,
+                                    cxbx::d3d8::PresentPacing* pacing = nullptr)
 {
     HRESULT endSceneResult = D3D_OK;
     HRESULT presentResult = D3D_OK;
@@ -673,6 +738,9 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
                 break;
         }
     }
+
+    if(SUCCEEDED(presentResult))
+        g_CompletedSwaps.fetch_add(1, std::memory_order_relaxed);
 
     if(FAILED(endSceneResult))
     {
@@ -2466,6 +2534,7 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
 // ******************************************************************
 VOID XTL::EmuD3DCleanup()
 {
+    EmuSetVBlankCallback(nullptr);
     // Release the Vulkan presenter (swapchain, device, instance) before the
     // render window and host input wind down.
     cxbx::d3d8::HostBackendShutdown();
@@ -10168,7 +10237,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetDisplayFieldStatus(
     if(pFieldStatus != NULL)
     {
         pFieldStatus->Field = 3; // D3DFIELD_PROGRESSIVE
-        pFieldStatus->VBlankCount = (DWORD)(((unsigned __int64)GetTickCount() * 60) / 1000);
+        pFieldStatus->VBlankCount = static_cast<DWORD>(GetTickCount64() * 60 / 1000);
 
         static int s_FieldTraceEnabled = -1;
         static DWORD s_FieldTraceSequence = 0;
@@ -14158,7 +14227,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVerticalBlankCallback(PVOID pCallback)
     }
 #endif
 
-    printf("*Warning* EmuIDirect3DDevice8_SetVerticalBlankCallback is not implemented\n");
+    EmuSetVBlankCallback(pCallback);
 
     EmuSwapFS(); // XBox FS
 

@@ -16,6 +16,20 @@
 static const D3DCOLOR CLEAR_A = 0xFF206080; // first clear (swapped away)
 static const D3DCOLOR CLEAR_B = 0xFFC03050; // final clear (verified)
 
+static volatile LONG blanks;
+static volatile DWORD lastBlank;
+static volatile DWORD lastSwap;
+static volatile LONG swapDone;
+
+static void __cdecl on_blank(D3DVBLANKDATA* data)
+{
+    if(data->Flags & D3DVBLANK_SWAPDONE)
+        swapDone = 1;
+    lastSwap = data->Swap;
+    lastBlank = data->VBlank;
+    ++blanks;
+}
+
 static DWORD read_pixel(void* pBits, INT pitch, int x, int y)
 {
     return (*(DWORD*)((BYTE*)pBits + y * pitch + x * 4)) & 0x00FFFFFF;
@@ -46,9 +60,26 @@ void __cdecl main()
     if(FAILED(hr) || pDevice == NULL)
         xt_end_and_exit();
 
+    // A title can wait for a blank before ever submitting its first frame.
+    D3DDevice_SetVerticalBlankCallback(on_blank);
+    for(int i = 0; i < 100 && blanks == 0; ++i)
+        Sleep(10);
+    DWORD firstBlank = lastBlank;
+    DWORD firstSwap = lastSwap;
+    xt_chk("d3d.blank_before_swap", 1, blanks > 0 && !swapDone);
+
     // Clear + Swap: the host Present must accept the converted parameters.
     D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET, CLEAR_A, 1.0f, 0);
     xt_chk_u32("d3d.swap_hr", 0, D3DDevice_Swap(D3DSWAP_DEFAULT));
+
+    for(int j = 0; j < 100 && !swapDone; ++j)
+        Sleep(10);
+    D3DDevice_SetVerticalBlankCallback(NULL);
+    xt_chk("d3d.blank_swap_done", 1, swapDone && lastSwap == firstSwap + 1 &&
+           lastBlank != firstBlank);
+    LONG stopped = blanks;
+    Sleep(80);
+    xt_chk("d3d.blank_unregistered", 1, stopped == blanks);
 
     // Final frame: clear to a distinct color, then verify actual pixels.
     D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET, CLEAR_B, 1.0f, 0);
