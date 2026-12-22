@@ -7046,6 +7046,7 @@ struct EmuNv2aGpuSurface
     int Width;
     int Height;
     ULONG Pitch;
+    bool ClearMirrored = false;
 };
 static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
 static bool g_EmuNv2aGpuEnabled = false;
@@ -7061,7 +7062,7 @@ static void EmuNv2aFlushGpuSurface()
         return;
     }
     unsigned W = 0, H = 0;
-    if(cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
+    if(!S.ClearMirrored && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
        W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
        EmuNv2aPushHostSpan(S.Host, S.Pitch * H) == S.Host)
     {
@@ -7487,9 +7488,11 @@ static void EmuNv2aClearSurface(ULONG Flags)
     const int MaxX = ClearBounds.maxX - 1;
     const int MaxY = ClearBounds.maxY - 1;
 
-    if(EmuNv2aGpuTarget(Width, Height))
+    const bool GpuTarget = EmuNv2aGpuTarget(Width, Height);
+    if(GpuTarget)
     {
         // A clear can precede the first draw after switching from scanout.
+        g_EmuNv2aGpuSurface.ClearMirrored = false;
         cxbx::d3d8::HostBackendSetViewport(0, 0, static_cast<float>(Width), static_cast<float>(Height));
         const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
@@ -7551,6 +7554,14 @@ static void EmuNv2aClearSurface(ULONG Flags)
                     ULONG& Pixel = Color[Y * Pitch + X];
                     Pixel = (Pixel & ~Mask) | (g_EmuNv2aSurfaceState.colorClearValue & Mask);
                 }
+            }
+            // A complete color clear is already visible to the guest. Keep
+            // the GPU clear for subsequent rendering, but avoid a synchronous
+            // readback if the next command switches to another surface.
+            if(GpuTarget && ColorHost == g_EmuNv2aGpuSurface.Host && Mask == 0xFFFFFFFFu &&
+               MinX == 0 && MinY == 0 && MaxX + 1 == Width && MaxY + 1 == Height)
+            {
+                g_EmuNv2aGpuSurface.ClearMirrored = true;
             }
         }
 
@@ -11416,6 +11427,7 @@ static void EmuNv2aRasterizeDrawArrays(
     EmuNv2aFillChunk Draw{ Target, &TextureCoordinates, VX, VY, VZ, VW, VC, BeginOp, Count };
     if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
     {
+        g_EmuNv2aGpuSurface.ClearMirrored = false;
         EmuNv2aGpuDraw(Draw);
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;
