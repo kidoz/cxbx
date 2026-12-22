@@ -29,7 +29,9 @@ import array
 import ctypes
 import json
 import math
+import os
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -667,6 +669,67 @@ class Recording:
 # Opening the endpoint can block for as long as Windows likes while a device
 # is in transition; a caller waits at most this long for it.
 OPEN_TIMEOUT_SECONDS = 10.0
+
+
+class ProcessRecorder:
+    """Capture only this runner's process tree via the Windows test helper."""
+
+    def __init__(self, helper: Path) -> None:
+        self.helper = helper
+        self.process: subprocess.Popen[bytes] | None = None
+        self.opened = threading.Event()
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.data = b""
+        self.error = ""
+
+    def _read(self) -> None:
+        process = self.process
+        assert process and process.stdout and process.stderr
+        with process.stdout, process.stderr:
+            try:
+                if process.stdout.readline(64) != b"PCM16 48000 2\n":
+                    self.error = "missing process audio header"
+                else:
+                    self.opened.set()
+                    self.data = process.stdout.read()
+                detail = process.stderr.read().decode(errors="replace").strip()
+                if process.wait():
+                    self.error = detail or "process audio helper failed"
+            except OSError as exc:
+                self.error = str(exc)
+            finally:
+                self.opened.set()
+
+    def start(self, timeout: float = OPEN_TIMEOUT_SECONDS) -> None:
+        try:
+            self.process = subprocess.Popen(
+                [str(self.helper), str(os.getpid())],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as exc:
+            raise AudioCaptureError(f"cannot start {self.helper}: {exc}") from exc
+        self.thread.start()
+        if not self.opened.wait(timeout) or self.error:
+            self.stop(timeout=0.5)
+            raise AudioCaptureError("process audio initialization timed out")
+
+    def stop(self, timeout: float = 5.0) -> Recording:
+        process = self.process
+        if process is None or process.stdin is None:
+            raise AudioCaptureError("process recording has not started")
+        process.stdin.close()
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            process.kill()
+            process.wait()
+            self.thread.join(1)
+            raise AudioCaptureError("process audio helper timed out")
+        if self.error or not self.data or len(self.data) % 4:
+            raise AudioCaptureError(self.error or "missing or truncated process audio")
+        return Recording(AudioFormat(2, 48000, "h"), self.data)
 
 
 class Recorder:

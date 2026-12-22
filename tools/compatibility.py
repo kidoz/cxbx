@@ -56,6 +56,7 @@ def scenarios(path: Path) -> list[Row]:
             "visual_frames",
             "visual_tolerance",
             "audio",
+            "audio_source",
             "checkpoints",
             "crc_range",
             "expect",
@@ -174,6 +175,10 @@ def scenarios(path: Path) -> list[Row]:
             if "input" not in s or s.get("performance"):
                 raise ValueError("record_pad requires a timed, functional input scenario")
             argv.append("--record-pad")
+        if "audio_source" in s:
+            if s["audio_source"] not in ("endpoint", "process") or "audio" not in s:
+                raise ValueError("audio_source requires audio checks and endpoint or process")
+            argv.extend(["--audio-source", s["audio_source"]])
         if "audio" in s:
             audio_regression.validate(s["audio"])
             if s.get("performance") or "CXBX_TRACE_EVT_FILE" in env or "trace_trigger" in s:
@@ -382,6 +387,8 @@ def execute(
                         attempt["present_issue"] = unavailable or stalled
                 if issue := compare_runs.replay_issue(run):
                     attempt["replay_issue"] = issue
+                if reason := run["log"].get("silent_audio"):
+                    attempt["silent_audio"] = reason
                 if "trace" in run:
                     attempt["trace"] = run["trace"]
                 if row.get("audio"):

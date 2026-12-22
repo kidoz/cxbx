@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Verify audio evidence and bisect decisions without needing a live playback device."""
 
+import io
 import math
 import struct
 import sys
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
@@ -29,6 +30,34 @@ def sine(third: float) -> audio_level.Recording:
 
 
 class AudioRegressionTests(unittest.TestCase):
+    def test_process_loopback_delivers_pcm_and_rejects_truncation(self) -> None:
+        pcm = struct.pack("<hh", 100, -100) * 64
+        for data in (pcm, pcm[:-1]):
+            helper = Mock(
+                stdin=io.BytesIO(),
+                stdout=io.BytesIO(b"PCM16 48000 2\n" + data),
+                stderr=io.BytesIO(),
+            )
+            helper.wait.return_value = 0
+            with patch("audio_level.subprocess.Popen", return_value=helper):
+                capture = audio_level.ProcessRecorder(Path("test-helper"))
+                capture.start()
+                if data == pcm:
+                    recording = capture.stop()
+                    self.assertEqual(recording.format, audio_level.AudioFormat(2, 48000, "h"))
+                    self.assertEqual(recording.pcm, data)
+                else:
+                    with self.assertRaises(audio_level.AudioCaptureError):
+                        capture.stop()
+                self.assertTrue(helper.stdin.closed)
+
+    def test_unavailable_playback_makes_tone_evidence_inconclusive(self) -> None:
+        run = self.report()
+        run["log"]["silent_audio"] = "host playback unavailable"
+        self.assertEqual(audio_regression.check(run), (["host playback unavailable"], []))
+        run["settings"]["audio_checks"] = {"max_underruns": 0}
+        self.assertEqual(audio_regression.check(run), ([], []))
+
     def report(self, third: float = 0.0) -> dict[str, Any]:
         wave = sine(third)
         expected = audio_level.parse_tone_expectations(

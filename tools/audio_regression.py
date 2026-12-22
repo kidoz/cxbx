@@ -63,6 +63,9 @@ def check(run: Row) -> tuple[list[str], list[str]]:
                 f"audio underruns {counts['audio_underrun']} > {policy['max_underruns']}"
             )
     if policy.keys() - {"max_underruns"}:
+        if silent := run.get("log", {}).get("silent_audio"):
+            missing.append(silent)
+            return missing, failures
         if not audio.get("recorded") or not audio.get("duration_seconds"):
             missing.append("missing audio capture")
             return missing, failures

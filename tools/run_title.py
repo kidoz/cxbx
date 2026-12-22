@@ -491,6 +491,8 @@ def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str,
             if event := re.search(r"EmuXapi: poll input frame=(\d+) poll=(\d+)", line):
                 if len(summary["input_polls"]) <= 256:
                     summary["input_polls"].append([int(event[1]), int(event[2])])
+            if line.startswith("EmuDSound: the host cannot play sound"):
+                summary["silent_audio"] = line.strip()
             if line.startswith("VULKAN| progress "):
                 present_progress.observe(summary, line)
             if line.startswith("VULKAN| visual frame="):
@@ -651,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=None, help="base output dir (default: tools/run)")
     ap.add_argument("--source-root", type=Path, help="checkout used to build the emulator")
     ap.add_argument("--audio-tones", type=Path, help="check ordered tones from probe TOML")
+    ap.add_argument("--audio-source", choices=("endpoint", "process"), default="endpoint")
     ap.add_argument("--audio-min-active-seconds", type=int)
     ap.add_argument("--audio-max-peak-db", type=float)
     ap.add_argument("--audio-max-underruns", type=int, help="check complete host audio trace")
@@ -903,10 +906,16 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     print(f"  duration : {args.seconds:g}s, {args.shots} shot(s)\n")
 
     # Endpoint loopback may include other applications.
-    recorder: audio_level.Recorder | None = None
+    recorder: audio_level.Recorder | audio_level.ProcessRecorder | None = None
     audio_error: str | None = None
     if args.audio_levels:
-        recorder = audio_level.Recorder()
+        recorder = (
+            audio_level.ProcessRecorder(
+                exe.resolve().parent.parent.parent / "tests/host/process_loopback.exe"
+            )
+            if args.audio_source == "process"
+            else audio_level.Recorder()
+        )
         try:
             recorder.start()
         except audio_level.AudioCaptureError as error:
@@ -1084,6 +1093,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "dump_frames": args.dump_frames,
             "capture_frame": args.capture_pushbuffer,
             "audio_levels": args.audio_levels,
+            **({"audio_source": "process"} if args.audio_source == "process" else {}),
             **({"audio_checks": args.audio_checks} if args.audio_checks else {}),
         },
         "launcher_exit": launcher_exit,

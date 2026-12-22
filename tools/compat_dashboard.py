@@ -117,6 +117,8 @@ def render_row(folder: Path, attempt: Row) -> str:
             notes.append(
                 f"Mean {stats['frame_ms']:.2f} ms ({1000 / stats['frame_ms']:.1f} presents/s)"
             )
+    if issue := attempt.get("silent_audio"):
+        notes.append(issue)
     if audio := attempt.get("audio"):
         if audio.get("active_seconds") is not None:
             notes.append(f"Audio active {audio['active_seconds']} s, peak {audio['peak_db']} dBFS")
