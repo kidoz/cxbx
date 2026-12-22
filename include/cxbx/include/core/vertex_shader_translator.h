@@ -84,6 +84,12 @@ struct TranslationCapture
     const char* inputSource = nullptr;
 };
 
+// Identify direct screen-space output without the XDK viewport epilogue.
+bool WritesScreenPosition(ShaderWordView xboxFunction);
+
+// Execute loaded state instructions against the 192 shared constant registers.
+bool ExecuteVertexStateShader(ShaderWordView instructions, std::span<float, 192 * 4> constants,
+                              std::span<const float, 4> input);
 std::uint32_t HashXboxFunction(ShaderWordView xboxFunction);
 FunctionTranslationResult TranslateXboxFunction(ShaderWordView xboxFunction,
                                                 DiagnosticSink diagnosticSink);

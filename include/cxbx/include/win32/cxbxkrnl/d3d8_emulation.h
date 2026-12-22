@@ -1359,6 +1359,7 @@ VOID WINAPI EmuIDirect3DDevice8_SetVertexShader(
 
 // Xbox vertex-shader lifecycle extensions (see d3d8_emulation.cpp).
 VOID WINAPI EmuIDirect3DDevice8_LoadVertexShader(DWORD Handle, DWORD Address);
+VOID WINAPI EmuIDirect3DDevice8_RunVertexStateShader(DWORD Address, const float* pData);
 VOID WINAPI EmuIDirect3DDevice8_SelectVertexShader(DWORD Handle, DWORD Address);
 VOID WINAPI EmuIDirect3DDevice8_DeleteVertexShader(DWORD Handle);
 VOID WINAPI EmuIDirect3DDevice8_GetVertexShaderSize(DWORD Handle, UINT* pSize);

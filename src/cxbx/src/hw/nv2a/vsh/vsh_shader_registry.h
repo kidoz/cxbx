@@ -18,6 +18,7 @@ struct CpuFallbackMetadata
     static constexpr std::size_t maxDeclarationTokens = 128;
 
     bool enabled = false;
+    bool screenPosition = false;
     bool bindLogged = false;
     bool unbindLogged = false;
     bool drawLogged = false;

@@ -28,6 +28,7 @@
 // end (see d3d_clear_present).
 #include "xdk_xtrace.h"
 #include "cpu_bridge.h"
+#include "state_shader.h"
 #include <xgraphics.h>
 
 static const D3DCOLOR COL_CLEAR = 0xFF0000FF; // blue
@@ -178,7 +179,23 @@ void __cdecl main()
     }
     D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 6, 3);
 
-    // The same program over caller memory.
+    // Switch away, then load and select the program for the white UP triangle.
+    D3DDevice_SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+    DWORD stateShader = 0;
+    hr = D3DDevice_CreateVertexShader(NULL, g_StateShader, &stateShader, 0);
+    xt_chk("vsh.state_created", 1, SUCCEEDED(hr) && stateShader != 0);
+    if(FAILED(hr) || !stateShader)
+        xt_end_and_exit();
+    UINT slots = 0;
+    D3DDevice_GetVertexShaderSize(vertexShader, &slots);
+    xt_chk_u32("vsh.instruction_count", g_CpuBridgeShader[0] >> 16, slots);
+    D3DDevice_LoadVertexShader(vertexShader, 0);
+    D3DDevice_LoadVertexShader(stateShader, slots);
+    const float zero[4] = { 0, 0, 0, 0 };
+    D3DDevice_SetVertexShaderConstant(0, zero, 1);
+    D3DDevice_SelectVertexShader(stateShader, slots);
+    D3DDevice_RunVertexStateShader(slots, CLIP_SCALE[0]);
+    D3DDevice_SelectVertexShader(vertexShader, 0);
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 3, UP_VERTICES,
                              sizeof(VERTEX));
 

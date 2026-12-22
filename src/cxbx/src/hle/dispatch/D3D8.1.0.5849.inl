@@ -465,6 +465,78 @@ SOOVPA<6> IDirect3DDevice8_SetStreamSource_1_0_5849 =
     }
 };
 
+// _D3DDevice_RunVertexStateShader@8 (d3d8.lib, 82 bytes)
+SOOVPA<10> IDirect3DDevice8_RunVertexStateShader_1_0_5849 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x09, 0x3B },
+        { 0x13, 0x8B },
+        { 0x1B, 0xD9 },
+        { 0x24, 0xD9 },
+        { 0x2D, 0x1E },
+        { 0x36, 0xD9 },
+        { 0x3F, 0x08 },
+        { 0x48, 0x04 },
+        { 0x51, 0x00 }
+    }
+};
+
+// _D3DDevice_GetVertexShaderSize@8 (d3d8.lib, 20 bytes)
+SOOVPA<10> IDirect3DDevice8_GetVertexShaderSize_1_0_5849 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0x85 },
+        { 0x06, 0x74 },
+        { 0x08, 0x8B },
+        { 0x0A, 0x24 },
+        { 0x0C, 0x8B },
+        { 0x0E, 0x07 },
+        { 0x10, 0x10 },
+        { 0x13, 0x00 }
+    }
+};
+
+// _D3DDevice_LoadVertexShader@8 (d3d8.lib, 84 bytes)
+SOOVPA<10> IDirect3DDevice8_LoadVertexShader_1_0_5849 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x09, 0x45 },
+        { 0x12, 0xA8 },
+        { 0x1B, 0x57 },
+        { 0x24, 0x8D },
+        { 0x2E, 0x4C },
+        { 0x37, 0x89 },
+        { 0x40, 0x00 },
+        { 0x49, 0x14 },
+        { 0x53, 0x00 }
+    }
+};
+
+// _D3DDevice_SelectVertexShader@8 (d3d8.lib, 156 bytes)
+SOOVPA<10> IDirect3DDevice8_SelectVertexShader_1_0_5849 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x11, 0x94 },
+        { 0x22, 0x89 },
+        { 0x33, 0xD1 },
+        { 0x44, 0x06 },
+        { 0x58, 0x8B },
+        { 0x67, 0x06 },
+        { 0x78, 0x04 },
+        { 0x89, 0x00 },
+        { 0x9B, 0x00 }
+    }
+};
+
 SOOVPA<6> IDirect3DDevice8_SetVertexShader_1_0_5849 =
 {
     0, 6, -1, 0,
@@ -2063,6 +2135,38 @@ OOVPATable D3D8_1_0_5849[] =
         XTL::EmuIDirect3DDevice8_SetVertexShader,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_SetVertexShader"
+        #endif
+    },
+    // IDirect3DDevice8::LoadVertexShader
+    {
+        (OOVPA*)&IDirect3DDevice8_LoadVertexShader_1_0_5849,
+        XTL::EmuIDirect3DDevice8_LoadVertexShader,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_LoadVertexShader"
+        #endif
+    },
+    // IDirect3DDevice8::GetVertexShaderSize
+    {
+        (OOVPA*)&IDirect3DDevice8_GetVertexShaderSize_1_0_5849,
+        XTL::EmuIDirect3DDevice8_GetVertexShaderSize,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetVertexShaderSize"
+        #endif
+    },
+    // IDirect3DDevice8::RunVertexStateShader
+    {
+        (OOVPA*)&IDirect3DDevice8_RunVertexStateShader_1_0_5849,
+        XTL::EmuIDirect3DDevice8_RunVertexStateShader,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_RunVertexStateShader"
+        #endif
+    },
+    // IDirect3DDevice8::SelectVertexShader
+    {
+        (OOVPA*)&IDirect3DDevice8_SelectVertexShader_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SelectVertexShader,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SelectVertexShader"
         #endif
     },
     // IDirect3DDevice8::DrawVertices (* unchanged since 4361 *)

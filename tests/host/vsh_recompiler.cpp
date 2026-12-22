@@ -2242,8 +2242,37 @@ void RunExecuteMemoBenchmark()
     Check(warmNs <= coldNs * 1.10, "memoized path is not slower than cold path");
 }
 
+void TestVertexStateProgram()
+{
+    using namespace XTL::VshDiagnostics;
+    // mov c[0].xy, v0 then mov c[1], c[0]. Preserve the unwritten lanes.
+    constexpr std::uint32_t program[] = {
+        0, 0x0020001B, 0x08000000, 0x0000C300,
+        0, 0x002C001B, 0x0C000000, 0x0000F309,
+    };
+    std::array<float, 192 * 4> constants{};
+    constants[96 * 4 + 2] = 7;
+    constants[96 * 4 + 3] = 8;
+    const std::array<float, 4> input{ 1, 2, 3, 4 };
+    Check(ExecuteVertexStateShader(program, constants, input), "state program executes");
+    for(unsigned int slot : { 96u, 97u })
+    {
+        const auto* row = constants.data() + slot * 4;
+        Check(row[0] == 1 && row[1] == 2 && row[2] == 7 && row[3] == 8,
+              "masked state writes feed subsequent instructions");
+    }
+    Check(!ExecuteVertexStateShader(std::span(program).first(4), constants, input),
+          "unterminated state program is rejected");
+    Check(!ExecuteVertexStateShader(std::span(program).first(7), constants, input),
+          "truncated state program is rejected");
+    constexpr std::uint32_t direct[] = { 0x00012078, 0, 0x0020001B, 0x08000000, 0x0000F801 };
+    Check(WritesScreenPosition(direct), "direct pixel position bypasses projection");
+    Check(!WritesScreenPosition(kXboxProgram), "ordinary matrix still uses projection");
+}
+
 int RunTests()
 {
+    TestVertexStateProgram();
     TestShaderRegistry();
     TestCpuDeviceState();
     TestShaderCreationPlanning();

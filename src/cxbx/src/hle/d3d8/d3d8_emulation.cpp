@@ -153,6 +153,13 @@ static std::atomic<std::uint32_t> g_OverlayFrameGeneration{ 0 };
 static std::atomic<bool> g_OverlayAwaitingSwap{ false };
 static LARGE_INTEGER g_NextOverlayUpdate = {};
 static LARGE_INTEGER g_NextSwapPresent = {};
+
+// State programs share NV2A instruction memory with ordinary vertex shaders.
+// Loading a shader copies its instructions, independent of handle lifetime.
+static constexpr DWORD EmuStateShaderVersion = 0x7378;
+static constexpr std::size_t EmuShaderSlots = XTL::VshShaderRegistry::CpuFallbackMetadata::maxInstructions;
+static std::array<std::uint32_t, EmuShaderSlots * 4> g_StateInstructions{};
+static std::array<bool, EmuShaderSlots> g_StateSlots{};
 static Xbe::Header* g_XbeHeader = NULL; // XbeHeader
 static uint32 g_XbeHeaderSize = 0;      // XbeHeaderSize
 static XTL::D3DCAPS8 g_D3DCaps;         // Direct3D8 Caps
@@ -5111,6 +5118,24 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     // Todo: Intelligently fill out these fields as necessary
     ZeroMemory(pD3DVertexShader, sizeof(X_D3DVertexShader));
 
+    if(pFunction != nullptr && (pFunction[0] & 0xFFFFu) == EmuStateShaderVersion)
+    {
+        const DWORD count = pFunction[0] >> 16u;
+        if(!count || count > EmuShaderSlots ||
+           !XTL::VshShaderRegistry::Register(pD3DVertexShader, false, {}, {}))
+        {
+            delete pD3DVertexShader;
+            EmuSwapFS();
+            return D3DERR_INVALIDCALL;
+        }
+        auto* state = XTL::VshShaderRegistry::Find(pD3DVertexShader);
+        state->instructionCount = count;
+        std::copy_n(pFunction, 1 + count * 4, state->function.begin());
+        *pHandle = reinterpret_cast<DWORD>(pD3DVertexShader);
+        EmuSwapFS();
+        return D3D_OK;
+    }
+
     // An Xbox function blob (version token low word 0x2078) is 128-bit NV2A
     // vertex-program microcode, and the Xbox declaration carries extended
     // data-type codes -- neither is host-consumable. Recompile the microcode
@@ -5269,6 +5294,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
         EmuSwapFS(); // XBox FS
         return E_OUTOFMEMORY;
     }
+    if(cpuFallback)
+        VshShaderRegistry::Find(pD3DVertexShader)->screenPosition =
+            VshDiagnostics::WritesScreenPosition(fixedFunction);
     if(texcoordRemapCount > 0)
     {
         if(XTL::VshShaderRegistry::CpuFallbackMetadata* registeredMetadata =
@@ -15656,9 +15684,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
 // * func: EmuIDirect3DDevice8_LoadVertexShader
 // ******************************************************************
 // Xbox extension: loads an already-created vertex shader into NV2A vertex
-// instruction memory at the given slot Address. The host D3D device manages
-// shader storage itself (CreateVertexShader uploaded it), so this is a no-op;
-// patching it prevents the guest from programming NV2A method registers.
+// instruction memory at the given slot Address. Draws use the handle's CPU
+// metadata, while RunVertexStateShader starts execution at a loaded slot.
 VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShader(
     DWORD Handle,
     DWORD Address)
@@ -15677,9 +15704,58 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShader(
     }
 #endif
 
+    const auto* shader = XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle));
+    if(EmuD3DDrawTraceEnabled() && shader)
+        printf("VSH| load slot=%lu count=%zu version=%04X\n", Address, shader->instructionCount,
+               shader->function[0] & 0xFFFFu);
+    if(shader && Address < EmuShaderSlots && shader->instructionCount <= EmuShaderSlots - Address)
+    {
+        const bool state = (shader->function[0] & 0xFFFFu) == EmuStateShaderVersion;
+        std::fill_n(&g_StateSlots[Address], shader->instructionCount, state);
+        if(state)
+            std::copy_n(shader->function.begin() + 1, shader->instructionCount * 4,
+                        &g_StateInstructions[Address * 4]);
+    }
     EmuSwapFS(); // XBox FS
+}
 
-    return;
+VOID WINAPI XTL::EmuIDirect3DDevice8_RunVertexStateShader(DWORD Address, const float* pData)
+{
+    EmuSwapFS();
+    D3D_TRACE("RunVertexStateShader");
+
+    if(EmuD3DDrawTraceEnabled())
+        printf("VSH| state slot=%lu loaded=%d\n", Address, Address < EmuShaderSlots && g_StateSlots[Address]);
+    for(std::size_t slot = Address; slot < EmuShaderSlots && g_StateSlots[slot]; ++slot)
+    {
+        if(!(g_StateInstructions[slot * 4 + 3] & 1u))
+            continue;
+
+        const auto program = std::span(g_StateInstructions).subspan(Address * 4, (slot + 1 - Address) * 4);
+        const auto previous = VshCpuDeviceState::Constants();
+        std::array<float, 192 * 4> constants{};
+        std::copy(previous.begin(), previous.end(), constants.begin());
+        std::array<float, 4> input{};
+        if(pData)
+            std::copy_n(pData, 4, input.begin());
+        if(VshDiagnostics::ExecuteVertexStateShader(program, constants, input))
+        {
+            for(std::size_t i = 0; i < constants.size(); i += 4)
+            {
+                // Signed zero is observable through reciprocal instructions.
+                if(std::ranges::equal(std::as_bytes(std::span(constants).subspan(i, 4)),
+                                      std::as_bytes(previous.subspan(i, 4))))
+                    continue;
+                if(EmuD3DDrawTraceEnabled())
+                    printf("VSH| state write c%zu=%g,%g,%g,%g\n", i / 4, constants[i],
+                           constants[i + 1], constants[i + 2], constants[i + 3]);
+                VshCpuDeviceState::SetConstant(i / 4, std::span<const float, 4>{ &constants[i], 4 });
+                EmuNv2aSetTransformConstant(static_cast<ULONG>(i / 4), &constants[i]);
+            }
+        }
+        break;
+    }
+    EmuSwapFS();
 }
 
 // ******************************************************************
@@ -15774,10 +15850,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DeleteVertexShader(
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_GetVertexShaderSize
 // ******************************************************************
-// Xbox extension: reports the size (in bytes) of a shader's NV2A microcode.
-// The host D3D device does not expose shader microcode size. CPU-fallback
-// shaders retain the original program, so report its exact instruction bytes;
-// host-only shaders retain the legacy zero result.
+// Titles use this count to allocate consecutive instruction slots for LoadVertexShader.
 VOID WINAPI XTL::EmuIDirect3DDevice8_GetVertexShaderSize(
     DWORD Handle,
     UINT* pSize)
@@ -15802,8 +15875,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetVertexShaderSize(
             Handle >= 0x00010000
                 ? XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle))
                 : nullptr;
-        *pSize = metadata != nullptr && metadata->enabled
-                     ? static_cast<UINT>(metadata->instructionCount * 4 * sizeof(DWORD))
+        *pSize = metadata != nullptr
+                     ? static_cast<UINT>(metadata->instructionCount)
                      : 0;
     }
 
@@ -17539,6 +17612,18 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
         const auto& rasterOutputs = result.raster;
         EmuVshCpuVertex& vertex = output[outputIndex];
         std::copy(std::begin(position), std::end(position), vertex.clipPosition);
+        if(metadata->screenPosition && viewport.Width && viewport.Height)
+        {
+            // Recover homogeneous coordinates for clipping. Projection below
+            // then returns the program's original pixel position.
+            const float w = position[3];
+            const float x = position[0] - static_cast<float>(viewport.X);
+            const float y = position[1] - static_cast<float>(viewport.Y);
+            vertex.clipPosition[0] = (x * 2.0f / static_cast<float>(viewport.Width) - 1.0f) * w;
+            vertex.clipPosition[1] = (1.0f - y * 2.0f / static_cast<float>(viewport.Height)) * w;
+            const float range = viewport.MaxZ - viewport.MinZ;
+            vertex.clipPosition[2] = range != 0.0f ? (position[2] - viewport.MinZ) * w / range : 0.0f;
+        }
         std::copy(&colors[0], &colors[4], vertex.diffuseComponents);
         std::copy(&colors[4], &colors[8], vertex.specularComponents);
         vertex.fogValue = XTL::VshDiagnostics::SelectRasterOutput(

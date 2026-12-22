@@ -10,6 +10,7 @@ SPEC = BuildSpec(
     test_id="0xFFFF0055",
     libraries=("xapilib.lib", "d3d8.lib", "xgraphics.lib", "xboxkrnl.lib"),
     shader=True,
+    state_shader=True,
 )
 
 if __name__ == "__main__":

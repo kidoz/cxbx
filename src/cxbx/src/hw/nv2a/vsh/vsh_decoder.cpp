@@ -791,6 +791,56 @@ static bool VshInstructionWritesTempMask(const DWORD* instruction, DWORD tempReg
            (iluMask & componentMask) != 0;
 }
 
+bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
+{
+    if(function.size() < 5 || (function.size() - 1) % 4 != 0 ||
+       (function.front() & 0xFFFFu) != 0x2078u || !(function.back() & 1u))
+        return false;
+
+    // A normal XDK program also writes the viewport scale and offset to
+    // oPos. Leave those multi-write programs on the clip-space path.
+    const DWORD* writer = nullptr;
+    for(std::size_t i = 1; i < function.size(); i += 4)
+    {
+        const DWORD* op = function.data() + i;
+        if(!VshInstructionWritesPosition(op))
+            continue;
+        if(writer || VshGetField(op, FLD_OUT_ORB) != OUTPUT_O ||
+           VshGetField(op, FLD_OUT_ADDRESS) != 0 || VshGetField(op, FLD_OUT_MUX) != OMUX_MAC)
+            return false;
+        writer = op;
+    }
+    if(!writer)
+        return false;
+    VshSrc a{}, b{};
+    VshDecodeSrc(writer, 0, &a);
+    VshDecodeSrc(writer, 1, &b);
+    const auto mask = VshGetField(writer, FLD_OUT_O_MASK);
+    if(VshGetField(writer, FLD_MAC) == MAC_MOV)
+        return mask == 0xF && a.Mux == PARAM_V && VshIsIdentitySource(a);
+
+    // Explicit perspective divide of a temporary by its own w.
+    if(VshGetField(writer, FLD_MAC) != MAC_MUL || mask != 0xE ||
+       a.Mux != PARAM_R || a.Neg || a.Swz[0] != 0 || a.Swz[1] != 1 || a.Swz[2] != 2 ||
+       b.Mux != PARAM_R || b.Neg || b.Swz[0] || b.Swz[1] || b.Swz[2])
+        return false;
+    for(const DWORD* op = writer; op > function.data() + 1;)
+    {
+        op -= 4;
+        if(VshInstructionWritesTempMask(op, a.R, 1))
+            return false;
+        if(!VshInstructionWritesTempMask(op, b.R, 8))
+            continue;
+        VshSrc c{};
+        VshDecodeSrc(op, 2, &c);
+        return VshGetField(op, FLD_ILU) == ILU_RCC &&
+               (VshGetField(op, FLD_OUT_ILU_MASK) & 8u) &&
+               VshIluDestination(VshGetField(op, FLD_MAC), VshGetField(op, FLD_OUT_R)) == b.R &&
+               c.Mux == PARAM_R && c.R == a.R && !c.Neg && c.Swz[0] == 3;
+    }
+    return false;
+}
+
 // Look for the last writer of the reciprocal consumed by MAD. The scheduler
 // may place RCC on either side of the scale, which never changes position.w.
 static std::size_t VshViewportReciprocal(const DWORD* instructions, std::size_t scale,
@@ -3871,7 +3921,8 @@ static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, in
                                                         std::size_t OutColorFloatCount, T* OutTexCoords,
                                                         std::size_t OutTexCoordFloatCount,
                                                         XTL::VshDiagnostics::RasterOutputs* OutRaster,
-                                                        bool ElideViewportTransform)
+                                                        bool ElideViewportTransform,
+                                                        float* stateConstants = nullptr)
 {
     if(Program == NULL || InstrCount <= 0)
         return false;
@@ -3956,6 +4007,12 @@ static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, in
         {
             T Rm[4];
             VshExecMac(Mac, A, B, C, Rm);
+            if constexpr(std::is_same_v<T, float>)
+            {
+                if(stateConstants && !inst.output && !inst.iluOutput &&
+                   inst.outputMask && OutAddr < 192)
+                    VshExecWriteMasked(stateConstants + OutAddr * 4, Rm, inst.outputMask);
+            }
             if(MacMask != 0)
                 VshExecWriteMasked(Reg[OutR > 12 ? 12 : OutR], Rm, MacMask);
             if(OMask != 0 && !inst.iluOutput)
@@ -3980,6 +4037,12 @@ static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, in
         {
             T Ri[4];
             VshExecIlu(Ilu, C, Ri);
+            if constexpr(std::is_same_v<T, float>)
+            {
+                if(stateConstants && !inst.output && inst.iluOutput &&
+                   inst.outputMask && OutAddr < 192)
+                    VshExecWriteMasked(stateConstants + OutAddr * 4, Ri, inst.outputMask);
+            }
             DWORD IluR = VshIluDestination(Mac, OutR);
             if(IluMask != 0)
                 VshExecWriteMasked(Reg[IluR > 12 ? 12 : IluR], Ri, IluMask);
@@ -4041,6 +4104,24 @@ static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, in
         OutRaster->pointSizeWriteMask = PtsWriteMask;
     }
     return true;
+}
+
+bool XTL::VshDiagnostics::ExecuteVertexStateShader(
+    ShaderWordView instructions, std::span<float, 192 * 4> constants,
+    std::span<const float, 4> input)
+{
+    if(instructions.empty() || instructions.size() % 4 != 0 ||
+       instructions.size() / 4 > VSH_MAX_XBOX_INSTRUCTIONS ||
+       (instructions.back() & 1u) == 0)
+        return false;
+
+    float inputs[16 * 4] = {};
+    std::copy(input.begin(), input.end(), inputs);
+    float position[4] = {};
+    return VshExecuteProgramInternal<float>(
+        instructions.data(), static_cast<int>(instructions.size() / 4), 0,
+        constants.data(), inputs, position, nullptr, 0, nullptr, 0, nullptr,
+        false, constants.data());
 }
 
 extern "C" bool EmuVshExecuteProgram(const DWORD* Program, int InstrCount, int Start,

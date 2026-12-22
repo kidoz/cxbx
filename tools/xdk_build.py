@@ -24,6 +24,7 @@ class BuildSpec:
     sound_banks: bool = False
     video: bool = False
     makespace: bool = False
+    state_shader: bool = False
 
 
 def run(command: list[str], directory: Path) -> None:
@@ -63,19 +64,23 @@ def build(
         if not tool.is_file():
             raise FileNotFoundError(f"Missing XDK tool: {tool}")
     output.mkdir(parents=True, exist_ok=True)
-    if spec.shader:
-        run(
-            [
-                str(tools / "xsasm.exe"),
-                "/nologo",
-                "/h",
-                "/hname",
-                "g_CpuBridgeShader",
-                str(source / "shader.vsh"),
-                str(output / "cpu_bridge.h"),
-            ],
-            source,
-        )
+    for enabled, symbol, shader, header in (
+        (spec.shader, "g_CpuBridgeShader", "shader.vsh", "cpu_bridge.h"),
+        (spec.state_shader, "g_StateShader", "state.vsh", "state_shader.h"),
+    ):
+        if enabled:
+            run(
+                [
+                    str(tools / "xsasm.exe"),
+                    "/nologo",
+                    "/h",
+                    "/hname",
+                    symbol,
+                    str(source / shader),
+                    str(output / header),
+                ],
+                source,
+            )
     if spec.sound_banks:
         with wave.open(str(output / "probe.wav"), "wb") as wav:
             wav.setparams((1, 2, 22050, 256, "NONE", "not compressed"))
@@ -95,7 +100,7 @@ def build(
     includes = [f"/I{xdk / 'xbox/include'}"]
     if spec.common_include:
         includes.append(f"/I{source.parents[1] / 'common'}")
-    if spec.shader or spec.sound_banks:
+    if spec.shader or spec.state_shader or spec.sound_banks:
         includes.append(f"/I{output}")
     defines = ["/DCXBX_MAKESPACE_CPP"] if spec.makespace and cpp_makespace else []
     run(
