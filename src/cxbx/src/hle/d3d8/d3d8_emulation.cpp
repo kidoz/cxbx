@@ -2121,6 +2121,9 @@ static void EmuD3DReportNoRenderer(const char* what)
 // A draw the render path refuses. Bounded like the other refusals (the first
 // five, then every 1024th), but every line carries the running total: a title
 // that drops thousands of draws per second must stay countable.
+static DWORD g_D3DDebugFrame = 0;
+static DWORD g_D3DDebugDrawIndex = 0;
+
 static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
                                     DWORD fvf, DWORD primitiveType,
                                     DWORD count)
@@ -2129,6 +2132,9 @@ static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
     const LONG total = InterlockedIncrement(&s_Refused);
     if(total <= 5 || total % 1024 == 0)
     {
+        if(g_D3DDebugDrawIndex != 0)
+            printf("DRAWFAIL| frame=%lu draw=%lu api=%s reason=%s\n",
+                   g_D3DDebugFrame, g_D3DDebugDrawIndex - 1, api, reason);
         EmuWarning("%s %s (fvf=0x%.08lX prim=%lu count=%lu; %ld refused so far)",
                    api, reason, fvf,
                    static_cast<unsigned long>(primitiveType),
@@ -5256,8 +5262,6 @@ static cxbx::d3d::PixelShaderFallback EmuCurrentPixelShaderFallback()
 //                            captures (apitrace, DXVK d3d8 + RenderDoc) are
 //                            self-describing
 
-static DWORD g_D3DDebugFrame = 0;     // increments at Swap
-static DWORD g_D3DDebugDrawIndex = 0; // resets at Swap
 
 static bool EmuD3DParseDrawRange(const char* value, DWORD& begin, DWORD& end)
 {
@@ -17076,6 +17080,9 @@ static void EmuVshLogCpuDraw(const char* api, XTL::X_D3DPRIMITIVETYPE primitiveT
     {
         return;
     }
+    if(!rendered && g_D3DDebugDrawIndex && std::strcmp(reason, "invalid_primitive") != 0)
+        printf("DRAWFAIL| frame=%lu draw=%lu api=%s reason=%s hash=%08X\n",
+               g_D3DDebugFrame, g_D3DDebugDrawIndex - 1, api, reason, metadata->hash);
     printf("VSH| cpu_draw hash=%08X api=%s vertices=%u primitive=%lu result=%s reason=%s\n",
            static_cast<unsigned int>(metadata->hash), api, vertexCount,
            static_cast<unsigned long>(primitiveType), rendered ? "success" : "rejected", reason);
@@ -18265,6 +18272,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
         const bool rendered = EmuVshTryDrawCpuIndexedUp(
             PrimitiveType == 8, PCPrimitiveType, PrimitiveCount, VertexCount,
             pIndexData, pVertexStreamZeroData, VertexStreamZeroStride);
+        EmuVshLogCpuDraw("DrawIndexedVerticesUP", PrimitiveType, VertexCount, rendered,
+                         rendered ? "none" : "execution_failed");
         if(!rendered)
         {
             static LONG warningCount = 0;
