@@ -90,9 +90,30 @@ int main() noexcept
         return 1;
     }
 
+    using cxbx::nv2a::ApplyPgraphReportMethod;
+    cxbx::nv2a::PgraphReportState reports{};
+    if(ApplyPgraphReportMethod(reports, 0x01A8u, 0x111A0u) ||
+       ApplyPgraphReportMethod(reports, 0x17CCu, 1) || !reports.counting)
+    {
+        return 1;
+    }
+    reports.zPassCount = 42;
+    const auto request = ApplyPgraphReportMethod(reports, 0x17D0u, 0x03E58000u);
+    if(!request || !ExpectEqual(request->contextDma, 0x111A0u, "report DMA") ||
+       !ExpectEqual(request->offset, 0x02E58000u, "extended report offset") ||
+       !ExpectEqual(request->value, 42, "report count") ||
+       ApplyPgraphReportMethod(reports, 0x17D0u, 0x02000000u) ||
+       ApplyPgraphReportMethod(reports, 0x17CCu, 0) || reports.counting ||
+       ApplyPgraphReportMethod(reports, 0x17C8u, 1) ||
+       !ExpectEqual(reports.zPassCount, 0, "clear report count") ||
+       !ExpectEqual(request->value, 42, "report snapshot after clear"))
+    {
+        return 1;
+    }
+
     const PgraphSemaphoreState beforeUnknown = state;
     const auto holeStep = cxbx::nv2a::ApplyPgraphSemaphoreMethod(
-        state, PgraphSemaphoreMethod::SetContextDmaSemaphore + 4u,
+        state, PgraphSemaphoreMethod::SetContextDmaSemaphore + 8u,
         0xFFFFFFFFu);
     const auto unknownStep = cxbx::nv2a::ApplyPgraphSemaphoreMethod(
         state, 0x00000400u, 0xFFFFFFFFu);

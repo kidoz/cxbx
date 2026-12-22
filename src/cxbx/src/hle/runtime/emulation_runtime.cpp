@@ -925,6 +925,8 @@ static cxbx::nv2a::PgraphDrawState g_EmuNv2aDrawState{};
 static cxbx::nv2a::PgraphFlipState g_EmuNv2aFlipState{};
 static cxbx::nv2a::PgraphRenderState g_EmuNv2aRenderState{};
 static cxbx::nv2a::PgraphSemaphoreState g_EmuNv2aSemaphoreState{};
+static cxbx::nv2a::PgraphReportState g_EmuNv2aReportState{};
+static void EmuNv2aWriteReport(const cxbx::nv2a::PgraphReport& request);
 static cxbx::nv2a::PgraphSurfaceState g_EmuNv2aSurfaceState{};
 static cxbx::nv2a::PgraphTextureState g_EmuNv2aTextureState{};
 static cxbx::nv2a::PgraphCombinerState g_EmuNv2aCombinerState{};
@@ -3345,6 +3347,10 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
         // Phase 0 rasterizer state: track the color surface, the vertex arrays,
         // and the active primitive so a DRAW_ARRAYS can be turned into pixels.
         EmuNv2aSetRenderState(Method, Data);
+        if(const auto report = cxbx::nv2a::ApplyPgraphReportMethod(g_EmuNv2aReportState, Method, Data))
+        {
+            EmuNv2aWriteReport(*report);
+        }
         const cxbx::nv2a::PgraphSemaphoreStep SemaphoreStep =
             cxbx::nv2a::ApplyPgraphSemaphoreMethod(
                 g_EmuNv2aSemaphoreState,
@@ -4850,6 +4856,29 @@ static ULONG EmuNv2aTextureDmaHandle(ULONG Format)
     // treats every non-zero value as context DMA B.
     return static_cast<ULONG>(cxbx::nv2a::SelectPgraphTextureDmaHandle(
         g_EmuNv2aTextureState, static_cast<std::uint32_t>(Format)));
+}
+
+// NV097_GET_REPORT writes the timestamp and Z-pass count before publishing
+// completion. The XDK polls the final word in GetVisibilityTestResult.
+static void EmuNv2aWriteReport(const cxbx::nv2a::PgraphReport& request)
+{
+    const auto dma = g_EmuNv2aDeviceState.DecodeDmaObject(request.contextDma);
+    const ULONG offset = request.offset;
+    if(!dma || offset > dma->limit || dma->limit - offset < 15 ||
+       dma->AdjustedAddress() > 0xFFFFFFFFu - offset - 15)
+    {
+        return;
+    }
+    const ULONG host = EmuNv2aPushHostSpan(dma->AdjustedAddress() + offset, 16);
+    if(host && (host & 3u) == 0)
+    {
+        auto* report = reinterpret_cast<volatile ULONG*>(host);
+        const ULONGLONG time = GetTickCount64() * 1000000ull;
+        report[0] = static_cast<ULONG>(time);
+        report[1] = static_cast<ULONG>(time >> 32u);
+        report[2] = request.value;
+        report[3] = 0;
+    }
 }
 
 // Execute NV097_BACK_END_WRITE_SEMAPHORE_RELEASE: real hardware writes the
@@ -11295,6 +11324,10 @@ static void EmuNv2aRasterizeDrawArrays(
     }
     Triangles = EmuNv2aRasterizeFill(Draw);
     g_EmuNv2aShadedPixelCount += Draw.Target.ShadedPixels;
+    if(g_EmuNv2aReportState.counting)
+    {
+        g_EmuNv2aReportState.zPassCount += Draw.Target.ShadedPixels;
+    }
     g_EmuPerfBlockPx += Draw.Target.BlockPixels;
 
     if(EmuNv2aPixelStatsEnabled())

@@ -1,9 +1,27 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace cxbx::nv2a
 {
+
+struct PgraphReportState
+{
+    std::uint32_t contextDma = 0;
+    std::uint32_t zPassCount = 0;
+    bool counting = false;
+};
+
+struct PgraphReport
+{
+    std::uint32_t contextDma;
+    std::uint32_t offset;
+    std::uint32_t value;
+};
+
+[[nodiscard]] std::optional<PgraphReport> ApplyPgraphReportMethod(
+    PgraphReportState& state, std::uint32_t method, std::uint32_t data) noexcept;
 
 struct PgraphSemaphoreMethod final
 {
