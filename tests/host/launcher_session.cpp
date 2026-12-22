@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <process.h>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -130,6 +131,9 @@ static void check_guest_ownership(const std::string& root)
 
     const auto blocked = fs::path(root) / "blocked";
     fs::create_directories(blocked / "Cxbx.dll");
+    // A blocked target must be diagnosed before attempting to copy the DLL.
+    const auto staging = blocked / ("Cxbx.dll." + std::to_string(_getpid()) + ".tmp");
+    std::ofstream(staging) << "keep";
     guest_process guest("same.xbe", (blocked / "absent.exe").string());
     char directory[260]{};
     bool rejected = false;
@@ -142,6 +146,8 @@ static void check_guest_ownership(const std::string& root)
         rejected = std::string(error.what()).find("install the guest runtime") != std::string::npos;
     }
     require(rejected && fs::is_directory(blocked / "Cxbx.dll"), "runtime staging did not fail safely");
+    require(read(staging.string()) == std::vector<char>({ 'k', 'e', 'e', 'p' }), "existing staging file changed");
+    fs::remove(staging);
     for(const auto& item : fs::directory_iterator(blocked))
     {
         require(item.path().filename() == "Cxbx.dll", "staging file left behind");

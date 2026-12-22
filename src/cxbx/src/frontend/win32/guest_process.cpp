@@ -95,6 +95,13 @@ void stage_runtime(const std::string& directory)
     {
         return;
     }
+    // A directory cannot be replaced by a DLL. Reject it before creating
+    // a temporary copy that may still be open when cleanup runs.
+    const DWORD attributes = GetFileAttributesA(target.c_str());
+    if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    {
+        throw std::runtime_error("Could not install the guest runtime.");
+    }
     // Stage alongside the target first so a failed copy cannot damage an
     // existing runtime or write through a link at the destination.
     const std::string staging = target + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
