@@ -267,6 +267,7 @@ inline D3DFORMAT EmuXB2PC_D3DFormat(X_D3DFORMAT Format)
 
         // 0x00 (X_D3DFMT_L8) is handled by the null-format case above.
         case 0x13: // Linear     (X_D3DFMT_LIN_L8)
+        case 0x1B: // LIN_AL8 shares the byte layout. Alpha replication needs a sampler swizzle.
             return D3DFMT_L8;
     }
 
@@ -1445,6 +1446,7 @@ BOOL WINAPI EmuIDirect3DDevice8_IsFencePending(DWORD Fence);
 // * func: EmuIDirect3DDevice8_BlockOnFence
 // ******************************************************************
 HRESULT WINAPI EmuIDirect3DDevice8_BlockOnFence(DWORD Fence);
+VOID WINAPI EmuD3D_BlockOnTime(DWORD time, DWORD flags);
 
 // ******************************************************************
 // * func: EmuD3D_MakeRequestedSpace
@@ -1512,6 +1514,8 @@ ULONG WINAPI EmuIDirect3DDevice8_Release();
 HRESULT WINAPI EmuIDirect3DDevice8_CreatePalette(
     X_D3DPALETTESIZE Size,
     X_D3DPalette** ppPalette);
+X_D3DPalette* WINAPI EmuIDirect3DDevice8_CreatePalette2(X_D3DPALETTESIZE Size);
+D3DCOLOR* WINAPI EmuIDirect3DPalette8_Lock2(X_D3DPalette* pThis, DWORD Flags);
 
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetRenderTarget

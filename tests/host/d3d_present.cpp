@@ -7,6 +7,23 @@
 
 int main()
 {
+    static_assert(cxbx::d3d::PaletteEntries(0x00030001u) == 256);
+    static_assert(cxbx::d3d::PaletteEntries(0xC0030001u) == 32);
+    cxbx::d3d::TexturePalette colors{};
+    colors[255] = 0x7F543210u;
+    const std::uint8_t indices[] = { 0x80, 0xFF };
+    std::uint32_t pair[2]{};
+    auto* bytes = reinterpret_cast<std::uint8_t*>(pair);
+    cxbx::d3d::ExpandByteTexture(indices, 2, bytes, false, &colors);
+    if(pair[0] != 0 || pair[1] != colors[255])
+        return 1;
+    cxbx::d3d::ExpandByteTexture(indices, 2, bytes, true);
+    if(pair[0] != 0x80808080u || pair[1] != 0xFFFFFFFFu)
+        return 1;
+    cxbx::d3d::ExpandByteTexture(indices, 2, bytes, false);
+    if(pair[0] != 0xFF808080u || pair[1] != 0xFFFFFFFFu)
+        return 1;
+
     constexpr bool pages[] = { false, false, true, false, false, true, false, false };
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 1) == 3);
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 2) == 6);

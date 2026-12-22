@@ -1710,6 +1710,7 @@ static XTL::X_D3DSurface* g_pCachedRenderTarget = NULL;
 static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
 static constexpr DWORD EmuXboxTextureStageCount = 4;
+static std::array<cxbx::d3d::TexturePalette, EmuXboxTextureStageCount> g_EmuPalettes{};
 // Host state blocks retain COM objects, but Xbox push buffers retain guest
 // resource identities whose host backing can change before replay.
 static std::array<XTL::X_D3DResource*, EmuXboxTextureStageCount>
@@ -5354,7 +5355,7 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
     }
     else if(format != XTL::D3DFMT_A8R8G8B8 && format != XTL::D3DFMT_X8R8G8B8 &&
             format != XTL::D3DFMT_R5G6B5 && format != XTL::D3DFMT_A1R5G5B5 &&
-            format != XTL::D3DFMT_A4R4G4B4)
+            format != XTL::D3DFMT_A4R4G4B4 && format != XTL::D3DFMT_L8)
         return false;
 
     HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
@@ -5387,6 +5388,10 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
         if(format == XTL::D3DFMT_A8R8G8B8 || format == XTL::D3DFMT_X8R8G8B8)
         {
             std::memcpy(row.data(), source, width * 4);
+        }
+        else if(format == XTL::D3DFMT_L8)
+        {
+            cxbx::d3d::ExpandByteTexture(source, width, reinterpret_cast<BYTE*>(row.data()), false);
         }
         else if(format == XTL::D3DFMT_R5G6B5)
         {
@@ -6400,6 +6405,7 @@ static bool EmuXboxFormatIsSwizzled(DWORD XboxFormat, DWORD* pdwBPP)
         case 0x1A: /* A8L8 */
             *pdwBPP = 2;
             return true;
+        case 0x0B: /* P8 */
         case 0x19: /* A8 */
             *pdwBPP = 1;
             return true;
@@ -6424,6 +6430,7 @@ static bool EmuXboxFormatIsLinear(DWORD xboxFormat, DWORD* bytesPerPixel)
             return true;
         }
         case 0x13: // LIN_L8
+        case 0x1B: // LIN_AL8
         {
             *bytesPerPixel = 1;
             return true;
@@ -6487,13 +6494,15 @@ struct EmuLinearTextureRefresh
     DWORD dwWidth;
     DWORD dwHeight;
     DWORD dwBPP;
+    bool alphaLuminance;
 };
 
 static std::vector<EmuLinearTextureRefresh> g_EmuLinearTextureRefreshes;
 
 static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
                                   const BYTE* pGuestData, DWORD dwPitch,
-                                  DWORD dwWidth, DWORD dwHeight, DWORD dwBPP)
+                                  DWORD dwWidth, DWORD dwHeight, DWORD dwBPP,
+                                  bool alphaLuminance)
 {
     if(pHostTexture == nullptr)
     {
@@ -6503,12 +6512,12 @@ static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
     {
         if(entry.pHostTexture == pHostTexture)
         {
-            entry = { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP };
+            entry = { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance };
             return;
         }
     }
     g_EmuLinearTextureRefreshes.push_back(
-        { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP });
+        { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance });
 
     if(EmuD3DTexTraceEnabled())
     {
@@ -6534,20 +6543,27 @@ static void EmuDiscardLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture)
 // The tracking entry of a registered linear texture whose guest block is
 // readable, else nullptr. (Device-created linear textures are tracked with a
 // null block, for texel-space coordinate normalization only.)
-static const EmuLinearTextureRefresh* EmuLinearTrackedEntry(
+// Created textures have layout metadata but no guest-backed refresh span.
+static const EmuLinearTextureRefresh* EmuLinearTextureLayout(
     XTL::IDirect3DBaseTexture8* pHostTexture)
 {
     for(const auto& entry : g_EmuLinearTextureRefreshes)
     {
-        if(entry.pHostTexture == pHostTexture && entry.pGuestData != nullptr &&
-           EmuD3DIsReadableRange(
-               entry.pGuestData,
-               static_cast<std::size_t>(entry.dwPitch) * entry.dwHeight))
-        {
+        if(entry.pHostTexture == pHostTexture)
             return &entry;
-        }
     }
     return nullptr;
+}
+
+static const EmuLinearTextureRefresh* EmuLinearTrackedEntry(
+    XTL::IDirect3DBaseTexture8* pHostTexture)
+{
+    const auto* entry = EmuLinearTextureLayout(pHostTexture);
+    if(!entry || !entry->pGuestData ||
+       !EmuD3DIsReadableRange(entry->pGuestData,
+                              static_cast<std::size_t>(entry->dwPitch) * entry->dwHeight))
+        return nullptr;
+    return entry;
 }
 
 // Whether a level-0 lock of a registered linear texture is served from its
@@ -6633,6 +6649,7 @@ struct EmuNativeTexture
     // recycled host pointer can never alias a live container.
     XTL::X_D3DResource* pGuestResource = nullptr;
     std::vector<BYTE> Pixels; // level-0 texels, host-format byte layout
+    std::vector<BYTE> PaletteIndices; // unswizzled P8, expanded with the bound stage palette
     UINT Pitch = 0;
     UINT Width = 0;
     UINT Height = 0;
@@ -7846,15 +7863,7 @@ static void EmuConfigureLinearTextureCoordinates(
         return;
     }
 
-    const EmuLinearTextureRefresh* linearTexture = nullptr;
-    for(const auto& entry : g_EmuLinearTextureRefreshes)
-    {
-        if(entry.pHostTexture == baseTexture)
-        {
-            linearTexture = &entry;
-            break;
-        }
-    }
+    const auto* linearTexture = EmuLinearTextureLayout(baseTexture);
 
     if(linearTexture == nullptr && !linearStages[stage])
     {
@@ -8342,19 +8351,18 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
     static int s_RenderResourceGate = -1;
     if(s_RenderResourceGate < 0)
         s_RenderResourceGate = EmuD3DEnvironmentEnabled("CXBX_NO_RT_TEXTURES") ? 0 : 1;
-    const bool bWantRenderTarget = s_RenderResourceGate && (Usage & D3DUSAGE_RENDERTARGET) != 0;
-    const bool bWantDepthStencil = s_RenderResourceGate && (Usage & D3DUSAGE_DEPTHSTENCIL) != 0;
+    // LIN_AL8 is uploaded through LockRect. A host render target would
+    // reject the lock and the guest would lose access to its byte plane.
+    const bool bWantRenderTarget = s_RenderResourceGate && Format != 0x1B &&
+                                   (Usage & static_cast<DWORD>(D3DUSAGE_RENDERTARGET)) != 0;
+    const bool bWantDepthStencil = s_RenderResourceGate &&
+                                   (Usage & static_cast<DWORD>(D3DUSAGE_DEPTHSTENCIL)) != 0;
     const bool bRenderResource = bWantRenderTarget || bWantDepthStencil;
 
     // TODO: HACK: Devices that don't support this should somehow emulate it!
     if(PCFormat == D3DFMT_D16 && !bRenderResource)
     {
         printf("*Warning* D3DFMT_16 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_P8)
-    {
-        printf("*Warning* D3DFMT_P8 is an unsupported texture format!\n");
         PCFormat = D3DFMT_X8R8G8B8;
     }
     else if(PCFormat == D3DFMT_D24S8 && !bRenderResource)
@@ -8486,7 +8494,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
            EmuXboxFormatIsLinear(static_cast<DWORD>(Format), &linearBPP))
         {
             EmuTrackLinearTexture((*ppTexture)->EmuTexture8, nullptr,
-                                  Width * linearBPP, Width, Height, linearBPP);
+                                  Width * linearBPP, Width, Height, linearBPP, Format == 0x1B);
         }
 
         if(SUCCEEDED(hRet))
@@ -8996,6 +9004,18 @@ static bool EmuHostTextureHasData(XTL::IDirect3DBaseTexture8* baseTexture)
     return hasData;
 }
 
+// A registered texture may only have a metadata shell on the device.
+// Prefer the bytes used by the renderer when a container supplied the bind.
+static bool EmuDumpBoundContainer(XTL::IDirect3DBaseTexture8* texture, const char* path)
+{
+    const std::lock_guard lock(EmuSurfaceContainerMutex());
+    const auto* entry = EmuNativeTextureFindForBind(
+        texture, reinterpret_cast<XTL::X_D3DResource*>(g_EmuBoundGuestTextures[0]));
+    return entry != nullptr && !entry->Pixels.empty() &&
+           EmuD3DWriteBmp(path, entry->Width, entry->Height, entry->Pitch, entry->Pixels.data(),
+                          static_cast<XTL::D3DFORMAT>(entry->HostFormat));
+}
+
 static void EmuDumpBoundTextureAtDraw()
 {
     static int dumpEnabled = -1;
@@ -9067,19 +9087,24 @@ static void EmuDumpBoundTextureAtDraw()
     XTL::D3DLOCKED_RECT locked = {};
     bool lockedTexture = false;
     bool dumped = false;
+    char fileName[64];
+    snprintf(fileName, sizeof(fileName), "f%05lu_d%04lu.bmp",
+             static_cast<unsigned long>(targetFrame),
+             static_cast<unsigned long>(g_D3DDebugDrawIndex));
+    char path[MAX_PATH * 2];
+    EmuD3DDebugDumpPath(path, sizeof(path), "cxbx_bound_tex", fileName);
+    if(EmuDumpBoundContainer(baseTexture, path))
+    {
+        printf("TEX| bound texture dumped frame=%lu draw=%lu source=container path=%s\n",
+               targetFrame, g_D3DDebugDrawIndex, path);
+        return;
+    }
     __try
     {
         if(SUCCEEDED(texture->GetLevelDesc(0, &description)) &&
            SUCCEEDED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)))
         {
             lockedTexture = true;
-            char fileName[64];
-            snprintf(fileName, sizeof(fileName), "f%05lu_d%04lu.bmp",
-                     static_cast<unsigned long>(targetFrame),
-                     static_cast<unsigned long>(g_D3DDebugDrawIndex));
-            char path[MAX_PATH * 2];
-            EmuD3DDebugDumpPath(
-                path, sizeof(path), "cxbx_bound_tex", fileName);
             dumped = EmuD3DWriteBmp(
                 path, description.Width, description.Height, locked.Pitch,
                 locked.pBits, description.Format);
@@ -9582,6 +9607,28 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     }
     XTL::D3DLOCKED_RECT locked = {};
 
+    // Keep byte texels intact for locks. P8 colors depend on the palette
+    // bound to this stage, so expand the indices only at upload time.
+    const auto upload = [&](const void* pixels, UINT pitch, UINT width, UINT height, UINT format)
+    {
+        const bool indexed = format == XTL::D3DFMT_P8 && Stage < EmuXboxTextureStageCount;
+        if((format == XTL::D3DFMT_L8 || indexed) && pitch >= width)
+        {
+            const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
+            std::vector<DWORD> expanded(static_cast<size_t>(width) * height);
+            for(UINT row = 0; row < height; ++row)
+            {
+                cxbx::d3d::ExpandByteTexture(static_cast<const BYTE*>(pixels) + row * pitch, width,
+                                             reinterpret_cast<BYTE*>(expanded.data() + row * width),
+                                             linear && linear->alphaLuminance, indexed ? &g_EmuPalettes[Stage] : nullptr);
+            }
+            cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
+                                              width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8);
+            return;
+        }
+        cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height, format);
+    };
+
     // A captured container serves the bind without touching the device
     // texture. Freshness is guaranteed by the capture paths: Register-time
     // population, the linear refresh, the swizzled commits, and served
@@ -9611,10 +9658,15 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                         fflush(stdout);
                     }
                     EmuTraceCompressedContainerBind(*native, pGuestKey);
-                    cxbx::d3d8::HostBackendSetTexture(
-                        Stage, pGuestKey, native->Pixels.data(),
-                        native->Pitch, native->Width, native->Height,
-                        native->HostFormat);
+                    if(!native->PaletteIndices.empty() && Stage < EmuXboxTextureStageCount &&
+                       native->PaletteIndices.size() == native->Pixels.size() / sizeof(DWORD))
+                    {
+                        cxbx::d3d::ExpandByteTexture(native->PaletteIndices.data(),
+                                                     native->PaletteIndices.size(),
+                                                     native->Pixels.data(), false, &g_EmuPalettes[Stage]);
+                    }
+                    upload(native->Pixels.data(), native->Pitch, native->Width, native->Height,
+                           native->HostFormat);
                     return;
                 }
                 // Geometry drift: the capture is stale beyond repair.
@@ -9663,10 +9715,8 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                static_cast<unsigned>(description.Format));
         fflush(stdout);
     }
-    cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, locked.pBits,
-                                      static_cast<unsigned>(locked.Pitch),
-                                      description.Width, description.Height,
-                                      static_cast<unsigned>(description.Format));
+    upload(locked.pBits, static_cast<unsigned>(locked.Pitch), description.Width,
+           description.Height, static_cast<unsigned>(description.Format));
     pTexture8->UnlockRect(0);
 }
 
@@ -11161,6 +11211,17 @@ static HRESULT EmuResourceRegisterGuardedBody(
         // ******************************************************************
         switch(dwCommonType)
         {
+            case X_D3DCOMMON_TYPE_PALETTE:
+            {
+                // Packed palettes reference guest-owned ARGB entries. Lock is
+                // not a COM interface and the backing belongs to the archive.
+                const auto count = cxbx::d3d::PaletteEntries(pThis->Common);
+                if(!EmuD3DIsReadableRange(pBase, count * sizeof(D3DCOLOR)))
+                    return D3DERR_INVALIDCALL;
+                pThis->Data = dwHostDataAddress;
+                pThis->Lock = 0;
+                return D3D_OK;
+            }
             case X_D3DCOMMON_TYPE_VERTEXBUFFER:
             {
 #ifdef _DEBUG_TRACE
@@ -11387,7 +11448,10 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 X_D3DPixelContainer* pPixelContainer = (X_D3DPixelContainer*)pResource;
 
                 X_D3DFORMAT X_Format = (X_D3DFORMAT)((pPixelContainer->Format & X_D3DFORMAT_FORMAT_MASK) >> X_D3DFORMAT_FORMAT_SHIFT);
-                D3DFORMAT Format = EmuXB2PC_D3DFormat(X_Format);
+                const bool byteTexture = dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
+                    (pPixelContainer->Format & (DWORD{X_D3DFORMAT_CUBEMAP} | X_D3DFORMAT_PSIZE_MASK)) == 0 &&
+                    (X_Format == 0x00 || X_Format == 0x01 || X_Format == 0x0B);
+                D3DFORMAT Format = byteTexture ? D3DFMT_A8R8G8B8 : EmuXB2PC_D3DFormat(X_Format);
 
                 // TODO: HACK: Temporary?
                 if(X_Format == 0x2E)
@@ -11420,7 +11484,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 // ******************************************************************
                 // * Interpret Width/Height/BPP
                 // ******************************************************************
-                if(X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
+                if(byteTexture || X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
                 {
                     bSwizzled = TRUE;
 
@@ -11428,8 +11492,8 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     dwWidth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_USIZE_MASK) >> X_D3DFORMAT_USIZE_SHIFT);
                     dwHeight = 1 << ((pPixelContainer->Format & X_D3DFORMAT_VSIZE_MASK) >> X_D3DFORMAT_VSIZE_SHIFT);
                     dwDepth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_PSIZE_MASK) >> X_D3DFORMAT_PSIZE_SHIFT);
-                    dwPitch = dwWidth * 4;
-                    dwBPP = 4;
+                    dwBPP = byteTexture ? 1 : 4;
+                    dwPitch = dwWidth * dwBPP;
                 }
                 else if(X_Format == 0x05 /* X_D3DFMT_R5G6B5 */ || X_Format == 0x04 /* X_D3DFMT_A4R4G4B4 */ ||
                         X_Format == 0x02 /* X_D3DFMT_A1R5G5B5 */ ||
@@ -11730,7 +11794,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 const bool guestDirect =
                     dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
                     X_Format != 0x24 &&
-                    !EmuD3DEnvironmentEnabled("CXBX_NO_GUEST_DIRECT_REG");
+                    (byteTexture || !EmuD3DEnvironmentEnabled("CXBX_NO_GUEST_DIRECT_REG"));
 
                 // ******************************************************************
                 // * Copy over data (deswizzle if necessary)
@@ -11793,14 +11857,15 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     XTL::IDirect3DBaseTexture8* pHostTex = pResource->EmuTexture8;
                     const UINT tightPitch = bCompressed
                         ? ((dwSourceWidth + 3) / 4) * dwCompressedBytesPerBlock
-                        : dwSourceWidth * dwBPP;
+                        : dwSourceWidth * (byteTexture ? 4 : dwBPP);
                     const UINT blockRows = bCompressed
                         ? (dwSourceHeight + 3) / 4
                         : dwSourceHeight;
                     EmuNativeTexture* pNative = EmuNativeTextureEnsureGuestContainer(
                         pHostTex, pThis, dwSourceWidth, dwSourceHeight,
                         tightPitch, static_cast<UINT>(Format));
-                    if(pNative != nullptr)
+                    if(pNative != nullptr && (!byteTexture ||
+                       dwSourceSize == pNative->Pixels.size() / sizeof(DWORD)))
                     {
                         if(EmuVkBindTraceEnabled())
                         {
@@ -11816,7 +11881,19 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                    g_EmuNativeTextures.size());
                             fflush(stdout);
                         }
-                        if(bSwizzled)
+                        pNative->PaletteIndices.clear();
+                        if(byteTexture && bSwizzled)
+                        {
+                            std::vector<BYTE> values(dwSourceSize);
+                            XTL::EmuXGUnswizzleRect(sourceCopy.data(), dwSourceWidth,
+                                dwSourceHeight, 1, values.data(), dwSourceWidth, iRect, iPoint, 1);
+                            if(X_Format == 0x0B)
+                                pNative->PaletteIndices = std::move(values);
+                            else
+                                cxbx::d3d::ExpandByteTexture(values.data(), values.size(),
+                                    pNative->Pixels.data(), X_Format == 0x01);
+                        }
+                        else if(bSwizzled)
                         {
                             XTL::EmuXGUnswizzleRect(
                                 sourceCopy.data(), dwSourceWidth, dwSourceHeight, dwDepth,
@@ -11887,7 +11964,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                 EmuTrackLinearTexture(pResource->EmuTexture8,
                                                       LiveSource, dwPitch,
                                                       dwSourceWidth,
-                                                      dwSourceHeight, dwBPP);
+                                                      dwSourceHeight, dwBPP, X_Format == 0x1B);
                             }
                         }
                     }
@@ -11942,7 +12019,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                                      : reinterpret_cast<const BYTE*>(dwUnmaskedDataAddress);
                         EmuTrackLinearTexture(pResource->EmuTexture8, LiveSource,
                                               dwPitch, dwSourceWidth, dwSourceHeight,
-                                              dwBPP);
+                                              dwBPP, X_Format == 0x1B);
                     }
                 }
 
@@ -12132,8 +12209,9 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_AddRef(
         return uRet;
     }
 
-    if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_PUSHBUFFER &&
-       (pThis->Common & X_D3DCOMMON_D3DCREATED) != 0)
+    if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_PALETTE ||
+       ((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_PUSHBUFFER &&
+        (pThis->Common & X_D3DCOMMON_D3DCREATED) != 0))
     {
         const ULONG referenceCount = pThis->Common & X_D3DCOMMON_REFCOUNT_MASK;
         if(referenceCount < X_D3DCOMMON_REFCOUNT_MASK)
@@ -12148,9 +12226,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_AddRef(
 
     IDirect3DResource8* pResource8 = pThis->EmuResource8;
 
-    if(pThis->Lock == 0x8000BEEF)
-        uRet = ++pThis->Lock;
-    else if(pResource8 != 0)
+    if(pResource8 != 0)
         uRet = pResource8->AddRef();
 
     EmuSwapFS(); // XBox FS
@@ -12223,6 +12299,21 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
         return uRet;
     }
 
+    if((pThis->Common & DWORD{X_D3DCOMMON_TYPE_MASK}) == X_D3DCOMMON_TYPE_PALETTE)
+    {
+        const ULONG count = pThis->Common & DWORD{X_D3DCOMMON_REFCOUNT_MASK};
+        if(count != 0)
+            --pThis->Common;
+        if(count == 1 && (pThis->Common & DWORD{X_D3DCOMMON_D3DCREATED}) &&
+           EmuForgetOwnedGuestResource(pThis))
+        {
+            delete[] reinterpret_cast<BYTE*>(pThis->Data);
+            delete static_cast<X_D3DPalette*>(pThis);
+        }
+        EmuSwapFS();
+        return count == 0 ? 0 : count - 1;
+    }
+
     if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_PUSHBUFFER &&
        (pThis->Common & X_D3DCOMMON_D3DCREATED) != 0)
     {
@@ -12246,12 +12337,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
 
     IDirect3DResource8* pResource8 = pThis->EmuResource8;
 
-    if(pThis->Lock == 0x8000BEEF)
-    {
-        delete[](PVOID)pThis->Data;
-        uRet = --pThis->Lock;
-    }
-    else if(pResource8 != 0)
+    if(pResource8 != 0)
     {
         uRet = pResource8->Release();
 
@@ -13166,18 +13252,21 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
         return hRet;
     }
 
-    IDirect3DTexture8* pTexture8 = pThis->EmuTexture8;
-
-    DWORD NewFlags = 0;
-
-    if(Flags & 0x80)
-        NewFlags |= D3DLOCK_READONLY;
-
-    if(Flags & !(0x80 | 0x40))
-        EmuCleanup("EmuIDirect3DTexture8_LockRect: Unknown Flags! (0x%.08X)", Flags);
-
-    if(Level == 0 && pRect == nullptr && (Flags & EMU_D3DLOCK_READONLY) != 0 &&
-       EmuMapTiledGuestLevel(pTexture8, pThis->Data, pLockedRect, true))
+    IDirect3DTexture8* const pTexture8 = pThis != nullptr ? pThis->EmuTexture8 : nullptr;
+    if(pTexture8 == nullptr || pLockedRect == nullptr)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    // A P8 source can be locked repeatedly for XGSwizzleRect. Linearizing
+    // its indices in place would permute them again on every subsequent lock.
+    const bool readOnly = (Flags & DWORD{ EMU_D3DLOCK_READONLY }) != 0;
+    const DWORD NewFlags = readOnly ? D3DLOCK_READONLY : 0;
+    const DWORD format = (pThis->Format & DWORD{ X_D3DFORMAT_FORMAT_MASK }) >>
+                         DWORD{ X_D3DFORMAT_FORMAT_SHIFT };
+    const bool indexed = format == 0x0B;
+    if(Level == 0 && pRect == nullptr && (readOnly || indexed) &&
+       EmuMapTiledGuestLevel(pTexture8, pThis->Data, pLockedRect, readOnly))
     {
         EmuSwapFS();
         return D3D_OK;
@@ -13191,7 +13280,7 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     // memory the title registered, and the bind's live refresh picks the
     // writes up). Full locks and sub-rects alike; deeper levels keep the
     // host path. The level-surface lock serves the same way.
-    if(Level == 0 && pTexture8 != NULL && EmuLinearLockServesGuest() &&
+    if(Level == 0 && EmuLinearLockServesGuest() &&
        EmuServeLinearTrackedLock(pTexture8, pRect, pLockedRect))
     {
         EmuSwapFS(); // XBox FS
@@ -13218,14 +13307,13 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
         }
     }
 
-    // P8 C3-texture: re-serve a granted writable full level-0 lock from the
-    // container for plain (non-swizzled) textures -- the guest edits native
-    // bytes and commits push the rows back at the shared flush points; the
-    // bind pull reads the container. Swizzled textures keep their Morton
-    // machinery above; every other lock shape locks the device surface
-    // directly. CXBX_NO_TEXTURE_CONTAINER=1 restores that path.
+    // Created linear textures already have stable CPU storage. A title can
+    // keep writing through a lock across presents. Re-seeding a second copy
+    // from the device on the next lock would erase those writes.
+    const auto* linear = EmuLinearTextureLayout(pTexture8);
+    const bool createdLinear = linear != nullptr && linear->pGuestData == nullptr;
     if(SUCCEEDED(hRet) && Level == 0 && pRect == NULL &&
-       (NewFlags & D3DLOCK_READONLY) == 0 && pTexture8 != NULL &&
+       !readOnly && !createdLinear &&
        !EmuD3DEnvironmentEnabled("CXBX_NO_TEXTURE_CONTAINER") &&
        EmuFindSwizzledTexture(pTexture8) == NULL)
     {
@@ -15795,6 +15883,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BlockOnFence(DWORD Fence)
     EmuSwapFS(); // XBox FS
 
     return D3D_OK;
+}
+
+// Internal resource waits also pass flags. The callee must pop both words
+// even though the synchronous host path has no pending work to wait for.
+VOID WINAPI XTL::EmuD3D_BlockOnTime(DWORD time, DWORD /*flags*/)
+{
+    EmuIDirect3DDevice8_BlockOnFence(time);
 }
 
 // ******************************************************************
@@ -18936,8 +19031,22 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
 }
 
 // ******************************************************************
-// * func: EmuIDirect3DDevice8_CreatePalette
+// * Retail palette entry points return the resource or mapping directly.
 // ******************************************************************
+XTL::X_D3DPalette* WINAPI XTL::EmuIDirect3DDevice8_CreatePalette2(X_D3DPALETTESIZE Size)
+{
+    X_D3DPalette* palette = nullptr;
+    EmuIDirect3DDevice8_CreatePalette(Size, &palette);
+    return palette;
+}
+
+XTL::D3DCOLOR* WINAPI XTL::EmuIDirect3DPalette8_Lock2(X_D3DPalette* pThis, DWORD Flags)
+{
+    D3DCOLOR* colors = nullptr;
+    EmuIDirect3DPalette8_Lock(pThis, &colors, Flags);
+    return colors;
+}
+
 HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePalette(
     X_D3DPALETTESIZE Size,
     X_D3DPalette** ppPalette)
@@ -18959,19 +19068,17 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePalette(
     }
 #endif
 
+    if(!ppPalette || static_cast<DWORD>(Size) >= D3DPALETTE_MAX)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
     *ppPalette = new X_D3DPalette();
     EmuRememberOwnedGuestResource(*ppPalette);
-
-    static int lk[4] = {
-        256 * sizeof(D3DCOLOR), // D3DPALETTE_256
-        128 * sizeof(D3DCOLOR), // D3DPALETTE_128
-        64 * sizeof(D3DCOLOR),  // D3DPALETTE_64
-        32 * sizeof(D3DCOLOR)   // D3DPALETTE_32
-    };
-
-    (*ppPalette)->Common = 0;
-    (*ppPalette)->Lock = 0x8000BEEF; // emulated reference count for palettes
-    (*ppPalette)->Data = (DWORD) new uint08[lk[Size]];
+    (*ppPalette)->Common = (static_cast<DWORD>(Size) << 30u) |
+        DWORD{X_D3DCOMMON_TYPE_PALETTE} | DWORD{X_D3DCOMMON_D3DCREATED} | 1u;
+    const auto entries = cxbx::d3d::PaletteEntries((*ppPalette)->Common);
+    (*ppPalette)->Data = reinterpret_cast<DWORD>(new BYTE[entries * sizeof(D3DCOLOR)]{});
 
     EmuSwapFS(); // XBox FS
 
@@ -19002,7 +19109,45 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPalette(
     }
 #endif
 
-    EmuWarning("Not setting palette");
+    if(Stage >= EmuXboxTextureStageCount)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    cxbx::d3d::TexturePalette palette{};
+    if(pPalette != nullptr)
+    {
+        if(!EmuD3DIsReadableRange(pPalette, sizeof(*pPalette)))
+        {
+            EmuSwapFS();
+            return D3DERR_INVALIDCALL;
+        }
+        const auto size = cxbx::d3d::PaletteEntries(pPalette->Common) * sizeof(D3DCOLOR);
+        const auto* colors = reinterpret_cast<const void*>(pPalette->Data);
+        if(!EmuD3DIsReadableRange(colors, size))
+        {
+            EmuSwapFS();
+            return D3DERR_INVALIDCALL;
+        }
+        memcpy(palette.data(), colors, size);
+    }
+    if(g_EmuPalettes[Stage] != palette)
+    {
+        g_EmuPalettes[Stage] = palette;
+        auto* texture = g_EmuBoundHostTextures[Stage];
+        bool indexed = false;
+        if(texture != nullptr)
+        {
+            const std::lock_guard lock(EmuSurfaceContainerMutex());
+            const auto* entry = EmuNativeTextureFind(texture);
+            indexed = entry != nullptr &&
+                      (entry->HostFormat == D3DFMT_P8 || !entry->PaletteIndices.empty());
+        }
+        if(indexed)
+        {
+            EmuVulkanStageTextureUpload(Stage, texture, g_EmuBoundGuestTextures[Stage]);
+        }
+    }
 
     EmuSwapFS(); // XBox FS
 
@@ -19089,11 +19234,16 @@ HRESULT WINAPI XTL::EmuIDirect3DPalette8_Lock(
                "   ppColors            : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ppColors, Flags);
+               GetCurrentThreadId(), pThis, ppColors, Flags);
     }
 #endif
 
-    *ppColors = (D3DCOLOR*)pThis->Data;
+    if(pThis == nullptr || ppColors == nullptr)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    *ppColors = reinterpret_cast<D3DCOLOR*>(pThis->Data);
 
     EmuSwapFS(); // XBox FS
 

@@ -2,11 +2,35 @@
 
 #include "core/xbox_memory.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace cxbx::d3d
 {
+
+using TexturePalette = std::array<std::uint32_t, 256>;
+
+constexpr std::size_t PaletteEntries(std::uint32_t common) noexcept
+{
+    return 256u >> (common >> 30);
+}
+
+// L8 supplies opaque luminance. AL8 replicates luminance into alpha too.
+inline void ExpandByteTexture(const std::uint8_t* source, std::size_t count,
+                              std::uint8_t* output, bool alphaLuminance,
+                              const TexturePalette* palette = nullptr) noexcept
+{
+    for(std::size_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t value = source[i];
+        const std::uint32_t pixel = palette != nullptr ? (*palette)[value]
+                                    : alphaLuminance ? value * 0x01010101u
+                                                     : 0xFF000000u | (value * 0x010101u);
+        std::memcpy(output + i * sizeof(pixel), &pixel, sizeof(pixel));
+    }
+}
 
 inline std::uint32_t ResourceContentHash(
     const void* data, std::size_t size) noexcept
