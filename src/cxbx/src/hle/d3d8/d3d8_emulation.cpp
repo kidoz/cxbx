@@ -16729,7 +16729,7 @@ static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport)
 }
 
 static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
-                                     const EmuVshCpuVertex* vertices)
+                                     EmuVshCpuVertex* vertices)
 {
     LARGE_INTEGER fpStart;
     EmuFrameProfileStart(fpStart);
@@ -16848,129 +16848,102 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
         }
     }
 
-    // Targeted save of exactly the fixed-function state this draw mutates
-    // (pixel shader, stage-0/1 blend selection, stage-0..3 projection flags).
-    // A full D3DSBT_ALL capture/apply here cost ~3 full state-block passes
-    // per CPU-fallback draw (Turok Evolution: ~600 draws per frame).
-    DWORD previousPixelShader = 0;
-    DWORD savedTss[16] = {};
-    g_pD3DDevice8->GetPixelShader(&previousPixelShader);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLOROP, &savedTss[0]);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLORARG1, &savedTss[1]);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLORARG2, &savedTss[2]);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_ALPHAOP, &savedTss[3]);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_ALPHAARG1, &savedTss[4]);
-    g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_ALPHAARG2, &savedTss[5]);
-    g_pD3DDevice8->GetTextureStageState(1, XTL::D3DTSS_COLOROP, &savedTss[6]);
-    g_pD3DDevice8->GetTextureStageState(1, XTL::D3DTSS_ALPHAOP, &savedTss[7]);
-    g_pD3DDevice8->GetTextureStageState(1, XTL::D3DTSS_COLORARG1, &savedTss[8]);
-    g_pD3DDevice8->GetTextureStageState(1, XTL::D3DTSS_ALPHAARG1, &savedTss[9]);
-    for(DWORD ttfStage = 0; ttfStage < 4; ++ttfStage)
-        g_pD3DDevice8->GetTextureStageState(
-            ttfStage, XTL::D3DTSS_TEXTURETRANSFORMFLAGS, &savedTss[10 + ttfStage]);
     HRESULT result = D3DERR_INVALIDCALL;
-    // POD staging (no destructor): this function contains __try scopes, and
-    // C2712 bans destructor-bearing objects in them.
-    EmuVshCpuVertex* projectedVertices = NULL;
-    UINT projectedVerticesCount = 0;
-    const EmuVshCpuVertex* drawVertices = vertices;
     __try
     {
-        // The bindings live in the HLE (the device object is never told);
-        // the references taken here are released below.
-        XTL::IDirect3DBaseTexture8* stage0Texture = EmuBoundHostTexture(0);
-        if(stage0Texture != nullptr)
-        {
-            stage0Texture->AddRef();
-        }
-        const bool stage0TextureBound = stage0Texture != nullptr;
-        const bool stage0TextureHasData = EmuHostTextureHasData(stage0Texture);
-        DWORD stage0TextureType = 0;
-        DWORD stage0TextureFormat = 0;
-        UINT stage0TextureWidth = 0;
-        UINT stage0TextureHeight = 0;
-        if(stage0Texture != nullptr)
-        {
-            stage0TextureType = static_cast<DWORD>(stage0Texture->GetType());
-            if(stage0TextureType == XTL::D3DRTYPE_TEXTURE)
-            {
-                XTL::D3DSURFACE_DESC description{};
-                if(SUCCEEDED(static_cast<XTL::IDirect3DTexture8*>(stage0Texture)
-                                 ->GetLevelDesc(0, &description)))
-                {
-                    stage0TextureFormat = static_cast<DWORD>(description.Format);
-                    stage0TextureWidth = description.Width;
-                    stage0TextureHeight = description.Height;
-                }
-            }
-        }
-        DWORD stage3TextureType = 0;
-        DWORD stage3TextureFormat = 0;
-        UINT stage3TextureWidth = 0;
-        UINT stage3TextureHeight = 0;
-        XTL::IDirect3DBaseTexture8* stage3Texture = EmuBoundHostTexture(3);
-        if(stage3Texture != nullptr)
-        {
-            stage3Texture->AddRef();
-        }
-        const bool stage3TextureBound = stage3Texture != nullptr;
-        const bool stage3TextureHasData = EmuHostTextureHasData(stage3Texture);
-        if(stage3Texture != nullptr)
-        {
-            stage3TextureType = static_cast<DWORD>(stage3Texture->GetType());
-            if(stage3TextureType == XTL::D3DRTYPE_TEXTURE)
-            {
-                XTL::D3DSURFACE_DESC description{};
-                if(SUCCEEDED(static_cast<XTL::IDirect3DTexture8*>(stage3Texture)
-                                 ->GetLevelDesc(0, &description)))
-                {
-                    stage3TextureFormat = static_cast<DWORD>(description.Format);
-                    stage3TextureWidth = description.Width;
-                    stage3TextureHeight = description.Height;
-                }
-            }
-            stage3Texture->Release();
-        }
-        if(stage0Texture != nullptr)
-        {
-            stage0Texture->Release();
-        }
-        DWORD texCoordIndexState = 0;
-        const HRESULT texCoordIndexResult =
-            cxbx::d3d8::HostBackendGetTextureStageState(
-                0, XTL::D3DTSS_TEXCOORDINDEX,
-                reinterpret_cast<unsigned long*>(&texCoordIndexState))
-                ? D3D_OK
-                : g_pD3DDevice8->GetTextureStageState(
-                    0, XTL::D3DTSS_TEXCOORDINDEX, &texCoordIndexState);
-        const DWORD texCoordIndex = texCoordIndexState & 0xFFFFu;
-        bool texCoordsFinite = SUCCEEDED(texCoordIndexResult) && texCoordIndex < 4;
-        bool texCoordsVary = false;
-        const UINT vertexCount = EmuRecordedDrawVertexCount(primitiveType, primitiveCount);
-        if(texCoordsFinite && vertices != nullptr && vertexCount != 0)
-        {
-            const float firstU = vertices[0].texCoords[texCoordIndex][0];
-            const float firstV = vertices[0].texCoords[texCoordIndex][1];
-            texCoordsFinite = std::isfinite(firstU) && std::isfinite(firstV);
-            for(UINT index = 1; index < vertexCount && texCoordsFinite; ++index)
-            {
-                const float u = vertices[index].texCoords[texCoordIndex][0];
-                const float v = vertices[index].texCoords[texCoordIndex][1];
-                texCoordsFinite = std::isfinite(u) && std::isfinite(v);
-                texCoordsVary = texCoordsVary || u != firstU || v != firstV;
-            }
-        }
-        const bool stage0TextureUsable = cxbx::d3d::CpuFallbackTextureUsable(
-            stage0TextureBound, static_cast<unsigned int>(texCoordIndex),
-            texCoordsFinite, texCoordsVary, stage0TextureHasData);
-        const cxbx::d3d::CpuFallbackMaterial material =
-            cxbx::d3d::SelectCpuFallbackMaterial(false,
-                                                 g_EmuCurrentPixelShaderHandle != 0,
-                                                 stage0TextureUsable);
-        XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
-            XTL::VshShaderRegistry::Current();
         if(metadata != nullptr && !metadata->materialLogged)
         {
+            // The bindings live in the HLE (the device object is never told);
+            // the references taken here are released below.
+            XTL::IDirect3DBaseTexture8* stage0Texture = EmuBoundHostTexture(0);
+            if(stage0Texture != nullptr)
+            {
+                stage0Texture->AddRef();
+            }
+            const bool stage0TextureBound = stage0Texture != nullptr;
+            const bool stage0TextureHasData = EmuHostTextureHasData(stage0Texture);
+            DWORD stage0TextureType = 0;
+            DWORD stage0TextureFormat = 0;
+            UINT stage0TextureWidth = 0;
+            UINT stage0TextureHeight = 0;
+            if(stage0Texture != nullptr)
+            {
+                stage0TextureType = static_cast<DWORD>(stage0Texture->GetType());
+                if(stage0TextureType == XTL::D3DRTYPE_TEXTURE)
+                {
+                    XTL::D3DSURFACE_DESC description{};
+                    if(SUCCEEDED(static_cast<XTL::IDirect3DTexture8*>(stage0Texture)
+                                     ->GetLevelDesc(0, &description)))
+                    {
+                        stage0TextureFormat = static_cast<DWORD>(description.Format);
+                        stage0TextureWidth = description.Width;
+                        stage0TextureHeight = description.Height;
+                    }
+                }
+            }
+            DWORD stage3TextureType = 0;
+            DWORD stage3TextureFormat = 0;
+            UINT stage3TextureWidth = 0;
+            UINT stage3TextureHeight = 0;
+            XTL::IDirect3DBaseTexture8* stage3Texture = EmuBoundHostTexture(3);
+            if(stage3Texture != nullptr)
+            {
+                stage3Texture->AddRef();
+            }
+            const bool stage3TextureBound = stage3Texture != nullptr;
+            const bool stage3TextureHasData = EmuHostTextureHasData(stage3Texture);
+            if(stage3Texture != nullptr)
+            {
+                stage3TextureType = static_cast<DWORD>(stage3Texture->GetType());
+                if(stage3TextureType == XTL::D3DRTYPE_TEXTURE)
+                {
+                    XTL::D3DSURFACE_DESC description{};
+                    if(SUCCEEDED(static_cast<XTL::IDirect3DTexture8*>(stage3Texture)
+                                     ->GetLevelDesc(0, &description)))
+                    {
+                        stage3TextureFormat = static_cast<DWORD>(description.Format);
+                        stage3TextureWidth = description.Width;
+                        stage3TextureHeight = description.Height;
+                    }
+                }
+                stage3Texture->Release();
+            }
+            if(stage0Texture != nullptr)
+            {
+                stage0Texture->Release();
+            }
+            DWORD texCoordIndexState = 0;
+            const HRESULT texCoordIndexResult =
+                cxbx::d3d8::HostBackendGetTextureStageState(
+                    0, XTL::D3DTSS_TEXCOORDINDEX,
+                    reinterpret_cast<unsigned long*>(&texCoordIndexState))
+                    ? D3D_OK
+                    : g_pD3DDevice8->GetTextureStageState(
+                          0, XTL::D3DTSS_TEXCOORDINDEX, &texCoordIndexState);
+            const DWORD texCoordIndex = texCoordIndexState & 0xFFFFu;
+            bool texCoordsFinite = SUCCEEDED(texCoordIndexResult) && texCoordIndex < 4;
+            bool texCoordsVary = false;
+            const UINT vertexCount = EmuRecordedDrawVertexCount(primitiveType, primitiveCount);
+            if(texCoordsFinite && vertices != nullptr && vertexCount != 0)
+            {
+                const float firstU = vertices[0].texCoords[texCoordIndex][0];
+                const float firstV = vertices[0].texCoords[texCoordIndex][1];
+                texCoordsFinite = std::isfinite(firstU) && std::isfinite(firstV);
+                for(UINT index = 1; index < vertexCount && texCoordsFinite; ++index)
+                {
+                    const float u = vertices[index].texCoords[texCoordIndex][0];
+                    const float v = vertices[index].texCoords[texCoordIndex][1];
+                    texCoordsFinite = std::isfinite(u) && std::isfinite(v);
+                    texCoordsVary = texCoordsVary || u != firstU || v != firstV;
+                }
+            }
+            const bool stage0TextureUsable = cxbx::d3d::CpuFallbackTextureUsable(
+                stage0TextureBound, static_cast<unsigned int>(texCoordIndex),
+                texCoordsFinite, texCoordsVary, stage0TextureHasData);
+            const cxbx::d3d::CpuFallbackMaterial material =
+                cxbx::d3d::SelectCpuFallbackMaterial(false,
+                                                     g_EmuCurrentPixelShaderHandle != 0,
+                                                     stage0TextureUsable);
             printf("VSH| cpu_material hash=%08X pixel=%08lX stage0_texture=%u texcoord=%lu "
                    "texture_type=%lu texture_format=%lu texture_size=%ux%u "
                    "stage3_texture=%u stage3_type=%lu stage3_format=%lu "
@@ -16996,92 +16969,71 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             metadata->materialLogged = true;
         }
 
-        if(material == cxbx::d3d::CpuFallbackMaterial::PreservePixelShader)
-        {
-            // A host ps.1.1 `tex` instruction does not implement the Xbox
-            // PROJECT2D/PROJECT3D divide, and D3DTTFF_PROJECTED is ignored while
-            // a programmable pixel shader is bound. Project the CPU output
-            // explicitly before submitting its FVF vertices.
-            const auto* definition =
-                EmuFindTranslatedPixelShader(g_EmuCurrentPixelShaderHandle);
-            const UINT vertexCount =
-                EmuRecordedDrawVertexCount(primitiveType, primitiveCount);
-            if(definition != nullptr && vertices != nullptr && vertexCount != 0)
-            {
-                projectedVertices = new EmuVshCpuVertex[vertexCount];
-                memcpy(projectedVertices, vertices,
-                       sizeof(EmuVshCpuVertex) * vertexCount);
-                projectedVerticesCount = vertexCount;
-                for(unsigned int stage = 0; stage < 4; ++stage)
-                {
-                    const unsigned int textureMode =
-                        cxbx::d3d::PixelShaderTextureMode(*definition, stage);
-                    if(cxbx::d3d::CpuFallbackTextureNeedsProjection(textureMode))
-                    {
-                        for(unsigned int vertex = 0; vertex < projectedVerticesCount; ++vertex)
-                        {
-                            cxbx::d3d::ProjectCpuFallbackTextureCoordinates(
-                                projectedVertices[vertex].texCoords[stage], textureMode);
-                        }
-                    }
-                }
-                drawVertices = projectedVertices;
-            }
-        }
         result = D3D_OK;
+        if(cxbx::d3d8::HostBackendRenders())
+        {
+            // Programmable output bypasses the fixed-function texture
+            // matrix. Registered linear images and AL8 font atlases use
+            // texel coordinates. Keep q intact for projected sampling.
+            for(UINT stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+            {
+                const auto* linear = EmuLinearTextureLayout(g_EmuBoundHostTextures[stage]);
+                if(!linear || (!linear->pGuestData && !linear->alphaLuminance) ||
+                   !linear->dwWidth || !linear->dwHeight)
+                    continue;
+                const UINT count = EmuRecordedDrawVertexCount(primitiveType, primitiveCount);
+                for(UINT i = 0; i < count; ++i)
+                {
+                    vertices[i].texCoords[stage][0] /= static_cast<float>(linear->dwWidth);
+                    vertices[i].texCoords[stage][1] /= static_cast<float>(linear->dwHeight);
+                }
+            }
+            // Vulkan divides PROJECT2D/3D coordinates after interpolation.
+            // Keep the original q for live draws and push-buffer replay.
+            cxbx::d3d8::HostBackendDrawUP(
+                primitiveType, primitiveCount, vertices,
+                sizeof(EmuVshCpuVertex), 20, 28 /*texCoords[0]*/, 4,
+                offsetof(EmuVshCpuVertex, fogValue), offsetof(EmuVshCpuVertex, specular));
+            result = D3D_OK;
+        }
         if(SUCCEEDED(result))
         {
-            if(cxbx::d3d8::HostBackendRenders())
-            {
-                // P2: CPU-transformed fallback vertices draw into the
-                // backend target (position at 0, diffuse at 20 in
-                // EmuVshCpuVertex); texture stages land with P3, the
-                // program's o[FOG] float with P5.
-                cxbx::d3d8::HostBackendDrawUP(
-                    primitiveType, primitiveCount, drawVertices,
-                    sizeof(EmuVshCpuVertex), 20, 28 /*texCoords[0]*/, 4,
-                    offsetof(EmuVshCpuVertex, fogValue), offsetof(EmuVshCpuVertex, specular));
-                result = D3D_OK;
-            }
-            if(SUCCEEDED(result))
-            {
-                // This draw is submitted to the current backbuffer immediately. Static
-                // push-buffer recording keeps its own copy for future RunPushBuffer calls;
-                // replaying every CPU fallback draw again at Present would move it after
-                // later UI draws and cover title logos or text.
-                EmuRecordPushBufferDraw(primitiveType, primitiveCount, drawVertices,
-                                        sizeof(EmuVshCpuVertex));
+            // This draw is submitted to the current backbuffer immediately. Static
+            // push-buffer recording keeps its own copy for future RunPushBuffer calls;
+            // replaying every CPU fallback draw again at Present would move it after
+            // later UI draws and cover title logos or text.
+            EmuRecordPushBufferDraw(primitiveType, primitiveCount, vertices,
+                                    sizeof(EmuVshCpuVertex));
 
-                // Diagnostic (CXBX_D3D_DUMP_DRAWS): dump the render target this
-                // CPU-fallback draw landed in. Render-to-texture world passes go
-                // through this path, so the currently bound target here is the
-                // title's 512x512 RT (not the swap back buffer the standard
-                // EmuD3DDrawPost hook sees) -- this tells a black RT (world never
-                // rendered) from a black sample (RT has the world but the later
-                // sampling pass reads the wrong/stale host texture).
-                static int s_CpuRtDumpEnabled = -1;
-                if(s_CpuRtDumpEnabled < 0)
+            // Diagnostic (CXBX_D3D_DUMP_DRAWS): dump the render target this
+            // CPU-fallback draw landed in. Render-to-texture world passes go
+            // through this path, so the currently bound target here is the
+            // title's 512x512 RT (not the swap back buffer the standard
+            // EmuD3DDrawPost hook sees) -- this tells a black RT (world never
+            // rendered) from a black sample (RT has the world but the later
+            // sampling pass reads the wrong/stale host texture).
+            static int s_CpuRtDumpEnabled = -1;
+            if(s_CpuRtDumpEnabled < 0)
+            {
+                char value[8] = {};
+                s_CpuRtDumpEnabled =
+                    EmuD3DReadEnvironment("CXBX_D3D_DUMP_DRAWS", value, sizeof(value)) ? 1 : 0;
+            }
+            static LONG s_CpuRtDumpIndex = 0;
+            if(s_CpuRtDumpEnabled == 1 && s_CpuRtDumpIndex < 128)
+            {
+                char file[64];
+                snprintf(file, sizeof(file), "cpu_f%05lu_%04ld_rt.bmp",
+                         static_cast<unsigned long>(g_D3DDebugFrame),
+                         static_cast<long>(s_CpuRtDumpIndex));
+                char rtPath[MAX_PATH * 2];
+                EmuD3DDebugDumpPath(rtPath, sizeof(rtPath), "cxbx_rt", file);
+                if(EmuD3DDumpCurrentRenderTarget(rtPath))
                 {
-                    char value[8] = {};
-                    s_CpuRtDumpEnabled =
-                        EmuD3DReadEnvironment("CXBX_D3D_DUMP_DRAWS", value, sizeof(value)) ? 1 : 0;
+                    printf("VSH| cpu_rt_dump %s\n", rtPath);
+                    fflush(stdout);
                 }
-                static LONG s_CpuRtDumpIndex = 0;
-                if(s_CpuRtDumpEnabled == 1 && s_CpuRtDumpIndex < 128)
-                {
-                    char file[64];
-                    snprintf(file, sizeof(file), "cpu_f%05lu_%04ld_rt.bmp",
-                             static_cast<unsigned long>(g_D3DDebugFrame),
-                             static_cast<long>(s_CpuRtDumpIndex));
-                    char rtPath[MAX_PATH * 2];
-                    EmuD3DDebugDumpPath(rtPath, sizeof(rtPath), "cxbx_rt", file);
-                    if(EmuD3DDumpCurrentRenderTarget(rtPath))
-                    {
-                        printf("VSH| cpu_rt_dump %s\n", rtPath);
-                        fflush(stdout);
-                    }
-                    s_CpuRtDumpIndex++;
-                }
+                s_CpuRtDumpIndex++;
             }
         }
     }
@@ -17091,14 +17043,6 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
     }
 
     EmuFrameProfileAccumulate(g_FrameProfile.cpuDrawNs, fpStart);
-    __try
-    {
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-    EmuFrameProfileAccumulate(g_FrameProfile.cpuDrawNs, fpStart);
-    delete[] projectedVertices;
     return result;
 }
 
