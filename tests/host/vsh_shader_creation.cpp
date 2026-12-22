@@ -32,23 +32,23 @@ void Report(const char* format, ...)
     va_end(arguments);
 }
 
-// A five-instruction program the classifier hands to host translation.
+// Four DP4 rows at NV2A slots 96..99 map to distinct VS 1.1 constants c0..c3.
 constexpr std::uint32_t kTranslatableProgram[] = {
     0x00052078u,
     0x00000000u,
-    0x00E0001Bu,
+    0x00EC001Bu,
     0x0836186Cu,
     0x00008800u,
     0x00000000u,
-    0x00E0201Bu,
+    0x00EC201Bu,
     0x0836186Cu,
     0x00004800u,
     0x00000000u,
-    0x00E0401Bu,
+    0x00EC401Bu,
     0x0836186Cu,
     0x00002800u,
     0x00000000u,
-    0x00E0601Bu,
+    0x00EC601Bu,
     0x0836186Cu,
     0x00001800u,
     0x00000000u,

@@ -1749,6 +1749,27 @@ XTL::VshDiagnostics::ClassifyXboxFunction(ShaderWordView xboxFunction, std::stri
         return XboxFunctionDisposition::ExecuteOnCpu;
     }
 
+    // VS 1.1 exposes c0..c95, corresponding to NV2A slots 96..191.
+    // Clamping earlier slots to c0 changes texture coordinates and lighting.
+    // Ignore unused muxes and the viewport operations removed by translation.
+    for(std::size_t i = 0; i < instructionCount; ++i)
+    {
+        const auto* op = xboxFunction.data() + 1 + 4 * i;
+        const DWORD slot = VshGetField(op, FLD_CONST);
+        if((slot >= 96 && slot < 192) || i == ignoredViewportScale || i == viewportPair.offset)
+            continue;
+        const DWORD mac = i == viewportPair.scale ? MAC_NOP : VshGetField(op, FLD_MAC);
+        const bool usesB = mac != MAC_NOP && mac != MAC_MOV && mac != MAC_ADD && mac != MAC_ARL;
+        const bool usesC = mac == MAC_ADD || mac == MAC_MAD || VshGetField(op, FLD_ILU) != ILU_NOP;
+        if((mac != MAC_NOP && VshGetField(op, FLD_A_MUX) == PARAM_C) ||
+           (usesB && VshGetField(op, FLD_B_MUX) == PARAM_C) ||
+           (usesC && VshGetField(op, FLD_C_MUX) == PARAM_C))
+        {
+            reason = "constant_outside_host_range";
+            return XboxFunctionDisposition::ExecuteOnCpu;
+        }
+    }
+
     const VshScratchPlan scratchPlan =
         VshBuildScratchPlan(xboxFunction.data(), instructionCount);
     if(!scratchPlan.valid)
