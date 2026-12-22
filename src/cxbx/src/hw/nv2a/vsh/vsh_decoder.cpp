@@ -27,6 +27,7 @@ constexpr DWORD FALSE = 0;
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -3856,17 +3857,37 @@ struct VshInstruction
     VshOperand sources[3];
     std::uint8_t mac, ilu, macMask, iluMask, outputMask, reg, address;
     bool output, iluOutput, relative, final;
+    std::uint8_t dotComponent = 4;
 };
 
 static VshInstruction VshDecodeInstruction(const DWORD* words)
 {
     const auto field = [words](VshField id) { return static_cast<std::uint8_t>(VshGetField(words, id)); };
-    return VshInstruction{
-        {VshDecodeOperand(words, 0), VshDecodeOperand(words, 1), VshDecodeOperand(words, 2)},
-        field(FLD_MAC), field(FLD_ILU), field(FLD_OUT_MAC_MASK), field(FLD_OUT_ILU_MASK),
-        field(FLD_OUT_O_MASK), field(FLD_OUT_R), field(FLD_OUT_ADDRESS),
-        field(FLD_OUT_ORB) == OUTPUT_O, field(FLD_OUT_MUX) == OMUX_ILU,
-        field(FLD_A0X) != 0, field(FLD_FINAL) != 0};
+    VshInstruction inst{
+        { VshDecodeOperand(words, 0), VshDecodeOperand(words, 1), VshDecodeOperand(words, 2) },
+        field(FLD_MAC),
+        field(FLD_ILU),
+        field(FLD_OUT_MAC_MASK),
+        field(FLD_OUT_ILU_MASK),
+        field(FLD_OUT_O_MASK),
+        field(FLD_OUT_R),
+        field(FLD_OUT_ADDRESS),
+        field(FLD_OUT_ORB) == OUTPUT_O,
+        field(FLD_OUT_MUX) == OMUX_ILU,
+        field(FLD_A0X) != 0,
+        field(FLD_FINAL) != 0
+    };
+    // A standalone DP3 between temporaries often writes just one component.
+    // Decode its destination once. Dual issue and output writes use the
+    // general path so both pipelines still read before either writes.
+    if(inst.mac == MAC_DP3 && inst.ilu == ILU_NOP && !inst.outputMask &&
+       inst.reg <= 12 && std::has_single_bit(inst.macMask) &&
+       inst.sources[0].mux == PARAM_R && inst.sources[1].mux == PARAM_R &&
+       !inst.sources[0].negate && !inst.sources[1].negate)
+    {
+        inst.dotComponent = static_cast<std::uint8_t>(3 - std::countr_zero(inst.macMask));
+    }
+    return inst;
 }
 
 // Scalar tails and both vector widths use identical control fields. Share
@@ -3972,6 +3993,23 @@ static inline VSH_INLINE bool VshExecuteProgramInternal(const DWORD* Program, in
         }
         const auto& inst = plan.key.data ? plan.code[pc] : local;
         const auto& sources = inst.sources;
+        if constexpr(VshLaneCount<T> > 1)
+        {
+            if(inst.dotComponent < 4)
+            {
+                const auto& a = sources[0];
+                const auto& b = sources[1];
+                const auto& lhs = Reg[a.index];
+                const auto& rhs = Reg[b.index];
+                const T dot = lhs[a.swizzle[0]] * rhs[b.swizzle[0]] +
+                              lhs[a.swizzle[1]] * rhs[b.swizzle[1]] +
+                              lhs[a.swizzle[2]] * rhs[b.swizzle[2]];
+                Reg[inst.reg][inst.dotComponent] = dot;
+                if(inst.final)
+                    break;
+                continue;
+            }
+        }
         const DWORD Mac = inst.mac;
         const DWORD Ilu = inst.ilu;
         const DWORD MacMask = inst.macMask;
@@ -4144,7 +4182,7 @@ extern "C" bool EmuVshExecuteProgramRaster(const DWORD* Program, int InstrCount,
                                      nullptr, false);
 }
 
-static int VshValidatedCount(XTL::VshDiagnostics::ShaderWordView xboxFunction)
+static int VshValidatedCount(XTL::VshDiagnostics::ShaderWordView xboxFunction, unsigned* inputs = nullptr)
 {
     using namespace XTL::VshDiagnostics;
     if(xboxFunction.empty() || (xboxFunction[0] & 0xFFFFu) != VSH_XBOX_VERSION)
@@ -4159,6 +4197,7 @@ static int VshValidatedCount(XTL::VshDiagnostics::ShaderWordView xboxFunction)
         VshProgramKey key;
         bool rejected = true;
         std::size_t instructionCount = 0;
+        unsigned inputMask = 0;
     };
     static thread_local ClassifyMemo memo{};
     if(!memo.key.equal(xboxFunction.data(), xboxFunction.size()))
@@ -4169,7 +4208,15 @@ static int VshValidatedCount(XTL::VshDiagnostics::ShaderWordView xboxFunction)
         memo.rejected =
             ClassifyXboxFunction(xboxFunction, dispositionReason) == XboxFunctionDisposition::Reject;
         memo.instructionCount = VshXboxInstructionCount(xboxFunction);
+        // All three sources share one vertex register selector. Include v0
+        // for the initial position alias even if no instruction selects it.
+        memo.inputMask = 1u;
+        if(!memo.rejected)
+            for(std::size_t i = 0; i < memo.instructionCount; ++i)
+                memo.inputMask |= 1u << VshGetField(xboxFunction.data() + 1 + 4 * i, FLD_V);
     }
+    if(inputs)
+        *inputs = memo.inputMask;
     return memo.rejected ? 0 : static_cast<int>(memo.instructionCount);
 }
 
@@ -4200,13 +4247,21 @@ static inline VSH_INLINE bool VshRunGroup(XTL::VshDiagnostics::ShaderWordView xb
                                           XTL::VshDiagnostics::VertexShaderOutput* outputs)
 {
     constexpr auto lanes = VshLaneCount<T>;
-    const int count = VshValidatedCount(xboxFunction);
+    unsigned mask = 0;
+    const int count = VshValidatedCount(xboxFunction, &mask);
     if(!count)
         return false;
     T input[16 * 4], position[4], colors[8], texCoords[16];
-    for(int i = 0; i < 16 * 4; ++i)
-        for(std::size_t lane = 0; lane < lanes; ++lane)
-            input[i][lane] = inputs[lane][i];
+    // Transpose only the input registers this program can address.
+    for(; mask; mask &= mask - 1u)
+    {
+        const auto first = std::countr_zero(mask) * 4;
+        if(first > 15 * 4)
+            return false;
+        for(int i = first; i < first + 4; ++i)
+            for(std::size_t lane = 0; lane < lanes; ++lane)
+                input[i][lane] = inputs[lane][i];
+    }
 
     XTL::VshDiagnostics::RasterOutputs raster[lanes];
     if(!VshExecuteProgramInternal(xboxFunction.data() + 1, count, 0, constants, input,

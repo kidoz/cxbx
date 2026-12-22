@@ -2343,6 +2343,36 @@ int RunTests()
         { 12, "SGE" },
     } };
     const NvTestSource vertex0{ 2, 0, false, { 0, 1, 2, 3 } };
+    {
+        auto program = BuildMacDifferentialProgram(1, vertex0);
+        auto values = opcodeInputs;
+        for(unsigned reg = 0; reg < 16; ++reg)
+            values[4 * reg] = static_cast<float>(reg + 1);
+        // Only change the third instruction's vertex field, retaining
+        // the program address and length. Every lane must see the new bank.
+        for(unsigned reg : { 15u, 3u, 0u, 12u, 15u })
+        {
+            program[10] = (program[10] & ~(15u << 9u)) | (reg << 9u);
+            Check(GroupMatchesScalar(program, opcodeHardwareConstants.data(), values.data()),
+                  "sparse vertex inputs follow in-place selector changes");
+        }
+    }
+    // A swizzled dot can replace any one component of an input register.
+    for(DWORD mask : { 1u, 2u, 4u, 8u, 15u })
+    {
+        const NvTestSource unused{};
+        const NvTestSource left{ 1, 1, false, { 3, 0, 2, 2 } };
+        const NvTestSource right{ 1, 2, false, { 1, 2, 3, 3 } };
+        const NvTestSource result{ 1, 1, false, { 0, 1, 2, 3 } };
+        auto program = BuildMacDifferentialProgram(5, left);
+        program.resize(9);
+        AppendNvTestInstruction(program, EncodeNvTestInstruction(
+                                             5, 0, 0, left, right, unused, mask, 1, 0, 0, 9, 0, false));
+        AppendNvTestInstruction(program, EncodeNvTestInstruction(
+                                             1, 0, 0, result, unused, unused, 0, 0, 0, 15, 0, 0, true));
+        Check(GroupMatchesScalar(program, opcodeHardwareConstants.data(), opcodeInputs.data()),
+              "swizzled temporary DP3 reads both operands before a masked write");
+    }
     for(const OpcodeCase& opcodeCase : macCases)
     {
         const std::vector<DWORD> program =
