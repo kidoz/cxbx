@@ -5193,10 +5193,14 @@ struct EmuNv2aSampler
     bool Swizzled;
     bool Bilinear; // mag filter == LINEAR
     bool OwnsSource;
+    bool UsesLinearStorage;
 };
 
 static EmuNv2aSampler g_EmuNv2aSamplerCache[EmuNv2aTextureStageCount] = {};
 static bool g_EmuNv2aSamplerCacheValid[EmuNv2aTextureStageCount] = {};
+// Keep storage, never contents, across linear texture rebinds. Each stage
+// owns its snapshot until invalidation, including during parallel sampling.
+static std::vector<ULONG> g_EmuNv2aLinearPixels[EmuNv2aTextureStageCount];
 
 static void EmuNv2aInvalidateSampler(ULONG Stage)
 {
@@ -5207,7 +5211,10 @@ static void EmuNv2aInvalidateSampler(ULONG Stage)
 
     if(g_EmuNv2aSamplerCache[Stage].Pixels != nullptr)
     {
-        delete[] g_EmuNv2aSamplerCache[Stage].Pixels;
+        if(!g_EmuNv2aSamplerCache[Stage].UsesLinearStorage)
+        {
+            delete[] g_EmuNv2aSamplerCache[Stage].Pixels;
+        }
         g_EmuNv2aSamplerCache[Stage].Pixels = nullptr;
     }
     if(g_EmuNv2aSamplerCache[Stage].OwnsSource &&
@@ -5404,6 +5411,27 @@ static bool EmuNv2aSetupSampler(
         S->Size = cxbx::d3d::CompressedTextureLevelSize(S->Width, S->Height, S->BlockBytes);
     }
     ULONG Host = EmuNv2aHostPointer(Address);
+    // A validated, tightly packed 32-bit image already has the sampler's
+    // layout. Copy it once instead of allocating a second temporary image.
+    constexpr ULONG MaxLinearBytes = 2 * 1024 * 1024;
+    if(!S->Swizzled && S->Kind == 0 && S->SourcePitch == S->Width * sizeof(ULONG) &&
+       S->Size <= MaxLinearBytes && Host && EmuNv2aPushHostSpan(Address, S->Size) == Host)
+    {
+        auto& Pixels = g_EmuNv2aLinearPixels[Stage];
+        const ULONG Count = S->Width * S->Height;
+        if(Pixels.size() < Count)
+        {
+            Pixels.resize(Count);
+        }
+        S->UsesLinearStorage = true;
+        S->Pixels = Pixels.data();
+        memcpy(S->Pixels, reinterpret_cast<const void*>(Host), S->Size);
+        const ULONG CaptureAddress = EmuIsPhysicalMapAddress(Address)
+                                         ? Address
+                                         : EmuPhysicalMapBase + (Address & EmuPhysicalRamMirrorMask);
+        EmuNv2aCaptureMemory(CaptureAddress, reinterpret_cast<BYTE*>(S->Pixels), S->Size);
+        return true;
+    }
     BYTE* Source = nullptr;
     bool OwnsSource = true;
     bool Loaded = false;
