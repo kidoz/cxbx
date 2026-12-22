@@ -40,7 +40,9 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <mutex>
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
@@ -188,6 +190,7 @@ static bool EmuXInputInjectionConfigured()
 {
     char buffer[2] = {};
     return GetEnvironmentVariableA("CXBX_INPUT_STATE", buffer, sizeof(buffer)) != 0 ||
+           GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", buffer, sizeof(buffer)) != 0 ||
            GetEnvironmentVariableA("CXBX_INPUT_STATE_SEQUENCE", buffer,
                                    sizeof(buffer)) != 0;
 }
@@ -1031,8 +1034,13 @@ DWORD WINAPI XTL::EmuXInputGetCapabilities(
 //   CXBX_INPUT_STATE="0x<wButtons>[,A,B,X,Y,Black,White,LT,RT]"
 // Timed format (milliseconds relative to the first XInputGetState call):
 //   CXBX_INPUT_STATE_SEQUENCE="0@0x0;8000@0x10;8200@0x0"
+// CXBX_INPUT_POLL_SEQUENCE uses connected port-zero reads starting at zero.
 static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
 {
+    static std::mutex injectionMutex;
+    const std::lock_guard lock(injectionMutex);
+    static bool byPoll = false;
+    static DWORD poll = 0;
     enum class InjectionMode
     {
         Unchecked,
@@ -1050,21 +1058,22 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     if(mode == InjectionMode::Unchecked)
     {
         char sequenceText[16384] = {};
-        const DWORD sequenceLength = GetEnvironmentVariableA(
-            "CXBX_INPUT_STATE_SEQUENCE", sequenceText, sizeof(sequenceText));
+        byPoll = GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", nullptr, 0) != 0;
+        const char* variable = byPoll ? "CXBX_INPUT_POLL_SEQUENCE" : "CXBX_INPUT_STATE_SEQUENCE";
+        const DWORD sequenceLength = GetEnvironmentVariableA(variable, sequenceText, sizeof(sequenceText));
         if(sequenceLength != 0 && sequenceLength < sizeof(sequenceText))
         {
             if(sequence.Parse(sequenceText))
             {
                 mode = InjectionMode::Sequence;
                 sequenceStartTick = GetTickCount();
-                printf("EmuXapi: timed input injection active (%zu frames)\n",
-                       sequence.Size());
+                printf("EmuXapi: %s input injection active (%zu frames)\n",
+                       byPoll ? "poll" : "timed", sequence.Size());
             }
             else
             {
                 mode = InjectionMode::Off;
-                printf("EmuXapi: invalid CXBX_INPUT_STATE_SEQUENCE; input injection disabled\n");
+                printf("EmuXapi: invalid %s, input injection disabled\n", variable);
             }
         }
         else
@@ -1096,13 +1105,16 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     std::size_t frame = 0;
     if(mode == InjectionMode::Sequence)
     {
-        const DWORD elapsedMs = GetTickCount() - sequenceStartTick;
-        frame = sequence.FrameIndexAt(elapsedMs);
-        injectedState = sequence.StateAt(elapsedMs);
+        const DWORD position = byPoll ? poll : GetTickCount() - sequenceStartTick;
+        if(byPoll && poll < MAXDWORD)
+            ++poll;
+        frame = sequence.FrameIndexAt(position);
+        injectedState = sequence.StateAt(position);
         if(frame != lastFrame)
         {
-            printf("EmuXapi: timed input frame=%zu elapsed=%lu buttons=0x%04X\n",
-                   frame, elapsedMs, injectedState.buttons);
+            printf("EmuXapi: %s input frame=%zu %s=%lu buttons=0x%04X\n",
+                   byPoll ? "poll" : "timed", frame, byPoll ? "poll" : "elapsed",
+                   position, injectedState.buttons);
             fflush(stdout);
         }
     }
@@ -1123,6 +1135,44 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     pState->Gamepad.sThumbRY = injectedState.rightThumbY;
 
     return true;
+}
+
+// Keep transitions only, indexed by successful reads on the replay port.
+static void RecordPortZeroState(const XTL::XINPUT_STATE& state)
+{
+    static const bool enabled = GetEnvironmentVariableA("CXBX_RECORD_PAD", nullptr, 0) != 0;
+    if(!enabled)
+    {
+        return;
+    }
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    static DWORD poll = 0;
+    static unsigned int changes = 0;
+    static XTL::XINPUT_GAMEPAD previous{};
+    const auto& pad = state.Gamepad;
+    if(changes > 256)
+    {
+        return;
+    }
+    const DWORD index = poll++;
+    if(index != 0 && std::memcmp(&previous, &pad, sizeof(pad)) == 0)
+    {
+        return;
+    }
+    if(++changes > 256)
+    {
+        printf("EmuXapi: recording overflow\n");
+    }
+    else
+    {
+        previous = pad;
+        const auto& a = pad.bAnalogButtons;
+        printf("EmuXapi: recorded poll=%lu state=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+               index, pad.wButtons, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
+               pad.sThumbLX, pad.sThumbLY, pad.sThumbRX, pad.sThumbRY);
+    }
+    fflush(stdout);
 }
 
 // ******************************************************************
@@ -1188,6 +1238,10 @@ DWORD WINAPI XTL::EmuXInputGetState(
         }
     }
 
+    if(ret == ERROR_SUCCESS && port == 0 && pState != nullptr)
+    {
+        RecordPortZeroState(*pState);
+    }
     EmuSwapFS(); // XBox FS
 
     return ret;
