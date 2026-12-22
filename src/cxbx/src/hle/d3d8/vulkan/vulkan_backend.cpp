@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <cwchar>
@@ -766,9 +767,45 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     return true;
 }
 
+void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned pitch,
+                 std::uint32_t* out, unsigned copyWidth, unsigned copyHeight)
+{
+    const auto area = FitPresentArea(width, height, copyWidth, copyHeight);
+    if(area.width != copyWidth || area.height != copyHeight)
+    {
+        std::memset(out, 0, static_cast<size_t>(copyWidth) * copyHeight * sizeof(*out));
+    }
+    // Compute the pixel-center mapping once per column. A fixed-size
+    // block also handles wide displays without allocating per frame.
+    constexpr unsigned block = 1024;
+    unsigned columns[block];
+    for(unsigned first = 0; first < area.width; first += block)
+    {
+        const unsigned count = (std::min)(area.width - first, block);
+        if(area.width != width)
+        {
+            for(unsigned x = 0; x < count; ++x)
+                columns[x] = static_cast<unsigned>((2ull * (first + x) + 1) * width / (2ull * area.width));
+        }
+        // The staging allocation can be write-combined. Never read a
+        // previously written row from it, even when scaling duplicates rows.
+        for(unsigned y = 0; y < area.height; ++y)
+        {
+            const auto srcY = static_cast<unsigned>((2ull * y + 1) * height / (2ull * area.height));
+            const auto* row = static_cast<const char*>(pixels) + static_cast<size_t>(srcY) * pitch;
+            auto* dst = out + (area.y + y) * copyWidth + area.x + first;
+            if(area.width == width)
+                std::memcpy(dst, row + first * sizeof(*dst), count * sizeof(*dst));
+            else
+                for(unsigned x = 0; x < count; ++x)
+                    std::memcpy(dst + x, row + columns[x] * sizeof(*dst), sizeof(*dst));
+        }
+    }
+}
+
 static bool PresentFrameInternal(const void* pixels, unsigned int width,
                                  unsigned int height, unsigned int pitch,
-                                 bool forceExternalFrame)
+                                 bool forceExternalFrame, PresentPacing* pacing)
 {
     const std::lock_guard lock(QueueMutex);
     if(!g_Presenter.valid)
@@ -901,36 +938,17 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     // without modifying the guest buffer or the visual reference capture.
     const auto copyWidth = g_Presenter.extent.width;
     const auto copyHeight = g_Presenter.extent.height;
-    const auto area = FitPresentArea(width, height, copyWidth, copyHeight);
     const VkDeviceSize needed = static_cast<VkDeviceSize>(copyWidth) * copyHeight * 4;
     if(needed > SIZE_MAX || !EnsureStagingCapacity(needed))
     {
         g_Presenter.valid = false;
         return false;
     }
-    auto* out = static_cast<std::uint32_t*>(g_Presenter.stagingMapped);
-    if(area.width != copyWidth || area.height != copyHeight)
-    {
-        std::memset(out, 0, static_cast<size_t>(needed));
-    }
-    for(unsigned int y = 0; y < area.height; ++y)
-    {
-        const auto srcY = (2ull * y + 1) * height / (2ull * area.height);
-        const auto* row = static_cast<const char*>(pixels) + static_cast<size_t>(srcY) * pitch;
-        auto* dst = out + (area.y + y) * copyWidth + area.x;
-        if(area.width == width)
-        {
-            std::memcpy(dst, row, width * 4);
-        }
-        else
-        {
-            for(unsigned int x = 0; x < area.width; ++x)
-            {
-                const auto srcX = (2ull * x + 1) * width / (2ull * area.width);
-                std::memcpy(dst + x, row + static_cast<size_t>(srcX) * 4, 4);
-            }
-        }
-    }
+    const auto copyStart = profile.Start();
+    CopyScanout(pixels, width, height, pitch, static_cast<std::uint32_t*>(g_Presenter.stagingMapped),
+                copyWidth, copyHeight);
+    FrameProfile::Duration copyTime{};
+    profile.Stop(copyTime, copyStart);
 
     VkCommandBufferBeginInfo beginInfo = {};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1017,6 +1035,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &g_Presenter.swapchain;
     presentInfo.pImageIndices = &imageIndex;
+    const auto presentStart = profile.Start();
     const VkResult presented = vkQueuePresentKHR(g_Presenter.queue, &presentInfo);
     if(presented == VK_ERROR_OUT_OF_DATE_KHR)
     {
@@ -1038,6 +1057,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
+    profile.Stop(profile.costs.present, presentStart);
+    const auto waitStart = profile.Start();
     // P1 keeps the frame graph trivially synchronous: one upload+copy per
     // present, fully drained before the next frame is recorded. The queue
     // work per frame is a single host-side copy, negligible next to the
@@ -1051,20 +1072,31 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
                height);
     }
     g_Presenter.resizePending = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR;
+    if(profile.enabled)
+    {
+        profile.Stop(profile.costs.wait, waitStart);
+        ++profile.costs.submits;
+        // The raw scanout command buffer has no timestamp queries.
+        profile.costs.lost = true;
+        printf("VKSCANOUT| v=1 frame=%u width=%u height=%u copy=%lld\n",
+               profile.frame, width, height,
+               std::chrono::duration_cast<std::chrono::microseconds>(copyTime).count());
+        profile.Presented();
+    }
     CaptureVisualFrame(pixels, width, height, pitch);
     return true;
 }
 
 bool PresentFrame(const void* pixels, unsigned int width, unsigned int height,
-                  unsigned int pitch)
+                  unsigned int pitch, PresentPacing* pacing)
 {
-    return PresentFrameInternal(pixels, width, height, pitch, false);
+    return PresentFrameInternal(pixels, width, height, pitch, false, pacing);
 }
 
 bool PresentExternalFrame(const void* pixels, unsigned int width,
                           unsigned int height, unsigned int pitch)
 {
-    return PresentFrameInternal(pixels, width, height, pitch, true);
+    return PresentFrameInternal(pixels, width, height, pitch, true, nullptr);
 }
 
 bool PresenterValid()

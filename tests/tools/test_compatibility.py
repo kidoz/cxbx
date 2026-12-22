@@ -239,6 +239,22 @@ class CrossTitleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "no passing Meson result"):
                     check_emulation_fix.build_and_test(self.root, ["host-example"], self.root)
 
+    def test_scanout_windows_require_a_matching_timing_source(self) -> None:
+        attempts = json.loads(self.baseline.read_bytes())["attempts"]
+        path = self.baseline.parent / attempts[-1]["summary"]
+        a, b = compare_runs.load(path), compare_runs.load(path)
+        for run in (a, b):
+            run["provenance"]["host"] = "machine"
+            run["frame_profile"] = {"scanout_windows_ms": [17, 16, 18]}
+        self.assertEqual(compare_runs.timing(a)["frame"]["median"], 17)
+        self.assertEqual(compare_runs.compare(a, b, 5)["verdict"], "match")
+        b["frame_profile"]["scanout_windows_ms"] = [20, 20, 20]
+        self.assertEqual(compare_runs.compare(a, b, 5)["verdict"], "different")
+        b["log"]["frame_windows_ms"] = [
+            {"frame": 17, "replay": 0, "apply": 0, "other": 0, "cpu_draw": 0}
+        ] * 3
+        self.assertIn("different frame timing sources", compare_runs.compare(a, b, 5)["reasons"])
+
     def test_crc_range_requires_all_requested_frames(self) -> None:
         attempts = json.loads(self.baseline.read_bytes())["attempts"]
         path = self.baseline.parent / attempts[-1]["summary"]

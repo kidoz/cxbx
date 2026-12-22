@@ -1035,6 +1035,36 @@ bool Run(const char* scenario, HWND window)
         static_assert(vk::FitPresentArea(640, 480, 320, 480).y == 120);
         static_assert(vk::FitPresentArea(640, 480, 1280, 960).width == 1280);
         static_assert(vk::FitPresentArea(640, 480, 1, 1).height == 1);
+        // Compare padded rows with the original pixel-center formula,
+        // including a partial block and bars on both axes.
+        for(unsigned width : { 1u, 7u, 1024u, 1031u })
+        {
+            constexpr unsigned height = 5;
+            const unsigned pitch = width * 4 + 3;
+            std::vector<std::uint8_t> source(pitch * height);
+            for(size_t i = 0; i < source.size(); ++i)
+                source[i] = static_cast<std::uint8_t>(i);
+            for(unsigned target : { 1u, 5u, width, width * 2, 2063u })
+            {
+                constexpr unsigned rows = 11;
+                const auto area = vk::FitPresentArea(width, height, target, rows);
+                std::vector<std::uint32_t> actual(target * rows, Red);
+                std::vector<std::uint32_t> expected(target * rows);
+                vk::CopyScanout(source.data(), width, height, pitch, actual.data(), target, rows);
+                for(unsigned y = 0; y < area.height; ++y)
+                {
+                    const unsigned sy = (2 * y + 1) * height / (2 * area.height);
+                    for(unsigned x = 0; x < area.width; ++x)
+                    {
+                        const unsigned sx = (2 * x + 1) * width / (2 * area.width);
+                        std::memcpy(&expected[(area.y + y) * target + area.x + x],
+                                    source.data() + sy * pitch + sx * 4, 4);
+                    }
+                }
+                if(actual != expected)
+                    return false;
+            }
+        }
         for(unsigned int i = 0; i < 8; ++i)
         {
             if(!vk::RendererClear(1, (i & 1u) ? Green : Red, 1, 0) ||

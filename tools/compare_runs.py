@@ -58,10 +58,16 @@ def outcome(run: Report) -> str:
 
 def timing(run: Report) -> Report:
     windows = run["log"].get("frame_windows_ms", [])
-    if not windows:
+    raw = (run.get("frame_profile") or {}).get("scanout_windows_ms", [])
+    if not windows and not raw:
         return {}
+    fields: tuple[str, ...] = ("frame", "cpu_draw", "replay", "apply", "other")
     result: Report = {"windows": len(windows)}
-    for k in ("frame", "cpu_draw", "replay", "apply", "other"):
+    if not windows:
+        windows = [{"frame": value} for value in raw]
+        fields = ("frame",)
+        result = {"windows": len(windows), "source": "scanout"}
+    for k in fields:
         values = sorted(float(w[k]) for w in windows)
         if not all(map(math.isfinite, values)) or (k == "frame" and values[0] <= 0):
             raise ValueError("invalid frame window")
@@ -239,6 +245,8 @@ def compare(a: Report, b: Report, budget: float | None = None) -> Report:
             reasons.append("missing or different timing host")
         if min(t.get("windows", 0) for t in metrics) < 3:
             reasons.append("need at least three 128-frame windows per run")
+        elif metrics[0].get("source") != metrics[1].get("source"):
+            reasons.append("different frame timing sources")
         else:
             for stat in ("median", "p95"):
                 x, y = [t["frame"][stat] for t in metrics]

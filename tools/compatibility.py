@@ -278,7 +278,7 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
         return "inconclusive"
     if failures:
         return "fail"
-    if row["performance"] and len(log["frame_windows_ms"]) < 3:
+    if row["performance"] and compare_runs.timing(run).get("windows", 0) < 3:
         return "inconclusive"
     if (row.get("trace") or row.get("trace_trigger")) and run.get("trace", {}).get(
         "status"

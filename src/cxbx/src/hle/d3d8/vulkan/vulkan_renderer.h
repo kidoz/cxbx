@@ -250,6 +250,10 @@ constexpr PresentArea FitPresentArea(unsigned width, unsigned height, unsigned c
     return {(clientWidth - w) / 2, (clientHeight - h) / 2, w, h};
 }
 
+// Scale a validated BGRA snapshot to the swapchain staging extent.
+void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned pitch,
+                 std::uint32_t* out, unsigned copyWidth, unsigned copyHeight);
+
 // Submit the pending batch and the presentation transfer together to the given
 // swapchain image (which transitions to present source). The image is a
 // non-dispatchable Vulkan handle, which is a 64-bit integer on Windows.
