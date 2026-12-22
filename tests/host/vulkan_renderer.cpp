@@ -76,7 +76,7 @@ bool Pixel(unsigned int x, unsigned int y, std::uint32_t expected, bool checkAlp
     return true;
 }
 
-bool Run(const char* scenario)
+bool Run(const char* scenario, HWND window)
 {
     vk::RendererClear(1, Blue, 1, 0);
     if(std::strcmp(scenario, "vertex") == 0)
@@ -1031,10 +1031,26 @@ bool Run(const char* scenario)
     }
     if(std::strcmp(scenario, "present") == 0)
     {
+        static_assert(vk::FitPresentArea(640, 480, 1920, 1080).x == 240);
+        static_assert(vk::FitPresentArea(640, 480, 320, 480).y == 120);
+        static_assert(vk::FitPresentArea(640, 480, 1280, 960).width == 1280);
+        static_assert(vk::FitPresentArea(640, 480, 1, 1).height == 1);
         for(unsigned int i = 0; i < 8; ++i)
         {
             if(!vk::RendererClear(1, (i & 1u) ? Green : Red, 1, 0) ||
                !Draw(8, 8, Blue) ||
+               !vk::PresentFrame(nullptr, 0, 0, 0))
+            {
+                return false;
+            }
+        }
+        // Recreate with bars on opposite axes. Backbuffer readback must
+        // continue to address the original 640 by 480 guest surface.
+        for(int width : { 960, 320 })
+        {
+            if(!SetWindowPos(window, nullptr, 0, 0, width, Height,
+                             SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE) ||
+               !vk::PresentFrame(nullptr, 0, 0, 0) ||
                !vk::PresentFrame(nullptr, 0, 0, 0))
             {
                 return false;
@@ -1322,7 +1338,7 @@ int main(int argc, char** argv)
     }
     const bool ready =
         vk::Initialize(window, true, true) && vk::RendererValid();
-    const bool passed = ready && Run(argv[1]);
+    const bool passed = ready && Run(argv[1], window);
     vk::Shutdown();
     DestroyWindow(window);
     const unsigned int errors = vk::ValidationErrorCount();

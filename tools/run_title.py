@@ -38,6 +38,7 @@ import audio_level
 import audio_regression
 import frame_profile
 import nv2a_capture
+import present_progress
 import tool_config
 import trace_analysis
 import trace_crashes
@@ -490,6 +491,8 @@ def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str,
             if event := re.search(r"EmuXapi: poll input frame=(\d+) poll=(\d+)", line):
                 if len(summary["input_polls"]) <= 256:
                     summary["input_polls"].append([int(event[1]), int(event[2])])
+            if line.startswith("VULKAN| progress "):
+                present_progress.observe(summary, line)
             if line.startswith("VULKAN| visual frame="):
                 capture = re.match(r"VULKAN\| visual frame=(\d+) source=(target|upload) ", line)
                 if capture and len(summary["visual_sources"]) < 64:
@@ -654,6 +657,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--frame-profile", action="store_true", help="measure Vulkan frames and write frames.html"
     )
+    ap.add_argument(
+        "--present-max-gap-seconds",
+        type=float,
+        help="check for presentation stalls and save the first stalled log tail",
+    )
+    ap.add_argument("--present-max-slowdown-percent", type=float)
     ap.add_argument("--scenario", default="", help="name of the scenario being measured")
     ap.add_argument("--record-pad", action="store_true", help="save port-zero transitions by poll")
     ap.add_argument("--visual-tolerance", type=int, nargs=2, metavar=("DELTA", "PIXELS"))
@@ -686,6 +695,16 @@ def main(argv: list[str] | None = None) -> int:
         "--keep-temp", action="store_true", help="retain this run's private temporary directory"
     )
     args = ap.parse_args(argv)
+    args.present = {
+        key: value
+        for key in ("max_gap_seconds", "max_slowdown_percent")
+        if (value := getattr(args, "present_" + key)) is not None
+    }
+    if args.present:
+        try:
+            present_progress.validate(args.present)
+        except ValueError as exc:
+            ap.error(str(exc))
     audio_checks: dict[str, Any] = {
         key: value
         for key in ("min_active_seconds", "max_peak_db", "max_underruns")
@@ -779,6 +798,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     # Never inherit a request to record player input or write renderer captures.
     env.pop("CXBX_RECORD_PAD", None)
     env.pop("CXBX_VISUAL_FRAMES", None)
+    env.pop("CXBX_PRESENT_STATS", None)
     env.pop("CXBX_VK_PROFILE", None)
     env.update(PROFILES[args.profile])
     xbe_info = read_xbe_info(xbe)
@@ -801,6 +821,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         env["CXBX_FRAME_PROFILE"] = "1"
     if args.visual_frame:
         env["CXBX_VISUAL_FRAMES"] = ",".join(map(str, args.visual_frame))
+    if args.present:
+        env["CXBX_PRESENT_STATS"] = "1"
     if args.record_pad or env.get("CXBX_INPUT_POLL_SEQUENCE"):
         env["CXBX_RECORD_PAD"] = "1"
     if args.crc_range:
@@ -927,13 +949,19 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
         shots: list[dict[str, Any]] = []
         shots_taken, exited_early, stopped_on_visible = 0, False, False
+        stall: dict[str, Any] | None = None
+        limit = args.present.get("max_gap_seconds")
         for i, when in enumerate([*shot_times, args.seconds]):
-            remaining = when - (time.monotonic() - started)
-            if remaining > 0:
+            while (remaining := when - (time.monotonic() - started)) > 0:
+                monitor = bool(limit and stall is None)
                 try:
-                    p.wait(timeout=remaining)
+                    p.wait(timeout=min(remaining, 0.5) if monitor else remaining)
+                    break
                 except subprocess.TimeoutExpired:
-                    pass
+                    if monitor:
+                        stall = present_progress.capture_stall(
+                            logpath, present_progress.tick_ms(), limit
+                        )
             if p.poll() is not None:
                 exited_early = True
                 print(f"  [{time.monotonic() - started:4.0f}s] guest exited (code {p.returncode}).")
@@ -964,6 +992,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                     break
 
         alive = time.monotonic() - started
+        end_tick = present_progress.tick_ms() if args.present else None
     finally:
         launcher_exit = p.poll()
         if launcher_exit is None:
@@ -1038,6 +1067,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "scenario": args.scenario,
         "settings": {
             "seconds": args.seconds,
+            **({"present": args.present} if args.present else {}),
             "shots": args.shots,
             "isolated_data": args.isolated_data,
             **({"data_root": str(args.data_root)} if args.data_root is not None else {}),
@@ -1072,6 +1102,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "environment_overrides": env_overrides,
         "started_at": started_at,
         "elapsed_seconds": round(alive, 3),
+        **({"end_tick_ms": end_tick} if end_tick is not None else {}),
         "outcome": outcome,
         "guest_found": guest is not None,
         "guest_exited_early": exited_early,
@@ -1084,6 +1115,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "pushbuffer_capture": capture_summary,
         "audio": audio,
     }
+    if stall:
+        summary["stall"] = stall
     if env.get("CXBX_VK_PROFILE") == "1":
         try:
             summary["frame_profile"] = frame_profile.write(outdir, title_key)

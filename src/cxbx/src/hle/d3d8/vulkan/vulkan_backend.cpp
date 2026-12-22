@@ -20,6 +20,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES
 #include <volk.h>
+#include "frame_profile.h"
 
 namespace cxbx
 {
@@ -43,7 +44,7 @@ struct PresenterState
     bool valid = false;
     bool presenting = false; // logged once on the first successful frame
     bool debugUtils = false; // VK_EXT_debug_utils labels/object names active
-    bool extentWarned = false;
+    bool resizePending = false;
     VkInstance instance = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -68,11 +69,56 @@ struct PresenterState
 
 PresenterState g_Presenter;
 
+// The guest can present from a different thread than the window owner.
+// Win32 reports the surface extent in the calling thread's DPI context.
+struct PresentDpiScope
+{
+    DPI_AWARENESS_CONTEXT previous =
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    ~PresentDpiScope()
+    {
+        if(previous)
+        {
+            SetThreadDpiAwarenessContext(previous);
+        }
+    }
+};
+
+// Both presentation paths finish under QueueMutex. Keep the longest gap even
+// when a stalled title resumes between two log samples.
+void RecordPresentProgress()
+{
+    static const bool enabled = GetEnvironmentVariableA("CXBX_PRESENT_STATS", nullptr, 0) != 0;
+    if(!enabled)
+    {
+        return;
+    }
+    static ULONGLONG count = 0;
+    static ULONGLONG previous = 0;
+    static ULONGLONG lastReport = 0;
+    static ULONGLONG longest = 0;
+    const ULONGLONG now = GetTickCount64();
+    if(count != 0 && now - previous > longest)
+    {
+        longest = now - previous;
+    }
+    previous = now;
+    ++count;
+    if(count <= 3 || now - lastReport >= 500)
+    {
+        printf("VULKAN| progress count=%llu tick_ms=%llu longest_ms=%llu\n", count, now, longest);
+        fflush(stdout);
+        lastReport = now;
+    }
+}
+
 // Count successful presents under QueueMutex. Sample the source, never the
 // desktop, so an occluding window cannot become a regression reference.
 void CaptureVisualFrame(const void* pixels, unsigned int width,
                         unsigned int height, unsigned int pitch)
 {
+    RecordPresentProgress();
     static char selection[768] = {};
     static const DWORD length = GetEnvironmentVariableA(
         "CXBX_VISUAL_FRAMES", selection, sizeof(selection));
@@ -730,6 +776,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
+    const PresentDpiScope dpi;
     // Render path: the renderer owns the frame content; the caller's
     // pixels are ignored and the render target is the present source. A
     // raw-NV2A title never feeds that renderer, so its scanout snapshot is
@@ -741,42 +788,34 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
-    unsigned int copyWidth = 0;
-    unsigned int copyHeight = 0;
-    if(!renderPath)
+    if(!renderPath && (width > pitch / 4 || height > SIZE_MAX / pitch))
     {
-        // Staging rows are the source pitch; the copy region is the overlap
-        // of the frame and the swapchain extent. They match whenever the
-        // window was not resized; a 1:1 top-left copy is the P1 behavior
-        // otherwise.
-        copyWidth =
-            width < g_Presenter.extent.width ? width : g_Presenter.extent.width;
-        copyHeight = height < g_Presenter.extent.height
-                         ? height
-                         : g_Presenter.extent.height;
-        if((copyWidth < width || copyHeight < height) &&
-           !g_Presenter.extentWarned)
-        {
-            g_Presenter.extentWarned = true;
-            printf("VULKAN| frame %ux%u exceeds surface %ux%u; presenting the "
-                   "top-left region (resize recreation lands with P2)\n",
-                   width, height, g_Presenter.extent.width,
-                   g_Presenter.extent.height);
-        }
-
-        const VkDeviceSize needed = static_cast<VkDeviceSize>(pitch) * height;
-        if(!EnsureStagingCapacity(needed))
-        {
-            g_Presenter.valid = false;
-            return false;
-        }
-        memcpy(g_Presenter.stagingMapped, pixels, static_cast<size_t>(needed));
+        return false;
     }
 
     // One bounded recreation attempt: an out-of-date swapchain is rebuilt
     // and the frame is retried; anything else hands presentation back to
     // d3d8. Failures after a successful acquire latch the presenter off, so
     // a consumed semaphore can never be signaled twice.
+    if(g_Presenter.resizePending)
+    {
+        VkSurfaceCapabilitiesKHR caps;
+        if(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_Presenter.physicalDevice,
+                                                     g_Presenter.surface, &caps) == VK_SUCCESS &&
+           caps.currentExtent.width && caps.currentExtent.height &&
+           (caps.currentExtent.width != g_Presenter.extent.width ||
+            caps.currentExtent.height != g_Presenter.extent.height))
+        {
+            DestroyFrameObjects();
+            if(!CreateFrameObjects())
+            {
+                g_Presenter.valid = false;
+                return false;
+            }
+        }
+        g_Presenter.resizePending = false;
+    }
+    const auto acquireStart = profile.Start();
     bool recreated = false;
     unsigned int imageIndex = 0;
     VkResult acquired = VK_INCOMPLETE;
@@ -808,6 +847,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
 
     if(renderPath)
     {
+        profile.Stop(profile.costs.acquire, acquireStart);
         // Submit the pending render batch, copy the target into the
         // acquired swapchain image (renderer transitions it to present
         // source), then hand the image to the presentation engine.
@@ -825,6 +865,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         renderPresent.swapchainCount = 1;
         renderPresent.pSwapchains = &g_Presenter.swapchain;
         renderPresent.pImageIndices = &imageIndex;
+        const auto presentStart = profile.Start();
         const VkResult presentedRender =
             vkQueuePresentKHR(g_Presenter.queue, &renderPresent);
         if(presentedRender == VK_ERROR_OUT_OF_DATE_KHR)
@@ -849,8 +890,46 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
             g_Presenter.presenting = true;
             printf("VULKAN| presenting the render target via swapchain\n");
         }
+        g_Presenter.resizePending = acquired == VK_SUBOPTIMAL_KHR || presentedRender == VK_SUBOPTIMAL_KHR;
+        profile.Stop(profile.costs.present, presentStart);
+        profile.Presented();
         CaptureVisualFrame(nullptr, 0, 0, 0);
         return true;
+    }
+
+    // The acquired extent may have changed on retry. Fit raw scanout to it
+    // without modifying the guest buffer or the visual reference capture.
+    const auto copyWidth = g_Presenter.extent.width;
+    const auto copyHeight = g_Presenter.extent.height;
+    const auto area = FitPresentArea(width, height, copyWidth, copyHeight);
+    const VkDeviceSize needed = static_cast<VkDeviceSize>(copyWidth) * copyHeight * 4;
+    if(needed > SIZE_MAX || !EnsureStagingCapacity(needed))
+    {
+        g_Presenter.valid = false;
+        return false;
+    }
+    auto* out = static_cast<std::uint32_t*>(g_Presenter.stagingMapped);
+    if(area.width != copyWidth || area.height != copyHeight)
+    {
+        std::memset(out, 0, static_cast<size_t>(needed));
+    }
+    for(unsigned int y = 0; y < area.height; ++y)
+    {
+        const auto srcY = (2ull * y + 1) * height / (2ull * area.height);
+        const auto* row = static_cast<const char*>(pixels) + static_cast<size_t>(srcY) * pitch;
+        auto* dst = out + (area.y + y) * copyWidth + area.x;
+        if(area.width == width)
+        {
+            std::memcpy(dst, row, width * 4);
+        }
+        else
+        {
+            for(unsigned int x = 0; x < area.width; ++x)
+            {
+                const auto srcX = (2ull * x + 1) * width / (2ull * area.width);
+                std::memcpy(dst + x, row + static_cast<size_t>(srcX) * 4, 4);
+            }
+        }
     }
 
     VkCommandBufferBeginInfo beginInfo = {};
@@ -886,7 +965,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
 
     VkBufferImageCopy region = {};
     region.bufferOffset = 0;
-    region.bufferRowLength = pitch / 4; // BGRA texel row length
+    region.bufferRowLength = copyWidth;
     region.bufferImageHeight = 0;
     region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.imageSubresource.mipLevel = 0;
@@ -971,7 +1050,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         printf("VULKAN| presenting via swapchain (frame upload %ux%u)\n", width,
                height);
     }
-    CaptureVisualFrame(pixels, copyWidth, copyHeight, pitch);
+    g_Presenter.resizePending = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR;
+    CaptureVisualFrame(pixels, width, height, pitch);
     return true;
 }
 
@@ -1062,7 +1142,7 @@ void Shutdown()
     g_Presenter.queue = VK_NULL_HANDLE;
     g_Presenter.valid = false;
     g_Presenter.presenting = false;
-    g_Presenter.extentWarned = false;
+    g_Presenter.resizePending = false;
     volkFinalize();
 }
 

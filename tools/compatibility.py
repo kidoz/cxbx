@@ -19,6 +19,7 @@ import audio_regression
 import compare_runs
 import compat_dashboard
 import diagnose
+import present_progress
 import run_title
 import tool_config
 import trace_analysis
@@ -60,6 +61,7 @@ def scenarios(path: Path) -> list[Row]:
             "no_title_profile",
             "repeat",
             "performance",
+            "present",
             "trace",
             "trace_trigger",
             "compact_mmio",
@@ -161,6 +163,12 @@ def scenarios(path: Path) -> list[Row]:
         ]
         if s.get("no_title_profile"):
             argv.append("--no-title-profile")
+        if "present" in s:
+            present_progress.validate(s["present"])
+            if "CXBX_PRESENT_STATS" in env:
+                raise ValueError("present checks manage CXBX_PRESENT_STATS")
+            for key, value in s["present"].items():
+                argv.extend(["--present-" + key.replace("_", "-"), str(value)])
         if s.get("record_pad"):
             if "input" not in s or s.get("performance"):
                 raise ValueError("record_pad requires a timed, functional input scenario")
@@ -221,6 +229,7 @@ def scenarios(path: Path) -> list[Row]:
                 "input": "input" in s or "poll_input" in s,
                 "polls": [[index, frame[0]] for index, frame in enumerate(s.get("poll_input", []))],
                 "performance": s.get("performance", False),
+                "present": s.get("present"),
                 "trace": s.get("trace"),
                 "trace_trigger": s.get("trace_trigger"),
             }
@@ -234,6 +243,13 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
     if state in ("unknown", "launch failed", "launcher error"):
         return "inconclusive"
     if state != row["expect"] or log["checkpoints"] != row["checkpoints"]:
+        return "fail"
+    if row.get("present") != run.get("settings", {}).get("present"):
+        return "inconclusive"
+    unavailable, stalled = present_progress.check(run)
+    if unavailable:
+        return "inconclusive"
+    if stalled:
         return "fail"
     if row["input"] and not log["input_active"]:
         return "inconclusive"
@@ -358,6 +374,11 @@ def execute(
                 if rc or len(paths) != 1:
                     raise ValueError("runner failed or did not produce exactly one summary")
                 run = compare_runs.load(paths[0])
+                if row.get("present"):
+                    attempt["presents"] = present_progress.metrics(run)
+                    unavailable, stalled = present_progress.check(run)
+                    if unavailable or stalled:
+                        attempt["present_issue"] = unavailable or stalled
                 if issue := compare_runs.replay_issue(run):
                     attempt["replay_issue"] = issue
                 if "trace" in run:

@@ -228,7 +228,29 @@ bool RendererWriteTargetPixels(void* key, const void* source, unsigned int pitch
 bool RendererComposeOverlay(const void* pixels, unsigned int width,
                             unsigned int height, unsigned int pitch);
 
-// Submits the pending batch, then copies the target into the given
+struct PresentArea
+{
+    unsigned x, y, width, height;
+};
+
+// Fit the complete guest image into the client area without stretching it.
+constexpr PresentArea FitPresentArea(unsigned width, unsigned height, unsigned clientWidth,
+                                     unsigned clientHeight)
+{
+    if(!width || !height || !clientWidth || !clientHeight)
+    {
+        return {};
+    }
+    const auto horizontal = static_cast<std::uint64_t>(clientWidth) * height;
+    const auto vertical = static_cast<std::uint64_t>(clientHeight) * width;
+    unsigned w = horizontal > vertical ? static_cast<unsigned>(vertical / height) : clientWidth;
+    unsigned h = horizontal > vertical ? clientHeight : static_cast<unsigned>(horizontal / width);
+    w = w ? w : 1;
+    h = h ? h : 1;
+    return {(clientWidth - w) / 2, (clientHeight - h) / 2, w, h};
+}
+
+// Submit the pending batch and the presentation transfer together to the given
 // swapchain image (which transitions to present source). The image is a
 // non-dispatchable Vulkan handle, which is a 64-bit integer on Windows.
 // The copy submission consumes acquireSemaphore before touching the image,

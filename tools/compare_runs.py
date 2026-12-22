@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import audio_regression
+import present_progress
 import run_title
 import visual_frames
 
@@ -152,6 +153,7 @@ def compare(a: Report, b: Report, budget: float | None = None) -> Report:
     pa, pb = a.get("provenance", {}), b.get("provenance", {})
     reasons = input_mismatches(a, b)
     changes: Report = {}
+    present_progress.compare(a, b, changes, reasons)
     for run in (a, b):
         missing, failures = audio_regression.check(run)
         reasons.extend(missing)
@@ -246,6 +248,7 @@ def compare(a: Report, b: Report, budget: float | None = None) -> Report:
         not (
             la.get("checkpoints")
             or selected
+            or a.get("settings", {}).get("present")
             or la.get("nv2a_crc")
             or la.get("nv2a_draws_per_frame")
             or budget is not None

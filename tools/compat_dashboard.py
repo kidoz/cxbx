@@ -64,7 +64,15 @@ def render_row(folder: Path, attempt: Row) -> str:
     run = (folder / attempt.get("summary", "")).parent
     links = [link(folder, trial / "runner.txt", "Runner")]
     if "summary" in attempt:
-        for name in ("summary.json", "run.log", "diagnosis.json", "trace.html", "controller.toml"):
+        for name in (
+            "summary.json",
+            "run.log",
+            "diagnosis.json",
+            "trace.html",
+            "frames.html",
+            "stall.log",
+            "controller.toml",
+        ):
             links.append(link(folder, run / name, name))
     info = attempt.get("diagnosis", {})
     shot = info.get("shot")
@@ -82,6 +90,16 @@ def render_row(folder: Path, attempt: Row) -> str:
     notes.extend(attempt.get("visual_issues", []))
     if issue := attempt.get("replay_issue"):
         notes.append(issue)
+    if issue := attempt.get("present_issue"):
+        notes.append(issue)
+    if stats := attempt.get("presents"):
+        notes.append(
+            f"{stats['count']} presents sampled, longest observed gap {stats['gap_seconds']:.2f} s"
+        )
+        if stats.get("frame_ms"):
+            notes.append(
+                f"Mean {stats['frame_ms']:.2f} ms ({1000 / stats['frame_ms']:.1f} presents/s)"
+            )
     if audio := attempt.get("audio"):
         if audio.get("active_seconds") is not None:
             notes.append(f"Audio active {audio['active_seconds']} s, peak {audio['peak_db']} dBFS")
@@ -91,6 +109,10 @@ def render_row(folder: Path, attempt: Row) -> str:
     if "error" in attempt:
         notes.insert(0, attempt["error"])
     if changes := comparison.get("changes"):
+        if "present_slowdown_percent" in changes:
+            notes.append(
+                f"Mean present interval increased by {changes['present_slowdown_percent']}%"
+            )
         if diff := changes.get("visual"):
             notes.append(
                 f"Present {diff['frame']} changed in {len(diff['changed_tiles_xy'])}/64 tiles"

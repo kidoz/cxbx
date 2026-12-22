@@ -913,7 +913,76 @@ struct TargetReadback
     unsigned int pitch;
 };
 
-bool SubmitFrame(const TargetReadback* readback = nullptr)
+struct PresentTarget
+{
+    VkImage image;
+    unsigned width, height;
+    VkSemaphore acquired;
+};
+
+void RecordPresentation(const PresentTarget& target)
+{
+    const VkImage swapchainImage = target.image;
+    VkImageMemoryBarrier toDst = {};
+    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.image = swapchainImage;
+    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDst.subresourceRange.levelCount = 1;
+    toDst.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toDst);
+
+    if(target.width == g_R.width && target.height == g_R.height)
+    {
+        VkImageCopy region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = region.srcSubresource;
+        region.extent = {g_R.width, g_R.height, 1};
+        vkCmdCopyImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL,
+                       swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    else
+    {
+        const auto area = FitPresentArea(g_R.width, g_R.height, target.width, target.height);
+        if(area.width != target.width || area.height != target.height)
+        {
+            const VkClearColorValue black = {{0, 0, 0, 1}};
+            vkCmdClearColorImage(g_R.commandBuffer, swapchainImage,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &toDst.subresourceRange);
+            VkMemoryBarrier writes{};
+            writes.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            writes.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            writes.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &writes, 0, nullptr, 0, nullptr);
+        }
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstSubresource = blit.srcSubresource;
+        blit.srcOffsets[1] = {static_cast<int>(g_R.width), static_cast<int>(g_R.height), 1};
+        blit.dstOffsets[0] = {static_cast<int>(area.x), static_cast<int>(area.y), 0};
+        blit.dstOffsets[1] = {static_cast<int>(area.x + area.width), static_cast<int>(area.y + area.height), 1};
+        vkCmdBlitImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL, swapchainImage,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    }
+
+    VkImageMemoryBarrier toPresent = toDst;
+    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toPresent.dstAccessMask = 0;
+    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
+                         0, nullptr, 1, &toPresent);
+}
+
+bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* target = nullptr)
 {
     if(!g_R.frameOpen)
     {
@@ -942,6 +1011,14 @@ bool SubmitFrame(const TargetReadback* readback = nullptr)
         vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
     }
+    if(target)
+    {
+        RecordPresentation(*target);
+    }
+    if(profile.queries)
+    {
+        vkCmdWriteTimestamp(g_R.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profile.queries, 1);
+    }
     EndFrameLabel();
     if(vkEndCommandBuffer(g_R.commandBuffer) != VK_SUCCESS)
     {
@@ -951,6 +1028,13 @@ bool SubmitFrame(const TargetReadback* readback = nullptr)
     }
     VkSubmitInfo submit = {};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    if(target)
+    {
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &target->acquired;
+        submit.pWaitDstStageMask = &waitStage;
+    }
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &g_R.commandBuffer;
     if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
@@ -5635,76 +5719,9 @@ bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
     {
         return false;
     }
-    if(!SubmitFrame())
-    {
-        g_R.valid = false;
-        return false;
-    }
-    VkCommandBufferBeginInfo begin = {};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    if(vkBeginCommandBuffer(g_R.commandBuffer, &begin) != VK_SUCCESS)
-    {
-        g_R.valid = false;
-        return false;
-    }
-
-    const unsigned int copyWidth =
-        imageWidth < g_R.width ? imageWidth : g_R.width;
-    const unsigned int copyHeight =
-        imageHeight < g_R.height ? imageHeight : g_R.height;
-
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = swapchainImage;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-
-    VkImageCopy region = {};
-    region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.srcSubresource.layerCount = 1;
-    region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.dstSubresource.layerCount = 1;
-    region.extent = { copyWidth, copyHeight, 1 };
-    vkCmdCopyImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL,
-                   swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                   &region);
-
-    VkImageMemoryBarrier toPresent = toDst;
-    toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toPresent.dstAccessMask = 0;
-    toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
-                         0, nullptr, 1, &toPresent);
-    vkEndCommandBuffer(g_R.commandBuffer);
-    VkSubmitInfo submit = {};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    const VkSemaphore acquireSemaphore = static_cast<VkSemaphore>(acquireSemaphoreHandle);
-    // Include the layout transition, not just the later transfer access.
-    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    submit.waitSemaphoreCount = 1;
-    submit.pWaitSemaphores = &acquireSemaphore;
-    submit.pWaitDstStageMask = &waitStage;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
-    {
-        g_R.valid = false;
-        return false;
-    }
-    if(vkQueueWaitIdle(g_R.queue) != VK_SUCCESS)
+    const PresentTarget target{swapchainImage, imageWidth, imageHeight,
+                               static_cast<VkSemaphore>(acquireSemaphoreHandle)};
+    if(!OpenFrame() || !SubmitFrame(nullptr, &target))
     {
         g_R.valid = false;
         return false;

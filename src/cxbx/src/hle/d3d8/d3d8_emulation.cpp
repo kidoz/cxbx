@@ -2536,16 +2536,19 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
         {
             DWORD dwStyle = WS_OVERLAPPEDWINDOW;
 
-            int nTitleHeight = GetSystemMetrics(SM_CYCAPTION);
-            int nBorderWidth = GetSystemMetrics(SM_CXSIZEFRAME);
-            int nBorderHeight = GetSystemMetrics(SM_CYSIZEFRAME);
-
+            // Match the Vulkan surface to physical client pixels, including
+            // on a scaled desktop. Guest backbuffer dimensions stay unchanged.
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            const UINT dpi = GetDpiForSystem();
             int x = 100, y = 100, nWidth = 640, nHeight = 480;
-
-            nWidth += nBorderWidth * 2;
-            nHeight += nBorderHeight * 2 + nTitleHeight;
-
             sscanf(g_XBVideo.GetVideoResolution(), "%d x %d", &nWidth, &nHeight);
+            RECT client = { 0, 0, MulDiv(nWidth, static_cast<int>(dpi), 96),
+                             MulDiv(nHeight, static_cast<int>(dpi), 96) };
+            if(AdjustWindowRectExForDpi(&client, dwStyle, FALSE, 0, dpi))
+            {
+                nWidth = client.right - client.left;
+                nHeight = client.bottom - client.top;
+            }
 
             if(EmuHostFullscreen())
             {
