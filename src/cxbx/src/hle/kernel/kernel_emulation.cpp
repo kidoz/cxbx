@@ -1153,6 +1153,9 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE ObjectHandle, PVOI
         return STATUS_SUCCESS;
     }
 
+    // Both allocations below enter the host CRT. Keep pseudo-handle lookup
+    // above on guest FS, and restore guest FS after releasing the host lock.
+    EmuSwapFS();
     if(EmuIsThreadObjectType(ObjectType))
     {
         EmuThreadObjectHeader* ThreadHeader = new EmuThreadObjectHeader;
@@ -1171,6 +1174,7 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE ObjectHandle, PVOI
         }
         ThreadHeader->Thread.UniqueThread = GetThreadId(ObjectHandle);
         *Object = &ThreadHeader->Thread;
+        EmuSwapFS();
         return STATUS_SUCCESS;
     }
 
@@ -1182,6 +1186,7 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE ObjectHandle, PVOI
     Header->Flags = EmuGenericObjectMagic;
     *Object = &Header->Body;
 
+    EmuSwapFS();
     return STATUS_SUCCESS;
 }
 
@@ -1339,7 +1344,11 @@ extern "C" VOID __fastcall EmuObfDereferenceObject(PVOID Object)
         Header->PointerCount--;
 
     if(Header->PointerCount == 0 && Header->HandleCount == 0)
+    {
+        EmuSwapFS();
         EmuReleaseObjectStorage(Object, Header);
+        EmuSwapFS();
+    }
 }
 
 extern "C" VOID __fastcall EmuObfReferenceObject(PVOID Object)
