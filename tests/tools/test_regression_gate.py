@@ -173,6 +173,42 @@ class AudioRegressionTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
+    def test_related_suites_and_conservative_fallback(self) -> None:
+        tests = set(regression_gate.DEFAULT_TESTS) | {
+            "host-nv2a-device-state",
+            "host-vsh-recompiler",
+            "host-d3d-present",
+            "host-dsound-voice-model",
+            "host-null-audio",
+            "host-guest-file-path",
+            "host-launcher-session",
+            "host-nvnet",
+        }
+        selected = regression_gate.select_tests(
+            ["src/cxbx/src/hle/d3d8/vulkan/combiner.frag", "tests/suite/probes/ds_notify/main.cpp"],
+            tests,
+        )
+        self.assertIn("host-vsh-recompiler", selected)
+        self.assertIn("host-nv2a-device-state", selected)
+        self.assertIn("host-dsound-voice-model", selected)
+        self.assertIn("host-null-audio", selected)
+        self.assertNotIn("host-guest-file-path", selected)
+        self.assertEqual(selected, sorted(set(selected)))
+        selected = regression_gate.select_tests(["kernel/a.cpp", "hle/xapi/b.cpp"], tests)
+        self.assertIn("host-guest-file-path", selected)
+        self.assertIn("host-launcher-session", selected)
+        self.assertNotIn("host-nvnet", selected)
+        for path in ("meson.build", "include/shared.h"):
+            self.assertEqual(regression_gate.select_tests([path], tests), sorted(tests))
+
+    def test_staged_paths_and_worktree_paths_are_separate(self) -> None:
+        with patch("regression_gate.subprocess.check_output", return_value=b"a b.cpp\0") as git:
+            self.assertEqual(regression_gate.changed_files(True), ["a b.cpp"])
+            self.assertIn("--cached", git.call_args.args[0])
+            self.assertEqual(git.call_count, 1)
+        with patch("regression_gate.subprocess.check_output", side_effect=[b"a.cpp\0", b"b.cpp\0"]):
+            self.assertEqual(regression_gate.changed_files(False), ["a.cpp", "b.cpp"])
+
     def test_mixed_results_and_invalid_evidence_skip_bisection(self) -> None:
         passed = {"name": "demo", "status": "pass", "comparison": {"verdict": "match"}}
         failed = {"name": "demo", "status": "different", "comparison": {"verdict": "different"}}

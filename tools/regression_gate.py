@@ -8,12 +8,141 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 import check_emulation_fix
 import compatibility
+import nightly_regression
+import run_title
 
 DEFAULT_TESTS = ["host-input-translation", "host-nv2a-pgraph-transform-state"]
+
+# Select related subsystems together. A D3D8 change can reach the same
+# vertex or texture code as a raw NV2A submission.
+GRAPHICS = ("d3d-", "nv2a-", "vsh-", "psh-", "yuy2-")
+AUDIO = ("dsound-", "pcm-", "xbox-adpcm", "null-audio")
+KERNEL = ("stack-", "system-memory-", "seh-", "fs-content-", "guest-file-", "pci-")
+
+
+def changed_files(staged: bool) -> list[str]:
+    # Disable rename detection so moving code across subsystems covers both.
+    commands = [
+        ["diff", "--name-only", "--no-renames", "-z", "--cached" if staged else "HEAD", "--"]
+    ]
+    if not staged:
+        commands.append(["ls-files", "--others", "--exclude-standard", "-z", "--"])
+    paths: list[str] = []
+    for command in commands:
+        data = subprocess.check_output(["git", *command], timeout=30)
+        paths.extend(os.fsdecode(path) for path in data.split(b"\0") if path)
+    return paths
+
+
+def subsystem(path: str) -> str | None:
+    name = path.lower().replace("\\", "/")
+    if name.endswith(("meson.build", "meson_options.txt", "meson.options", ".wrap", ".ini")):
+        return "shared"
+    if not name.endswith(
+        (
+            ".cpp",
+            ".c",
+            ".h",
+            ".hpp",
+            ".inl",
+            ".inc",
+            ".vert",
+            ".frag",
+            ".asm",
+            ".glsl",
+            ".comp",
+            ".xbe",
+        )
+    ):
+        return None
+    parts = name.split("/")
+    stem = parts[-1].split(".")[0]
+    if "probes" in parts:
+        stem = parts[parts.index("probes") + 1]
+    if "nv2a" in parts or stem.startswith(("nv2a", "vsh", "psh")):
+        return "nv2a"
+    if "vulkan" in parts or stem.startswith("vulkan"):
+        return "vulkan"
+    if "d3d8" in parts or stem.startswith(("d3d", "yuy2")):
+        return "d3d8"
+    if "audio" in parts or stem.startswith(
+        ("dsound", "ds_", "xact", "pcm", "xbox_adpcm", "null_audio", "process_loopback")
+    ):
+        return "audio"
+    if {"xapi", "input"} & set(parts) or stem.startswith(("xapi", "input", "xinput")):
+        return "input"
+    if "kernel" in parts or stem.startswith("kernel"):
+        return "kernel"
+    return "shared"
+
+
+SUITES = {
+    "nv2a": GRAPHICS,
+    "vulkan": GRAPHICS,
+    "d3d8": GRAPHICS,
+    "audio": AUDIO,
+    "input": ("input-", "launcher-"),
+    "kernel": KERNEL,
+}
+
+
+def select_tests(paths: list[str], available: set[str]) -> list[str]:
+    tests = set(DEFAULT_TESTS)
+    for path in paths:
+        area = subsystem(path)
+        if area == "shared":
+            return sorted(tests | available)
+        if area:
+            tests.update(t for t in available if t.removeprefix("host-").startswith(SUITES[area]))
+    return sorted(tests)
+
+
+def impact(paths: list[str]) -> compatibility.Row:
+    """Prioritize scenarios by configured code path, retaining other titles as controls."""
+    files = {path: area for path in paths if (area := subsystem(path))}
+    areas = set(files.values())
+    selected = set(areas)
+    if "shared" in areas:
+        selected.update(SUITES)
+    if selected & {"d3d8", "nv2a", "vulkan"}:
+        selected.update({"d3d8", "nv2a", "vulkan"})
+    probes = []
+    for plan in (nightly_regression.SHARED, nightly_regression.AUDIO):
+        for row in tomllib.loads(plan.read_text(encoding="utf-8-sig"))["scenario"]:
+            if subsystem(row["xbe"]) in selected:
+                probes.append(row["name"])
+    games = []
+    for game in tomllib.loads(nightly_regression.GAMES.read_text(encoding="utf-8-sig"))["scenario"]:
+        profile = run_title.TITLE_PROFILES.get(game["title_id"].lower(), {})
+        direct = bool(areas - {"nv2a", "d3d8"})
+        direct |= "nv2a" in areas and profile.get("CXBX_NV2A_RASTER") == "1"
+        direct |= "d3d8" in areas and "D3D8" not in profile.get("CXBX_HLE_SKIP", "").split(",")
+        if areas:
+            games.append(
+                {
+                    "name": game["name"],
+                    "goal": game["review_goal"],
+                    "priority": "primary" if direct else "control",
+                }
+            )
+    return {"files": files, "subsystems": sorted(areas), "probes": probes, "games": games}
+
+
+def affected_tests(build: Path, paths: list[str]) -> list[str]:
+    entries = json.loads((build / "meson-info/intro-tests.json").read_bytes())
+    available = {
+        row["name"]
+        for row in entries
+        if row["name"].startswith("host-") and row["suite"] == ["cxbx"]
+    }
+    if not available:
+        raise ValueError("no ordinary Meson host tests found")
+    return select_tests(paths, available)
 
 
 def classify(batch: compatibility.Row) -> int:
@@ -56,7 +185,15 @@ def check(args: argparse.Namespace) -> int:
     )
     if head.returncode == 0:
         (folder / "revision.txt").write_text(head.stdout, encoding="utf-8")
-    tests = args.test or DEFAULT_TESTS
+    # Bisect must run the same tests at every revision regardless of its diff.
+    paths = [] if args.bisect else changed_files(args.pre_commit)
+    if not args.bisect:
+        (folder / "impact.json").write_text(
+            json.dumps(impact(paths), indent=2) + "\n", encoding="utf-8"
+        )
+    tests = args.test or (DEFAULT_TESTS if args.bisect else affected_tests(build, paths))
+    (folder / "tests.json").write_text(json.dumps(tests, indent=2) + "\n", encoding="utf-8")
+    print(f"Selected {len(tests)} host tests", flush=True)
     code = check_emulation_fix.build_and_test(build, tests, folder)
     if code == 1 and args.bisect:
         # A nonzero Meson exit alone can be a runner or configuration error.
@@ -83,12 +220,18 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bisect", action="store_true", help="skip inconclusive revisions with 125")
     mode.add_argument("--pre-commit", action="store_true")
+    parser.add_argument(
+        "--impact", action="store_true", help="print recommended scenarios without building"
+    )
     parser.add_argument("--build-dir", type=Path, default=os.getenv("CXBX_GATE_BUILD", "build-min"))
     parser.add_argument("--test", action="append", help="exact Meson host test name, repeatable")
     parser.add_argument("--plan", type=Path, default=os.getenv("CXBX_GATE_PLAN"))
     parser.add_argument("--baseline", type=Path, default=os.getenv("CXBX_GATE_BASELINE"))
     args = parser.parse_args(argv)
     try:
+        if args.impact:
+            print(json.dumps(impact(changed_files(args.pre_commit)), indent=2))
+            return 0
         code = check(args)
     except (
         OSError,
