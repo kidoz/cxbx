@@ -251,11 +251,64 @@ SOOVPA<12> IDirect3DDevice8_SetPalette_1_0_5233 =
 #define D3D8_5233_TRACE_NAME(Name)
 #endif
 
+// The no-argument KickOff thunk loads the device into ECX and tail-jumps
+// here. The native body publishes PUT via guest device fields. In HLE the
+// wrapper has already submitted the work. The adjacent variant differs
+// after its initial device-flag checks, so include the tail through RET.
+SOOVPA<16> CDevice_KickOff_1_0_5233 =
+{
+    0, 16, -1, 0,
+    {
+        { 0x00, 0x51 },
+        { 0x0E, 0x58 },
+        { 0x1B, 0xA1 },
+        { 0x2A, 0x88 },
+        { 0x3E, 0x49 },
+        { 0x4D, 0x4C },
+        { 0x57, 0xE2 },
+        { 0x67, 0x71 },
+        { 0x74, 0x00 },
+        { 0x7E, 0xBA },
+        { 0x91, 0x01 },
+        { 0xA0, 0x8B },
+        { 0xAE, 0x44 },
+        { 0xBC, 0x8B },
+        { 0xCB, 0x00 },
+        { 0xDA, 0xC3 }
+    }
+};
+
+// DrawVerticesUP emits BEGIN_END followed by inline vertex data and returns with ret 16.
+SOOVPA<16> IDirect3DDevice8_DrawVerticesUP_1_0_5233 =
+{
+    0, 16, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x10, 0x7D },
+        { 0x1E, 0xE8 },
+        { 0x32, 0x08 },
+        { 0x43, 0x7C },
+        { 0x54, 0x07 },
+        { 0x65, 0x4D },
+        { 0x76, 0x00 },
+        { 0x87, 0x07 },
+        { 0x98, 0x78 },
+        { 0xA9, 0x5D },
+        { 0xBA, 0x81 },
+        { 0xCB, 0x72 },
+        { 0xDC, 0x08 },
+        { 0xED, 0x4D },
+        { 0xFE, 0xF0 }
+    }
+};
+
 OOVPATable D3D8_1_0_5233[] =
 {
     { (OOVPA*)&IDirect3DDevice8_CreateTexture2_1_0_5233, XTL::EmuIDirect3DDevice8_CreateTexture2 D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_CreateTexture2) },
     { (OOVPA*)&IDirect3DTexture8_GetSurfaceLevel2_1_0_5558, XTL::EmuIDirect3DTexture8_GetSurfaceLevel2 D3D8_5233_TRACE_NAME(EmuIDirect3DTexture8_GetSurfaceLevel2) },
-    { (OOVPA*)&IDirect3DTexture8_LockRect_1_0_5558, XTL::EmuIDirect3DTexture8_LockRect D3D8_5233_TRACE_NAME(EmuIDirect3DTexture8_LockRect) },
+    // The five-argument texture thunk inserts face zero before calling the
+    // shared six-argument lock. Intercept it before the cube resource path.
+    { (OOVPA*)&IDirect3DTexture8_LockRect_1_0_3925, XTL::EmuIDirect3DTexture8_LockRect D3D8_5233_TRACE_NAME(EmuIDirect3DTexture8_LockRect) },
     { (OOVPA*)&IDirect3DDevice8_CreateIndexBuffer2_1_0_5233, XTL::EmuIDirect3DDevice8_CreateIndexBuffer2 D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_CreateIndexBuffer2) },
     { (OOVPA*)&IDirect3DDevice8_CreateVertexBuffer2_1_0_4627, XTL::EmuIDirect3DDevice8_CreateVertexBuffer2 D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_CreateVertexBuffer2) },
     { (OOVPA*)&IDirect3DVertexBuffer8_Lock2_1_0_5558, XTL::EmuIDirect3DVertexBuffer8_Lock2 D3D8_5233_TRACE_NAME(EmuIDirect3DVertexBuffer8_Lock2) },
@@ -332,7 +385,15 @@ OOVPATable D3D8_1_0_5233[] =
     { (OOVPA*)&Get2DSurfaceDesc_1_0_5344, XTL::EmuGet2DSurfaceDesc D3D8_5233_TRACE_NAME(EmuGet2DSurfaceDesc) },
     { (OOVPA*)&IDirect3DCubeTexture8_LockRect_1_0_3925, XTL::EmuIDirect3DCubeTexture8_LockRect D3D8_5233_TRACE_NAME(EmuIDirect3DCubeTexture8_LockRect) },
     { (OOVPA*)&IDirect3DDevice8_MakeSpace_1_0_4627, XTL::EmuIDirect3DDevice8_MakeSpace D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_MakeSpace) },
-    { (OOVPA*)&IDirect3D8_KickOffAndWaitForIdle_1_0_5558, XTL::EmuIDirect3D8_KickOffAndWaitForIdle D3D8_5233_TRACE_NAME(EmuIDirect3D8_KickOffAndWaitForIdle) }
+    { (OOVPA*)&IDirect3D8_KickOffAndWaitForIdle_1_0_5558, XTL::EmuIDirect3D8_KickOffAndWaitForIdle D3D8_5233_TRACE_NAME(EmuIDirect3D8_KickOffAndWaitForIdle) },
+    { (OOVPA*)&CDevice_KickOff_1_0_5233, XTL::EmuCDevice_KickOff D3D8_5233_TRACE_NAME(EmuCDevice_KickOff) },
+    { (OOVPA*)&IDirect3DDevice8_BeginPush_1_0_5849, XTL::EmuIDirect3DDevice8_BeginPush D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_BeginPush) },
+    { (OOVPA*)&IDirect3DDevice8_EndPush_1_0_5849, XTL::EmuIDirect3DDevice8_EndPush D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_EndPush) },
+    { (OOVPA*)&IDirect3DDevice8_SetMaterial_1_0_4627, XTL::EmuIDirect3DDevice8_SetMaterial D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_SetMaterial) },
+    { (OOVPA*)&IDirect3DDevice8_SetVerticalBlankCallback_1_0_5344, XTL::EmuIDirect3DDevice8_SetVerticalBlankCallback D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_SetVerticalBlankCallback) },
+    { (OOVPA*)&IDirect3DDevice8_EnableOverlay_1_0_5558, XTL::EmuIDirect3DDevice8_EnableOverlay D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_EnableOverlay) },
+    { (OOVPA*)&IDirect3DDevice8_UpdateOverlay_1_0_5344, XTL::EmuIDirect3DDevice8_UpdateOverlay D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_UpdateOverlay) },
+    { (OOVPA*)&IDirect3DDevice8_DrawVerticesUP_1_0_5233, XTL::EmuIDirect3DDevice8_DrawVerticesUP D3D8_5233_TRACE_NAME(EmuIDirect3DDevice8_DrawVerticesUP) }
 };
 
 #undef D3D8_5233_TRACE_NAME
