@@ -21,6 +21,7 @@ SCENARIOS = (
     "bump",
     "fog",
     "depth",
+    "stencil",
     "cube",
     "shadow",
     "volume",
@@ -31,6 +32,7 @@ SCENARIOS = (
     "lifetime",
     "present",
     "overlay",
+    "cpu_fallback",
 )
 FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 

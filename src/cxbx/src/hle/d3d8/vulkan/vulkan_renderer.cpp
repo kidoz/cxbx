@@ -99,6 +99,16 @@ struct RendererTexture
     std::vector<std::uint8_t> source;
 };
 
+struct StencilState
+{
+    bool enabled = false;
+    VkStencilOpState face = { VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
+                              VK_COMPARE_OP_ALWAYS, 0xFF, 0xFF, 0 };
+};
+
+constexpr VkImageAspectFlags kDepthStencil = VkImageAspectFlags{ VK_IMAGE_ASPECT_DEPTH_BIT } |
+                                             VkImageAspectFlags{ VK_IMAGE_ASPECT_STENCIL_BIT };
+
 struct RendererState
 {
     bool valid = false;
@@ -119,8 +129,11 @@ struct RendererState
     float pendingClearZ = 1.0f;
     unsigned int pendingClearStencil = 0;
     bool hasPendingClearZ = false;
+    bool hasPendingClearStencil = false;
+    VkFormat depthFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
     // d3d8 depth-test state (ZEnable / ZWriteEnable / ZFUNC); the compare
     // value is the host D3DCMPFUNC enumeration.
+    StencilState stencil;
     bool depthEnable = false;
     bool depthWrite = true;
     unsigned int depthFunc = 4; // D3DCMP_LESSEQUAL
@@ -174,12 +187,11 @@ struct RendererState
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
-        // Size-matched depth attachment (D32; Xbox D24S8 stencil lands in a
-        // later phase). Created alongside the color target; the main target
-        // gets one lazily when a depth-stencil surface is first bound.
+        // Rendering uses both aspects. Shadow samplers need a depth-only view.
         VkImage depthImage = VK_NULL_HANDLE;
         VkDeviceMemory depthMemory = VK_NULL_HANDLE;
         VkImageView depthView = VK_NULL_HANDLE;
+        VkImageView sampledDepth = VK_NULL_HANDLE;
         // Stable identity of the attached depth-stencil resource (the GUEST
         // depth texture pointer, resolved by the HLE's surface-link
         // registry): shadow-map binds look the entry up by this key.
@@ -200,6 +212,7 @@ struct RendererState
     VkImage mainDepthImage = VK_NULL_HANDLE;
     VkDeviceMemory mainDepthMemory = VK_NULL_HANDLE;
     VkImageView mainDepthView = VK_NULL_HANDLE;
+    VkImageView mainSampledDepth = VK_NULL_HANDLE;
     void* mainDepthKey = nullptr;
     VkImageView stageOverrideView[4] = {};
     // The render-target registry key behind each stage override view (state
@@ -298,6 +311,7 @@ using RTEntry = RendererState::RTEntry;
 struct RendererStateSnapshot
 {
     float viewport[4] = {};
+    StencilState stencil;
     bool depthEnable = false;
     bool depthWrite = true;
     unsigned int depthFunc = 4; // D3DCMP_LESSEQUAL
@@ -525,7 +539,7 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
     // Depth state is fully dynamic (core 1.3); the static block only needs
-    // to exist. Targets always carry a D32 depth attachment so pipelines
+    // to exist. Targets always carry a depth-stencil attachment so pipelines
     // declare it unconditionally.
     VkPipelineDepthStencilStateCreateInfo depthStencil = {};
     depthStencil.sType =
@@ -568,29 +582,35 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     stages[1].module = g_R.fragmentShader;
     stages[1].pName = "main";
 
-    VkDynamicState dynamicStates[6] = {
+    VkDynamicState dynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
         VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+        VK_DYNAMIC_STATE_STENCIL_OP,
+        VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE,
         // The constant blend factors read D3DRS_BLENDCOLOR per draw.
         VK_DYNAMIC_STATE_BLEND_CONSTANTS,
     };
     VkPipelineDynamicStateCreateInfo dynamic = {};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 6;
+    dynamic.dynamicStateCount = static_cast<unsigned int>(std::size(dynamicStates));
     dynamic.pDynamicStates = dynamicStates;
 
     // Dynamic rendering needs the attachment formats the pipeline was built
     // for (no render pass object carries them).
     const VkFormat renderingFormats[2] = { VK_FORMAT_B8G8R8A8_UNORM,
-                                           VK_FORMAT_D32_SFLOAT };
+                                           g_R.depthFormat };
     VkPipelineRenderingCreateInfo renderingInfo = {};
     renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     renderingInfo.colorAttachmentCount = 1;
     renderingInfo.pColorAttachmentFormats = &renderingFormats[0];
     renderingInfo.depthAttachmentFormat = renderingFormats[1];
+    renderingInfo.stencilAttachmentFormat = g_R.depthFormat;
 
     VkGraphicsPipelineCreateInfo pipelineInfo = {};
     pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -818,7 +838,7 @@ bool OpenFrame()
 // The color and depth targets stay in GENERAL for attachment and transfer use.
 void FlushPendingClears()
 {
-    if(!g_R.hasPendingClear && !g_R.hasPendingClearZ)
+    if(!g_R.hasPendingClear && !g_R.hasPendingClearZ && !g_R.hasPendingClearStencil)
     {
         return;
     }
@@ -840,7 +860,7 @@ void FlushPendingClears()
         g_R.hasPendingClear = false;
         g_R.gpuWroteTarget = true;
     }
-    if(g_R.hasPendingClearZ)
+    if(g_R.hasPendingClearZ || g_R.hasPendingClearStencil)
     {
         const VkImage depthImage = g_R.rtCurrent >= 0
                                        ? g_R.rtTargets[g_R.rtCurrent].depthImage
@@ -851,7 +871,8 @@ void FlushPendingClears()
             depthValue.depth = g_R.pendingClearZ;
             depthValue.stencil = g_R.pendingClearStencil;
             VkImageSubresourceRange depthRange = {};
-            depthRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+            depthRange.aspectMask = (g_R.hasPendingClearZ ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) |
+                                    (g_R.hasPendingClearStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
             depthRange.levelCount = 1;
             depthRange.layerCount = 1;
             vkCmdClearDepthStencilImage(
@@ -861,6 +882,7 @@ void FlushPendingClears()
             g_R.gpuWroteTarget = true;
         }
         g_R.hasPendingClearZ = false;
+        g_R.hasPendingClearStencil = false;
     }
 }
 
@@ -985,7 +1007,7 @@ bool SubmitFrame(const TargetReadback* readback = nullptr)
             }
         }
         ++depthReadbackFrame;
-        if(depthReadbackFrame == depthReadbackTarget &&
+        if(depthReadbackFrame == depthReadbackTarget && g_R.depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT &&
            g_R.readbackMapped != nullptr && g_R.mainDepthImage != VK_NULL_HANDLE)
         {
             vkResetCommandBuffer(g_R.commandBuffer, 0);
@@ -1244,25 +1266,25 @@ unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
 
 // Creates a GENERAL-layout BGRA color image (renderable + sampleable) and
 // transitions it in a one-shot submit. Used for render-to-texture targets.
-// Creates one D32 depth attachment with a one-shot transition to
+// Creates one depth-stencil attachment with a one-shot transition to
 // GENERAL and a far-plane clear, so draws that never clear
 // depth test deterministically against the far plane, as the D3D8-era
 // backbuffer depth did.
 bool CreateDepthAttachment(unsigned int width, unsigned int height,
                            VkImage* outImage, VkDeviceMemory* outMemory,
-                           VkImageView* outView)
+                           VkImageView* outView, VkImageView* sampledView)
 {
     VkImageCreateInfo imageInfo = {};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_D32_SFLOAT;
+    imageInfo.format = g_R.depthFormat;
     imageInfo.extent = { width, height, 1 };
     imageInfo.mipLevels = 1;
     imageInfo.arrayLayers = 1;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                       VK_IMAGE_USAGE_SAMPLED_BIT;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if(vkCreateImage(g_R.device, &imageInfo, nullptr, outImage) != VK_SUCCESS)
@@ -1284,13 +1306,23 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = *outImage;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = VK_FORMAT_D32_SFLOAT;
-    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    viewInfo.format = g_R.depthFormat;
+    viewInfo.subresourceRange.aspectMask = kDepthStencil;
     viewInfo.subresourceRange.levelCount = 1;
     viewInfo.subresourceRange.layerCount = 1;
     if(vkCreateImageView(g_R.device, &viewInfo, nullptr, outView) !=
        VK_SUCCESS)
     {
+        vkDestroyImage(g_R.device, *outImage, nullptr);
+        *outImage = VK_NULL_HANDLE;
+        return false;
+    }
+
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    if(vkCreateImageView(g_R.device, &viewInfo, nullptr, sampledView) != VK_SUCCESS)
+    {
+        vkDestroyImageView(g_R.device, *outView, nullptr);
+        *outView = VK_NULL_HANDLE;
         vkDestroyImage(g_R.device, *outImage, nullptr);
         *outImage = VK_NULL_HANDLE;
         return false;
@@ -1310,7 +1342,7 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = *outImage;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    barrier.subresourceRange.aspectMask = kDepthStencil;
     barrier.subresourceRange.levelCount = 1;
     barrier.subresourceRange.layerCount = 1;
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -1318,7 +1350,7 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
                          nullptr, 1, &barrier);
     VkClearDepthStencilValue clearValue = { 1.0f, 0 };
     VkImageSubresourceRange clearRange = {};
-    clearRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    clearRange.aspectMask = kDepthStencil;
     clearRange.levelCount = 1;
     clearRange.layerCount = 1;
     vkCmdClearDepthStencilImage(g_R.commandBuffer, *outImage,
@@ -1443,7 +1475,7 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
     entry.width = width;
     entry.height = height;
     if(!CreateDepthAttachment(width, height, &entry.depthImage,
-                              &entry.depthMemory, &entry.depthView))
+                              &entry.depthMemory, &entry.depthView, &entry.sampledDepth))
     {
         printf("VULKAN| render target depth creation failed; keeping main\n");
     }
@@ -1609,6 +1641,10 @@ void DestroyRenderTargetEntry(RTEntry& entry)
     if(entry.memory != VK_NULL_HANDLE)
     {
         vkFreeMemory(g_R.device, entry.memory, nullptr);
+    }
+    if(entry.sampledDepth != VK_NULL_HANDLE)
+    {
+        vkDestroyImageView(g_R.device, entry.sampledDepth, nullptr);
     }
     if(entry.depthView != VK_NULL_HANDLE)
     {
@@ -1821,6 +1857,16 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     RendererLockScope rendererLock;
     g_R.device = device;
     g_R.physicalDevice = physicalDevice;
+    VkFormatProperties properties = {};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_D32_SFLOAT_S8_UINT, &properties);
+    constexpr VkFormatFeatureFlags needed =
+        VkFormatFeatureFlags{ VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT } |
+        VkFormatFeatureFlags{ VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT } |
+        VkFormatFeatureFlags{ VK_FORMAT_FEATURE_TRANSFER_SRC_BIT } |
+        VkFormatFeatureFlags{ VK_FORMAT_FEATURE_TRANSFER_DST_BIT };
+    g_R.depthFormat = (properties.optimalTilingFeatures & needed) == needed
+                          ? VK_FORMAT_D32_SFLOAT_S8_UINT
+                          : VK_FORMAT_D24_UNORM_S8_UINT;
     VkPhysicalDeviceFeatures supported = {};
     vkGetPhysicalDeviceFeatures(physicalDevice, &supported);
     g_R.largePoints = supported.largePoints == VK_TRUE;
@@ -2505,10 +2551,10 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         }
     }
 
-    // Pipelines declare a D32 depth attachment unconditionally, so the main
+    // Pipelines declare a depth-stencil attachment unconditionally, so the main
     // target gets its depth image even when nothing depth-tests yet.
     if(!CreateDepthAttachment(g_R.width, g_R.height, &g_R.mainDepthImage,
-                              &g_R.mainDepthMemory, &g_R.mainDepthView))
+                              &g_R.mainDepthMemory, &g_R.mainDepthView, &g_R.mainSampledDepth))
     {
         printf("VULKAN| renderer main depth attachment failed\n");
         RendererShutdown();
@@ -2611,6 +2657,11 @@ void RendererShutdown()
     }
     g_R.rtTargetCount = 0;
     g_R.rtCurrent = -1;
+    if(g_R.mainSampledDepth != VK_NULL_HANDLE)
+    {
+        vkDestroyImageView(g_R.device, g_R.mainSampledDepth, nullptr);
+        g_R.mainSampledDepth = VK_NULL_HANDLE;
+    }
     if(g_R.mainDepthView != VK_NULL_HANDLE)
     {
         vkDestroyImageView(g_R.device, g_R.mainDepthView, nullptr);
@@ -2785,7 +2836,7 @@ static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
     const unsigned int targetHeight =
         current != nullptr ? current->height : g_R.height;
     const bool clearColor = (flags & 0x1u) != 0;
-    const bool clearDepth = (flags & 0x2u) != 0 &&
+    const bool clearDepth = (flags & 0x6u) != 0 &&
                             (current != nullptr ? current->depthImage
                                                 : g_R.mainDepthImage) !=
                                 VK_NULL_HANDLE;
@@ -2811,7 +2862,9 @@ static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
     }
     if(clearDepth)
     {
-        attachments[attachmentCount].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        attachments[attachmentCount].aspectMask =
+            ((flags & 2u) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) |
+            ((flags & 4u) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
         attachments[attachmentCount].clearValue.depthStencil.depth = z;
         attachments[attachmentCount].clearValue.depthStencil.stencil = stencil;
         ++attachmentCount;
@@ -2861,6 +2914,7 @@ static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
     rendering.pColorAttachments = &attachment;
     rendering.pDepthAttachment =
         depthAttachment.imageView != VK_NULL_HANDLE ? &depthAttachment : nullptr;
+    rendering.pStencilAttachment = rendering.pDepthAttachment;
     BarrierAfterTargetWrite();
     vkCmdBeginRendering(g_R.commandBuffer, &rendering);
     for(unsigned int index = 0; index < rectCount; ++index)
@@ -2943,8 +2997,12 @@ bool RendererClear(unsigned int flags, unsigned int color, float z,
     if((flags & 0x2) != 0)
     {
         g_R.pendingClearZ = z;
-        g_R.pendingClearStencil = stencil;
         g_R.hasPendingClearZ = true;
+    }
+    if((flags & 0x4u) != 0)
+    {
+        g_R.pendingClearStencil = stencil;
+        g_R.hasPendingClearStencil = true;
     }
     return true;
 }
@@ -2992,6 +3050,15 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
         case 24: g_R.alphaRef = value & 255u; break;
         case 25: g_R.alphaFunc = value; break;
         case 27: g_R.blendEnable = value != 0; break;
+        // D3DSTENCILOP and D3DCMPFUNC both start at one, in Vulkan order.
+        case 52: g_R.stencil.enabled = value != 0; break;
+        case 53: g_R.stencil.face.failOp = static_cast<VkStencilOp>((value - 1u) & 7u); break;
+        case 54: g_R.stencil.face.depthFailOp = static_cast<VkStencilOp>((value - 1u) & 7u); break;
+        case 55: g_R.stencil.face.passOp = static_cast<VkStencilOp>((value - 1u) & 7u); break;
+        case 56: g_R.stencil.face.compareOp = static_cast<VkCompareOp>((value - 1u) & 7u); break;
+        case 57: g_R.stencil.face.reference = value & 255u; break;
+        case 58: g_R.stencil.face.compareMask = value & 255u; break;
+        case 59: g_R.stencil.face.writeMask = value & 255u; break;
         case 168: g_R.colorWriteMask = value & 15u; break;
         case 171: g_R.blendOp = value; break;
         // D3DRS_BLENDCOLOR (0xAARRGGBB), the constant of the constant blend
@@ -3170,6 +3237,11 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             g_R.hasPendingClearZ = false;
         }
         rendering.pDepthAttachment = &depthAttachment;
+        VkRenderingAttachmentInfo stencilAttachment = depthAttachment;
+        stencilAttachment.loadOp = g_R.hasPendingClearStencil ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                              : VK_ATTACHMENT_LOAD_OP_LOAD;
+        rendering.pStencilAttachment = &stencilAttachment;
+        g_R.hasPendingClearStencil = false;
         if(VkDrawTraceEnabled())
         {
             printf("VKOPEN| rendering open target=%ux%u colorLoad=%s "
@@ -3200,6 +3272,14 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     vkCmdSetBlendConstants(g_R.commandBuffer, g_R.blendColor);
     // d3d8 depth state: ZEnable / ZWriteEnable / ZFUNC. The d3d8 compare
     // enumeration is VkCompareOp shifted by one (NEVER = 1 vs 0).
+    vkCmdSetStencilTestEnable(g_R.commandBuffer, g_R.stencil.enabled ? VK_TRUE : VK_FALSE);
+    const auto& face = g_R.stencil.face;
+    constexpr auto both = VK_STENCIL_FACE_FRONT_AND_BACK;
+    vkCmdSetStencilOp(g_R.commandBuffer, both, face.failOp, face.passOp,
+                      face.depthFailOp, face.compareOp);
+    vkCmdSetStencilCompareMask(g_R.commandBuffer, both, face.compareMask);
+    vkCmdSetStencilWriteMask(g_R.commandBuffer, both, face.writeMask);
+    vkCmdSetStencilReference(g_R.commandBuffer, both, face.reference);
     vkCmdSetDepthTestEnable(g_R.commandBuffer,
                             g_R.depthEnable ? VK_TRUE : VK_FALSE);
     vkCmdSetDepthWriteEnable(g_R.commandBuffer,
@@ -4607,7 +4687,7 @@ bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey)
         g_R.stageTexture[stage] = nullptr;
         g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
         g_R.stageOverrideKey[stage] = nullptr;
-        g_R.stageDepthView[stage] = g_R.mainDepthView;
+        g_R.stageDepthView[stage] = g_R.mainSampledDepth;
         g_R.stageCubeMask &= ~(1u << stage);
         g_R.stageVolumeMask &= ~(1u << stage);
         return true;
@@ -4620,7 +4700,7 @@ bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey)
             g_R.stageTexture[stage] = nullptr;
             g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
             g_R.stageOverrideKey[stage] = nullptr;
-            g_R.stageDepthView[stage] = g_R.rtTargets[i].depthView;
+            g_R.stageDepthView[stage] = g_R.rtTargets[i].sampledDepth;
             g_R.stageCubeMask &= ~(1u << stage);
             g_R.stageVolumeMask &= ~(1u << stage);
             return true;
@@ -4972,6 +5052,7 @@ bool RendererStateBlockCapture(unsigned int token)
                                           : nullptr;
         snapshot.stageRenderTargetKey[i] = g_R.stageOverrideKey[i];
     }
+    snapshot.stencil = g_R.stencil;
     snapshot.depthEnable = g_R.depthEnable;
     snapshot.depthWrite = g_R.depthWrite;
     snapshot.depthFunc = g_R.depthFunc;
@@ -5055,6 +5136,7 @@ bool RendererStateBlockApply(unsigned int token)
             }
         }
     }
+    g_R.stencil = snapshot.stencil;
     g_R.depthEnable = snapshot.depthEnable;
     g_R.depthWrite = snapshot.depthWrite;
     g_R.depthFunc = snapshot.depthFunc;

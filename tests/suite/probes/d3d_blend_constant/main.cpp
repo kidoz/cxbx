@@ -17,6 +17,7 @@
 //   380..480 x 220..300  0x001030FF  CONSTANTCOLOR, INVCONSTANTCOLOR,
 //                                    colour 0xFF103030
 //   540..620 x 220..300  0x00FFFFFF  ONE, ZERO with that colour still set
+//   60..240 x 340..420   0x00000090  two overlapping shadows, one blend
 //   everything else      stays blue (untouched clear)
 //
 // Readback discipline: all drawing happens before the single readback at the
@@ -52,6 +53,8 @@ static const VERTEX QUAD_D[6] = { RECT6(60, 220, 160, 300, COL_WHITE) };
 static const VERTEX QUAD_E[6] = { RECT6(220, 220, 320, 300, COL_WHITE) };
 static const VERTEX QUAD_F[6] = { RECT6(380, 220, 480, 300, COL_WHITE) };
 static const VERTEX QUAD_G[6] = { RECT6(540, 220, 620, 300, COL_WHITE) };
+static const VERTEX SHADOW_A[6] = { RECT6(60, 340, 180, 420, COL_WHITE) };
+static const VERTEX SHADOW_B[6] = { RECT6(120, 340, 240, 420, COL_WHITE) };
 
 static DWORD read_pixel(void* pBits, INT pitch, int x, int y)
 {
@@ -71,6 +74,8 @@ void __cdecl main()
     d3dpp.BackBufferHeight = 480;
     d3dpp.BackBufferFormat = D3DFMT_X8R8G8B8;
     d3dpp.BackBufferCount = 1;
+    d3dpp.EnableAutoDepthStencil = TRUE;
+    d3dpp.AutoDepthStencilFormat = D3DFMT_D24S8;
     d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
 
     D3DDevice* pDevice = NULL;
@@ -135,6 +140,18 @@ void __cdecl main()
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, QUAD_G,
                              sizeof(VERTEX));
 
+    // Reject covered pixels before multiplying the destination by 144/255.
+    D3DDevice_Clear(0, NULL, D3DCLEAR_STENCIL, 0, 1.0f, 0);
+    D3DDevice_SetRenderState(D3DRS_STENCILENABLE, TRUE);
+    D3DDevice_SetRenderState(D3DRS_STENCILREF, 1);
+    D3DDevice_SetRenderState(D3DRS_STENCILFUNC, D3DCMP_NOTEQUAL);
+    D3DDevice_SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
+    D3DDevice_SetRenderState(D3DRS_BLENDCOLOR, 0x90000000);
+    D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ZERO);
+    D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_CONSTANTALPHA);
+    D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, SHADOW_A, sizeof(VERTEX));
+    D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, SHADOW_B, sizeof(VERTEX));
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -162,6 +179,9 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 580, 260));
             xt_chk_u32("blendconst.clear_untouched", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 320, 440));
+            xt_chk_u32("blendconst.shadow_single", 0x90, read_pixel(lr.pBits, lr.Pitch, 90, 380));
+            xt_chk_u32("blendconst.shadow_overlap", 0x90, read_pixel(lr.pBits, lr.Pitch, 150, 380));
+            xt_chk_u32("blendconst.shadow_second", 0x90, read_pixel(lr.pBits, lr.Pitch, 210, 380));
         }
     }
 

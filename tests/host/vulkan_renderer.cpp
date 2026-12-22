@@ -259,6 +259,32 @@ bool Run(const char* scenario)
         vk::RendererSetPixelShader(shader.data());
         return Draw(8, 80, 0xFFFFFFFFu) && Pixel(16, 88, 0xEA1500u);
     }
+    if(std::strcmp(scenario, "stencil") == 0)
+    {
+        // A projected shadow darkens the destination once, even where
+        // several triangles of the same mesh overlap.
+        vk::RendererClear(4, 0, 1, 0);
+        vk::RendererSetRasterState(52, 1);
+        vk::RendererSetRasterState(55, 3); // REPLACE
+        vk::RendererSetRasterState(56, 6); // NOTEQUAL
+        vk::RendererSetRasterState(57, 1);
+        vk::RendererSetRasterState(27, 1);
+        vk::RendererSetRasterState(19, 1);  // ZERO
+        vk::RendererSetRasterState(20, 16); // CONSTANTALPHA
+        vk::RendererSetRasterState(72, 0x90000000u);
+        if(!Draw(8, 8, Red) || !Draw(16, 8, Red) ||
+           !Pixel(12, 16, 0x90) || !Pixel(20, 16, 0x90))
+        {
+            return false;
+        }
+        vk::RendererSetRasterState(27, 0);
+        const int rect[] = { 8, 8, 16, 24 };
+        return vk::RendererClear(2, 0, 1, 0) && Draw(8, 8, Red) &&
+               Pixel(12, 16, 0x90) && vk::RendererClear(4, 0, 1, 0, rect, 1) &&
+               Draw(8, 8, Green) && Pixel(12, 16, Green) && Pixel(20, 16, 0x90) &&
+               vk::RendererClear(4, 0, 1, 0) && vk::RendererEndFrameForPresent() &&
+               Draw(8, 8, Red) && Pixel(20, 16, Red);
+    }
     if(std::strcmp(scenario, "depth") == 0)
     {
         vk::RendererSetDepthState(0, 1);
