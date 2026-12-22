@@ -1244,7 +1244,7 @@ bool ParseReplayCaptureLine(const std::string& line, ReplayCaptureRecord& record
     return true;
 }
 
-int ReplayCapture(const ReplayCaptureRecord& record)
+int ReplayCapture(const ReplayCaptureRecord& record, bool benchmark = false)
 {
     if(record.reason == "collapsed_geometry")
     {
@@ -1272,6 +1272,25 @@ int ReplayCapture(const ReplayCaptureRecord& record)
                          record.hash);
             return 1;
         }
+    }
+
+    if(benchmark)
+    {
+        ShaderOutputs outputs{};
+        constexpr unsigned iterations = 20000;
+        const auto start = std::chrono::steady_clock::now();
+        unsigned completed = 0;
+        while(completed < iterations &&
+              XTL::VshDiagnostics::ExecuteXboxVertexShader(
+                  record.function, hardwareConstants.data(), record.inputs.data(),
+                  outputs.position.data(), outputs.colors.data(), outputs.colors.size(),
+                  outputs.texCoords.data(), outputs.texCoords.size()))
+            ++completed;
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        if(completed == iterations)
+            std::printf("VSHBENCH| hash=%08X iterations=%u ns_per_vertex=%.2f\n",
+                        record.hash, iterations,
+                        std::chrono::duration<double, std::nano>(elapsed).count() / iterations);
     }
 
     std::array<float, 96 * 4> hostConstants{};
@@ -1401,7 +1420,7 @@ int DumpD3dCaptureFile(const char* path)
     return 0;
 }
 
-int ReplayCaptureFile(const char* path)
+int ReplayCaptureFile(const char* path, bool benchmark = false)
 {
     std::ifstream input(path);
     if(!input)
@@ -1435,7 +1454,7 @@ int ReplayCaptureFile(const char* path)
         }
         replayedHashes.push_back(record.hash);
         ++replayCount;
-        failures += ReplayCapture(record);
+        failures += ReplayCapture(record, benchmark);
     }
     if(replayCount == 0)
     {
@@ -4106,6 +4125,8 @@ int main(int argc, char** argv)
 {
     try
     {
+        if(argc == 3 && std::strcmp(argv[1], "--benchmark") == 0)
+            return ReplayCaptureFile(argv[2], true);
         if(argc == 3 && std::strcmp(argv[1], "--replay") == 0)
         {
             return ReplayCaptureFile(argv[2]);
@@ -4116,7 +4137,7 @@ int main(int argc, char** argv)
         }
         if(argc != 1)
         {
-            std::fputs("usage: host_vsh_recompiler_test [--replay <capture>] [--dump-d3d <capture>]\n", stderr);
+            std::fputs("usage: host_vsh_recompiler_test [--replay|--benchmark|--dump-d3d <capture>]\n", stderr);
             return 2;
         }
         return RunTests();

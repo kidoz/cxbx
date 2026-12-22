@@ -27,6 +27,7 @@ constexpr DWORD FALSE = 0;
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -3252,19 +3253,45 @@ bool XTL::VshDiagnostics::DecodeXboxVertex(ShaderWordView xboxDeclaration,
 // ******************************************************************
 
 // Read a source operand: select register bank by mux, apply swizzle + negate.
-static void VshExecReadSrc(const DWORD* I, const VshSrc* S, DWORD Vfield, bool Relative,
-                           int A0, const float Reg[13][4], const float* Const,
+struct VshOperand
+{
+    std::uint8_t mux, index, swizzle[4];
+    bool identity, negate;
+};
+
+static VshOperand VshDecodeOperand(const DWORD* instruction, int operand)
+{
+    VshSrc src{};
+    VshDecodeSrc(instruction, operand, &src);
+    const DWORD index = src.Mux == PARAM_C ? VshGetField(instruction, FLD_CONST)
+                      : src.Mux == PARAM_V ? VshGetField(instruction, FLD_V)
+                                           : std::min(src.R, 12u);
+    VshOperand result{};
+    result.mux = static_cast<std::uint8_t>(src.Mux);
+    result.index = static_cast<std::uint8_t>(index);
+    result.identity = true;
+    for(unsigned i = 0; i < 4; ++i)
+    {
+        result.swizzle[i] = static_cast<std::uint8_t>(src.Swz[i] & 3);
+        result.identity &= result.swizzle[i] == i;
+    }
+    result.negate = src.Neg != 0;
+    return result;
+}
+
+static void VshExecReadSrc(const VshOperand& operand, int relativeOffset,
+                           const float Reg[13][4], const float* Const,
                            const float* Input, float Out[4])
 {
     static constexpr float Zero[4] = {};
     const float* Source = Zero;
-    switch(S->Mux)
+    switch(operand.mux)
     {
-        case PARAM_R: Source = Reg[std::min(S->R, 12u)]; break;
-        case PARAM_V: Source = &Input[(Vfield & 15) * 4]; break;
+        case PARAM_R: Source = Reg[operand.index]; break;
+        case PARAM_V: Source = &Input[operand.index * 4]; break;
         case PARAM_C:
         {
-            const int Index = static_cast<int>(VshGetField(I, FLD_CONST)) + (Relative ? A0 : 0);
+            const int Index = operand.index + relativeOffset;
             Source = &Const[std::clamp(Index, 0, 191) * 4];
             break;
         }
@@ -3272,7 +3299,7 @@ static void VshExecReadSrc(const DWORD* I, const VshSrc* S, DWORD Vfield, bool R
 
     // Most matrix transforms read whole vectors. Materialize all inputs
     // before either instruction writes to the shared temporary bank.
-    if(S->Swz[0] == 0 && S->Swz[1] == 1 && S->Swz[2] == 2 && S->Swz[3] == 3)
+    if(operand.identity)
     {
         std::memcpy(Out, Source, 4 * sizeof(float));
     }
@@ -3280,10 +3307,10 @@ static void VshExecReadSrc(const DWORD* I, const VshSrc* S, DWORD Vfield, bool R
     {
         for(int c = 0; c < 4; ++c)
         {
-            Out[c] = Source[S->Swz[c] & 3];
+            Out[c] = Source[operand.swizzle[c]];
         }
     }
-    if(S->Neg)
+    if(operand.negate)
     {
         for(int c = 0; c < 4; ++c)
         {
@@ -3372,30 +3399,12 @@ static void VshExecMac(DWORD Op, const float A[4], const float B[4], const float
     }
 }
 
-// Freestanding float math: this old Cxbx links against a CRT whose libm float
-// symbols (sqrtf/powf/logf) collide at link time, so the interpreter carries its
-// own approximations. Accuracy is ample for the rare ILU transcendentals; the
-// hot path (DP4/MUL/MAD/RCP) uses none of these.
+// Helpers for the ILU exponent and logarithm instructions.
 static int VshFloorI(float x)
 {
     int i = (int)x;
     if((float)i > x) i--;
     return i;
-}
-
-static float VshInvSqrt(float x)
-{
-    if(x <= 0.0f) return 0.0f;
-    float xhalf = 0.5f * x;
-    int i;
-    memcpy(&i, &x, 4);
-    i = 0x5f3759df - (i >> 1); // fast inverse-sqrt seed
-    float y;
-    memcpy(&y, &i, 4);
-    y = y * (1.5f - xhalf * y * y); // Newton refine x3 -> ~1e-6 rel error
-    y = y * (1.5f - xhalf * y * y);
-    y = y * (1.5f - xhalf * y * y);
-    return y;
 }
 
 static float VshLog2(float x)
@@ -3486,7 +3495,7 @@ static void VshExecIlu(DWORD Op, const float C[4], float R[4])
         case ILU_RSQ:
         {
             float a = s < 0.0f ? -s : s;
-            r = VshInvSqrt(a);
+            r = a > 0.0f ? 1.0f / std::sqrt(a) : 0.0f;
         }
         break;
         case ILU_EXP: r = VshExp2(s); break;
@@ -3536,6 +3545,31 @@ static bool VshMemoDisabled()
     return disabled;
 }
 
+// Guest uploads and replay reduction both reuse a program's storage while
+// changing interior instructions. A pointer and boundary words can alias.
+struct VshProgramKey
+{
+    const DWORD* data = nullptr;
+    std::size_t count = 0;
+    std::array<DWORD, 1 + VSH_MAX_XBOX_INSTRUCTIONS * 4> words{};
+
+    bool matches(const DWORD* program, std::size_t size)
+    {
+        if(VshMemoDisabled() || size > words.size())
+        {
+            data = nullptr;
+            return false;
+        }
+        if(program == data && size == count &&
+           std::memcmp(words.data(), program, size * sizeof(DWORD)) == 0)
+            return true;
+        std::copy_n(program, size, words.begin());
+        data = program;
+        count = size;
+        return false;
+    }
+};
+
 static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int Start,
                                       const float* Const, const float* Input,
                                       float* OutPos, float* OutColors,
@@ -3568,19 +3602,23 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
     // every vertex of a draw, so memoize them the same way ExecuteXboxVertexShader
     // memoizes classification -- otherwise the per-vertex path rescans the whole
     // program twice per vertex.
-    static thread_local const DWORD* s_ScanKey = nullptr;
-    static thread_local int s_ScanInstr = 0;
-    static thread_local DWORD s_ScanFront = 0;
+    static thread_local VshProgramKey s_ScanKey;
+    using Sources = std::array<VshOperand, 3>;
+    static thread_local std::array<Sources, VSH_MAX_XBOX_INSTRUCTIONS> s_Sources;
     static thread_local VshScreenSpaceSuffix s_ScanSuffix{};
     static thread_local VshViewportPair s_ScanViewport{};
-    if(VshMemoDisabled() || s_ScanKey != Program || s_ScanInstr != InstrCount ||
-       s_ScanFront != Program[0])
+    if(!s_ScanKey.matches(Program, static_cast<std::size_t>(InstrCount) * 4))
     {
         s_ScanSuffix = VshClassifyScreenSpaceSuffix(Program, static_cast<std::size_t>(InstrCount));
         s_ScanViewport = VshFindViewportScaleAddPair(Program, static_cast<std::size_t>(InstrCount));
-        s_ScanKey = Program;
-        s_ScanInstr = InstrCount;
-        s_ScanFront = Program[0];
+        // Only the source selectors are invariant. Relative addressing,
+        // constants and register values still resolve for every vertex.
+        if(s_ScanKey.data)
+        {
+            for(int pc = 0; pc < InstrCount; ++pc)
+                for(int operand = 0; operand < 3; ++operand)
+                    s_Sources[pc][operand] = VshDecodeOperand(Program + pc * 4, operand);
+        }
     }
     const VshScreenSpaceSuffix screenSpaceSuffix = s_ScanSuffix;
     const VshViewportPair viewportPair = s_ScanViewport;
@@ -3613,7 +3651,6 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
         DWORD OutAddr = VshGetField(I, FLD_OUT_ADDRESS);
         DWORD OutMux = VshGetField(I, FLD_OUT_MUX);
         bool Relative = VshGetField(I, FLD_A0X) != 0;
-        DWORD Vfield = VshGetField(I, FLD_V);
         bool Final = VshGetField(I, FLD_FINAL) != 0;
         if(ElideViewportTransform &&
            static_cast<std::size_t>(pc) == viewportPair.scale)
@@ -3621,24 +3658,25 @@ static bool VshExecuteProgramInternal(const DWORD* Program, int InstrCount, int 
             OMask = 0;
         }
 
+        Sources local;
+        const auto& sources = s_ScanKey.data ? s_Sources[pc] : local;
+        if(!s_ScanKey.data)
+        {
+            for(int operand = 0; operand < 3; ++operand)
+                local[operand] = VshDecodeOperand(I, operand);
+        }
         float A[4], B[4], C[4];
         if(Mac != MAC_NOP)
         {
-            VshSrc SA{};
-            VshDecodeSrc(I, 0, &SA);
-            VshExecReadSrc(I, &SA, Vfield, Relative, A0, Reg, Const, Input, A);
+            VshExecReadSrc(sources[0], Relative ? A0 : 0, Reg, Const, Input, A);
         }
         if(Mac != MAC_NOP && Mac != MAC_MOV && Mac != MAC_ADD && Mac != MAC_ARL)
         {
-            VshSrc SB{};
-            VshDecodeSrc(I, 1, &SB);
-            VshExecReadSrc(I, &SB, Vfield, Relative, A0, Reg, Const, Input, B);
+            VshExecReadSrc(sources[1], Relative ? A0 : 0, Reg, Const, Input, B);
         }
         if(Mac == MAC_ADD || Mac == MAC_MAD || Ilu != ILU_NOP)
         {
-            VshSrc SC{};
-            VshDecodeSrc(I, 2, &SC);
-            VshExecReadSrc(I, &SC, Vfield, Relative, A0, Reg, Const, Input, C);
+            VshExecReadSrc(sources[2], Relative ? A0 : 0, Reg, Const, Input, C);
         }
 
         if(Mac == MAC_ARL)
@@ -3761,35 +3799,21 @@ bool XTL::VshDiagnostics::ExecuteXboxVertexShader(ShaderWordView xboxFunction,
     // so ClassifyXboxFunction -- which heap-allocates a std::string and scans
     // the whole program -- and VshXboxInstructionCount are invariant across
     // them. Recomputing both per vertex made the CPU vertex-shader fallback pin
-    // a core on Turok's attract geometry (draws of 5000+ vertices). Memoize by
-    // program identity so a draw classifies once, not once per vertex. The
-    // failure mode of a stale key is a single mis-classified draw, never a
-    // crash, so a cheap O(1) key (pointer + size + first/last word) suffices.
+    // a core on Turok's attract geometry (draws of 5000+ vertices).
     struct ClassifyMemo
     {
-        const DWORD* key;
-        std::size_t size;
-        DWORD front;
-        DWORD back;
-        bool rejected;
-        std::size_t instructionCount;
+        VshProgramKey key;
+        bool rejected = true;
+        std::size_t instructionCount = 0;
     };
-    static thread_local ClassifyMemo memo{ nullptr, 0, 0, 0, false, 0 };
-
-    const DWORD* const memoKey = xboxFunction.data();
-    const std::size_t memoSize = xboxFunction.size();
-    const DWORD memoBack = xboxFunction[memoSize - 1];
-    if(VshMemoDisabled() || memo.key != memoKey || memo.size != memoSize ||
-       memo.front != xboxFunction[0] || memo.back != memoBack)
+    static thread_local ClassifyMemo memo{};
+    if(!memo.key.matches(xboxFunction.data(), xboxFunction.size()))
     {
+        memo.rejected = true;
         std::string dispositionReason;
         memo.rejected =
             ClassifyXboxFunction(xboxFunction, dispositionReason) == XboxFunctionDisposition::Reject;
         memo.instructionCount = VshXboxInstructionCount(xboxFunction);
-        memo.key = memoKey;
-        memo.size = memoSize;
-        memo.front = xboxFunction[0];
-        memo.back = memoBack;
     }
     if(memo.rejected)
     {

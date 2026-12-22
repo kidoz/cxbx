@@ -83,6 +83,7 @@ namespace XTL
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <execution>
 #include <limits>
 #include <mutex>
 #include <new>
@@ -258,6 +259,8 @@ struct EmuFrameProfile
     double frameNs;
     double replayNs;
     double cpuDrawNs;
+    double transformNs;
+    std::uint64_t shaderVertices;
     double applyNs;
     DWORD frames;
     LARGE_INTEGER lastSwap;
@@ -314,12 +317,16 @@ static void EmuFrameProfileFrame(void)
     const double replayMs = g_FrameProfile.replayNs / 128.0 / 1000000.0;
     const double cpuDrawMs = g_FrameProfile.cpuDrawNs / 128.0 / 1000000.0;
     const double applyMs = g_FrameProfile.applyNs / 128.0 / 1000000.0;
-    printf("FRMPROF| frame=%.2fms replay=%.2fms (cpuDraw=%.2fms apply=%.2fms) other=%.2fms\n",
-           frameMs, replayMs, cpuDrawMs, applyMs, frameMs - replayMs);
+    printf("FRMPROF| frame=%.2fms replay=%.2fms (cpuDraw=%.2fms apply=%.2fms) other=%.2fms "
+           "transform=%.3fms vertices=%llu\n",
+           frameMs, replayMs, cpuDrawMs, applyMs, frameMs - replayMs,
+           g_FrameProfile.transformNs / 128000000.0, g_FrameProfile.shaderVertices);
     fflush(stdout);
     g_FrameProfile.frameNs = 0;
     g_FrameProfile.replayNs = 0;
     g_FrameProfile.cpuDrawNs = 0;
+    g_FrameProfile.transformNs = 0;
+    g_FrameProfile.shaderVertices = 0;
     g_FrameProfile.applyNs = 0;
     g_FrameProfile.frames = 0;
 }
@@ -16275,10 +16282,40 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
         return false;
     }
 
+    // Positions are already projected. Most triangles require no clipping,
+    // so classify each vertex once before copying any polygon attributes.
+    std::vector<std::uint8_t> outside;
     std::vector<EmuVshCpuVertex> clipped;
     try
     {
-        clipped.reserve(static_cast<std::size_t>(primitiveCount) * 6);
+        outside.resize(requiredVertices);
+    }
+    catch(...)
+    {
+        return false;
+    }
+
+    bool needsClipping = false;
+    for(UINT i = 0; i < requiredVertices; ++i)
+    {
+        for(std::size_t plane = 0; plane < 6; ++plane)
+        {
+            const float distance = EmuVshClipDistance(vertices[i], plane);
+            if(!std::isfinite(distance) || distance < 0.0f)
+            {
+                needsClipping = true;
+                outside[i] |= static_cast<std::uint8_t>(1u << plane);
+            }
+        }
+    }
+
+    if(!needsClipping)
+    {
+        return true;
+    }
+    try
+    {
+        clipped.reserve(static_cast<std::size_t>(primitiveCount) * 3);
     }
     catch(...)
     {
@@ -16287,28 +16324,50 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
 
     for(UINT primitive = 0; primitive < primitiveCount; ++primitive)
     {
-        std::array<EmuVshCpuVertex, 12> polygon{};
-        std::array<EmuVshCpuVertex, 12> scratch{};
+        UINT a, b, c;
         if(primitiveType == XTL::D3DPT_TRIANGLELIST)
         {
-            polygon[0] = vertices[primitive * 3];
-            polygon[1] = vertices[primitive * 3 + 1];
-            polygon[2] = vertices[primitive * 3 + 2];
+            a = primitive * 3;
+            b = a + 1;
+            c = a + 2;
         }
         else if(primitiveType == XTL::D3DPT_TRIANGLESTRIP)
         {
-            const UINT first = primitive;
-            polygon[0] = vertices[first + (primitive & 1u ? 1u : 0u)];
-            polygon[1] = vertices[first + (primitive & 1u ? 0u : 1u)];
-            polygon[2] = vertices[first + 2];
+            a = primitive + (primitive & 1u);
+            b = primitive + 1u - (primitive & 1u);
+            c = primitive + 2;
         }
         else
         {
-            polygon[0] = vertices[0];
-            polygon[1] = vertices[primitive + 1];
-            polygon[2] = vertices[primitive + 2];
+            a = 0;
+            b = primitive + 1;
+            c = primitive + 2;
         }
 
+        const unsigned int maskA = outside[a];
+        const unsigned int maskB = outside[b];
+        const unsigned int maskC = outside[c];
+        if((maskA & maskB & maskC) != 0)
+        {
+            continue;
+        }
+        if(clipped.size() > 262144 - 3)
+        {
+            return false;
+        }
+        if((maskA | maskB | maskC) == 0)
+        {
+            clipped.push_back(vertices[a]);
+            clipped.push_back(vertices[b]);
+            clipped.push_back(vertices[c]);
+            continue;
+        }
+
+        std::array<EmuVshCpuVertex, 12> polygon{};
+        std::array<EmuVshCpuVertex, 12> scratch{};
+        polygon[0] = vertices[a];
+        polygon[1] = vertices[b];
+        polygon[2] = vertices[c];
         std::size_t polygonSize = 3;
         for(std::size_t plane = 0; plane < 6 && polygonSize != 0; ++plane)
         {
@@ -16347,7 +16406,7 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
                 previousDistance = currentDistance;
                 previousInside = currentInside;
             }
-            polygon = scratch;
+            std::copy_n(scratch.begin(), scratchSize, polygon.begin());
             polygonSize = scratchSize;
         }
 
@@ -17008,6 +17067,8 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
                                        UINT firstVertex, UINT vertexCount,
                                        std::vector<EmuVshCpuVertex>& output)
 {
+    LARGE_INTEGER transformStart;
+    EmuFrameProfileStart(transformStart);
     XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
         XTL::VshShaderRegistry::Current();
     if(metadata == nullptr || vertexCount == 0 || vertexCount > 65536)
@@ -17044,55 +17105,30 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
     // must still emit the original index order for clipping and rasterization,
     // but decoding and executing the vertex program once per source vertex
     // avoids multiplying its cost by the triangle count.
-    constexpr UINT EmuVshCpuIndexCacheSize = 16384;
-    static std::array<EmuVshCpuVertex, EmuVshCpuIndexCacheSize> transformedVertices{};
-    static std::array<ULONG, EmuVshCpuIndexCacheSize> transformedVertexGenerations{};
-    static ULONG transformedVertexGeneration = 0;
+    constexpr UINT EmuVshCpuIndexCacheSize = 65536;
+    static thread_local std::vector<UINT> firstOutput(EmuVshCpuIndexCacheSize);
+    static thread_local std::vector<ULONG> transformedVertexGenerations(EmuVshCpuIndexCacheSize);
+    static thread_local ULONG transformedVertexGeneration = 0;
     if(indices != nullptr)
     {
         ++transformedVertexGeneration;
         if(transformedVertexGeneration == 0)
         {
-            transformedVertexGenerations.fill(0);
+            std::fill(transformedVertexGenerations.begin(), transformedVertexGenerations.end(), 0);
             transformedVertexGeneration = 1;
         }
     }
 
-    std::array<float, 16 * 4> firstInputs{};
-    bool capturedFirstInputs = false;
-    for(UINT outputIndex = 0; outputIndex < vertexCount; ++outputIndex)
+    using Input = std::array<float, 16 * 4>;
+    const float maxPointSize = g_D3DCaps.MaxPointSize;
+    const auto transform = [&](const Input& input, UINT outputIndex)
     {
-        const UINT relativeIndex = indices == nullptr ? outputIndex : indices[outputIndex];
-        if(relativeIndex > (std::numeric_limits<UINT>::max)() - firstVertex)
-        {
-            return false;
-        }
-        const UINT vertexIndex = firstVertex + relativeIndex;
-        if(indices != nullptr && relativeIndex < EmuVshCpuIndexCacheSize &&
-           transformedVertexGenerations[relativeIndex] == transformedVertexGeneration)
-        {
-            output[outputIndex] = transformedVertices[relativeIndex];
-            continue;
-        }
-
-        float input[16 * 4] = {};
-        if(!XTL::VshDiagnostics::DecodeXboxVertex(
-               xboxDeclaration, streams, streamCount, vertexIndex, input, 16 * 4))
-        {
-            return false;
-        }
-        if(!capturedFirstInputs)
-        {
-            std::copy(std::begin(input), std::end(input), firstInputs.begin());
-            capturedFirstInputs = true;
-        }
-
         float position[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
         float colors[2 * 4] = { 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         float texCoords[4 * 4] = {};
         XTL::VshDiagnostics::RasterOutputs rasterOutputs{};
         if(!XTL::VshDiagnostics::ExecuteXboxVertexShader(
-               xboxFunction, shaderConstants.data(), input, position, colors, 2 * 4,
+               xboxFunction, shaderConstants.data(), input.data(), position, colors, 2 * 4,
                texCoords, 4 * 4, &rasterOutputs))
         {
             return false;
@@ -17106,21 +17142,104 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
         const float pointSize = XTL::VshDiagnostics::SelectRasterOutput(
             rasterOutputs.pointSize, rasterOutputs.pointSizeWriteMask, defaultPointSize);
         vertex.pointSize = XTL::VshDiagnostics::ClampPointSize(
-            pointSize, defaultPointSize, g_D3DCaps.MaxPointSize);
+            pointSize, defaultPointSize, maxPointSize);
         for(std::size_t texCoord = 0; texCoord < 4; ++texCoord)
         {
             std::copy(&texCoords[texCoord * 4], &texCoords[texCoord * 4 + 4],
                       vertex.texCoords[texCoord]);
         }
         EmuVshProjectCpuVertex(vertex, viewport);
+        return true;
+    };
+
+    // Decode guest memory on the submitting thread. Large draws can run
+    // the independent shader invocations concurrently on host-owned inputs.
+    struct Invocation
+    {
+        Input input;
+        UINT outputIndex;
+    };
+    constexpr UINT batchSize = 1024;
+    constexpr UINT parallelThreshold = 256;
+    static thread_local std::vector<Invocation> batch(batchSize);
+    UINT pending = 0;
+    const auto flush = [&]()
+    {
+        const auto run = [&](const Invocation& invocation) noexcept
+        {
+            // Exceptions escaping a parallel algorithm terminate the host.
+            // Shader classification can allocate on a worker's first use.
+            try
+            {
+                return transform(invocation.input, invocation.outputIndex);
+            }
+            catch(...)
+            {
+                return false;
+            }
+        };
+        const auto end = batch.cbegin() + static_cast<std::ptrdiff_t>(pending);
+        if(g_FrameProfile.enabled)
+            g_FrameProfile.shaderVertices += pending;
+        const bool ok = pending < parallelThreshold
+                            ? std::all_of(batch.cbegin(), end, run)
+                            : std::all_of(std::execution::par, batch.cbegin(), end, run);
+        pending = 0;
+        return ok;
+    };
+
+    Input firstInputs{};
+    for(UINT outputIndex = 0; outputIndex < vertexCount; ++outputIndex)
+    {
+        const UINT relativeIndex = indices == nullptr ? outputIndex : indices[outputIndex];
+        if(relativeIndex > (std::numeric_limits<UINT>::max)() - firstVertex)
+        {
+            return false;
+        }
         if(indices != nullptr && relativeIndex < EmuVshCpuIndexCacheSize)
         {
-            transformedVertices[relativeIndex] = vertex;
+            if(transformedVertexGenerations[relativeIndex] == transformedVertexGeneration)
+            {
+                continue;
+            }
+            firstOutput[relativeIndex] = outputIndex;
             transformedVertexGenerations[relativeIndex] = transformedVertexGeneration;
+        }
+
+        Invocation& invocation = batch[pending++];
+        invocation.outputIndex = outputIndex;
+        if(!XTL::VshDiagnostics::DecodeXboxVertex(
+               xboxDeclaration, streams, streamCount, firstVertex + relativeIndex,
+               invocation.input.data(), invocation.input.size()))
+        {
+            return false;
+        }
+        if(outputIndex == 0)
+        {
+            firstInputs = invocation.input;
+        }
+        if(pending == batchSize && !flush())
+        {
+            return false;
+        }
+    }
+    if(!flush())
+    {
+        return false;
+    }
+    if(indices != nullptr)
+    {
+        for(UINT i = 0; i < vertexCount; ++i)
+        {
+            const UINT index = indices[i];
+            if(index < EmuVshCpuIndexCacheSize && firstOutput[index] != i)
+            {
+                output[i] = output[firstOutput[index]];
+            }
         }
     }
 
-    if(vertexCount >= 3 && capturedFirstInputs &&
+    if(vertexCount >= 3 &&
        !metadata->collapseCaptureLogged)
     {
         float minX = output[0].x;
@@ -17134,7 +17253,11 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
             minY = (std::min)(minY, output[index].y);
             maxY = (std::max)(maxY, output[index].y);
         }
-        if(maxX - minX <= 1.0e-4f && maxY - minY <= 1.0e-4f)
+        // A non-degenerate shader can still put the entire mesh outside
+        // the clip volume. Capture its inputs before clipping loses them.
+        static const bool captureFirstDraw = EmuD3DEnvironmentEnabled("CXBX_VSH_DRAW_CAPTURE");
+        const bool collapsed = maxX - minX <= 1.0e-4f && maxY - minY <= 1.0e-4f;
+        if(collapsed || (captureFirstDraw && !metadata->drawLogged))
         {
             try
             {
@@ -17143,7 +17266,7 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
                     {},
                     xboxDeclaration,
                     {},
-                    "collapsed_geometry",
+                    collapsed ? "collapsed_geometry" : "first_draw",
                     shaderConstants.data(),
                     shaderConstants.size(),
                     firstInputs.data(),
@@ -17154,11 +17277,12 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
             }
             catch(...)
             {
-                EmuWarning("VshDecoder: collapsed-geometry capture raised a host exception");
+                EmuWarning("VshDecoder: draw capture raised a host exception");
             }
-            metadata->collapseCaptureLogged = true;
+            metadata->collapseCaptureLogged = collapsed;
         }
     }
+    EmuFrameProfileAccumulate(g_FrameProfile.transformNs, transformStart);
     return true;
 }
 
