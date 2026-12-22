@@ -4242,46 +4242,94 @@ bool XTL::VshDiagnostics::ExecuteXboxVertexShader(ShaderWordView xboxFunction,
 
 #if defined(__clang__)
 template <typename T>
-static inline VSH_INLINE bool VshRunGroup(XTL::VshDiagnostics::ShaderWordView xboxFunction,
+static inline VSH_INLINE bool VshRunLanes(const DWORD* program, int count, int start,
+                                          bool elideViewport, unsigned mask,
                                           const float* constants, const float* const* inputs,
                                           XTL::VshDiagnostics::VertexShaderOutput* outputs)
 {
     constexpr auto lanes = VshLaneCount<T>;
-    unsigned mask = 0;
-    const int count = VshValidatedCount(xboxFunction, &mask);
-    if(!count)
-        return false;
     T input[16 * 4], position[4], colors[8], texCoords[16];
     // Transpose only the input registers this program can address.
     for(; mask; mask &= mask - 1u)
     {
         const auto first = std::countr_zero(mask) * 4;
         if(first > 15 * 4)
+        {
             return false;
+        }
         for(int i = first; i < first + 4; ++i)
+        {
             for(std::size_t lane = 0; lane < lanes; ++lane)
+            {
                 input[i][lane] = inputs[lane][i];
+            }
+        }
     }
 
     XTL::VshDiagnostics::RasterOutputs raster[lanes];
-    if(!VshExecuteProgramInternal(xboxFunction.data() + 1, count, 0, constants, input,
-                                  position, colors, 8, texCoords, 16, raster, true))
+    if(!VshExecuteProgramInternal(program, count, start, constants, input,
+                                  position, colors, 8, texCoords, 16, raster, elideViewport))
+    {
         return false;
+    }
     for(std::size_t lane = 0; lane < lanes; ++lane)
     {
         auto& out = outputs[lane];
         for(int i = 0; i < 4; ++i)
+        {
             out.position[i] = position[i][lane];
+        }
         for(int i = 0; i < 8; ++i)
+        {
             out.colors[i] = colors[i][lane];
+        }
         for(int i = 0; i < 16; ++i)
+        {
             out.texCoords[i] = texCoords[i][lane];
+        }
         out.raster = raster[lane];
     }
     return true;
 }
+
+template <typename T>
+static inline VSH_INLINE bool VshRunGroup(XTL::VshDiagnostics::ShaderWordView xboxFunction,
+                                          const float* constants, const float* const* inputs,
+                                          XTL::VshDiagnostics::VertexShaderOutput* outputs)
+{
+    unsigned mask = 0;
+    const int count = VshValidatedCount(xboxFunction, &mask);
+    return count && VshRunLanes<T>(xboxFunction.data() + 1, count, 0, true, mask, constants, inputs, outputs);
+}
 #endif
 #undef VSH_INLINE
+
+bool XTL::VshDiagnostics::ExecuteRasterVertexGroup(ShaderWordView instructions, unsigned start,
+                                                   const float* constants, const float* const (&inputs)[4],
+                                                   VertexShaderOutput (&outputs)[4])
+{
+    if(!constants || instructions.size() % 4 != 0 || instructions.size() / 4 > VSH_MAX_XBOX_INSTRUCTIONS ||
+       start >= instructions.size() / 4 || std::find(std::begin(inputs), std::end(inputs), nullptr) != std::end(inputs))
+    {
+        return false;
+    }
+    const int count = static_cast<int>(instructions.size() / 4);
+#if defined(__clang__)
+    return VshRunLanes<VshQuad>(instructions.data(), count, static_cast<int>(start), false,
+                                0xFFFFu, constants, inputs, outputs);
+#else
+    for(unsigned lane = 0; lane < 4; ++lane)
+    {
+        auto& out = outputs[lane];
+        if(!VshExecuteProgramInternal(instructions.data(), count, static_cast<int>(start), constants, inputs[lane],
+                                      out.position, out.colors, 8, out.texCoords, 16, &out.raster, false))
+        {
+            return false;
+        }
+    }
+    return true;
+#endif
+}
 
 bool XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
                                                        const float* const (&inputs)[4],

@@ -53,6 +53,7 @@ namespace xboxkrnl
 #include "core/nv2a_raster.h"
 #include "core/nvnet.h"
 #include "core/title_profiles.h"
+#include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
 #include "hw/nv2a_device_state.h"
@@ -7969,66 +7970,6 @@ static ULONG EmuNv2aClampByte(float v)
     return (ULONG)(v + 0.5f);
 }
 
-static constexpr std::size_t
-    EmuNv2aVertexProgramColorComponentCount = 8;
-static constexpr std::size_t
-    EmuNv2aVertexProgramTextureComponentCount =
-        EmuNv2aTextureStageCount *
-        cxbx::nv2a::PgraphVertexAttributeComponentCount;
-
-struct EmuNv2aVertexProgramExecutionResult
-{
-    cxbx::nv2a::PgraphVertexProgramInput Input;
-    cxbx::nv2a::PgraphVertexComponents Position =
-        cxbx::nv2a::PgraphDefaultVertexComponents;
-    std::array<float, EmuNv2aVertexProgramColorComponentCount>
-        Colors{
-            1.0f, 1.0f, 1.0f, 1.0f,
-            0.0f, 0.0f, 0.0f, 1.0f
-        };
-    std::array<float, EmuNv2aVertexProgramTextureComponentCount>
-        TextureCoordinates{};
-    ULONG DiffuseColor;
-};
-
-static EmuNv2aVertexProgramExecutionResult
-EmuNv2aExecuteVertexProgram(
-    const EmuNv2aVertexProgramAttributeCollection& Attributes,
-    const cxbx::nv2a::PgraphTransformState& TransformState,
-    bool AnySamplerReady)
-{
-    EmuNv2aVertexProgramExecutionResult Result{};
-    Result.Input =
-        cxbx::nv2a::BuildPgraphVertexProgramInput(
-            Attributes.Values,
-            Attributes.SuppliedAttributeMask);
-    EmuVshExecuteProgramRaster(
-        TransformState.program.data(),
-        static_cast<int>(TransformState.programInstructionCount),
-        static_cast<int>(TransformState.programStart),
-        TransformState.constants.data(),
-        Result.Input.data(), Result.Position.data(),
-        Result.Colors.data(), Result.TextureCoordinates.data());
-
-    const ULONG Red =
-        EmuNv2aClampByte(Result.Colors[0] * 255.0f);
-    const ULONG Green =
-        EmuNv2aClampByte(Result.Colors[1] * 255.0f);
-    const ULONG Blue =
-        EmuNv2aClampByte(Result.Colors[2] * 255.0f);
-    const ULONG Alpha =
-        EmuNv2aClampByte(Result.Colors[3] * 255.0f);
-    Result.DiffuseColor =
-        (Alpha << 24) | (Red << 16) | (Green << 8) | Blue;
-    if(AnySamplerReady && Result.DiffuseColor == 0xFF000000)
-    {
-        // XDK passthrough programs often leave oD0 unwritten because
-        // their combiner selects texture registers directly.
-        Result.DiffuseColor = 0xFFFFFFFF;
-    }
-    return Result;
-}
-
 struct EmuNv2aRasterVertex
 {
     cxbx::nv2a::PgraphVertexComponents Position =
@@ -8045,7 +7986,7 @@ struct EmuNv2aRasterVertex
 
 static EmuNv2aRasterVertex
 EmuNv2aBuildVertexProgramRasterVertex(
-    const EmuNv2aVertexProgramExecutionResult& VertexProgram)
+    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool AnySamplerReady)
 {
     EmuNv2aRasterVertex Result{};
     // Vertex-program output is screen space: Kelvin folds the viewport
@@ -8057,20 +7998,29 @@ EmuNv2aBuildVertexProgramRasterVertex(
     // likewise rescales oPos by the surface size and never reads them. Do not
     // transform programmable output again -- doing so pushed every draw
     // thousands of pixels off-surface.
-    const float W = VertexProgram.Position[3];
+    const float W = VertexProgram.position[3];
     const bool DegenerateW = !(W > 1e-6f || W < -1e-6f);
-    Result.Position[0] = VertexProgram.Position[0];
-    Result.Position[1] = VertexProgram.Position[1];
-    Result.Position[2] = VertexProgram.Position[2];
-    Result.HomogeneousPosition = VertexProgram.Position;
+    Result.Position[0] = VertexProgram.position[0];
+    Result.Position[1] = VertexProgram.position[1];
+    Result.Position[2] = VertexProgram.position[2];
+    std::copy_n(VertexProgram.position, 4, Result.HomogeneousPosition.begin());
     Result.InverseW = DegenerateW ? 1.0f : 1.0f / W;
     // The rasterizer's homogeneous-w guard rejects primitives at or behind
     // the camera plane; a degenerate w (2D overlays submit rhw = 0) becomes a
     // neutral w so the primitive still rasterizes.
     Result.Position[3] =
         cxbx::nv2a::NeutralizeDegenerateScreenSpaceW(W);
-    Result.DiffuseColor = VertexProgram.DiffuseColor;
-    const auto& Colors = VertexProgram.Colors;
+    const auto& Colors = VertexProgram.colors;
+    Result.DiffuseColor = (EmuNv2aClampByte(Colors[3] * 255.0f) << 24u) |
+                          (EmuNv2aClampByte(Colors[0] * 255.0f) << 16u) |
+                          (EmuNv2aClampByte(Colors[1] * 255.0f) << 8u) |
+                          EmuNv2aClampByte(Colors[2] * 255.0f);
+    if(AnySamplerReady && Result.DiffuseColor == 0xFF000000)
+    {
+        // XDK passthrough programs often leave oD0 unwritten because
+        // their combiner selects texture registers directly.
+        Result.DiffuseColor = 0xFFFFFFFF;
+    }
     Result.SecondaryColor = (EmuNv2aClampByte(Colors[7] * 255.0f) << 24) |
                             (EmuNv2aClampByte(Colors[4] * 255.0f) << 16) |
                             (EmuNv2aClampByte(Colors[5] * 255.0f) << 8) |
@@ -8081,11 +8031,11 @@ EmuNv2aBuildVertexProgramRasterVertex(
             Stage *
             cxbx::nv2a::PgraphVertexAttributeComponentCount;
         Result.TextureU[Stage] =
-            VertexProgram.TextureCoordinates[FirstComponent];
+            VertexProgram.texCoords[FirstComponent];
         Result.TextureV[Stage] =
-            VertexProgram.TextureCoordinates[FirstComponent + 1];
+            VertexProgram.texCoords[FirstComponent + 1];
         Result.TextureQ[Stage] =
-            VertexProgram.TextureCoordinates[FirstComponent + 3];
+            VertexProgram.texCoords[FirstComponent + 3];
     }
     return Result;
 }
@@ -10240,9 +10190,7 @@ static EmuNv2aRasterVertexStorage RasterVertices{};
 static int VertexTraceEnabled = -1;
 static int ImmediateVertexTraceEnabled = -1;
 
-// Transform one contiguous vertex range: the body of the former serial
-// transform loop, unchanged. Per-vertex independent, so ranges parallelize
-// with unchanged output.
+// Each worker only reads back vertices already committed within its range.
 static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
 {
     const EmuNv2aVertexAttributeMemoryContext& AttributeMemory =
@@ -10258,6 +10206,48 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
     const bool Reuse = Ctx->Indices && !Ctx->Inline &&
                        !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
     ULONG Previous[64] = {};
+    const int InstructionCount = static_cast<int>(TransformState.programInstructionCount);
+    const int ProgramStart = static_cast<int>((std::min)(TransformState.programStart,
+                                                         TransformState.programInstructionCount));
+    const bool Grouped = Ctx->VpActive && Ctx->End - Ctx->Begin >= 4 &&
+                         TransformState.programStart < TransformState.programInstructionCount &&
+                         !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame) &&
+                         !(Ctx->Inline && ImmediateVertexTraceEnabled == 1);
+    cxbx::nv2a::PgraphVertexProgramInput Inputs[4];
+    ULONG Destinations[4];
+    unsigned Pending = 0;
+    // Pad the last group with a valid lane. Publish only real vertices to
+    // the index cache, and only after their outputs have been committed.
+    const auto FlushGroup = [&]()
+    {
+        const float* Lanes[4];
+        for(unsigned Lane = 0; Lane < 4; ++Lane)
+        {
+            Lanes[Lane] = Inputs[Lane < Pending ? Lane : 0].data();
+        }
+        XTL::VshDiagnostics::VertexShaderOutput Outputs[4];
+        const auto Program = std::span(TransformState.program).first(TransformState.programInstructionCount * 4u);
+        const bool Ran = XTL::VshDiagnostics::ExecuteRasterVertexGroup(
+            Program, TransformState.programStart, TransformState.constants.data(), Lanes, Outputs);
+        for(unsigned Lane = 0; Lane < Pending; ++Lane)
+        {
+            const ULONG To = Destinations[Lane];
+            auto& Output = Outputs[Lane];
+            if(!Ran)
+            {
+                EmuVshExecuteProgramRaster(Program.data(), InstructionCount, ProgramStart,
+                                           TransformState.constants.data(), Lanes[Lane],
+                                           Output.position, Output.colors, Output.texCoords);
+            }
+            const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->AnySamplerReady);
+            EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode));
+            if(Reuse)
+            {
+                Previous[Ctx->Indices[To] % std::size(Previous)] = To + 1;
+            }
+        }
+        Pending = 0;
+    };
     InterlockedExchangeAdd(&g_EmuPerfVertices, Ctx->End - Ctx->Begin);
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
@@ -10283,7 +10273,10 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 }
                 continue;
             }
-            Slot = i + 1;
+            if(!Grouped)
+            {
+                Slot = i + 1;
+            }
         }
         EmuNv2aRasterVertex Vertex{};
         cxbx::nv2a::PgraphVertexComponents RawPosition{};
@@ -10296,10 +10289,22 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 EmuNv2aCollectVertexProgramAttributes(
                     AttributeMemory, VertexFetchPlan,
                     static_cast<std::uint32_t>(Index));
-            const auto VertexProgram =
-                EmuNv2aExecuteVertexProgram(
-                    VertexProgramAttributes, TransformState,
-                    Ctx->AnySamplerReady);
+            const auto Input = cxbx::nv2a::BuildPgraphVertexProgramInput(
+                VertexProgramAttributes.Values, VertexProgramAttributes.SuppliedAttributeMask);
+            if(Grouped)
+            {
+                Inputs[Pending] = Input;
+                Destinations[Pending++] = i;
+                if(Pending == 4)
+                {
+                    FlushGroup();
+                }
+                continue;
+            }
+            XTL::VshDiagnostics::VertexShaderOutput VertexProgram{};
+            EmuVshExecuteProgramRaster(
+                TransformState.program.data(), InstructionCount, ProgramStart, TransformState.constants.data(), Input.data(),
+                VertexProgram.position, VertexProgram.colors, VertexProgram.texCoords);
             if(Ctx->Inline && ImmediateVertexTraceEnabled == 1)
             {
                 printf("NVVERT| frame=%lu kind=%s vertex=%lu "
@@ -10307,34 +10312,34 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                        "v9=(%g,%g,%g,%g) opos=(%g,%g,%g,%g) "
                        "od0=(%g,%g,%g,%g) ot0=(%g,%g,%g,%g)\n",
                        g_EmuNv2aDebugFrame, Ctx->DrawKind, i,
-                       VertexProgram.Input[0],
-                       VertexProgram.Input[1],
-                       VertexProgram.Input[2],
-                       VertexProgram.Input[3],
-                       VertexProgram.Input[12],
-                       VertexProgram.Input[13],
-                       VertexProgram.Input[14],
-                       VertexProgram.Input[15],
-                       VertexProgram.Input[36],
-                       VertexProgram.Input[37],
-                       VertexProgram.Input[38],
-                       VertexProgram.Input[39],
-                       VertexProgram.Position[0],
-                       VertexProgram.Position[1],
-                       VertexProgram.Position[2],
-                       VertexProgram.Position[3],
-                       VertexProgram.Colors[0],
-                       VertexProgram.Colors[1],
-                       VertexProgram.Colors[2],
-                       VertexProgram.Colors[3],
-                       VertexProgram.TextureCoordinates[0],
-                       VertexProgram.TextureCoordinates[1],
-                       VertexProgram.TextureCoordinates[2],
-                       VertexProgram.TextureCoordinates[3]);
+                       Input[0],
+                       Input[1],
+                       Input[2],
+                       Input[3],
+                       Input[12],
+                       Input[13],
+                       Input[14],
+                       Input[15],
+                       Input[36],
+                       Input[37],
+                       Input[38],
+                       Input[39],
+                       VertexProgram.position[0],
+                       VertexProgram.position[1],
+                       VertexProgram.position[2],
+                       VertexProgram.position[3],
+                       VertexProgram.colors[0],
+                       VertexProgram.colors[1],
+                       VertexProgram.colors[2],
+                       VertexProgram.colors[3],
+                       VertexProgram.texCoords[0],
+                       VertexProgram.texCoords[1],
+                       VertexProgram.texCoords[2],
+                       VertexProgram.texCoords[3]);
                 fflush(stdout);
             }
             Vertex =
-                EmuNv2aBuildVertexProgramRasterVertex(VertexProgram);
+                EmuNv2aBuildVertexProgramRasterVertex(VertexProgram, Ctx->AnySamplerReady);
         }
         else
         {
@@ -10385,6 +10390,10 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 fflush(stdout);
             }
         }
+    }
+    if(Pending)
+    {
+        FlushGroup();
     }
 }
 
