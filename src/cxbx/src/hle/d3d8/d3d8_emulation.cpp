@@ -2978,13 +2978,23 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             // * Update Caches
             // ******************************************************************
             {
+                g_StateSlots.fill(false);
                 g_pCachedRenderTarget = new XTL::X_D3DSurface();
                 EmuRememberOwnedGuestResource(g_pCachedRenderTarget);
                 g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
 
-                g_pCachedZStencilSurface = new XTL::X_D3DSurface();
-                EmuRememberOwnedGuestResource(g_pCachedZStencilSurface);
-                g_pD3DDevice8->GetDepthStencilSurface(&g_pCachedZStencilSurface->EmuSurface8);
+                // A missing depth buffer must stay null. Returning a blank
+                // wrapper causes a later restore to register a phantom surface.
+                XTL::IDirect3DSurface8* depth = nullptr;
+                g_pCachedZStencilSurface = nullptr;
+                if(SUCCEEDED(g_pD3DDevice8->GetDepthStencilSurface(&depth)) && depth != nullptr)
+                {
+                    g_pCachedZStencilSurface = new XTL::X_D3DSurface();
+                    // The guest resource ABI aliases the lock word with the host interface.
+                    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+                    g_pCachedZStencilSurface->EmuSurface8 = depth;
+                    EmuRememberOwnedGuestResource(g_pCachedZStencilSurface);
+                }
             }
 
             // ******************************************************************
@@ -4919,12 +4929,17 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetDepthStencilSurface(
     }
 #endif
 
-    IDirect3DSurface8* pSurface8 = g_pCachedZStencilSurface->EmuSurface8;
-
-    if(pSurface8 != 0)
-        pSurface8->AddRef();
-
     *ppZStencilSurface = g_pCachedZStencilSurface;
+    if(!g_pCachedZStencilSurface)
+    {
+        EmuSwapFS();
+        return D3DERR_NOTFOUND;
+    }
+
+    // The active member of this guest resource union is the bound surface.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+    IDirect3DSurface8* pSurface8 = g_pCachedZStencilSurface->EmuSurface8;
+    pSurface8->AddRef();
 
     EmuSwapFS(); // Xbox FS
 
@@ -4949,6 +4964,8 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetDepthStencilSurface2()
     }
 #endif
 
+    if(EmuSurfaceContainerTraceEnabled())
+        printf("SURFACE| query depth=%p\n", g_pCachedZStencilSurface);
     if(g_pCachedZStencilSurface == NULL)
     {
         EmuSwapFS(); // Xbox FS
@@ -12597,6 +12614,8 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_AddRef(
     return uRet;
 }
 
+static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis);
+
 // ******************************************************************
 // * func: EmuIDirect3DResource8_Release
 // ******************************************************************
@@ -12698,11 +12717,24 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
         return uRet;
     }
 
+    uRet = EmuReleaseHostBackedResource(pThis);
+
+    EmuSwapFS(); // XBox FS
+
+    return uRet;
+}
+
+static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
+{
+    using namespace XTL;
+    ULONG uRet = 0;
     IDirect3DResource8* pResource8 = pThis->EmuResource8;
 
     if(pResource8 != 0)
     {
         uRet = pResource8->Release();
+        if(EmuSurfaceContainerTraceEnabled() && (pThis == g_pCachedZStencilSurface || pThis == g_pCachedRenderTarget))
+            printf("SURFACE| release bound=%p host=%p refs=%lu\n", pThis, pResource8, uRet);
 
         if(uRet == 0)
         {
@@ -12740,7 +12772,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
                 // The host texture pointer dies here; drop its native
                 // container and any outstanding served lock with it.
                 EmuForgetTextureContainerState(
-                    reinterpret_cast<XTL::IDirect3DBaseTexture8*>(pResource8));
+                    reinterpret_cast<IDirect3DBaseTexture8*>(pResource8));
                 // Slice C: also drop the HLE byte container by the guest
                 // identity (containers attached at Register carry it).
                 EmuNativeTextureForgetGuest(pThis);
@@ -12782,8 +12814,6 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
             }
         }
     }
-
-    EmuSwapFS(); // XBox FS
 
     return uRet;
 }
@@ -19450,18 +19480,20 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
     const bool GotRTDesc =
         (pPCRenderTarget != 0 && SUCCEEDED(pPCRenderTarget->GetDesc(&RTDesc)));
 
-    // The device-level binding is dead state -- Clear routes to the backend,
-    // Present presents the backend target, and the RT registry is keyed by
-    // the guest surface pointer, not by the device binding. The guest-visible
-    // caches below carry everything titles read back, so the device is left
-    // unbound: GetRenderTarget2 / GetDepthStencilSurface2 return what the
-    // title just set.
-    if(pRenderTarget != 0)
+    if(EmuSurfaceContainerTraceEnabled())
+        printf("SURFACE| bind color=%p depth=%p host=%p\n", pRenderTarget, pNewZStencil, pPCNewZStencil);
+    // The native device does not own these bindings. Hold a reference
+    // through the backend switch, even if the caller releases its copy.
+    X_D3DSurface* oldColor = g_pCachedRenderTarget;
+    X_D3DSurface* oldDepth = g_pCachedZStencilSurface;
+    if(pPCRenderTarget != nullptr && pRenderTarget != oldColor)
+    {
+        pPCRenderTarget->AddRef();
         g_pCachedRenderTarget = pRenderTarget;
-    if(pNewZStencil != 0)
-        g_pCachedZStencilSurface = pNewZStencil;
-    else
-        g_pCachedZStencilSurface = NULL;
+    }
+    if(pPCNewZStencil != nullptr && pNewZStencil != oldDepth)
+        pPCNewZStencil->AddRef();
+    g_pCachedZStencilSurface = pPCNewZStencil != nullptr ? pNewZStencil : nullptr;
 
     // The backend's target, switched here and created on demand from the
     // resolved dimensions. The backbuffer resolves to the main target; the
@@ -19526,6 +19558,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
                                                         pRenderTarget);
         }
     }
+
+    if(oldColor != nullptr && oldColor != g_pCachedRenderTarget)
+        EmuReleaseHostBackedResource(oldColor);
+    if(oldDepth != nullptr && oldDepth != g_pCachedZStencilSurface)
+        EmuReleaseHostBackedResource(oldDepth);
 
     EmuSwapFS(); // XBox FS
 

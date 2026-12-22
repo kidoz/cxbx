@@ -63,6 +63,8 @@ void __cdecl main()
     if(FAILED(hr) || pDevice == NULL)
         xt_end_and_exit();
 
+    xt_chk("d3d.no_default_depth", 1, D3DDevice_GetDepthStencilSurface2() == NULL);
+
     // Snapshot the implicit back-buffer render target so we can restore it.
     D3DSurface* pOriginalRT = D3DDevice_GetRenderTarget2();
     xt_chk("d3d.orig_rt_ok", 1, pOriginalRT != NULL);
@@ -98,6 +100,17 @@ void __cdecl main()
 
     // -- Pass 1: render into the texture ----------------------------------
     D3DDevice_SetRenderTarget(pRTSurf, pDSSurf);
+    // Drop the caller's references while the device still uses both surfaces.
+    D3DSurface_Release(pRTSurf);
+    D3DSurface_Release(pDSSurf);
+    D3DSurface* boundRT = D3DDevice_GetRenderTarget2();
+    D3DSurface* boundDS = D3DDevice_GetDepthStencilSurface2();
+    xt_chk("d3d.bound_color", 1, boundRT == pRTSurf);
+    xt_chk("d3d.bound_depth", 1, boundDS == pDSSurf);
+    if(boundRT != NULL)
+        D3DSurface_Release(boundRT);
+    if(boundDS != NULL)
+        D3DSurface_Release(boundDS);
 
     D3DVIEWPORT8 vpRT = { 0, 0, RT_SIZE, RT_SIZE, 0.0f, 1.0f };
     D3DDevice_SetViewport(&vpRT);
@@ -122,6 +135,7 @@ void __cdecl main()
 
     // -- Restore the back buffer and sample the texture back --------------
     D3DDevice_SetRenderTarget(pOriginalRT, NULL);
+    xt_chk("d3d.unbound_depth", 1, D3DDevice_GetDepthStencilSurface2() == NULL);
 
     D3DVIEWPORT8 vpBB = { 0, 0, 640, 480, 0.0f, 1.0f };
     D3DDevice_SetViewport(&vpBB);
