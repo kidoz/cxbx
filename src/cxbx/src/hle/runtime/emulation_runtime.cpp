@@ -52,6 +52,8 @@ namespace xboxkrnl
 #include "core/nv2a_capture.h"
 #include "core/nv2a_raster.h"
 #include "core/nvnet.h"
+#include "core/title_profiles.h"
+#include "core/yuy2_converter.h"
 #include "core/trace.h"
 #include "hw/nv2a_device_state.h"
 #include "hw/nv2a_pfifo.h"
@@ -129,7 +131,8 @@ HANDLE g_hZDrive = NULL;
 // * static
 // ******************************************************************
 static void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper);
-static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader);
+static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader,
+                               bool nativeHeap);
 static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader);
 static bool EmuIsNestopiaX13(Xbe::Header* pXbeHeader);
 static void EmuInstallFceultraBootstrap(Xbe::Header* pXbeHeader);
@@ -6927,6 +6930,7 @@ static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
 static bool g_EmuNv2aGpuEnabled = false;
 extern "C" bool g_EmuSoulCaliburProfile;
 bool g_EmuSoulCaliburProfile = false;
+static bool g_EmuViewportScaleBakedIn = false;
 
 static void EmuNv2aFlushGpuSurface()
 {
@@ -16426,17 +16430,20 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         const bool underground = profilesEnabled && titleId == 0x45410047u;
         soulCalibur = profilesEnabled && titleId == 0x4E4D0003u;
         g_EmuSoulCaliburProfile = soulCalibur;
-        g_EmuUseContiguousAlias = soulCalibur;
+        const bool whiteOut = profilesEnabled && titleId == cxbx::titles::WhiteOut;
+        g_EmuViewportScaleBakedIn = soulCalibur || whiteOut;
+        g_EmuUseContiguousAlias = soulCalibur || whiteOut;
         if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
         {
             SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
         }
-        const bool nativeD3D = (snkProfile && titleId == 0x534E0006u) || underground || soulCalibur;
+        const bool nativeGpu = underground || soulCalibur || whiteOut;
+        const bool nativeD3D = (snkProfile && titleId == 0x534E0006u) || nativeGpu;
         char gpu[8] = {};
         g_EmuNv2aGpuEnabled =
-            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : underground || soulCalibur;
+            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : nativeGpu;
         const char* skip = getenv("CXBX_HLE_SKIP");
-        if((snkProfile || underground || soulCalibur) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
+        if((snkProfile || nativeD3D) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
         {
             g_bEmuNv2aRaster = true;
             g_bEmuNv2aRasterChecked = true;
@@ -16511,7 +16518,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // D3DX8 also installs D3D8 wrappers. For KOF 2002 the
                 // constant setters must enqueue matrices alongside the draws
                 // that use them, before later submissions change the matrix.
-                const bool nativeGraphics = nativeD3D && (underground || soulCalibur || BuildVersion == 5849) &&
+                const bool nativeGraphics = nativeD3D && (!snkProfile || BuildVersion == 5849) &&
                                             strcmp(szLibraryName, "D3D8") == 0;
                 const bool skipped_by_env = skip && strstr(skip, szLibraryName);
 
@@ -16581,7 +16588,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         }
                     }
 
-                    EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize, Entry, pXbeHeader);
+                    EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
+                                       Entry, pXbeHeader, whiteOut);
                 }
 
                 if(skipped_by_env)
@@ -18717,7 +18725,8 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
 // ******************************************************************
 // * func: EmuInstallWrappers
 // ******************************************************************
-void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader)
+void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader,
+                        bool nativeHeap)
 {
     uint32 lower = pXbeHeader->dwBaseAddr;
     uint32 upper = pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage;
@@ -18734,6 +18743,16 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
     // ******************************************************************
     for(uint32 a = 0; a < OovpaTableSize / sizeof(OOVPATable); a++)
     {
+        // WhiteOut uses aligned SSE stores into heap blocks. Keep the whole
+        // guest heap API together to preserve the XDK's 16-byte alignment.
+        const auto redirect = OovpaTable[a].lpRedirect;
+        if(nativeHeap && (redirect == reinterpret_cast<void*>(XTL::EmuRtlCreateHeap) ||
+                          redirect == reinterpret_cast<void*>(XTL::EmuRtlAllocateHeap) ||
+                          redirect == reinterpret_cast<void*>(XTL::EmuRtlFreeHeap) ||
+                          redirect == reinterpret_cast<void*>(XTL::EmuRtlSizeHeap)))
+        {
+            continue;
+        }
         OOVPA* Oovpa = OovpaTable[a].Oovpa;
 
         uint32 scan = lower;

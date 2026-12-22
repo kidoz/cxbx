@@ -17,7 +17,7 @@ class guest_process final
     guest_process& operator=(const guest_process&) = delete;
 
     const std::string& executable() const;
-    void start(const char (&directory)[260], const char* disc = "");
+    void start(const char (&directory)[260], const char* disc = "", std::uint32_t title_id = 0);
     std::optional<std::uint32_t> exit_code(bool wait);
 
   private:

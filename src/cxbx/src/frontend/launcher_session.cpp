@@ -510,7 +510,7 @@ void launcher_session::start(const std::string& manual_path)
     }
     auto guest = std::make_unique<guest_process>(state_->filename, std::move(output));
     export_exe(guest->executable());
-    guest->start(state_->xbe->m_szPath, disc() ? state_->filename.c_str() : "");
+    guest->start(state_->xbe->m_szPath, disc() ? state_->filename.c_str() : "", state_->xbe->m_Certificate.dwTitleId);
     state_->process = std::move(guest);
 }
 

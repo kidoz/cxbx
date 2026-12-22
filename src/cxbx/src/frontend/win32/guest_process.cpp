@@ -1,5 +1,6 @@
 #include "guest_process.h"
 #include "core/system_memory_arena.h"
+#include "core/title_profiles.h"
 #include "shared_runtime_state.h"
 
 #ifndef POINTER_64
@@ -21,6 +22,28 @@ struct close_handle
     void operator()(HANDLE handle) const noexcept { CloseHandle(handle); }
 };
 using owned_handle = std::unique_ptr<void, close_handle>;
+
+// Keep CPU access through the cached and write-combined Xbox aliases
+// coherent with the low DMA window. The kernel commits pages on demand.
+void map_ram_views(HANDLE process, ULONG base, ULONG size)
+{
+    using map_view_fn = void*(WINAPI*)(HANDLE, HANDLE, ULONG64, void*, SIZE_T, ULONG, ULONG, ULONG);
+    const auto map_view = reinterpret_cast<map_view_fn>(
+        GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "MapViewOfFileNuma2"));
+    owned_handle ram(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0, size, nullptr));
+    if(!base || !map_view || !ram || !VirtualFreeEx(process, reinterpret_cast<void*>(base), 0, MEM_RELEASE))
+    {
+        throw std::runtime_error("Could not prepare shared Xbox RAM.");
+    }
+    for(const ULONG alias : { 0u, 0x80000000u, 0xF0000000u })
+    {
+        void* address = reinterpret_cast<void*>(alias + base);
+        if(map_view(ram.get(), process, 0, address, size, 0, PAGE_READWRITE, NUMA_NO_PREFERRED_NODE) != address)
+        {
+            throw std::runtime_error("Could not map Xbox RAM (Win32 error " + std::to_string(GetLastError()) + ").");
+        }
+    }
+}
 
 class launch_attributes final
 {
@@ -175,7 +198,7 @@ const std::string& guest_process::executable() const
     return state_->executable;
 }
 
-void guest_process::start(const char (&directory)[260], const char* disc)
+void guest_process::start(const char (&directory)[260], const char* disc, std::uint32_t title_id)
 {
     const auto& exe = state_->executable;
     stage_runtime(exe.substr(0, exe.find_last_of("\\/")));
@@ -200,12 +223,23 @@ void guest_process::start(const char (&directory)[260], const char* disc)
                           std::to_string(reinterpret_cast<uintptr_t>(inherited));
     // Attach the job at creation. Even a launcher timeout during reservation
     // closes its sole job handle and terminates this child.
+    using last_status_fn = LONG(WINAPI*)();
+    const auto last_status = reinterpret_cast<last_status_fn>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetLastNtStatus"));
     if(!CreateProcessA(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
                        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, directory,
                        &si.StartupInfo, &pi))
     {
         const auto error = GetLastError();
-        throw std::runtime_error("Could not create guest process (Win32 error " + std::to_string(error) + ").");
+        const auto status = last_status ? static_cast<DWORD>(last_status()) : 0;
+        DWORD type = 0;
+        const DWORD inspect = GetBinaryTypeA(exe.c_str(), &type) ? ERROR_SUCCESS : GetLastError();
+        char message[192]{};
+        std::snprintf(message, sizeof(message),
+                      "Could not create guest process (Win32 error %lu). "
+                      "Last NT status=0x%08lX binary type=%lu inspection error=%lu",
+                      error, status, type, inspect);
+        throw std::runtime_error(message);
     }
     owned_handle thread(pi.hThread);
     state_->process.reset(pi.hProcess);
@@ -266,6 +300,11 @@ void guest_process::start(const char (&directory)[260], const char* disc)
     }
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
+    const bool shared_ram = title_id == cxbx::titles::WhiteOut && !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0);
+    if(shared_ram)
+    {
+        map_ram_views(pi.hProcess, reserveBase, reserveSize);
+    }
     // The generated exe is large-address-aware so the emulator can back parts
     // of the Xbox physical window with real memory (EmuInit's page-0 window).
     // LAA also makes the high half allocatable by the child's own heap, which
@@ -290,9 +329,21 @@ void guest_process::start(const char (&directory)[260], const char* disc)
         for(unsigned f = 0; f < sizeof(kFences) / sizeof(kFences[0]); f++)
         {
             ULONG Done = 0;
-            if(kFences[f].Base == 0x80000000 &&
-               VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base),
-                              kFences[f].Size, MEM_RESERVE, PAGE_NOACCESS) != nullptr)
+            if(shared_ram && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
+            {
+                const ULONG end = reserveBase + reserveSize;
+                if(!VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base), reserveBase, MEM_RESERVE,
+                                   PAGE_NOACCESS) ||
+                   !VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base + end), kFences[f].Size - end,
+                                   MEM_RESERVE, PAGE_NOACCESS))
+                {
+                    throw std::runtime_error("Could not reserve Xbox RAM guard regions.");
+                }
+                Done = kFences[f].Size;
+            }
+            else if(kFences[f].Base == 0x80000000 &&
+                    VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base),
+                                   kFences[f].Size, MEM_RESERVE, PAGE_NOACCESS) != nullptr)
             {
                 Done = kFences[f].Size;
             }

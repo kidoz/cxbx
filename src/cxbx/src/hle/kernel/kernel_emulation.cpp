@@ -4291,8 +4291,12 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
         {
             MEMORY_BASIC_INFORMATION Memory{};
             void* Candidate = reinterpret_cast<void*>(Base);
+            // A shared RAM view splits the launcher's physical fence. Its
+            // trailing reservation begins immediately after the mapped view.
             if(VirtualQuery(Candidate, &Memory, sizeof(Memory)) != sizeof(Memory) ||
-               Memory.State != MEM_RESERVE || Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase) ||
+               Memory.State != MEM_RESERVE ||
+               (Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase) &&
+                Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase + g_EmuXboxRamLimit)) ||
                Size > Memory.RegionSize - (Base - reinterpret_cast<ULONG>(Memory.BaseAddress)))
             {
                 continue;
