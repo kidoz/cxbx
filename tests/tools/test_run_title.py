@@ -14,6 +14,22 @@ import run_title  # noqa: E402
 
 
 class TitleProfileTests(unittest.TestCase):
+    def test_draw_texture_collection_survives_scratch_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as output:
+            dest = Path(output)
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self.assertEqual(run_title.collect_bound_textures(dest, root), [])
+                source = root / "cxbx_bound_tex"
+                source.mkdir()
+                (source / "f00072_d0000.bmp").write_bytes(b"first")
+                (source / "f00072_d10000.bmp").write_bytes(b"second")
+                (source / "other.bmp").touch()
+                saved = run_title.collect_bound_textures(dest, root)
+            self.assertEqual(saved, ["textures/f00072_d0000.bmp", "textures/f00072_d10000.bmp"])
+            self.assertEqual((dest / saved[0]).read_bytes(), b"first")
+            self.assertEqual((dest / saved[1]).read_bytes(), b"second")
+
     def test_underground_uses_native_d3d_and_keeps_audio_and_input_hle(self) -> None:
         self.assertEqual(
             run_title.TITLE_PROFILES["45410047"],

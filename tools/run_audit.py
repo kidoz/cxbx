@@ -97,6 +97,7 @@ class Files:
                 self.totals["unconfirmed_completion"] += 1
                 return None
             row.update(path=request["path"], len=request.get("len"), off=request.get("off"))
+            path = request["path"]
             self.totals["confirmed_completion"] += 1
         if status & 0x80000000:
             row.pop("info", None)
@@ -142,6 +143,8 @@ class Files:
                 op = "read"
             if actual is not None and actual != 0xFFFFFFFF:
                 self.totals[op + "_bytes"] += actual
+                if status == 0 and "status" in data and path and path.upper().startswith("U:\\"):
+                    self.totals["user_data_" + op + "_bytes"] += actual
                 if row.get("len") is not None and actual < row["len"]:
                     self.totals["short_" + op] += 1
                     self.first.setdefault("short_" + op, row)

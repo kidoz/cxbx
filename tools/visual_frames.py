@@ -105,7 +105,7 @@ def verify(folder: Path, run: Row) -> None:
     validate(frames)
     if "visual_tolerance" in run["settings"]:
         validate_tolerance(run["settings"]["visual_tolerance"])
-        run["_frame_directory"] = str(folder.resolve() / "frames")
+    run["_frame_directory"] = str(folder.resolve() / "frames")
     for record in run.get("visual_frames", []):
         frame = record.get("frame")
         if type(frame) is not int or frame not in frames or record.get("error"):
@@ -154,12 +154,13 @@ def first_change(a: Row, b: Row) -> Row | None:
     for old, new in zip(a.get("visual_frames", []), b.get("visual_frames", []), strict=True):
         if any(old[key] != new[key] for key in ("sha256", "width", "height", "source")):
             metrics: Row = {}
-            if (delta or budget) and all(
+            if all("_frame_directory" in run for run in (a, b)) and all(
                 old[key] == new[key] for key in ("width", "height", "source", "solid")
             ):
                 left, right = pixels_for(a, old), pixels_for(b, new)
                 outliers = 0
                 maximum = 0
+                x0, y0, x1, y1 = old["width"], old["height"], -1, -1
                 for i in range(0, len(left), 3):
                     error = max(
                         abs(left[i] - right[i]),
@@ -167,10 +168,18 @@ def first_change(a: Row, b: Row) -> Row | None:
                         abs(left[i + 2] - right[i + 2]),
                     )
                     maximum = max(maximum, error)
-                    outliers += error > delta
+                    if error > delta:
+                        outliers += 1
+                        y, x = divmod(i // 3, old["width"])
+                        x0, y0 = min(x0, x), min(y0, y)
+                        x1, y1 = max(x1, x), max(y1, y)
                 if outliers <= budget:
                     continue
-                metrics.update(outlier_pixels=outliers, max_channel_delta=maximum)
+                metrics.update(
+                    outlier_pixels=outliers,
+                    max_channel_delta=maximum,
+                    bounds_xyxy=[x0, y0, x1 + 1, y1 + 1],
+                )
             keys = ("sha256", "width", "height", "source", "solid")
             return {
                 **metrics,

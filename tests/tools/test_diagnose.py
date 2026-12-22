@@ -237,6 +237,7 @@ class DiagnosisTests(unittest.TestCase):
             seconds=3,
             shots=0,
             exe=None,
+            data_root=None,
             locks=True,
             gpu=True,
             watch_text=0x640620,
@@ -262,6 +263,20 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("nv2a", cmd)
         self.assertNotIn("CXBX_CRC_TRACE=1", cmd)
         self.assertIn("--isolated-data", cmd)
+        args.data_root = self.root / "saved games"
+        with patch.object(run_title, "main", side_effect=fake_runner):
+            _, cmd = diagnose.capture(args)
+        self.assertNotIn("--isolated-data", cmd)
+        self.assertEqual(cmd[cmd.index("--data-root") + 1], str(args.data_root))
+
+    def test_denied_launch_keeps_os_diagnostics(self) -> None:
+        error = (
+            "cxbx: Could not create guest process (Win32 error 5). "
+            "Last NT status=0xC0000022 binary type=0 inspection error=5"
+        )
+        report = diagnose.diagnose(self.root, self.report(error + "\n"))
+        self.assertEqual(report["outcome"], "launch failed")
+        self.assertEqual(report["findings"][0]["evidence"], error)
 
     def test_regression_exit_codes(self) -> None:
         opts = argparse.Namespace(max_slowdown=None, thread=None)

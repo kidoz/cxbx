@@ -363,6 +363,24 @@ def collect_dumps(dest: Path, t: Path) -> int:
     return n
 
 
+def collect_bound_textures(outdir: Path, temp: Path) -> list[str]:
+    """Keep requested draw textures separate from screenshot and framebuffer evidence."""
+    source = temp / "cxbx_bound_tex"
+    saved = []
+    for path in sorted(source.glob("*.bmp")):
+        if not re.fullmatch(r"f[0-9]{5,10}_d[0-9]{4,10}\.bmp", path.name):
+            continue
+        dest = outdir / "textures" / path.name
+        try:
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copy2(path, dest)
+        except OSError as error:
+            print(f"Could not retain {path.name} ({error})", file=sys.stderr)
+            continue
+        saved.append(dest.relative_to(outdir).as_posix())
+    return saved
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -856,7 +874,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
     guest_image = xbe.stem + ".exe"
     # Keep persistent title data at its usual location while isolating dumps.
-    env["CXBX_TITLE_DATA_ROOT"] = str(temp if args.isolated_data else args.data_root or tempfile.gettempdir())
+    env["CXBX_TITLE_DATA_ROOT"] = str(
+        temp if args.isolated_data else args.data_root or tempfile.gettempdir()
+    )
     env["TEMP"] = env["TMP"] = str(temp)
     identity = provenance(args.source_root or repo, xbe, exe)
     options = {
@@ -1135,6 +1155,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             summary["frame_profile"] = {"error": str(exc)}
             print(f"  frames   : {exc}")
     recording_failed = False
+    if env.get("CXBX_D3D_DUMP_BOUND_TEXTURE"):
+        summary["bound_textures"] = collect_bound_textures(outdir, temp)
+        print(f"  bound textures saved in run directory: {len(summary['bound_textures'])}")
     if args.visual_frame:
         summary["visual_frames"] = visual_frames.collect(
             outdir, temp, args.visual_frame, log_summary["visual_sources"]

@@ -63,6 +63,8 @@ class VisualTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "different")
         self.assertEqual(result["first_frame"], 7)
         self.assertEqual(result["changes"]["visual"]["changed_tiles_xy"], [[6, 3]])
+        self.assertEqual(result["changes"]["visual"]["bounds_xyxy"], [6, 3, 7, 4])
+        self.assertEqual(result["changes"]["visual"]["outlier_pixels"], 1)
 
     def test_solid_reference_is_weak_and_new_black_screen_is_a_change(self) -> None:
         blank, normal = self.run_data(0), self.run_data()

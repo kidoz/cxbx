@@ -9231,9 +9231,11 @@ static bool EmuDumpBoundContainer(XTL::IDirect3DBaseTexture8* texture, const cha
     const std::lock_guard lock(EmuSurfaceContainerMutex());
     const auto* entry = EmuNativeTextureFindForBind(
         texture, reinterpret_cast<XTL::X_D3DResource*>(g_EmuBoundGuestTextures[0]));
-    return entry != nullptr && !entry->Pixels.empty() &&
-           EmuD3DWriteBmp(path, entry->Width, entry->Height, entry->Pitch, entry->Pixels.data(),
-                          static_cast<XTL::D3DFORMAT>(entry->HostFormat));
+    if(!entry || !entry->Pitch || entry->Pitch > (std::numeric_limits<INT>::max)() ||
+       entry->StorageRows() > entry->Pixels.size() / entry->Pitch)
+        return false;
+    return EmuD3DWriteBmp(path, entry->Width, entry->Height, static_cast<INT>(entry->Pitch),
+                          entry->Pixels.data(), static_cast<XTL::D3DFORMAT>(entry->HostFormat));
 }
 
 static void EmuDumpBoundTextureAtDraw()
@@ -9405,8 +9407,8 @@ static void EmuTraceBoundTextureAtDraw()
     g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_TEXCOORDINDEX,
                                         &texCoordIndex);
     g_pD3DDevice8->GetViewport(&viewport);
-    g_pD3DDevice8->GetTransform(
-        static_cast<XTL::D3DTRANSFORMSTATETYPE>(256), &world);
+    using XTL::D3DTRANSFORMSTATETYPE;
+    g_pD3DDevice8->GetTransform(D3DTS_WORLD, &world);
     g_pD3DDevice8->GetTransform(XTL::D3DTS_VIEW, &view);
     g_pD3DDevice8->GetTransform(XTL::D3DTS_PROJECTION, &projection);
     printf("TEX| draw-state lighting=%lu cull=%lu z=%lu color=%lu/%lu/%lu "

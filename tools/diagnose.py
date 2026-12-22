@@ -339,6 +339,7 @@ def diagnose(
         draw_review=detail.pop("draw_review"),
         shader_submissions=detail.pop("shader_submissions"),
         hle_submissions=detail.pop("hle_submissions"),
+        bound_textures=run.get("bound_textures", []),
         shader_capture_lines=detail.pop("shader_capture_lines"),
         vertex_profile=detail.pop("vertex_profile"),
     )
@@ -454,13 +455,16 @@ def capture(args: argparse.Namespace) -> tuple[Path, list[str]]:
         str(args.shots),
         "--out",
         str(root),
-        "--isolated-data",
         "--compact-mmio",
         "--trace-preset",
         "sound",
         "--host-channel",
         "d3d",
     ]
+    if args.data_root is None:
+        cmd.append("--isolated-data")
+    else:
+        cmd.extend(["--data-root", str(args.data_root)])
     if args.exe:
         cmd.extend(["--exe", str(args.exe)])
     env = [
@@ -513,6 +517,9 @@ def main() -> int:
     live = ap.add_argument_group("XBE capture")
     live.add_argument("--out", type=Path)
     live.add_argument("--exe", type=Path)
+    live.add_argument(
+        "--data-root", type=Path, help="reuse a dedicated writable save and cache directory"
+    )
     live.add_argument("--seconds", type=float, default=30)
     live.add_argument("--shots", type=int, default=3)
     live.add_argument(
@@ -591,6 +598,8 @@ def main() -> int:
                 )
             if costs := report["profile"]["elapsed_us"]:
                 print("Longest total event durations (us)", list(costs.items())[:5])
+            if "bound_textures" in run:
+                print("Bound textures saved", len(run["bound_textures"]), folder / "textures")
             if argv := report["gpu"].get("replay_argv"):
                 print("Shader replay arguments", json.dumps(argv))
             if report["gpu"]["vertex_profile"]["windows"]:

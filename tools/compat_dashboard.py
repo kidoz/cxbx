@@ -25,6 +25,10 @@ def details(run: Row, report: Row) -> Row:
         )
     for hint, row in gpu.get("draw_review", {}).items():
         findings.append(f"Review · {hint} · frame {row['frame']} draw {row['draw']}")
+    totals = report.get("audit", {}).get("file_totals", {})
+    for operation in ("read", "write"):
+        if size := totals.get("user_data_" + operation + "_bytes"):
+            findings.append(f"User data · {operation} · {size:,} bytes")
     if costs := report.get("profile", {}).get("frame_ms"):
         findings.append("Frame costs (ms) · " + ", ".join(f"{k} {v:.3f}" for k, v in costs.items()))
     for finding in report["findings"]:
@@ -141,6 +145,8 @@ def render_row(folder: Path, attempt: Row) -> str:
                     f"{diff['outlier_pixels']} pixels over tolerance, largest channel change "
                     f"{diff['max_channel_delta']}"
                 )
+            if bounds := diff.get("bounds_xyxy"):
+                notes.append(f"Changed region · {bounds}")
         notes.append(f"Changed fields · {', '.join(changes)}")
     if info.get("drops") is not None:
         notes.append(f"Trace drops · {info['drops']}")
