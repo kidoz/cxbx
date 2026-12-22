@@ -1,3 +1,24 @@
+// Detection only. Native XOnlineStartup requires the native XNet and WSA objects.
+// _XOnlineStartup@4 (xonlines.lib, 253 bytes)
+SOOVPA<12> XOnlineStartup_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x16, 0x00 },
+        { 0x2D, 0xFF },
+        { 0x45, 0x85 },
+        { 0x5B, 0xFF },
+        { 0x72, 0x85 },
+        { 0x89, 0xA0 },
+        { 0xA0, 0x75 },
+        { 0xB7, 0xFF },
+        { 0xCD, 0x35 },
+        { 0xE5, 0x15 },
+        { 0xFC, 0x00 }
+    }
+};
+
 // _XNetStartup@4 (xonlines.lib 5849, 23 bytes)
 SOOVPA<13> XNetStartup_1_0_5849 =
 {

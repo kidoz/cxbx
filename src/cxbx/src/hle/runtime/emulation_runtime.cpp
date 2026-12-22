@@ -102,6 +102,8 @@ namespace XTL
 #include "hle_database.h"
 #include "D3D8.1.0.5849.h"
 
+extern SOOVPA<12> XOnlineStartup_1_0_5849;
+
 // Forward-declare HostInput::Initialize to avoid pulling STL headers into the
 // XTL namespace scope (host_input.h includes <array>/<cstdint> which conflict
 // with the Xbox declarations inside namespace XTL).
@@ -16589,6 +16591,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         EmuInstallAutoBootLaunchData(pXbeHeader);
         EmuInstallCallTrace(pXbeHeader); // opt-in, last: displaces prologues
 
+        bool nativeOnlineStartup = snkProfile;
         uint32 dwLibraryVersions = pXbeHeader->dwLibraryVersions;
         uint32 dwHLEEntries = HLEDataBaseSize / sizeof(HLEData);
 
@@ -16638,8 +16641,16 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // A partially-hooked library is often worse than an unhooked
                 // one: an HLE'd create hands out an emulator-owned object and
                 // the first un-hooked guest method that receives it faults.
-                const bool nativeNetwork = snkProfile && BuildVersion == 5849 &&
-                                           strcmp(szLibraryName, "XONLINES") == 0;
+                // The native XOnlineStartup consumer uses the stack object
+                // created by XNetStartup. The HLE startup stubs do not own one.
+                const bool secureOnline = BuildVersion == 5849 && strcmp(szLibraryName, "XONLINES") == 0;
+                if(secureOnline && bXRefFirstPass && !nativeOnlineStartup)
+                {
+                    nativeOnlineStartup = EmuLocateFunction(
+                        reinterpret_cast<OOVPA*>(&XOnlineStartup_1_0_5849),
+                        pXbeHeader->dwBaseAddr, pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage) != nullptr;
+                }
+                const bool nativeNetwork = secureOnline && nativeOnlineStartup;
                 // D3DX8 also installs D3D8 wrappers. For KOF 2002 the
                 // constant setters must enqueue matrices alongside the draws
                 // that use them, before later submissions change the matrix.
