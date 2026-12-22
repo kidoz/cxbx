@@ -16126,9 +16126,9 @@ static void EmuStartThreadSampler()
     }
 }
 
-// Retail 5849 inlines deferred writes into the title. Recover the two
+// Retail 5233 and 5849 inline deferred writes into the title. Recover the two
 // arrays from the stores in the non-inline setters before installing HLE.
-static void EmuLocateDeferredStates5849(const Xbe::Header* header)
+static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int build)
 {
     const uint32 lower = header->dwBaseAddr;
     const uint32 upper = lower + header->dwSizeofImage;
@@ -16184,8 +16184,8 @@ static void EmuLocateDeferredStates5849(const Xbe::Header* header)
     XTL::EmuD3DDeferredRenderState[25] = 0x3f800000; // minimum
     XTL::EmuD3DDeferredRenderState[28] = 0x3f800000; // constant attenuation
     XTL::EmuD3DDeferredRenderState[31] = 0x42800000; // maximum (64 pixels)
-    printf("Emu (0x%lX): 5849 deferred states: texture=0x%08lX render=0x%08lX\n",
-           GetCurrentThreadId(), texture, render);
+    printf("Emu (0x%lX): %u deferred states: texture=0x%08lX render=0x%08lX\n",
+           GetCurrentThreadId(), build, texture, render);
 }
 
 // ******************************************************************
@@ -16656,10 +16656,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                     printf("Found\n");
 
-                    if(bXRefFirstPass && BuildVersion == 5849 && strcmp(szLibraryName, "D3D8") == 0 &&
+                    if(bXRefFirstPass && (BuildVersion == 5233 || BuildVersion == 5849) &&
+                       strcmp(szLibraryName, "D3D8") == 0 &&
                        !XTL::EmuD3DDeferredTextureState && !XTL::EmuD3DDeferredRenderState)
                     {
-                        EmuLocateDeferredStates5849(pXbeHeader);
+                        EmuLocateDeferredStates(pXbeHeader, BuildVersion);
                     }
 
                     // XDK 5455 moved the process-heap operands relative to
