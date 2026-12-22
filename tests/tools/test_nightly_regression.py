@@ -90,6 +90,20 @@ class NightlyTests(unittest.TestCase):
         self.assertNotIn("private diagnostic", summary)
         self.assertIn("private diagnostic", (self.out / "audio/nightly.log").read_text())
 
+    def test_summary_separates_changed_games_and_retains_frame_zero(self) -> None:
+        text = nightly.scenario_summary(
+            {
+                "target": {"change": "improved"},
+                "second": {"change": "regressed", "first_frame": 0},
+                "control": {"change": "unchanged"},
+                "standalone": {"change": "uncompared"},
+            }
+        )
+        self.assertIn("**Regressed** `second` (first difference at frame 0)", text)
+        self.assertIn("**Improved** `target`", text)
+        self.assertIn("**Unchanged** `control`", text)
+        self.assertNotIn("standalone", text)
+
     def test_exploratory_timed_inputs_cannot_be_a_reviewed_plan(self) -> None:
         with self.assertRaisesRegex(ValueError, "incomplete replay"):
             nightly.game_plan(nightly.GAMES, self.root / "batch.json")
@@ -129,7 +143,13 @@ class NightlyTests(unittest.TestCase):
                 summary = {
                     "schema_version": 1,
                     "scenario": name,
-                    "provenance": {"xbe": run_title.digest(xbe), "exe": "app", "dll": "dll"},
+                    "title_id": title,
+                    "provenance": {
+                        "xbe": run_title.digest(xbe),
+                        "exe": "app",
+                        "dll": "dll",
+                        "host": "pc",
+                    },
                     "settings": {
                         "verify_pad": True,
                         "options": {"CXBX_INPUT_POLL_SEQUENCE": "0@4"},
@@ -152,12 +172,40 @@ class NightlyTests(unittest.TestCase):
                         "name": name,
                         "attempt": attempt,
                         "status": "pass",
+                        "review_goal": "scene",
                         "summary": f"{folder.name}/summary.json",
                     }
                 )
         baseline.write_text(json.dumps({"schema_version": 1, "attempts": attempts}))
         rows = nightly.game_plan(plan, baseline)
         self.assertEqual(sum(r["repeat"] for r in rows), 18)
+        batch = baseline.read_text()
+        for field, value, reason in (
+            ("review_goal", "unreviewed scene", "review goal"),
+            ("summary", str(Path(attempts[0]["summary"]).parent), "own summary"),
+        ):
+            changed = json.loads(batch)
+            changed["attempts"][1][field] = value
+            baseline.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, reason):
+                nightly.game_plan(plan, baseline)
+        baseline.write_text(batch)
+        path = self.root / attempts[-1]["summary"]
+        original = path.read_text()
+        for field in ("host", "dll", "exe", "title_id"):
+            altered = json.loads(original)
+            target = altered if field == "title_id" else altered["provenance"]
+            target[field] = "changed"
+            path.write_text(json.dumps(altered))
+            with self.assertRaisesRegex(ValueError, "baseline"):
+                nightly.game_plan(plan, baseline)
+        path.write_text(original)
+        with patch.object(
+            sys,
+            "argv",
+            ["nightly", "--check-games", "--games", str(plan), "--baseline", str(baseline)],
+        ):
+            self.assertEqual(nightly.main(), 0)
         (self.root / "pad.toml").write_text("poll_input=[[0,5]]")
         with self.assertRaisesRegex(ValueError, "incomplete baseline"):
             nightly.game_plan(plan, baseline)

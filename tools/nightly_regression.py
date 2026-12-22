@@ -23,6 +23,21 @@ AUDIO = TOOLS / "audio_regression.example.toml"
 GAMES = TOOLS / "game_regression.example.toml"
 
 
+def scenario_summary(groups: dict[str, compatibility.Row]) -> str:
+    """Keep inconclusive or mixed comparisons separate from verified changes."""
+    changes: dict[str, list[str]] = {}
+    for name, group in sorted(groups.items()):
+        label = group.get("change", "uncompared")
+        if label == "uncompared":
+            continue
+        frame = group.get("first_frame")
+        detail = f" (first difference at frame {frame})" if frame is not None else ""
+        changes.setdefault(label, []).append(f"`{name}`{detail}")
+    return "".join(
+        f"- **{label.capitalize()}** {', '.join(names)}\n" for label, names in changes.items()
+    )
+
+
 def game_plan(plan: Path, baseline: Path) -> list[compatibility.Row]:
     """Reject exploratory plans and incomplete evidence before launching any game."""
     expected = {
@@ -44,16 +59,28 @@ def game_plan(plan: Path, baseline: Path) -> list[compatibility.Row]:
             raise ValueError(f"{s['name']}: incomplete replay, review or timing settings")
     rows = compatibility.scenarios(plan)
     paths = compatibility.baseline_paths(rows, baseline, None)
-    if len({path.resolve() for path in paths.values()}) != len(paths):
+    files = [(path / "summary.json" if path.is_dir() else path).stat() for path in paths.values()]
+    if len({(file.st_dev, file.st_ino) for file in files}) != len(paths):
         raise ValueError("each baseline attempt needs its own summary")
+    goals = {row["name"]: row["review_goal"] for row in rows}
+    for item in json.loads(baseline.read_bytes())["attempts"]:
+        if item.get("review_goal") != goals[item["name"]]:
+            raise ValueError(f"{item['name']}: review goal differs from baseline")
+    reference = None
     for row in rows:
         image = run_title.digest(Path(row["argv"][0]))
         first = None
         for attempt in range(1, 4):
             run = compare_runs.load(paths[row["name"], attempt])
+            identity = tuple(run["provenance"].get(key) for key in ("host", "exe", "dll"))
+            if reference is None:
+                reference = identity
+            if not all(identity) or identity != reference:
+                raise ValueError(f"{row['name']} #{attempt}: inconsistent baseline host or build")
             sequence = run["settings"].get("options", {}).get("CXBX_INPUT_POLL_SEQUENCE")
             if (
                 run.get("scenario") != row["name"]
+                or run.get("title_id") != expected[row["name"]]
                 or run["provenance"].get("xbe") != image
                 or not run["settings"].get("verify_pad")
                 or f"CXBX_INPUT_POLL_SEQUENCE={sequence}" not in row["argv"]
@@ -75,6 +102,7 @@ def nightly(
     # Never mix stale batch files or overwrite a reference on a rerun.
     out.mkdir(parents=True, exist_ok=False)
     results: dict[str, int] = {}
+    details = []
     summary = out / "summary.md"
 
     def check(name: str, action: Callable[[Path], int]) -> None:
@@ -90,6 +118,8 @@ def nightly(
                 code = action(folder)
                 batch = json.loads((folder / "batch.json").read_bytes())
                 count = len(batch["attempts"])
+                if changes := scenario_summary(batch.get("scenarios", {})):
+                    details.append(f"\n#### {name.capitalize()}\n\n{changes}")
             except OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit:
                 traceback.print_exc()
                 code = 2
@@ -135,22 +165,38 @@ def nightly(
     check("comparison" if results["reference"] == 0 else "standalone", shared_candidate)
     check("audio", audio)
     check("games", retail)
+    with summary.open("a", encoding="utf-8") as report:
+        report.writelines(details)
     return 1 if 1 in results.values() else max(results.values())
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, required=True, help="candidate cxbx.exe")
-    parser.add_argument("--out", type=Path, required=True, help="new private results directory")
+    parser.add_argument(
+        "--check-games", action="store_true", help="validate reviewed evidence without launching"
+    )
+    parser.add_argument("--exe", type=Path, help="candidate cxbx.exe")
+    parser.add_argument("--out", type=Path, help="new private results directory")
     parser.add_argument("--reference", type=Path, default=os.getenv("CXBX_NIGHTLY_REFERENCE"))
     parser.add_argument("--games", type=Path, default=os.getenv("CXBX_NIGHTLY_GAMES"))
     parser.add_argument("--baseline", type=Path, default=os.getenv("CXBX_NIGHTLY_BASELINE"))
     args = parser.parse_args()
     try:
+        if args.check_games:
+            if not args.games or not args.baseline:
+                parser.error("--check-games needs --games and --baseline")
+            rows = game_plan(args.games, args.baseline)
+            for row in rows:
+                print(
+                    f"{row['name']} passed {row['repeat']} evidence checks for {row['review_goal']}"
+                )
+            return 0
+        if not args.exe or not args.out:
+            parser.error("provide --exe and --out to run the nightly checks")
         code = nightly(args.exe.resolve(), args.out, args.reference, args.games, args.baseline)
         print(args.out / "summary.md")
         return code
-    except OSError as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"nightly: {exc}", file=sys.stderr)
         return 2
 
