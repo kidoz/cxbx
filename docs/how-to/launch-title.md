@@ -28,7 +28,7 @@ notice that emulation is running. Closing that window stops the guest; the
 launcher reports its exit code. Closing the launcher while a guest is running
 asks whether to leave the guest running.
 
-If a step fails, an error bar names the failure and the **Log** drawer opens
+If launch fails, an error bar names the failure and the **Log** drawer opens
 with the details. Use **Settings** to configure video and controller mapping;
 Cancel discards the settings working copy. See
 [Launcher reference](../reference/launcher.md) for every menu action, the log

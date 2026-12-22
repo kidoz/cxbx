@@ -53,12 +53,13 @@ mix, which can include other applications. Only `run --keep-audio` saves it.
 `python xtest.py gate` is the one-command regression gate, wired into
 `.github/workflows/conformance.yml`:
 
-1. Configures the emulator build (using the i686 Windows cross file) if `build_dir` has no
+1. Checks generated trace contracts, tests the binary trace decoder, and
+   audits kernel thunk ordinals.
+2. Configures the emulator build (using the i686 Windows cross file) if `build_dir` has no
    `build.ninja`, then rebuilds it with ninja.
-2. Builds every probe XBE.
-3. Runs the full suite (`--all`, capability filter bypassed) against the target.
-4. Exits non-zero if any step — emulator build, probe build, probe verdict, or
-   golden diff — fails.
+3. Builds every probe XBE.
+4. Runs the full suite (`--all`, capability filter bypassed) against the target.
+5. Exits non-zero on any failed check, build, probe, or golden comparison.
 
 The gate needs the full local toolchain (meson/ninja + a C++ compiler for the
 emulator; MSYS2 make + clang + nxdk for the probe XBEs) with paths set in

@@ -48,8 +48,8 @@ The checked-in trace ends with:
 #result cpu_flags verdict=PASS checks=85 fail=0
 ```
 
-This is a recorded baseline. Comparing a new execution against it is a separate
-step that needs a configured emulator and probe toolchain.
+This is a recorded baseline. To compare a new run against it, you need a
+configured emulator and probe toolchain.
 
 ## 4. Find how to select this probe
 

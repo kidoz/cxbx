@@ -38,11 +38,12 @@ New-Item -ItemType Directory -Force $frames | Out-Null
 $env:CXBX_UI_SMOKE_CAPTURE_DIR = $frames
 $run = Start-Process -FilePath "$buildDir/src/cxbx/cxbx.exe" -ArgumentList '--ui-smoke-test' -Wait -PassThru
 Remove-Item Env:CXBX_UI_SMOKE_CAPTURE_DIR
-$run.ExitCode   # 0 when every step passed
+$run.ExitCode   # 0 when all checks passed
 ```
 
-Each step writes one PPM frame to that existing directory, named by its order
-and state: `00-welcome` or `00-title`, then `busy`, `error`, `log`, `running`,
+The test writes one PPM frame per launcher state to that directory. Each
+filename includes the frame number and state. The sequence starts with
+`00-welcome` or `00-title`, followed by `busy`, `error`, `log`, `running`,
 `compact`, `dark`, `drop-target`, `library-list`, `no-matches`, `about`,
 `general`, `video`, `controller`, and `drop`. When a title is open, `modified`
 and `unsaved-prompt` appear before `drop`. A frame that cannot be written

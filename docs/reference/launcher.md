@@ -2,7 +2,7 @@
 
 [Reference](README.md)
 
-For launch steps, see [Launch an Xbox title](../how-to/launch-title.md).
+To run a game or application, see [Launch an Xbox title](../how-to/launch-title.md).
 
 ## Window
 

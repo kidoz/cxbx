@@ -147,8 +147,7 @@ also submits 5,277 vertices in one batch. Truncating it at 4,096 omitted
 part of the scenery.
 
 Use the [dated compatibility observations](../reference/compatibility.md) for title
-results and [title debugging](../how-to/debug-title.md) for current collection
-steps.
+results and [title debugging](../how-to/debug-title.md) to collect fresh traces.
 
 ## Tools kept
 

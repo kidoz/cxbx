@@ -43,11 +43,11 @@ and close. Decoder handles must be emulator-owned and validated before use.
 
 ## Evidence gates
 
-HLE starts only from a reproducing probe or title trace. The first failing
-operation determines the smallest implementation slice: container/open,
-descriptor, video decode, audio, or clocking. A replacement backend is accepted
-only when it preserves the current `xmv_decode` pass and adds a regression for
-the motivating failure. LTCG signatures or secondary media services follow the
+Start with a probe or title trace that reproduces the failure. Limit the HLE
+change to the first operation that fails, whether opening the container,
+reading a descriptor, decoding video, handling audio, or tracking playback
+time. A replacement backend must keep `xmv_decode` passing and add a regression
+test for the original failure. LTCG signatures or secondary media services follow the
 same rule; they are not added from SDK inventory alone.
 
 The remaining unprobed XMV boundaries are packet-callback input, blocking

@@ -19,8 +19,9 @@ source-level error naming the exact ordinal, before anything is built or run.
 python tools/kernelaudit/check_kernel_thunks.py     # exit 0 = OK, 1 = mismatch
 ```
 
-It runs automatically as the first (fail-fast) step of `python tools/xtest/xtest.py gate`
-(and therefore in CI, `.github/workflows/conformance.yml`).
+`python tools/xtest/xtest.py gate` runs the audit after the trace checks
+and stops before building if the audit fails. This also applies to CI in
+`.github/workflows/conformance.yml`.
 
 ## Files
 

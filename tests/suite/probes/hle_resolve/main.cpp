@@ -12,8 +12,7 @@
 //
 // Expectations encode current reality: `1` = signature must resolve (a FAIL
 // is a signature/HLE regression), `0` = documented gap (a FAIL here means the
-// coverage IMPROVED -- update the expectation and the golden). DSOUND has no
-// 5849 OOVPA table at all, so every DSOUND entry currently expects 0.
+// coverage IMPROVED -- verify the hook before updating the expectation).
 #include <xtl.h>
 #include <dsound.h>
 #include <stdio.h>

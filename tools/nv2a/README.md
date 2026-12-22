@@ -46,11 +46,10 @@ python tools/run_title.py ...            # or run cxbx directly
 python tools/nv2a/drawreport.py          # contact sheet from %TEMP%\cxbx_nv2a_draw
 ```
 
-Then step the report: the first draw whose output stops matching expectation
-names the state to inspect — its combiner equations and vertex program are
-already decoded on the card. `CXBX_NV2A_SKIP_DRAWS` confirms a suspect by
-bisection; `coverage.py` shows whether the title leans on methods the
-rasterizer ignores.
+Read the report in draw order. Find the first draw with unexpected output
+and inspect the decoded combiner equations and vertex program on its card.
+Use `CXBX_NV2A_SKIP_DRAWS` to narrow down the cause by bisection.
+`coverage.py` shows which methods the rasterizer ignores.
 
 Self-tests: `python tools/nv2a/vp_disasm.py --self-test`,
 `python tools/nv2a/combiner.py --self-test`.

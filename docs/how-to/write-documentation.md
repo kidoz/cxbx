@@ -8,7 +8,7 @@ Use this guide when adding or reorganizing public CXBX documentation.
 
    | Reader's question | Section | Include |
    |---|---|---|
-   | Can you guide me through practising this? | `tutorials/` | A bounded exercise with one prescribed route and visible results after each step |
+   | Can you guide me through practising this? | `tutorials/` | A bounded exercise with one prescribed route and visible results after each action |
    | How do I achieve this result? | `how-to/` | A real task, prerequisites, actions, necessary choices, and success or failure checks |
    | What are the exact rules? | `reference/` | Settings, interfaces, formats, constraints, and supported behavior organized by the system being described |
    | Why does it work this way? | `explanation/` | Context, tradeoffs, subsystem relationships, and design rationale |
@@ -18,6 +18,8 @@ Use this guide when adding or reorganizing public CXBX documentation.
    reader knows the basic workflow and help them complete their task. Keep
    reference factual and easy to scan. Use explanation to connect decisions
    with their reasons and consequences.
+   Name pages, tools, and examples after the task or behavior they describe.
+   Leave out internal planning labels and milestone numbers.
 3. Give the page one primary purpose. Split procedures from format tables or
    extended design discussion, and link the related pages. Keep each contract
    authoritative in one place. For example, capture collection, comparison
