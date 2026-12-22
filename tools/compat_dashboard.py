@@ -11,10 +11,19 @@ type Row = dict[str, Any]
 
 def details(run: Row, report: Row) -> Row:
     findings = []
+    if sample := run.get("thread_sample"):
+        findings.append(f"Threads at {sample['reason']} · {sample['status']}")
     gpu = report.get("gpu", {})
     if "guest_started" in run.get("log", {}):
         started = "observed" if run["log"]["guest_started"] else "unconfirmed"
         findings.append(f"Guest start · {started}")
+    if run.get("stop_reason") == "deadline" and any(
+        marker.startswith("#result ") for marker in run.get("settings", {}).get("checkpoints", [])
+    ):
+        if not run["log"].get("probe_started"):
+            findings.append("Deadline reached without a probe start marker")
+        elif check := run["log"].get("last_passed_check"):
+            findings.append(f"Last passing probe check · {check}")
     if saved := gpu.get("saved_shots"):
         findings.append(f"Visible samples · {gpu['visible_samples']} / {saved}")
     if draws := gpu.get("hle_submissions", {}).get("draws"):
@@ -90,6 +99,7 @@ def render_row(folder: Path, attempt: Row) -> str:
             "trace.html",
             "frames.html",
             "stall.log",
+            "threads.txt",
             "controller.toml",
         ):
             links.append(link(folder, run / name, name))
@@ -131,6 +141,8 @@ def render_row(folder: Path, attempt: Row) -> str:
         notes.extend(attempt.get("audio_issues", []))
     if "error" in attempt:
         notes.insert(0, attempt["error"])
+    if kind := attempt.get("issue_kind"):
+        notes.insert(0, kind)
     if changes := comparison.get("changes"):
         if "present_slowdown_percent" in changes:
             notes.append(

@@ -41,10 +41,13 @@ def outcome(run: Report) -> str:
     if code:
         return f"guest error 0x{code:08X}"
     fatal = log.get("fatal_messages", [])
-    if fatal:
-        if code == 0 and fatal == ["Xbe has rebooted : HalReturnToFirmware(2)"]:
-            return "reboot"
+    reboot = code == 0 and fatal == ["Xbe has rebooted : HalReturnToFirmware(2)"]
+    if fatal and not reboot:
         return "fatal"
+    if run.get("missed_deadline"):
+        return "deadline" if run.get("guest_found") or log.get("guest_started") else "unknown"
+    if reboot:
+        return "reboot"
     if run.get("launcher_exit"):
         return "launcher error"
     if code == 0:
@@ -264,8 +267,18 @@ def compare(a: Report, b: Report, budget: float | None = None) -> Report:
     ):
         if la.get(key) != lb.get(key):
             changes[key] = [la.get(key), lb.get(key)]
-    if la.get("exception_codes") != lb.get("exception_codes"):
-        changes["exception_codes"] = [la.get("exception_codes"), lb.get("exception_codes")]
+    # MSVC's legacy thread-name notification can arrive during driver
+    # startup. Keep the raw counts and all fatal outcomes in the evidence.
+    exceptions = [
+        {
+            code: count
+            for code, count in (log.get("exception_codes") or {}).items()
+            if code.upper() != "406D1388"
+        }
+        for log in (la, lb)
+    ]
+    if exceptions[0] != exceptions[1]:
+        changes["exception_codes"] = exceptions
     frames = []
     for run in (a, b):
         log = run["log"]

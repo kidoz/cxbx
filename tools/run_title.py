@@ -263,6 +263,38 @@ def child_guest_pid(
     return int(out) if out.isdigit() else None
 
 
+def sample_hang(
+    folder: Path, parent: int, guest: int | None, image: str, reason: str
+) -> dict[str, Any]:
+    """Recheck launcher ownership before sampling a still-live guest."""
+    result: dict[str, Any] = {"reason": reason, "status": "guest unavailable"}
+    if not guest or child_guest_pid(parent, image, 2) != guest:
+        return result
+    path = folder / "threads.txt"
+    try:
+        with path.open("w", encoding="utf-8") as output:
+            result["path"] = path.name
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("sampler.py")),
+                    str(guest),
+                    "--seconds",
+                    "0.5",
+                    "--include-waits",
+                ],
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        sampled = "# tid " in path.read_text(encoding="utf-8", errors="replace")
+        result["status"] = "captured" if not proc.returncode and sampled else "no samples"
+    except (OSError, subprocess.SubprocessError) as error:
+        result["status"] = str(error)
+    return result
+
+
 def parse_capture_result(raw: str) -> dict[str, Any]:
     match = CAPTURE_RE.match(raw)
     if match is None:
@@ -504,7 +536,18 @@ def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str,
                 summary["launch_error"] = line.strip()[:512]
             if "Initial thread starting" in line:
                 summary["guest_started"] = True
-            if "timed input injection active" in line or "poll input injection active" in line:
+            if line.startswith("XT| "):
+                if line.strip() == "XT| #capture ready":
+                    summary["capture_ready"] = True
+                if match := re.match(r"XT\| #probe (\w+)", line):
+                    summary["probe_started"] = match[1]
+                elif match := re.match(r"XT\| CHK\s+([\w.]+) .*\bPASS\s*$", line):
+                    summary["last_passed_check"] = match[1]
+            if (
+                "timed input injection active" in line
+                or "poll input injection active" in line
+                or "swap input injection active" in line
+            ):
                 summary["input_active"] = True
             if origin := re.fullmatch(r"EmuXapi: swap input origin=(\d{1,10})", line.strip()):
                 summary["swap_origin"] = int(origin[1]) if "swap_origin" not in summary else -1
@@ -607,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
         "target", help="an .xbe, a folder holding default.xbe, or a name under other/games/"
     )
     ap.add_argument("--seconds", type=float, default=30, help="run duration (default 30)")
+    ap.add_argument(
+        "--sample-timeout", action="store_true", help="sample a late guest before cleanup"
+    )
     ap.add_argument(
         "--shots", type=int, default=3, help="window screenshots, evenly spread (0=none)"
     )
@@ -1022,6 +1068,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         shots: list[dict[str, Any]] = []
         shots_taken, exited_early, stopped_on_visible = 0, False, False
         stall: dict[str, Any] | None = None
+        threads: dict[str, Any] | None = None
         limit = args.present.get("max_gap_seconds")
         for i, when in enumerate([*shot_times, args.seconds]):
             while (remaining := when - (time.monotonic() - started)) > 0:
@@ -1034,6 +1081,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                         stall = present_progress.capture_stall(
                             logpath, present_progress.tick_ms(), limit
                         )
+                        if stall:
+                            threads = sample_hang(
+                                outdir, p.pid, guest, guest_image, "present stall"
+                            )
             if p.poll() is not None:
                 exited_early = True
                 print(f"  [{time.monotonic() - started:4.0f}s] guest exited (code {p.returncode}).")
@@ -1065,6 +1116,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
         alive = time.monotonic() - started
         end_tick = present_progress.tick_ms() if args.present else None
+        missed_deadline = args.sample_timeout and not stopped_on_visible and p.poll() is None
+        if missed_deadline and not threads:
+            threads = sample_hang(outdir, p.pid, guest, guest_image, "deadline")
     finally:
         launcher_exit = p.poll()
         if launcher_exit is None:
@@ -1198,6 +1252,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     }
     if stall:
         summary["stall"] = stall
+    if threads:
+        summary["thread_sample"] = threads
+    if missed_deadline:
+        summary["missed_deadline"] = True
     if env.get("CXBX_VK_PROFILE") == "1":
         try:
             summary["frame_profile"] = frame_profile.write(outdir, title_key)

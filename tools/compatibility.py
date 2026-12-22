@@ -248,6 +248,8 @@ def scenarios(
             str(shots),
             "--isolated-data",
         ]
+        if expect != "deadline":
+            argv.append("--sample-timeout")
         if s.get("no_title_profile"):
             argv.append("--no-title-profile")
         if "present" in s:
@@ -339,10 +341,38 @@ def scenarios(
     return rows
 
 
+def startup_timeout(row: Row, run: Row) -> bool:
+    return (
+        row["expect"] != "deadline"
+        and compare_runs.outcome(run) in {"deadline", "unknown"}
+        and (run.get("missed_deadline") or run.get("stop_reason") == "deadline")
+        and any(marker.startswith("#result ") for marker in row["checkpoints"])
+        and not run["log"].get("probe_started")
+    )
+
+
+def issue_kind(row: Row, run: Row, attempt: Row) -> str:
+    if startup_timeout(row, run):
+        return "Probe startup timeout"
+    if attempt["outcome"] in ("launch failed", "launcher error", "unknown"):
+        return "Launch or runner problem"
+    if attempt["status"] == "inconclusive":
+        return "Incomplete audio capture" if attempt.get("audio_issues") else "Incomplete evidence"
+    if attempt["outcome"] == "deadline" and row["expect"] != "deadline":
+        return "Guest timeout"
+    if attempt["outcome"] != row["expect"]:
+        return "Unexpected guest exit"
+    if attempt.get("present_issue"):
+        return "Presentation stall"
+    if attempt.get("audio_issues"):
+        return "Audio check failed"
+    return "Checkpoint failure" if attempt["status"] == "fail" else "Baseline difference"
+
+
 def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
     log = run["log"]
     state = compare_runs.outcome(run)
-    if state in ("unknown", "launch failed", "launcher error"):
+    if state in ("unknown", "launch failed", "launcher error") or startup_timeout(row, run):
         return "inconclusive"
     if state != row["expect"] or log["checkpoints"] != row["checkpoints"]:
         return "fail"
@@ -611,6 +641,8 @@ def execute(
                     attempt["comparison"] = result
                     if attempt["status"] == "pass" and result["verdict"] not in ("match", "fixed"):
                         attempt["status"] = result["verdict"]
+                if attempt["status"] not in {"pass", "observed"}:
+                    attempt["issue_kind"] = issue_kind(row, run, attempt)
                 if analyze or dashboard:
                     report = diagnose.diagnose(paths[0].parent, run, Path(row["argv"][0]))
                     if dashboard:
@@ -620,7 +652,7 @@ def execute(
                     )
                     attempt["diagnosis"] = compat_dashboard.details(run, report)
             except (OSError, ValueError, TypeError, KeyError, SystemExit) as exc:
-                attempt.update(status="error", error=str(exc))
+                attempt.update(status="error", error=str(exc), issue_kind="Runner error")
             label = attempt["status"]
             if attempt.get("comparison", {}).get("verdict") == "fixed":
                 label = "fixed"

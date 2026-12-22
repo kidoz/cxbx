@@ -138,13 +138,17 @@ def main() -> None:
     ap.add_argument("pid", type=int)
     ap.add_argument("--seconds", type=float, default=25.0)
     ap.add_argument("--interval-ms", type=float, default=10.0)
+    ap.add_argument("--include-waits", action="store_true", help="retain blocked threads too")
     args = ap.parse_args()
 
-    process = k32.OpenProcess(0x041F, False, args.pid)  # query + suspend/resume + vm-read
+    process = k32.OpenProcess(0x0410, False, args.pid)  # query + vm-read
     if not process:
         raise SystemExit(f"OpenProcess({args.pid}) failed: {ctypes.get_last_error()}")
 
-    modules = list_modules(process, args.pid)
+    try:
+        modules = list_modules(process, args.pid)
+    finally:
+        k32.CloseHandle(process)
     print(f"# modules: {[(n, hex(b) if b is not None else '?', s) for n, b, s in modules]}")
 
     # per-thread counters of (module, rva); waiting-in-ntdll samples tracked
@@ -152,27 +156,33 @@ def main() -> None:
     per_thread: collections.defaultdict[int, collections.Counter[tuple[str, int]]] = (
         collections.defaultdict(collections.Counter)
     )
-    deadline = time.time() + args.seconds
+    deadline = time.monotonic() + args.seconds
     samples = 0
     ctx = CONTEXT86()
     ctx.ContextFlags = CONTEXT_CONTROL
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         for tid in list_threads(args.pid):
             # suspend | resume | getcontext
-            handle = k32.OpenThread(0x0002 | 0x0008 | 0x0010, False, tid)
+            handle = k32.OpenThread(0x0002 | 0x0008 | 0x0040, False, tid)
             if not handle:
                 continue
-            if k32.Wow64SuspendThread(handle) == 0xFFFFFFFF:
+            try:
+                if k32.GetProcessIdOfThread(handle) != args.pid:
+                    continue
+                suspend = k32.Wow64SuspendThread if HAVE_WOW64 else k32.SuspendThread
+                if suspend(handle) == -1:
+                    continue
+                try:
+                    ctx.ContextFlags = CONTEXT_CONTROL
+                    got = (
+                        k32.Wow64GetThreadContext(handle, ctypes.byref(ctx))
+                        if HAVE_WOW64
+                        else k32.GetThreadContext(handle, ctypes.byref(ctx))
+                    )
+                finally:
+                    k32.ResumeThread(handle)
+            finally:
                 k32.CloseHandle(handle)
-                continue
-            ctx.ContextFlags = CONTEXT_CONTROL
-            got = (
-                k32.Wow64GetThreadContext(handle, ctypes.byref(ctx))
-                if HAVE_WOW64
-                else k32.GetThreadContext(handle, ctypes.byref(ctx))
-            )
-            k32.ResumeThread(handle)
-            k32.CloseHandle(handle)
             if not got:
                 continue
             eip = ctx.Eip
@@ -204,7 +214,7 @@ def main() -> None:
             if m not in ("ntdll.dll", "KERNEL32.DLL", "KERNELBASE.dll")
         )
         total = sum(counter.values())
-        if busy < 10:
+        if busy < 10 and not args.include_waits:
             continue
         print(f"\n# tid {tid}: {total} samples, {busy} outside waits")
         for (owner, eip), count in counter.most_common(20):

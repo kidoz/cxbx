@@ -30,6 +30,18 @@ def sine(third: float) -> audio_level.Recording:
 
 
 class AudioRegressionTests(unittest.TestCase):
+    def test_driver_thread_names_do_not_change_successful_runs(self) -> None:
+        baseline, candidate = self.report(), self.report()
+        counts = {"406D1388": 1}
+        candidate["log"]["exception_codes"] = counts
+        self.assertEqual(compare_runs.compare(baseline, candidate)["verdict"], "match")
+        self.assertIn("406D1388", candidate["log"]["exception_codes"])
+        candidate["log"]["batch_exit"] = 0x406D1388
+        self.assertEqual(compare_runs.compare(baseline, candidate)["verdict"], "different")
+        candidate["log"]["batch_exit"] = 0
+        counts["C0000005"] = 1
+        self.assertIn("exception_codes", compare_runs.compare(baseline, candidate)["changes"])
+
     def test_primed_capture_requires_helper_readiness(self) -> None:
         for header in (b"PCM16 48000 2\n", b""):
             helper = Mock(

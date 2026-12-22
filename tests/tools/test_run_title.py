@@ -14,6 +14,22 @@ import run_title  # noqa: E402
 
 
 class TitleProfileTests(unittest.TestCase):
+    def test_guest_start_is_separate_from_probe_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as output:
+            log = Path(output) / "run.log"
+            log.write_text("Emu: Initial thread starting.\n")
+            summary = run_title.summarize_log(log)
+            self.assertTrue(summary["guest_started"])
+            self.assertNotIn("probe_started", summary)
+            log.write_text(
+                "XT| #probe ds_notify\n"
+                "XT| CHK  ds.play_hr expect=1 got=1 PASS\n"
+                "XT| CHK  ds.stop_hr expect=1 got=0 FAIL\n"
+            )
+            summary = run_title.summarize_log(log)
+            self.assertEqual(summary["probe_started"], "ds_notify")
+            self.assertEqual(summary["last_passed_check"], "ds.play_hr")
+
     def test_draw_texture_collection_survives_scratch_cleanup(self) -> None:
         with tempfile.TemporaryDirectory() as output:
             dest = Path(output)
