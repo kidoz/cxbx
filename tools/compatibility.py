@@ -146,6 +146,7 @@ def scenarios(path: Path) -> list[Row]:
             env["CXBX_INPUT_POLL_SEQUENCE"] = sequence(s["poll_input"], seconds, by_poll=True)
         if s.get("performance"):
             env["CXBX_FRAME_PROFILE"] = "1"
+            env["CXBX_VK_PROFILE"] = "1"
         argv = [
             str(xbe),
             "--scenario",

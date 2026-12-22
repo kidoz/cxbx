@@ -165,6 +165,23 @@ def evidence(log: Path) -> Row:
     )
 
 
+def profile(log: Row, vertex: Row, trace: Row) -> Row:
+    """Rank observed durations separately by unit and sampling method."""
+    windows = log.get("frame_windows_ms", [])
+    frame = {
+        name: round(sum(w[name] for w in windows) / len(windows), 4)
+        for name in ("cpu_draw", "replay", "apply")
+        if windows
+    }
+    if vertex["windows"]:
+        frame["vertex_transform"] = vertex["mean_ms_per_frame"]
+    durations = trace.get("durations_us", {})
+    return dict(
+        frame_ms=dict(sorted(frame.items(), key=lambda item: -item[1])),
+        elapsed_us=dict(sorted(durations.items(), key=lambda item: -item[1]["total"])),
+    )
+
+
 def diagnose(
     folder: Path, run: Row, image: Path | None = None, *, watch_text: int | None = None
 ) -> Row:
@@ -334,8 +351,10 @@ def diagnose(
             "src/cxbx/src/hw/nv2a",
             "Inspect submission and PFIFO progress before rasterization.",
         )
+    timing = compare_runs.timing(run)
     return dict(
         schema_version=1,
+        profile=profile(log, gpu["vertex_profile"], trace),
         title=run.get("title"),
         provenance=run.get("provenance"),
         recorded_outcome=run.get("outcome"),
@@ -352,7 +371,7 @@ def diagnose(
             last_events=audit.pop("last_progress"),
         ),
         gpu=gpu,
-        host_frame_ms=compare_runs.timing(run),
+        host_frame_ms=timing,
         trace=trace,
         audio=run.get("audio"),
         audit=audit,
@@ -536,6 +555,8 @@ def main() -> int:
                 print("Frame time (ms)", report["host_frame_ms"]["frame"])
             if report["gpu"]["hle_submissions"]["draws"]:
                 print("HLE draw submissions", report["gpu"]["hle_submissions"])
+            if costs := report["profile"]["elapsed_us"]:
+                print("Longest total event durations (us)", list(costs.items())[:5])
             if argv := report["gpu"].get("replay_argv"):
                 print("Shader replay arguments", json.dumps(argv))
             if report["gpu"]["vertex_profile"]["windows"]:

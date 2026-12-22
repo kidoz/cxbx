@@ -11,6 +11,8 @@ type Row = dict[str, Any]
 
 def details(run: Row, report: Row) -> Row:
     findings = []
+    if costs := report.get("profile", {}).get("frame_ms"):
+        findings.append("Frame costs (ms) · " + ", ".join(f"{k} {v:.3f}" for k, v in costs.items()))
     for finding in report["findings"]:
         text = finding["kind"]
         evidence = finding["evidence"]

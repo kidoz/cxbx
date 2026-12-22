@@ -85,8 +85,14 @@ extern bool g_bEmuFSUnavailable;
 // * the selector swap with the one shared selector.
 struct EmuFsSwapState
 {
-    bool Active;           // this thread installed the swap (via EmuGenerateFS)
-    bool IsXbox;           // true: slots hold the Xbox KPCR; false: the host TEB
+    bool Active; // this thread installed the swap (via EmuGenerateFS)
+    bool IsXbox; // true: slots hold the Xbox KPCR; false: the host TEB
+    // Opt-in elapsed time in the guest role on this thread. Only query
+    // the clock while the host TEB is installed.
+    bool timeGuest;
+    LARGE_INTEGER guestStart;
+    LONGLONG guestTicks;
+    unsigned guestReturns;
     unsigned long Xbox[5]; // SelfPcr(0x1C), Prcb(0x20), Irql/ClientId(0x24), CurrentThread(0x28), TlsPtr(0x04)
     unsigned long Host[5]; // original host TEB values at those offsets (0x04 = the real StackBase,
                            // which host SEH dispatch validates handler frames against)
@@ -117,6 +123,8 @@ static inline bool EmuFsSwapActualIsXbox()
 static inline void EmuFsSwapExchange()
 {
     bool Actual = EmuFsSwapActualIsXbox();
+    if(!Actual && g_EmuFsSwap.timeGuest)
+        QueryPerformanceCounter(&g_EmuFsSwap.guestStart);
     unsigned long s0, s1, s2, s3, s4;
     __asm
     {
@@ -170,6 +178,14 @@ static inline void EmuFsSwapExchange()
         mov fs:[0x04], eax
         }
     g_EmuFsSwap.IsXbox = !Actual;
+    if(Actual && g_EmuFsSwap.timeGuest && g_EmuFsSwap.guestStart.QuadPart)
+    {
+        LARGE_INTEGER end;
+        QueryPerformanceCounter(&end);
+        g_EmuFsSwap.guestTicks += end.QuadPart - g_EmuFsSwap.guestStart.QuadPart;
+        ++g_EmuFsSwap.guestReturns;
+        g_EmuFsSwap.guestStart.QuadPart = 0;
+    }
 }
 
 // Force the slots into a specific role (no-op when they already hold it). Used

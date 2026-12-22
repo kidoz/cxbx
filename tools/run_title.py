@@ -36,6 +36,7 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_level
 import audio_regression
+import frame_profile
 import nv2a_capture
 import tool_config
 import trace_analysis
@@ -650,6 +651,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--audio-min-active-seconds", type=int)
     ap.add_argument("--audio-max-peak-db", type=float)
     ap.add_argument("--audio-max-underruns", type=int, help="check complete host audio trace")
+    ap.add_argument(
+        "--frame-profile", action="store_true", help="measure Vulkan frames and write frames.html"
+    )
     ap.add_argument("--scenario", default="", help="name of the scenario being measured")
     ap.add_argument("--record-pad", action="store_true", help="save port-zero transitions by poll")
     ap.add_argument("--visual-tolerance", type=int, nargs=2, metavar=("DELTA", "PIXELS"))
@@ -775,6 +779,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     # Never inherit a request to record player input or write renderer captures.
     env.pop("CXBX_RECORD_PAD", None)
     env.pop("CXBX_VISUAL_FRAMES", None)
+    env.pop("CXBX_VK_PROFILE", None)
     env.update(PROFILES[args.profile])
     xbe_info = read_xbe_info(xbe)
     title_profile: dict[str, str] | None = None
@@ -791,6 +796,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         k, v = kv.split("=", 1)
         env[k] = v
         env_overrides[k] = v
+    if args.frame_profile:
+        env["CXBX_VK_PROFILE"] = "1"
+        env["CXBX_FRAME_PROFILE"] = "1"
     if args.visual_frame:
         env["CXBX_VISUAL_FRAMES"] = ",".join(map(str, args.visual_frame))
     if args.record_pad or env.get("CXBX_INPUT_POLL_SEQUENCE"):
@@ -836,6 +844,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "CXBX_NV2A_GPU",
             "CXBX_NV2A_RASTER",
             "CXBX_FRAME_PROFILE",
+            "CXBX_VK_PROFILE",
             "CXBX_KEYBOARD_PAD",
             "CXBX_INPUT_STATE",
             "CXBX_INPUT_STATE_SEQUENCE",
@@ -1075,6 +1084,13 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "pushbuffer_capture": capture_summary,
         "audio": audio,
     }
+    if env.get("CXBX_VK_PROFILE") == "1":
+        try:
+            summary["frame_profile"] = frame_profile.write(outdir, title_key)
+            print(f"  frames   : {outdir / 'frames.html'}")
+        except (ValueError, OSError) as exc:
+            summary["frame_profile"] = {"error": str(exc)}
+            print(f"  frames   : {exc}")
     recording_failed = False
     if args.visual_frame:
         summary["visual_frames"] = visual_frames.collect(

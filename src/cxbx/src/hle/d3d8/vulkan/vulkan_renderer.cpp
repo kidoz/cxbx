@@ -19,6 +19,7 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <volk.h>
+#include "frame_profile.h"
 
 namespace cxbx
 {
@@ -784,6 +785,11 @@ bool OpenFrame()
         printf("VULKAN| renderer command buffer begin failed\n");
         return false;
     }
+    if(profile.queries)
+    {
+        vkCmdResetQueryPool(g_R.commandBuffer, profile.queries, 0, 2);
+        vkCmdWriteTimestamp(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, profile.queries, 0);
+    }
     g_R.frameOpen = true;
     g_R.vertexCursor = 0;
     g_R.indexCursor = 0;
@@ -916,10 +922,16 @@ bool SubmitFrame(const TargetReadback* readback = nullptr)
         g_R.frameOpen = false;
         return false;
     }
+    const auto waitStart = profile.Start();
     if(vkQueueWaitIdle(g_R.queue) != VK_SUCCESS)
     {
         g_R.valid = false;
         return false;
+    }
+    profile.Stop(profile.costs.wait, waitStart);
+    if(profile.enabled)
+    {
+        profile.Collect(g_R.device, readback != nullptr);
     }
     if(readback)
     {
@@ -2148,6 +2160,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     g_R.useCombiner = false;
     memset(g_R.lastConfig, 0, sizeof(g_R.lastConfig));
 
+    profile.Initialize(physicalDevice, device, queueFamily);
     g_R.valid = true;
 
     // White 1x1 dummy for unbound texture stages.
@@ -2501,6 +2514,11 @@ void RendererShutdown()
         return;
     }
     vkDeviceWaitIdle(g_R.device);
+    if(profile.queries)
+    {
+        vkDestroyQueryPool(g_R.device, profile.queries, nullptr);
+    }
+    profile = {};
     for(auto& sampler : g_R.samplers)
     {
         vkDestroySampler(g_R.device, sampler.second, nullptr);
@@ -3289,6 +3307,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
 {
     RendererLockScope rendererLock;
+    ProfileScope timer{ profile.costs.draw };
     if(!g_R.valid || data == nullptr || primitiveCount == 0 || stride == 0)
     {
         return false;
@@ -3385,6 +3404,10 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
         }
         fflush(stdout);
     }
+    if(profile.enabled)
+    {
+        ++profile.costs.draws;
+    }
     InsertDrawLabel();
     vkCmdDraw(g_R.commandBuffer, vertexCount, 1, 0, 0);
     return true;
@@ -3399,6 +3422,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
                          unsigned int texCoordSets, unsigned int fogOffset)
 {
     RendererLockScope rendererLock;
+    ProfileScope timer{ profile.costs.draw };
     if(!g_R.valid || vertexData == nullptr || indexData == nullptr ||
        primitiveCount == 0 || indexCount == 0 || stride == 0)
     {
@@ -3449,6 +3473,10 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     g_R.indexCursor = indexOffset + indexBytes;
     vkCmdBindIndexBuffer(g_R.commandBuffer, g_R.indexStaging, indexOffset,
                          VK_INDEX_TYPE_UINT16);
+    if(profile.enabled)
+    {
+        ++profile.costs.draws;
+    }
     InsertDrawLabel();
     vkCmdDrawIndexed(g_R.commandBuffer, indexCount, 1, 0, vertexOffset, 0);
     return true;
@@ -3499,6 +3527,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         const unsigned long* offsets)
 {
     RendererLockScope rendererLock;
+    ProfileScope timer{ profile.costs.texture };
     if(!g_R.valid || stage >= 4)
     {
         return false;
@@ -3855,6 +3884,11 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                          0, nullptr, 1, &toShader);
+    if(profile.enabled)
+    {
+        ++profile.costs.uploads;
+        profile.costs.bytes += uploadBytes;
+    }
     g_R.textureCursor = uploadOffset + uploadBytes;
     if(cacheable)
     {
@@ -3889,6 +3923,7 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
                             unsigned int hostFormat)
 {
     RendererLockScope rendererLock;
+    ProfileScope timer{ profile.costs.texture };
     if(!g_R.valid || stage >= 4 || key == nullptr)
     {
         return false;
@@ -4120,6 +4155,11 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                          0, nullptr, 1, &toShader);
+    if(profile.enabled)
+    {
+        ++profile.costs.uploads;
+        profile.costs.bytes += uploadBytes;
+    }
     g_R.textureCursor = uploadOffset + uploadBytes;
     entry->uploaded = true;
     entry->lastUse = ++g_R.textureUseCounter;
@@ -4139,6 +4179,7 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
                               unsigned int depth, unsigned int hostFormat)
 {
     RendererLockScope rendererLock;
+    ProfileScope timer{ profile.costs.texture };
     if(!g_R.valid || stage >= 4 || key == nullptr)
     {
         return false;
@@ -4337,6 +4378,11 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                          0, nullptr, 1, &toShader);
+    if(profile.enabled)
+    {
+        ++profile.costs.uploads;
+        profile.costs.bytes += uploadBytes;
+    }
     g_R.textureCursor = uploadOffset + uploadBytes;
     entry->uploaded = true;
     entry->lastUse = ++g_R.textureUseCounter;

@@ -109,7 +109,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID);
 static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 static DWORD WINAPI EmuUpdateTickCount(LPVOID);
 static DWORD EmuCheckAllocationSize(LPVOID);
-static inline void EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
+static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
 static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource);
 static void EmuAdjustPower2(UINT* dwWidth, UINT* dwHeight);
 static void EmuFlushTiledSurfaceLock(XTL::X_D3DResource* pResource);
@@ -252,21 +252,103 @@ static void EmuD3DTraceEntry(const char* Name)
 // Frame profile (CXBX_FRAME_PROFILE=1): coarse per-frame host-cost split for
 // the push-buffer path, printed every 128 Swaps. POD-only timing helpers so
 // the call sites stay legal inside __try bodies.
+struct EmuDrawCosts
+{
+    LONGLONG draws, deferred, clip, range, stage;
+    double submitNs;
+    unsigned checks;
+};
+
+enum class EmuReadKind : unsigned
+{
+    Range,
+    Texture,
+    Descriptor,
+    Vertices,
+    Palette,
+    Count
+};
+
+struct EmuReadCost
+{
+    LONGLONG ticks;
+    std::uint64_t bytes;
+    unsigned calls;
+};
+
+struct EmuShaderCosts
+{
+    DWORD hash;
+    unsigned draws;
+    unsigned changes;
+    std::uint64_t vertices;
+    std::uint64_t tail;
+    double transformNs;
+    double executeNs;
+};
+
 struct EmuFrameProfile
 {
     bool enabled;
     bool checked;
     LARGE_INTEGER freq;
+    EmuDrawCosts costs;
+    std::array<EmuReadCost, static_cast<unsigned>(EmuReadKind::Count)> reads;
     double frameNs;
     double replayNs;
     double cpuDrawNs;
     double transformNs;
+    double swapTransformNs;
+    double longestTransformNs;
+    DWORD longestShader;
     std::uint64_t shaderVertices;
+    std::array<EmuShaderCosts, 64> shaders;
+    DWORD lastShader;
+    unsigned otherShaders;
     double applyNs;
     DWORD frames;
     LARGE_INTEGER lastSwap;
 };
-static EmuFrameProfile g_FrameProfile = {};
+static thread_local EmuFrameProfile g_FrameProfile = {};
+
+// Use only inside host-side helpers. A guest ABI wrapper may restore guest
+// FS before its local destructors run, which would invalidate a host clock call.
+struct EmuDrawTimer
+{
+    LONGLONG& ticks;
+    LARGE_INTEGER start{};
+
+    EmuReadCost* read = nullptr;
+
+    EmuDrawTimer(EmuReadKind kind, SIZE_T bytes) : EmuDrawTimer(g_FrameProfile.costs.range)
+    {
+        if(start.QuadPart)
+        {
+            ++g_FrameProfile.costs.checks;
+            read = &g_FrameProfile.reads[static_cast<unsigned>(kind)];
+            read->bytes += bytes;
+            ++read->calls;
+        }
+    }
+
+    explicit EmuDrawTimer(LONGLONG& total) : ticks(total)
+    {
+        if(g_FrameProfile.enabled)
+            QueryPerformanceCounter(&start);
+    }
+
+    ~EmuDrawTimer()
+    {
+        if(start.QuadPart)
+        {
+            LARGE_INTEGER end;
+            QueryPerformanceCounter(&end);
+            ticks += end.QuadPart - start.QuadPart;
+            if(read)
+                read->ticks += end.QuadPart - start.QuadPart;
+        }
+    }
+};
 
 static void EmuFrameProfileStart(LARGE_INTEGER& Start)
 {
@@ -311,6 +393,32 @@ static void EmuFrameProfileFrame(void)
                               1000000000.0 / static_cast<double>(g_FrameProfile.freq.QuadPart);
     g_FrameProfile.lastSwap = now;
 
+    static const bool detail = EmuD3DEnvironmentEnabled("CXBX_VK_PROFILE");
+    if(detail)
+    {
+        const auto us = [](LONGLONG ticks)
+        {
+            return ticks * 1000000 / g_FrameProfile.freq.QuadPart;
+        };
+        auto& fs = g_EmuFsSwap;
+        const auto& costs = g_FrameProfile.costs;
+        printf("D3DCOST| v=1 guest=%lld returns=%u cpu_draw=%lld deferred=%lld clip=%lld "
+               "range=%lld checks=%u stage=%lld submit=%lld\n",
+               fs.timeGuest ? us(fs.guestTicks) : -1LL, fs.guestReturns,
+               us(costs.draws), us(costs.deferred), us(costs.clip), us(costs.range),
+               costs.checks, us(costs.stage), static_cast<long long>(costs.submitNs / 1000.0));
+        fs.timeGuest = g_bEmuFSContentSwap && fs.Active;
+        fs.guestTicks = 0;
+        fs.guestReturns = 0;
+        g_FrameProfile.costs = {};
+        printf("D3DSTAT| v=1 transform_us=%llu max_us=%llu shader=%08lX\n",
+               static_cast<unsigned long long>(g_FrameProfile.swapTransformNs / 1000.0),
+               static_cast<unsigned long long>(g_FrameProfile.longestTransformNs / 1000.0),
+               g_FrameProfile.longestShader);
+        g_FrameProfile.swapTransformNs = 0;
+        g_FrameProfile.longestTransformNs = 0;
+        g_FrameProfile.longestShader = 0;
+    }
     if(++g_FrameProfile.frames < 128)
         return;
 
@@ -323,6 +431,31 @@ static void EmuFrameProfileFrame(void)
            frameMs, replayMs, cpuDrawMs, applyMs, frameMs - replayMs,
            g_FrameProfile.transformNs / 128000000.0, g_FrameProfile.shaderVertices);
     fflush(stdout);
+    static constexpr const char* readNames[] = { "range", "texture", "descriptor", "vertices", "palette" };
+    static_assert(std::size(readNames) == static_cast<unsigned>(EmuReadKind::Count));
+    for(std::size_t i = 0; i < g_FrameProfile.reads.size(); ++i)
+    {
+        auto& read = g_FrameProfile.reads[i];
+        if(!read.calls)
+            continue;
+        printf("D3DREAD| v=1 kind=%s calls=%u bytes=%llu us=%lld\n",
+               readNames[i], read.calls, read.bytes, read.ticks * 1000000 / g_FrameProfile.freq.QuadPart);
+        read = {};
+    }
+    for(auto& cost : g_FrameProfile.shaders)
+    {
+        if(!cost.draws)
+            break;
+        printf("VSHCOST| v=1 hash=%08lX draws=%u changes=%u vertices=%llu tail=%llu "
+               "transform_us=%llu execute_us=%llu\n",
+               cost.hash, cost.draws, cost.changes, cost.vertices, cost.tail,
+               static_cast<unsigned long long>(cost.transformNs / 1000.0),
+               static_cast<unsigned long long>(cost.executeNs / 1000.0));
+        cost = {};
+    }
+    if(g_FrameProfile.otherShaders)
+        printf("VSHCOST| overflow draws=%u\n", g_FrameProfile.otherShaders);
+    g_FrameProfile.otherShaders = 0;
     g_FrameProfile.frameNs = 0;
     g_FrameProfile.replayNs = 0;
     g_FrameProfile.cpuDrawNs = 0;
@@ -2021,25 +2154,36 @@ static UINT EmuRecordedDrawVertexCount(XTL::D3DPRIMITIVETYPE primitiveType, UINT
     }
 }
 
+// Copy exactly the requested bytes while validating access. VirtualQuery
+// can walk the entire remaining allocation even for a 12-byte header.
+// Never reinterpret an unreadable pointer as a physical address here.
+static bool EmuD3DReadGuest(const void* source, void* destination, SIZE_T bytes, EmuReadKind kind)
+{
+    EmuDrawTimer timer(kind, bytes);
+    SIZE_T copied = 0;
+    return source && bytes &&
+           ReadProcessMemory(GetCurrentProcess(), source, destination, bytes, &copied) &&
+           copied == bytes;
+}
+
 static cxbx::d3d::RecordedTextureDescriptor EmuCaptureRecordedTextureDescriptor(
     XTL::X_D3DResource* resource)
 {
+    XTL::X_D3DPixelContainer texture{};
     if(resource == nullptr ||
        (reinterpret_cast<std::uintptr_t>(resource) & 0x80000000u) != 0 ||
-       !EmuD3DIsReadableRange(resource, sizeof(XTL::X_D3DPixelContainer)))
+       !EmuD3DReadGuest(resource, &texture, sizeof(texture), EmuReadKind::Descriptor))
     {
         return {};
     }
 
-    const auto* texture =
-        reinterpret_cast<const XTL::X_D3DPixelContainer*>(resource);
-    if((texture->Common & X_D3DCOMMON_TYPE_MASK) != X_D3DCOMMON_TYPE_TEXTURE)
+    if((texture.Common & static_cast<DWORD>(X_D3DCOMMON_TYPE_MASK)) != X_D3DCOMMON_TYPE_TEXTURE)
     {
         return {};
     }
 
     return cxbx::d3d::CaptureRecordedTextureDescriptor(
-        texture->Common, texture->Data, texture->Format, texture->Size);
+        texture.Common, texture.Data, texture.Format, texture.Size);
 }
 
 static void EmuAppendRecordedDraw(EmuRecordedPushBuffer& recording,
@@ -2799,6 +2943,7 @@ static DWORD EmuCheckAllocationSize(PVOID pBase)
 
 static bool EmuD3DIsReadableRange(const void* base, DWORD bytes)
 {
+    EmuDrawTimer timer(EmuReadKind::Range, bytes);
     if(base == NULL || bytes == 0)
     {
         return false;
@@ -2953,7 +3098,7 @@ static bool EmuForgetOwnedGuestResource(XTL::X_D3DResource* pResource)
     return false;
 }
 
-static inline void EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
+static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
 {
     bool bNeedsRegister = pResource->Lock == 0;
 
@@ -2974,35 +3119,51 @@ static inline void EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
         EmuSwapFS(); // Win2k/XP FS
         EmuRememberHostResource((void*)pResource->Lock);
     }
+    return bNeedsRegister;
 }
 
 // A stale guest header can carry arbitrary data in the Lock/host-pointer
 // union. Only texture headers can be registered here. Some HLE-created
 // textures have no guest header and already have a host backing object.
-static bool EmuCanBindTexture(XTL::X_D3DResource* resource)
+static bool EmuReadTextureBinding(XTL::X_D3DResource* resource,
+                                  cxbx::d3d::RecordedTextureDescriptor& descriptor)
 {
+    descriptor = {};
     if(resource == nullptr || (reinterpret_cast<std::uintptr_t>(resource) & 0x80000000u) != 0)
+        return true;
+
+    // Validate the header and snapshot the descriptor in one read per bind.
+    // Registration can rewrite Data, so refresh after a new registration.
+    XTL::X_D3DPixelContainer texture{};
+    const bool complete = EmuD3DReadGuest(resource, &texture, sizeof(texture), EmuReadKind::Texture);
+    auto& header = static_cast<XTL::X_D3DResource&>(texture);
+    if(!complete && !EmuD3DReadGuest(resource, &header, sizeof(header), EmuReadKind::Texture))
+        return false;
+    const DWORD type = header.Common & static_cast<DWORD>(X_D3DCOMMON_TYPE_MASK);
+    if(type == X_D3DCOMMON_TYPE_TEXTURE)
     {
+        if(!complete)
+            return false;
+        descriptor = cxbx::d3d::CaptureRecordedTextureDescriptor(
+            header.Common, header.Data, texture.Format, texture.Size);
         return true;
     }
-    if(!EmuD3DIsReadableRange(resource, sizeof(*resource)))
-    {
-        return false;
-    }
-    const DWORD type = resource->Common & static_cast<DWORD>(X_D3DCOMMON_TYPE_MASK);
-    return type == X_D3DCOMMON_TYPE_TEXTURE ||
-           (type == 0 && resource->Lock != 0 &&
-            std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), resource) !=
-                g_EmuOwnedGuestResources.end());
+
+    // Only host-owned shells may have just the base header.
+    return type == 0 && header.EmuResource8 != nullptr &&
+           std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), resource) !=
+               g_EmuOwnedGuestResources.end();
 }
 
-static EmuYuy2TextureInfo* EmuResolveYuy2Texture(XTL::X_D3DResource* pResource)
+static EmuYuy2TextureInfo* EmuResolveYuy2Texture(
+    XTL::X_D3DResource* pResource, cxbx::d3d::RecordedTextureDescriptor* descriptor = nullptr)
 {
     EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture(pResource);
     if(pInfo == NULL && pResource != NULL &&
        (reinterpret_cast<uintptr_t>(pResource) & 0x80000000u) == 0)
     {
-        EmuVerifyResourceIsRegistered(pResource);
+        if(EmuVerifyResourceIsRegistered(pResource) && descriptor)
+            *descriptor = EmuCaptureRecordedTextureDescriptor(pResource);
         pInfo = EmuFindYuy2Texture(pResource);
     }
 
@@ -9347,6 +9508,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                         XTL::IDirect3DBaseTexture8* pBaseTexture8,
                                         void* pGuestKey)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.stage);
     // P8 YUY2: the guest key identifies the movie frame (fake high-bit
     // handle or registered guest resource); convert straight into the
     // backend upload without a host texture.
@@ -9769,7 +9931,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
     IDirect3DBaseTexture8* pBaseTexture8 = NULL;
     BOOL bConvertedYuv = FALSE;
 
-    if(!EmuCanBindTexture(pTexture))
+    cxbx::d3d::RecordedTextureDescriptor descriptor;
+    if(!EmuReadTextureBinding(pTexture, descriptor))
     {
         EmuWarning("SetTexture rejected invalid texture header at %p", pTexture);
         EmuSwapFS();
@@ -9778,7 +9941,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
 
     if(pTexture != NULL)
     {
-        EmuYuy2TextureInfo* pInfo = EmuResolveYuy2Texture(pTexture);
+        EmuYuy2TextureInfo* pInfo = EmuResolveYuy2Texture(pTexture, &descriptor);
         if(pInfo != NULL)
         {
             // The d3d8 flavour converts to a real RGB host texture before
@@ -9818,8 +9981,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
     {
         g_EmuBoundHostTextures[Stage] = pBaseTexture8;
         g_EmuBoundGuestTextures[Stage] = pTexture;
-        g_EmuBoundGuestTextureDescriptors[Stage] =
-            EmuCaptureRecordedTextureDescriptor(pTexture);
+        g_EmuBoundGuestTextureDescriptors[Stage] = descriptor;
         EmuVulkanStageTextureUpload(Stage, pBaseTexture8, pTexture);
     }
 
@@ -15516,6 +15678,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetVertexShaderSize(
 // ******************************************************************
 static void EmuUpdateDeferredStates()
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.deferred);
     using namespace XTL;
 
     // Certain D3DRS values need to be checked on each Draw[Indexed]Vertices
@@ -15997,7 +16160,8 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
     {
         XTL::X_D3DResource* guestTexture = draw.guestTextures[stage];
         XTL::IDirect3DBaseTexture8* hostTexture = nullptr;
-        if(!EmuCanBindTexture(guestTexture))
+        cxbx::d3d::RecordedTextureDescriptor currentDescriptor;
+        if(!EmuReadTextureBinding(guestTexture, currentDescriptor))
         {
             guestTexture = nullptr;
         }
@@ -16005,8 +16169,6 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
         {
             if(EmuD3DIsReadableRange(guestTexture, sizeof(*guestTexture)))
             {
-                const cxbx::d3d::RecordedTextureDescriptor currentDescriptor =
-                    EmuCaptureRecordedTextureDescriptor(guestTexture);
                 if(draw.stateBlock != 0 &&
                    draw.guestTextureDescriptors[stage].valid &&
                    !cxbx::d3d::CanRefreshRecordedTexture(
@@ -16040,7 +16202,8 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
                     }
                     continue;
                 }
-                EmuVerifyResourceIsRegistered(guestTexture);
+                if(EmuVerifyResourceIsRegistered(guestTexture))
+                    currentDescriptor = EmuCaptureRecordedTextureDescriptor(guestTexture);
                 hostTexture = guestTexture->EmuBaseTexture8;
             }
         }
@@ -16054,8 +16217,7 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
             // straight into the upload).
             g_EmuBoundHostTextures[stage] = hostTexture;
             g_EmuBoundGuestTextures[stage] = guestTexture;
-            g_EmuBoundGuestTextureDescriptors[stage] =
-                EmuCaptureRecordedTextureDescriptor(guestTexture);
+            g_EmuBoundGuestTextureDescriptors[stage] = currentDescriptor;
             EmuVulkanStageTextureUpload(stage, hostTexture, guestTexture);
         }
     }
@@ -16489,6 +16651,7 @@ static bool EmuVshClipCpuTriangles(XTL::D3DPRIMITIVETYPE& primitiveType,
                                    UINT& primitiveCount,
                                    std::vector<EmuVshCpuVertex>& vertices)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.clip);
     if(primitiveType != XTL::D3DPT_TRIANGLELIST &&
        primitiveType != XTL::D3DPT_TRIANGLESTRIP &&
        primitiveType != XTL::D3DPT_TRIANGLEFAN)
@@ -17191,7 +17354,10 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
         result = D3DERR_INVALIDCALL;
     }
 
-    EmuFrameProfileAccumulate(g_FrameProfile.cpuDrawNs, fpStart);
+    double elapsed = 0;
+    EmuFrameProfileAccumulate(elapsed, fpStart);
+    g_FrameProfile.cpuDrawNs += elapsed;
+    g_FrameProfile.costs.submitNs += elapsed;
     return result;
 }
 
@@ -17589,6 +17755,7 @@ static bool EmuVshTryDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitive
                                   UINT primitiveCount, UINT firstVertex, UINT vertexCount,
                                   const std::uint32_t* indices)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.draws);
     try
     {
         return EmuVshDrawCpuBound(quadList, primitiveType, primitiveCount,
@@ -17603,6 +17770,7 @@ static bool EmuVshTryDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitive
 static bool EmuVshTryDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
                                UINT primitiveCount, UINT vertexCount, const void* data, UINT stride)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.draws);
     try
     {
         return EmuVshDrawCpuUp(quadList, primitiveType, primitiveCount, vertexCount, data, stride);
@@ -17616,6 +17784,7 @@ static bool EmuVshTryDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
 static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
                                     UINT primitiveCount, UINT vertexCount, const WORD* indexData)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.draws);
     EmuD3DIndexBytes indexBytes;
     try
     {
@@ -17661,6 +17830,7 @@ static bool EmuVshTryDrawCpuIndexedUp(bool quadList, XTL::D3DPRIMITIVETYPE primi
                                       UINT primitiveCount, UINT indexCount,
                                       const void* indexData, const void* data, UINT stride)
 {
+    EmuDrawTimer timer(g_FrameProfile.costs.draws);
     if(indexData == nullptr || data == nullptr || stride == 0)
     {
         return false;
@@ -19167,19 +19337,19 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPalette(
     cxbx::d3d::TexturePalette palette{};
     if(pPalette != nullptr)
     {
-        if(!EmuD3DIsReadableRange(pPalette, sizeof(*pPalette)))
+        X_D3DPalette header{};
+        if(!EmuD3DReadGuest(pPalette, &header, sizeof(header), EmuReadKind::Palette))
         {
             EmuSwapFS();
             return D3DERR_INVALIDCALL;
         }
-        const auto size = cxbx::d3d::PaletteEntries(pPalette->Common) * sizeof(D3DCOLOR);
-        const auto* colors = reinterpret_cast<const void*>(pPalette->Data);
-        if(!EmuD3DIsReadableRange(colors, size))
+        const auto size = cxbx::d3d::PaletteEntries(header.Common) * sizeof(D3DCOLOR);
+        const auto* colors = reinterpret_cast<const void*>(header.Data);
+        if(!EmuD3DReadGuest(colors, palette.data(), size, EmuReadKind::Palette))
         {
             EmuSwapFS();
             return D3DERR_INVALIDCALL;
         }
-        memcpy(palette.data(), colors, size);
     }
     if(g_EmuPalettes[Stage] != palette)
     {
