@@ -165,15 +165,79 @@ void __cdecl main()
     xt_chk_u32("xact.notification_unregister", S_OK,
                IXACTEngine_UnRegisterNotification(engine, &notification_desc));
 
+    const int source_patched = xt_is_hle_patched((const void*)IXACTEngine_CreateSoundSource) &&
+        xt_is_hle_patched((const void*)IXACTEngine_SetMasterVolume) &&
+        xt_is_hle_patched((const void*)IXACTSoundSource_SetMixBinVolumes) &&
+        xt_is_hle_patched((const void*)IXACTSoundSource_StopSoundCues) &&
+        xt_is_hle_patched((const void*)IXACTSoundSource_Release);
+    xt_chk("xact.source_hle", 1, source_patched);
+    if(source_patched)
+    {
+        IXACTSoundSource* source = NULL;
+        result = IXACTEngine_CreateSoundSource(engine, XACT_FLAG_SOUNDSOURCE_2D, &source);
+        xt_chk("xact.source_create", 1, SUCCEEDED(result) && source != NULL);
+        if(SUCCEEDED(result) && source != NULL)
+        {
+            cue = NULL;
+            result = IXACTSoundBank_Play(sound_bank, cue_index, source, 0, &cue);
+            xt_chk("xact.source_play", 1, SUCCEEDED(result) && cue != NULL);
+            DSMIXBINVOLUMEPAIR pair = { DSMIXBIN_FRONT_RIGHT, -300 };
+            DSMIXBINS bins = { 1, &pair };
+            xt_chk("xact.source_mix", 1, SUCCEEDED(IXACTSoundSource_SetMixBinVolumes(source, &bins)));
+            xt_chk("xact.source_master", 1, SUCCEEDED(IXACTEngine_SetMasterVolume(
+                engine, XACT_CATEGORY_INDEX_UNUSED, -100)));
+            xt_chk("xact.source_stop", 1, SUCCEEDED(IXACTSoundSource_StopSoundCues(source)));
+            xt_chk_u32("xact.source_release", 0, IXACTSoundSource_Release(source));
+        }
+    }
+
     cue = (IXACTSoundCue*)1;
     result = IXACTSoundBank_Play(sound_bank, 1, NULL, 0, &cue);
     xt_chk("xact.cue_invalid_index", 1,
            FAILED(result) && cue == NULL);
 
-    xt_chk_u32("xact.cue_soundbank_release", 0,
-               IXACTSoundBank_Release(sound_bank));
     xt_chk("xact.cue_wavebank_unregister", 1,
            SUCCEEDED(IXACTEngine_UnRegisterWaveBank(engine, wave_bank)));
+
+    // Reuse the generated bank's layout and name with a mono ADPCM payload.
+    BYTE bank[sizeof(g_ProbeWaveBank)];
+    memcpy(bank, g_ProbeWaveBank, sizeof(bank));
+    DWORD metadata = 0, data = 0;
+    memcpy(&metadata, bank + 16, 4);
+    memcpy(&data, bank + 32, 4);
+    const DWORD format = (22050u << 5) | (1u << 2) | 1u;
+    memcpy(bank + metadata + 4, &format, 4);
+    memset(bank + data, 0, sizeof(bank) - data);
+    for(int test = 0; test < 2; ++test)
+    {
+        const DWORD length = test == 0 ? 36 * 12 : 36 * 12 - 1;
+        memcpy(bank + metadata + 12, &length, 4);
+        wave_bank = NULL;
+        result = IXACTEngine_RegisterWaveBank(engine, bank, sizeof(bank), &wave_bank);
+        xt_chk("xact.adpcm_bank", 1, SUCCEEDED(result) && wave_bank != NULL);
+        if(wave_bank != NULL)
+        {
+            cue = NULL;
+            result = IXACTSoundBank_Play(sound_bank, cue_index, NULL, 0, &cue);
+            if(test == 0)
+            {
+                xt_chk("xact.adpcm_play", 1, SUCCEEDED(result) && cue != NULL);
+            }
+            else
+            {
+                xt_chk("xact.adpcm_partial", 1, FAILED(result) && cue == NULL);
+            }
+            if(cue != NULL)
+            {
+                xt_chk("xact.adpcm_stop", 1, SUCCEEDED(IXACTSoundBank_Stop(
+                    sound_bank, XACT_SOUNDCUE_INDEX_UNUSED, 0, cue)));
+            }
+            xt_chk("xact.adpcm_unregister", 1,
+                   SUCCEEDED(IXACTEngine_UnRegisterWaveBank(engine, wave_bank)));
+        }
+    }
+    xt_chk_u32("xact.cue_soundbank_release", 0,
+               IXACTSoundBank_Release(sound_bank));
     xt_chk_u32("xact.cue_engine_release", 0,
                IXACTEngine_Release(engine));
 

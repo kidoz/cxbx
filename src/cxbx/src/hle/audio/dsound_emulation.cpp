@@ -1493,6 +1493,12 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
 }
 } // namespace
 
+HRESULT XTL::EmuDSoundSetVoiceMixBins(
+    X_DSMixBinState* state, const X_DSMIXBINS* bins, bool volumesOnly)
+{
+    return volumesOnly ? SetMixBinVolumes(state, bins) : AssignMixBins(state, bins);
+}
+
 HRESULT XTL::EmuDSoundCreateHostBuffer(
     const WAVEFORMATEX* pFormat,
     const BYTE* pData,
@@ -1518,8 +1524,9 @@ HRESULT XTL::EmuDSoundCreateHostBuffer(
 
     DSBUFFERDESC descriptor = {};
     descriptor.dwSize = sizeof(descriptor);
-    descriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLFREQUENCY |
-                         DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
+    descriptor.dwFlags = DWORD{DSBCAPS_CTRLVOLUME} | DWORD{DSBCAPS_CTRLFREQUENCY} |
+                         DWORD{DSBCAPS_CTRLPAN} | DWORD{DSBCAPS_GETCURRENTPOSITION2} |
+                         DWORD{DSBCAPS_GLOBALFOCUS};
     descriptor.dwBufferBytes = dwSize;
     descriptor.lpwfxFormat = const_cast<WAVEFORMATEX*>(pFormat);
 

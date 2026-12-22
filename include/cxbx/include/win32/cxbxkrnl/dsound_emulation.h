@@ -859,6 +859,9 @@ HRESULT WINAPI EmuXAudioDownloadEffectsImage(
 // ******************************************************************
 VOID WINAPI EmuDirectSoundDoWork();
 
+// Host-FS helpers for XACT sources. Copy the guest routing into voice state.
+HRESULT EmuDSoundSetVoiceMixBins(X_DSMixBinState* state, const X_DSMIXBINS* bins, bool volumesOnly);
+
 // Host-FS helper for emulator-owned audio systems such as XACT. The returned
 // DirectSound buffer owns a copy of the supplied PCM bytes.
 HRESULT EmuDSoundCreateHostBuffer(

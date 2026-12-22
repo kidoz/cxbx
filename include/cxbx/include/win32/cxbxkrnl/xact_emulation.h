@@ -18,12 +18,14 @@ struct X_XACTEngine;
 struct X_XACTWaveBank;
 struct X_XACTSoundBank;
 struct X_XACTSoundCue;
+struct X_XACTSoundSource;
+struct X_DSMIXBINS;
 
 struct X_XACT_PREPARE_SOUNDCUE
 {
     DWORD dwFlags;
     DWORD dwCueIndex;
-    PVOID pSoundSource;
+    X_XACTSoundSource* pSoundSource;
     const void* pParameterControls;
 };
 
@@ -64,6 +66,14 @@ HRESULT WINAPI EmuXACTEngineCreate(
 VOID WINAPI EmuXACTEngineDoWork();
 ULONG WINAPI EmuIXACTEngine_AddRef(X_XACTEngine* pEngine);
 ULONG WINAPI EmuIXACTEngine_Release(X_XACTEngine* pEngine);
+HRESULT WINAPI EmuIXACTEngine_SetMasterVolume(X_XACTEngine* engine, WORD category, LONG volume);
+HRESULT WINAPI EmuIXACTEngine_CreateSoundSource(
+    X_XACTEngine* engine, DWORD flags, X_XACTSoundSource** output);
+ULONG WINAPI EmuIXACTSoundSource_AddRef(X_XACTSoundSource* source);
+ULONG WINAPI EmuIXACTSoundSource_Release(X_XACTSoundSource* source);
+HRESULT WINAPI EmuIXACTSoundSource_SetMixBins(X_XACTSoundSource* source, const X_DSMIXBINS* bins);
+HRESULT WINAPI EmuIXACTSoundSource_SetMixBinVolumes(X_XACTSoundSource* source, const X_DSMIXBINS* bins);
+HRESULT WINAPI EmuIXACTSoundSource_StopSoundCues(X_XACTSoundSource* source);
 HRESULT WINAPI EmuIXACTEngine_RegisterWaveBank(
     X_XACTEngine* pEngine,
     PVOID pvData,

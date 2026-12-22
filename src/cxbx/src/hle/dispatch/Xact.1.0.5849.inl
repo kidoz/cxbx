@@ -335,14 +335,175 @@ SOOVPA<9> IXACTEngine_UnRegisterNotification_1_0_5849 =
     }
 };
 
-// _IXACTEngine_GetNotification@12
-SOOVPA<8> IXACTEngine_GetNotification_1_0_5849 =
+// ?AddRef@CSoundSource@XACT@@QAGKXZ (xacteng.lib, 47 bytes)
+SOOVPA<12> IXACTSoundSource_AddRef_1_0_5849 =
 {
-    0, 8, -1, 0,
+    0, 12, -1, 0,
     {
-        { 0x00, 0x56 }, { 0x08, 0x74 }, { 0x11, 0x10 },
-        { 0x1A, 0xF8 }, { 0x22, 0xE8 }, { 0x2C, 0x0B },
-        { 0x33, 0x15 }, { 0x3E, 0x00 }
+        { 0x00, 0x55 },
+        { 0x04, 0x8B },
+        { 0x08, 0x46 },
+        { 0x0C, 0x4D },
+        { 0x0E, 0xE8 },
+        { 0x14, 0x46 },
+        { 0x19, 0x00 },
+        { 0x1D, 0x74 },
+        { 0x21, 0x08 },
+        { 0x23, 0x15 },
+        { 0x29, 0xC6 },
+        { 0x2E, 0x00 }
+    }
+};
+
+// ?Release@CSoundSource@XACT@@QAGKXZ (xacteng.lib, 128 bytes)
+SOOVPA<12> IXACTSoundSource_Release_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x0B, 0xFF },
+        { 0x17, 0x33 },
+        { 0x22, 0x15 },
+        { 0x2E, 0x0D },
+        { 0x39, 0x6A },
+        { 0x45, 0x34 },
+        { 0x50, 0x20 },
+        { 0x5C, 0x57 },
+        { 0x69, 0x56 },
+        { 0x73, 0x15 },
+        { 0x7F, 0x00 }
+    }
+};
+
+// ?StopSoundCues@CSoundSource@XACT@@QAGJXZ (xacteng.lib, 53 bytes)
+SOOVPA<12> IXACTSoundSource_StopSoundCues_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x04, 0x8B },
+        { 0x09, 0x24 },
+        { 0x0E, 0xE8 },
+        { 0x13, 0x8B },
+        { 0x19, 0x56 },
+        { 0x1A, 0xE8 },
+        { 0x21, 0x08 },
+        { 0x25, 0x09 },
+        { 0x2A, 0x15 },
+        { 0x2F, 0x33 },
+        { 0x34, 0x00 }
+    }
+};
+
+// ?CreateSoundSource@CEngine@XACT@@QAGJKPAPAUIXACTSoundSource@@@Z (xacteng.lib, 55 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> XACTEngine_CreateSoundSourceInternal_1_0_5849 =
+{
+    0, 12, XREF_XACT5849_CREATE_SOURCE, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x04, 0x4D },
+        { 0x09, 0x50 },
+        { 0x0E, 0x01 },
+        { 0x13, 0x20 },
+        { 0x1A, 0x85 },
+        { 0x1D, 0x15 },
+        { 0x22, 0x8B },
+        { 0x29, 0x85 },
+        { 0x2C, 0x05 },
+        { 0x31, 0x31 },
+        { 0x36, 0x00 }
+    }
+};
+
+// _IXACTEngine_CreateSoundSource@12 (xacteng.lib, 63 bytes; call@0x23 -> XREF_XACT5849_CREATE_SOURCE)
+SOOVPA<13> IXACTEngine_CreateSoundSource_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x23, XREF_XACT5849_CREATE_SOURCE },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0B, 0x0F },
+        { 0x10, 0x24 },
+        { 0x16, 0x8B },
+        { 0x1C, 0xD9 },
+        { 0x21, 0x51 },
+        { 0x27, 0x85 },
+        { 0x2D, 0x68 },
+        { 0x32, 0xFF },
+        { 0x38, 0x8B },
+        { 0x3E, 0x00 }
+    }
+};
+
+// ?GetNotification@CEngine@XACT@@QAGJPBU_XACT_NOTIFICATION_DESCRIPTION@@PAU_XACT_NOTIFICATION@@@Z (xacteng.lib, 152 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> XACTEngine_GetNotificationInternal_1_0_5849 =
+{
+    0, 12, XREF_XACT5849_GET_NOTIFICATION, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0D, 0x00 },
+        { 0x1B, 0x08 },
+        { 0x29, 0x5E },
+        { 0x36, 0x85 },
+        { 0x44, 0x8B },
+        { 0x52, 0x8B },
+        { 0x60, 0x59 },
+        { 0x6D, 0x75 },
+        { 0x7D, 0xEB },
+        { 0x89, 0xE8 },
+        { 0x97, 0x00 }
+    }
+};
+
+// _IXACTEngine_GetNotification@12 (xacteng.lib, 63 bytes; call@0x23 -> XREF_XACT5849_GET_NOTIFICATION)
+SOOVPA<13> IXACTEngine_GetNotification_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x23, XREF_XACT5849_GET_NOTIFICATION },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0B, 0x0F },
+        { 0x10, 0x24 },
+        { 0x16, 0x8B },
+        { 0x1C, 0xD9 },
+        { 0x21, 0x51 },
+        { 0x27, 0x85 },
+        { 0x2D, 0x68 },
+        { 0x32, 0xFF },
+        { 0x38, 0x8B },
+        { 0x3E, 0x00 }
+    }
+};
+
+// CSoundSource::SetMixBins forwards to the matching IDirectSoundBuffer
+// method. Its other instruction bytes are shared with SetPitch and SetFilter.
+SOOVPA<13> IXACTSoundSource_SetMixBins_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x1F, XREF_DS5849_INTERFACE_SETMIXBINS },
+        { 0x00, 0x55 }, { 0x03, 0x56 }, { 0x07, 0x8D },
+        { 0x0A, 0x50 }, { 0x0E, 0xE8 }, { 0x13, 0x8B },
+        { 0x16, 0x85 }, { 0x1E, 0xE8 }, { 0x23, 0xEB },
+        { 0x2E, 0x83 }, { 0x43, 0xC2 }, { 0x44, 0x08 }
+    }
+};
+
+// CSoundSource::SetMixBinVolumes forwards to the matching IDirectSoundBuffer
+// method. Its other instruction bytes are shared with SetPitch and SetFilter.
+SOOVPA<13> IXACTSoundSource_SetMixBinVolumes_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x1F, XREF_DS5849_INTERFACE_SETMIXBINVOLUMES },
+        { 0x00, 0x55 }, { 0x03, 0x56 }, { 0x07, 0x8D },
+        { 0x0A, 0x50 }, { 0x0E, 0xE8 }, { 0x13, 0x8B },
+        { 0x16, 0x85 }, { 0x1E, 0xE8 }, { 0x23, 0xEB },
+        { 0x2E, 0x83 }, { 0x43, 0xC2 }, { 0x44, 0x08 }
     }
 };
 
@@ -367,6 +528,48 @@ SOOVPA<9> IXACTEngine_FlushNotification_1_0_5849 =
         { 0x00, 0x56 }, { 0x08, 0x74 }, { 0x10, 0x24 },
         { 0x18, 0xD9 }, { 0x23, 0x85 }, { 0x29, 0x68 },
         { 0x2F, 0x15 }, { 0x3A, 0x00 }
+    }
+};
+
+// ?SetMasterVolume@CEngine@XACT@@QAGJGJ@Z (xacteng.lib, 100 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> XACTEngine_SetMasterVolumeInternal_1_0_5849 =
+{
+    0, 12, XREF_XACT5849_MASTER_VOLUME, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x07, 0xE8 },
+        { 0x12, 0x10 },
+        { 0x1B, 0xFC },
+        { 0x22, 0xE8 },
+        { 0x2D, 0x18 },
+        { 0x36, 0x36 },
+        { 0x3F, 0x75 },
+        { 0x48, 0x75 },
+        { 0x51, 0x74 },
+        { 0x59, 0x15 },
+        { 0x63, 0x00 }
+    }
+};
+
+// _IXACTEngine_SetMasterVolume@12 (xacteng.lib, 63 bytes; call@0x23 -> XREF_XACT5849_MASTER_VOLUME)
+SOOVPA<13> IXACTEngine_SetMasterVolume_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x23, XREF_XACT5849_MASTER_VOLUME },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0B, 0x0F },
+        { 0x10, 0x24 },
+        { 0x16, 0x8B },
+        { 0x1C, 0xD9 },
+        { 0x21, 0x51 },
+        { 0x27, 0x85 },
+        { 0x2D, 0x68 },
+        { 0x32, 0xFF },
+        { 0x38, 0x8B },
+        { 0x3E, 0x00 }
     }
 };
 
@@ -541,6 +744,75 @@ OOVPATable XACTENG_1_0_5849[] =
         XTL::EmuIXACTEngine_UnRegisterNotification,
         #ifdef _DEBUG_TRACE
         "EmuIXACTEngine_UnRegisterNotification"
+        #endif
+    },
+    {
+        (OOVPA*)&XACTEngine_CreateSoundSourceInternal_1_0_5849,
+        0,
+        #ifdef _DEBUG_TRACE
+        "XACTEngine_CreateSoundSourceInternal (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTEngine_CreateSoundSource_1_0_5849,
+        XTL::EmuIXACTEngine_CreateSoundSource,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTEngine_CreateSoundSource"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTSoundSource_AddRef_1_0_5849,
+        XTL::EmuIXACTSoundSource_AddRef,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_AddRef"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTSoundSource_Release_1_0_5849,
+        XTL::EmuIXACTSoundSource_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_Release"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTSoundSource_SetMixBins_1_0_5849,
+        XTL::EmuIXACTSoundSource_SetMixBins,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_SetMixBins"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTSoundSource_SetMixBinVolumes_1_0_5849,
+        XTL::EmuIXACTSoundSource_SetMixBinVolumes,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_SetMixBinVolumes"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTSoundSource_StopSoundCues_1_0_5849,
+        XTL::EmuIXACTSoundSource_StopSoundCues,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_StopSoundCues"
+        #endif
+    },
+    {
+        (OOVPA*)&XACTEngine_SetMasterVolumeInternal_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "XACT::CEngine::SetMasterVolume (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTEngine_SetMasterVolume_1_0_5849,
+        XTL::EmuIXACTEngine_SetMasterVolume,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTEngine_SetMasterVolume"
+        #endif
+    },
+    {
+        (OOVPA*)&XACTEngine_GetNotificationInternal_1_0_5849,
+        0,
+        #ifdef _DEBUG_TRACE
+        "XACTEngine_GetNotificationInternal (XREF)"
         #endif
     },
     {

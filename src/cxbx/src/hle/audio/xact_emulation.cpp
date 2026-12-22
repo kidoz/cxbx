@@ -7,7 +7,9 @@
 
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include "core/xbox_adpcm_decoder.h"
 #include <new>
 
 namespace XTL
@@ -23,6 +25,8 @@ struct XTL::X_XACTEngine
 {
     X_XACT_RUNTIME_PARAMETERS Parameters;
     ULONG ReferenceCount;
+    LONG MasterVolume;
+    X_XACTSoundSource* Sources;
     X_XACTWaveBank* WaveBanks;
     X_XACTSoundBank* SoundBanks;
     XactNotificationRegistration* NotificationRegistrations;
@@ -30,6 +34,14 @@ struct XTL::X_XACTEngine
     XactQueuedNotification* NotificationTail;
     DWORD NotificationCount;
     X_XACTEngine* Next;
+};
+
+struct XTL::X_XACTSoundSource
+{
+    X_XACTEngine* Engine = nullptr;
+    ULONG ReferenceCount = 0;
+    X_DSMixBinState Routing{};
+    X_XACTSoundSource* Next = nullptr;
 };
 
 struct XTL::X_XACTWaveBank
@@ -55,6 +67,8 @@ struct XTL::X_XACTSoundCue
     X_XACTSoundBank* SoundBank;
     DWORD CueIndex;
     DWORD Flags;
+    X_XACTSoundSource* Source;
+    WORD Channels;
     IDirectSoundBuffer* HostBuffer;
     bool Playing;
     X_XACTSoundCue* Next;
@@ -308,12 +322,13 @@ bool FixedXactNameEquals(
     return std::memcmp(left, right, length) == 0;
 }
 
-bool ResolveWaveBankPcmEntry(
+bool ResolveWaveBankEntry(
     XTL::X_XACTWaveBank* waveBank,
     DWORD waveEntryIndex,
     WAVEFORMATEX* format,
     const BYTE** audioData,
-    DWORD* audioSize)
+    DWORD* audioSize,
+    bool* compressed)
 {
     XactWaveBankRegion bankData = {};
     XactWaveBankRegion metadata = {};
@@ -379,7 +394,7 @@ bool ResolveWaveBankPcmEntry(
            waveBank->Size,
            entryOffset + 12,
            &playLength) ||
-       (encodedFormat & 0x3) != 0 || playLength == 0 ||
+       (encodedFormat & 3u) > 1u || playLength == 0 ||
        playOffset > waveData.Length ||
        playLength > waveData.Length - playOffset)
     {
@@ -389,12 +404,14 @@ bool ResolveWaveBankPcmEntry(
     const WORD channels = static_cast<WORD>((encodedFormat >> 2) & 0x7);
     const DWORD samplesPerSecond =
         (encodedFormat >> 5) & 0x03FFFFFF;
+    const bool adpcm = (encodedFormat & 3u) == 1;
     const WORD bitsPerSample =
-        (encodedFormat & 0x80000000) != 0 ? 16 : 8;
+        adpcm || (encodedFormat & 0x80000000u) != 0 ? 16 : 8;
     const WORD blockAlign =
         static_cast<WORD>(channels * bitsPerSample / 8);
     if(channels == 0 || samplesPerSecond == 0 || blockAlign == 0 ||
-       playLength % blockAlign != 0)
+       (adpcm ? cxbx::audio::XboxAdpcmDecodedBytes(playLength, channels) == 0
+              : playLength % blockAlign != 0))
     {
         return false;
     }
@@ -409,15 +426,17 @@ bool ResolveWaveBankPcmEntry(
     format->cbSize = 0;
     *audioData = waveBank->Data + waveData.Offset + playOffset;
     *audioSize = playLength;
+    *compressed = adpcm;
     return true;
 }
 
-bool ResolveSoundCuePcm(
+bool ResolveSoundCueAudio(
     XTL::X_XACTSoundBank* soundBank,
     DWORD cueIndex,
     WAVEFORMATEX* format,
     const BYTE** audioData,
-    DWORD* audioSize)
+    DWORD* audioSize,
+    bool* compressed)
 {
     WORD cueCount = 0;
     if(!ReadXactWord(
@@ -504,8 +523,8 @@ bool ResolveSoundCuePcm(
                waveBank->Data + bankData.Offset + 8,
                XactSoundBankWaveBankNameSize))
         {
-            return ResolveWaveBankPcmEntry(
-                waveBank, waveEntryIndex, format, audioData, audioSize);
+            return ResolveWaveBankEntry(
+                waveBank, waveEntryIndex, format, audioData, audioSize, compressed);
         }
     }
     return false;
@@ -893,14 +912,93 @@ void DestroyXactCueList(XTL::X_XACTSoundCue* cues)
     }
 }
 
+// Only compare guest handles against registered objects under g_XactEngineMutex.
+XTL::X_XACTSoundSource** FindSourceLinkLocked(XTL::X_XACTSoundSource* source)
+{
+    for(auto* engine = g_XactEngines; engine; engine = engine->Next)
+    {
+        for(auto** link = &engine->Sources; *link; link = &(*link)->Next)
+        {
+            if(*link == source)
+            {
+                return link;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void ApplySourceRouting(XTL::X_XACTSoundCue* cue)
+{
+    auto routing = cue->Source->Routing;
+    routing.volume = cue->Source->Engine->MasterVolume;
+    routing.channels = cue->Channels;
+    std::int32_t volume = 0;
+    std::int32_t pan = 0;
+    cxbx::audio::HostVoiceVolume(routing, cue->Channels, volume, pan);
+    cue->HostBuffer->SetVolume(volume);
+    cue->HostBuffer->SetPan(pan);
+}
+
+HRESULT UpdateSourceRouting(XTL::X_XACTSoundSource* source,
+                            const XTL::X_DSMIXBINS* bins, bool volumesOnly)
+{
+    const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+    if(!FindSourceLinkLocked(source))
+    {
+        return E_INVALIDARG;
+    }
+    HRESULT result = XTL::EmuDSoundSetVoiceMixBins(&source->Routing, bins, volumesOnly);
+    if(SUCCEEDED(result))
+    {
+        for(auto* bank = source->Engine->SoundBanks; bank; bank = bank->Next)
+        {
+            for(auto* cue = bank->Cues; cue; cue = cue->Next)
+            {
+                if(cue->Source == source)
+                {
+                    ApplySourceRouting(cue);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+void StopSourceCuesLocked(XTL::X_XACTSoundSource* source, XTL::X_XACTSoundCue*& released)
+{
+    for(auto* bank = source->Engine->SoundBanks; bank; bank = bank->Next)
+    {
+        auto** link = &bank->Cues;
+        while(*link)
+        {
+            auto* cue = *link;
+            if(cue->Source != source)
+            {
+                link = &cue->Next;
+                continue;
+            }
+            cue->Playing = false;
+            QueueStopNotificationsLocked(cue, true);
+            *link = cue->Next;
+            cue->Next = released;
+            released = cue;
+        }
+    }
+}
+
 HRESULT CreateXactCueLocked(
     XTL::X_XACTSoundBank* soundBank,
     const XTL::X_XACT_PREPARE_SOUNDCUE* prepareData,
     bool play,
     XTL::X_XACTSoundCue** soundCue)
 {
-    if(prepareData->pSoundSource != nullptr ||
-       prepareData->pParameterControls != nullptr)
+    auto* source = prepareData->pSoundSource;
+    if(source && (!FindSourceLinkLocked(source) || source->Engine != soundBank->Engine))
+    {
+        return E_INVALIDARG;
+    }
+    if(prepareData->pParameterControls != nullptr)
     {
         return E_NOTIMPL;
     }
@@ -915,14 +1013,39 @@ HRESULT CreateXactCueLocked(
     {
         return E_INVALIDARG;
     }
-    if(!ResolveSoundCuePcm(
+    bool compressed = false;
+    if(!ResolveSoundCueAudio(
            soundBank,
            prepareData->dwCueIndex,
            &format,
            &audioData,
-           &audioSize))
+           &audioSize, &compressed))
     {
         return E_NOTIMPL;
+    }
+
+    // The host buffer copies the PCM bytes. Keep the registered wave bank
+    // immutable and reject partial blocks before allocating decode storage.
+    std::unique_ptr<BYTE[]> decoded;
+    if(compressed)
+    {
+        const auto size = cxbx::audio::XboxAdpcmDecodedBytes(audioSize, format.nChannels);
+        if(size == 0 || size > DSBSIZE_MAX)
+        {
+            return E_INVALIDARG;
+        }
+        decoded.reset(new(std::nothrow) BYTE[size]);
+        if(!decoded)
+        {
+            return E_OUTOFMEMORY;
+        }
+        if(!cxbx::audio::DecodeXboxAdpcm(audioData, audioSize, format.nChannels,
+                                         decoded.get(), size))
+        {
+            return E_INVALIDARG;
+        }
+        audioData = decoded.get();
+        audioSize = static_cast<DWORD>(size);
     }
 
     XTL::X_XACTSoundCue* cue =
@@ -934,6 +1057,16 @@ HRESULT CreateXactCueLocked(
 
     HRESULT result = XTL::EmuDSoundCreateHostBuffer(
         &format, audioData, audioSize, &cue->HostBuffer);
+    if(SUCCEEDED(result) && source)
+    {
+        cue->Source = source;
+        cue->Channels = format.nChannels;
+        ApplySourceRouting(cue);
+    }
+    if(SUCCEEDED(result) && !source)
+    {
+        cue->HostBuffer->SetVolume(soundBank->Engine->MasterVolume);
+    }
     if(SUCCEEDED(result) && play)
     {
         result = cue->HostBuffer->SetCurrentPosition(0);
@@ -1096,6 +1229,155 @@ ULONG WINAPI XTL::EmuIXACTEngine_Release(X_XACTEngine* pEngine)
     DestroyXactEngine(releasedEngine);
     EmuSwapFS(); // Xbox FS
     return referenceCount;
+}
+
+HRESULT WINAPI XTL::EmuIXACTEngine_SetMasterVolume(X_XACTEngine* engine, WORD category, LONG volume)
+{
+    EmuSwapFS();
+    HRESULT result = E_INVALIDARG;
+    {
+        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+        if(FindXactEngine(engine) && volume >= DSBVOLUME_MIN && volume <= DSBVOLUME_MAX)
+        {
+            // Category metadata is not decoded by the PCM bank reader.
+            result = E_NOTIMPL;
+            if(category == 0xFF) // XACT_CATEGORY_INDEX_UNUSED
+            {
+                engine->MasterVolume = volume;
+                for(auto* bank = engine->SoundBanks; bank; bank = bank->Next)
+                {
+                    for(auto* cue = bank->Cues; cue; cue = cue->Next)
+                    {
+                        if(cue->Source)
+                        {
+                            ApplySourceRouting(cue);
+                        }
+                        else
+                        {
+                            cue->HostBuffer->SetVolume(volume);
+                        }
+                    }
+                }
+                result = S_OK;
+            }
+        }
+    }
+    EmuSwapFS();
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIXACTEngine_CreateSoundSource(
+    X_XACTEngine* engine, DWORD flags, X_XACTSoundSource** output)
+{
+    EmuSwapFS();
+    HRESULT result = E_POINTER;
+    if(output)
+    {
+        *output = nullptr;
+        result = E_INVALIDARG;
+        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+        if(FindXactEngine(engine) && flags == 1) // XACT_FLAG_SOUNDSOURCE_2D
+        {
+            auto* source = new(std::nothrow) X_XACTSoundSource{};
+            if(source && AddXactEngineReferenceLocked(engine))
+            {
+                source->Engine = engine;
+                source->ReferenceCount = 1;
+                cxbx::audio::SetMixBins(source->Routing, nullptr, 0);
+                source->Next = engine->Sources;
+                engine->Sources = source;
+                *output = source;
+                result = S_OK;
+            }
+            else
+            {
+                delete source;
+                result = E_OUTOFMEMORY;
+            }
+        }
+        else if(flags == 2) // XACT_FLAG_SOUNDSOURCE_3D
+        {
+            result = E_NOTIMPL;
+        }
+    }
+    EmuSwapFS();
+    return result;
+}
+
+ULONG WINAPI XTL::EmuIXACTSoundSource_AddRef(X_XACTSoundSource* source)
+{
+    EmuSwapFS();
+    ULONG count = 0;
+    {
+        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+        if(FindSourceLinkLocked(source) && source->ReferenceCount < (std::numeric_limits<ULONG>::max)())
+        {
+            count = ++source->ReferenceCount;
+        }
+    }
+    EmuSwapFS();
+    return count;
+}
+
+ULONG WINAPI XTL::EmuIXACTSoundSource_Release(X_XACTSoundSource* source)
+{
+    EmuSwapFS();
+    ULONG count = 0;
+    X_XACTSoundCue* released = nullptr;
+    X_XACTEngine* releasedEngine = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+        if(auto** link = FindSourceLinkLocked(source))
+        {
+            count = --source->ReferenceCount;
+            if(count == 0)
+            {
+                *link = source->Next;
+                StopSourceCuesLocked(source, released);
+                ULONG engineCount = 0;
+                releasedEngine = ReleaseXactEngineReferenceLocked(source->Engine, &engineCount);
+                delete source;
+            }
+        }
+    }
+    DestroyXactCueList(released);
+    DestroyXactEngine(releasedEngine);
+    EmuSwapFS();
+    return count;
+}
+
+HRESULT WINAPI XTL::EmuIXACTSoundSource_SetMixBins(X_XACTSoundSource* source, const X_DSMIXBINS* bins)
+{
+    EmuSwapFS();
+    HRESULT result = UpdateSourceRouting(source, bins, false);
+    EmuSwapFS();
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIXACTSoundSource_SetMixBinVolumes(X_XACTSoundSource* source, const X_DSMIXBINS* bins)
+{
+    EmuSwapFS();
+    HRESULT result = UpdateSourceRouting(source, bins, true);
+    EmuSwapFS();
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIXACTSoundSource_StopSoundCues(X_XACTSoundSource* source)
+{
+    EmuSwapFS();
+    HRESULT result = E_INVALIDARG;
+    X_XACTSoundCue* released = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
+        if(FindSourceLinkLocked(source))
+        {
+            StopSourceCuesLocked(source, released);
+            result = S_OK;
+        }
+    }
+    DestroyXactCueList(released);
+    EmuSwapFS();
+    return result;
 }
 
 HRESULT WINAPI XTL::EmuIXACTEngine_RegisterWaveBank(

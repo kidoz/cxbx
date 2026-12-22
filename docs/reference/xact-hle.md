@@ -12,9 +12,19 @@ XACT objects are emulator-owned objects with stable guest-visible handles.
 The engine lifecycle includes reference counting, parameter validation,
 deterministic teardown, and integration with the existing DirectSound device.
 
-Wave and sound banks hold an engine reference. Releasing a caller's engine
-reference leaves the engine alive while a bank exists; unregistering or
-finally releasing the last bank can complete engine teardown.
+Wave banks, sound banks and 2D sound sources hold engine references. The
+engine stays alive until its last reference is released.
+
+## 2D sound sources
+
+`CreateSoundSource` accepts `XACT_FLAG_SOUNDSOURCE_2D`. The source copies
+mix-bin assignments and volume changes into its DirectSound voice settings.
+The emulator applies the resulting volume and pan to new and active
+cues. A cue and its source must belong to the same engine.
+
+`StopSoundCues` stops the cues attached to that source. The last source
+release also stops its remaining cues. `SetMasterVolume` applies to the
+whole engine when the category is `XACT_CATEGORY_INDEX_UNUSED`.
 
 ## In-memory wave banks
 
@@ -33,8 +43,10 @@ index, and leaves the output at `0xFFFFFFFF` when no cue matches.
 ## Cue playback and lifetime
 
 `PrepareEx`, `PlayEx`, and `Stop` resolve a one-track direct-play cue to a
-registered in-memory wave bank and copy its PCM play region into an
-emulator-owned DirectSound buffer. Prepared and playing cue instances are owned
+registered in-memory wave bank. PCM data goes directly into an emulator-owned
+DirectSound buffer. For Xbox ADPCM, the decoder converts complete blocks of
+36 bytes per channel into 64 frames of 16-bit PCM. Playback rejects partial
+blocks and supports mono or stereo ADPCM. Prepared and playing cue instances are owned
 by their sound bank. `Stop` can release one instance, every instance for a cue
 index, or every instance in the bank; final sound-bank release also destroys
 all remaining voices. `XACTEngineDoWork` detects naturally completed voices and
@@ -51,8 +63,8 @@ and unregistering.
 ## Unsupported behavior
 
 - Compact and streaming wave banks.
-- ADPCM/WMA entries and WMA playlists.
+- Multichannel ADPCM beyond stereo, WMA entries and WMA playlists.
 - Multi-track and variation sounds.
-- Explicit sound sources and parameter controls.
+- 3D sound sources, category-specific volume and parameter controls.
 - Notification types other than stop, wave-bank notification filters, and
   event-backed notification delivery.
