@@ -44,6 +44,82 @@ class FrameProfileTests(unittest.TestCase):
                 self.assertIn(name, page)
                 self.assertTrue((folder / name).is_file())
 
+    def test_byte_conversion_counters(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "run.log"
+            cost = (
+                "D3DCOST| v=1 guest=1 returns=1 cpu_draw=0 deferred=0 clip=0 "
+                "range=0 checks=0 stage=900 submit=0\n"
+            )
+            detail = "D3DTEX| v=1 byte_binds=3 palette_binds=2 texels=128 expand=100\n"
+            path.write_text(record(0, 0) + cost + detail + record(1, 1500) + record(2, 400))
+            rows, stats = frame_profile.scan(path)
+            self.assertEqual(stats["malformed"], 0)
+            self.assertEqual(rows[0]["palette_binds"], 2)
+            self.assertEqual(rows[0]["texels"], 128)
+            self.assertEqual(frame_profile.averages(rows)["expand"], 0.1)
+            self.assertIsNone(frame_profile.averages(rows[1:])["expand"])
+            for wrong in [detail, cost + detail * 2, cost + detail.replace("binds=2", "binds=4")]:
+                path.write_text(record(0, 0) + wrong + record(1, 100))
+                self.assertEqual(frame_profile.scan(path)[1]["malformed"], 1)
+
+    def test_clean_raw_scanout_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            path = folder / "run.log"
+            raw = "".join(
+                f"VKSCANOUT| v=1 frame={i} width=640 height=480 copy=750\n" + record(i, 21000, -1)
+                for i in range(1, 387)
+            )
+            path.write_text(record(0, 0) + raw)
+            stats = frame_profile.write(folder)
+            self.assertEqual(stats["scanout_windows_ms"], [21.0] * 3)
+            self.assertEqual(stats["gpu_samples"], 0)
+            self.assertEqual(stats["fast"]["scanout"], 0.75)
+            self.assertEqual(stats["worst"]["scanout_width"], 640)
+            for changed in (
+                raw.replace("frame=1 width", "frame=2 width", 1),
+                raw.replace("width=640", "width=0", 1),
+                raw + record(387, 21000),
+                raw + "VKSCANOUT| v=1 frame=387 width=640 height=480 copy=1\n",
+            ):
+                path.write_text(record(0, 0) + changed)
+                self.assertNotIn("scanout_windows_ms", frame_profile.write(folder))
+
+    def test_texture_profile_pairs_by_presentation(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            path = folder / "run.log"
+            detail = (
+                "VKTEXCOST| v=1 frame=1 hits=7 cold=0 changed=1 uncached=0 "
+                "reuploads=1 superseded=3 indexed=1 palette_changes=1 drains=0 decode=360 copy=20\n"
+            )
+            path.write_text(record(0, 0) + detail + record(1, 1500) + record(2, 400))
+            rows, stats = frame_profile.scan(path)
+            self.assertEqual(stats["malformed"], 0)
+            self.assertEqual(rows[0]["hits"], 7)
+            self.assertEqual(rows[0]["reuploads"], 1)
+            self.assertEqual(rows[0]["drains"], 0)
+            self.assertEqual(rows[0]["superseded"], 3)
+            self.assertEqual(rows[0]["palette_changes"], 1)
+            self.assertIsNone(frame_profile.averages(rows[1:])["hits"])
+            report = frame_profile.write(folder)
+            self.assertEqual(report["slow"]["copy"], 0.02)
+            self.assertEqual(report["slow"]["decode"], 0.36)
+            self.assertIn(
+                "2D texture uploads", (folder / "frames.html").read_text(encoding="utf-8")
+            )
+            for invalid in [
+                detail * 2,
+                detail.replace("frame=1", "frame=2"),
+                detail.replace("v=1", "v=2"),
+                detail.replace("copy=20", "copy=-1"),
+            ]:
+                path.write_text(record(0, 0) + invalid + record(1, 100))
+                self.assertEqual(frame_profile.scan(path)[1]["malformed"], 1)
+            path.write_text(record(0, 0) + detail)
+            self.assertEqual(frame_profile.scan(path)[1]["malformed"], 1)
+
     def test_missing_bad_records_and_reset(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)

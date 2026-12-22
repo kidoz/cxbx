@@ -35,7 +35,32 @@ COSTS = re.compile(
         key + (r"=(-1|\d{1,18})" if key == "guest" else r"=(\d{1,18})") for key in COST_FIELDS
     )
 )
-COUNTS = (*VULKAN_COUNTS, "returns", "checks")
+TEXTURE_COUNTS = (
+    "hits",
+    "cold",
+    "changed",
+    "uncached",
+    "reuploads",
+    "superseded",
+    "indexed",
+    "palette_changes",
+    "drains",
+)
+BYTE_COUNTS = ("byte_binds", "palette_binds", "texels")
+BYTE_TEXTURE = re.compile(
+    r"D3DTEX\| v=1 byte_binds=(\d{1,10}) palette_binds=(\d{1,10}) "
+    r"texels=(\d{1,18}) expand=(\d{1,18})"
+)
+SCANOUT = re.compile(
+    r"VKSCANOUT\| v=1 frame=(\d{1,10}) width=([1-9]\d{0,9}) height=([1-9]\d{0,9}) copy=(\d{1,18})"
+)
+COUNTS = (*VULKAN_COUNTS, "returns", "checks", *TEXTURE_COUNTS, *BYTE_COUNTS)
+TEXTURE_TIMES = ("decode", "copy")
+TEXTURE_FIELDS = (*TEXTURE_COUNTS, *TEXTURE_TIMES)
+TEXTURE = re.compile(
+    r"VKTEXCOST\| v=1 frame=(\d{1,10}) "
+    + " ".join(field + r"=(\d{1,18})" for field in TEXTURE_FIELDS)
+)
 PREFIX = "VULKAN| profile "
 RECORD = re.compile(
     re.escape(PREFIX)
@@ -72,6 +97,8 @@ def scan(log: Path) -> tuple[list[Row], Row]:
     draw = None
     invalid = missing = resets = 0
     previous = -1
+    scanout: tuple[int, int, int, int] | None = None
+    texture: tuple[int, Row] | None = None
     with log.open(encoding="utf-8", errors="replace") as stream:
         for index, line in enumerate(stream, 1):
             if line.startswith("DRAW|") and (match := draw_inspector.DRAW.match(line)):
@@ -120,7 +147,36 @@ def scan(log: Path) -> tuple[list[Row], Row]:
                     invalid += 1
             elif line.startswith("D3DSTAT| v=1 ") and (match := CPU.fullmatch(line.rstrip())):
                 cpu.update(transform=int(match[1]), longest=int(match[2]), shader=match[3])
+            elif line.startswith("D3DTEX|"):
+                if (
+                    (byte := BYTE_TEXTURE.fullmatch(line.rstrip()))
+                    and "stage" in cpu
+                    and "expand" not in cpu
+                    and int(byte[2]) <= int(byte[1])
+                ):
+                    cpu.update(zip((*BYTE_COUNTS, "expand"), map(int, byte.groups()), strict=True))
+                else:
+                    invalid += 1
+            elif line.startswith("VKSCANOUT|"):
+                if scanout is None and (raw := SCANOUT.fullmatch(line.rstrip())):
+                    scanout = (int(raw[1]), int(raw[2]), int(raw[3]), int(raw[4]))
+                else:
+                    invalid += 1
+                    scanout = None
+            elif line.startswith("VKTEXCOST|"):
+                if texture is not None:
+                    invalid += 1
+                    texture = None
+                if detail := TEXTURE.fullmatch(line.rstrip()):
+                    texture = (
+                        int(detail[1]),
+                        dict(zip(TEXTURE_FIELDS, map(int, detail.groups()[1:]), strict=True)),
+                    )
+                else:
+                    invalid += 1
             elif line.startswith(PREFIX):
+                external, scanout = scanout, None
+                pending, texture = texture, None
                 if not (match := RECORD.fullmatch(line.rstrip())):
                     invalid += 1
                     draw = None
@@ -128,6 +184,22 @@ def scan(log: Path) -> tuple[list[Row], Row]:
                     continue
                 row: Row = dict(zip(FIELDS, map(int, match.groups()), strict=True))
                 frame = row["frame"]
+                row.update(dict.fromkeys((*TEXTURE_FIELDS, *BYTE_COUNTS, "expand"), -1))
+                row.update(scanout=-1, scanout_width=0, scanout_height=0)
+                if external is not None:
+                    if external[0] == frame:
+                        row.update(
+                            scanout_width=external[1],
+                            scanout_height=external[2],
+                            scanout=external[3],
+                        )
+                    else:
+                        invalid += 1
+                if pending is not None:
+                    if pending[0] == frame:
+                        row.update(pending[1])
+                    else:
+                        invalid += 1
                 if frame == 0:
                     resets += int(previous >= 0)
                 elif frame <= previous:
@@ -152,7 +224,7 @@ def scan(log: Path) -> tuple[list[Row], Row]:
                 if len(rows) == LIMIT:
                     break
     return rows, {
-        "malformed": invalid,
+        "malformed": invalid + int(texture is not None) + int(scanout is not None),
         "missing": missing,
         "resets": resets,
         "limit_reached": len(rows) == LIMIT,
@@ -185,7 +257,7 @@ CPU_TIMES = (
     "stage",
     "range",
 )
-MEASUREMENTS = (*TIMES, *CPU_TIMES, *COUNTS)
+MEASUREMENTS = (*TIMES, *CPU_TIMES, *TEXTURE_TIMES, "expand", "scanout", *COUNTS)
 
 
 def averages(rows: list[Row]) -> Row:
@@ -301,6 +373,15 @@ The changes column counts switches to this shader.</p>
 def write(folder: Path, title: str = "") -> Row:
     rows, diagnostics = scan(folder / "run.log")
     stats = {**summarize(rows), **diagnostics, "report": "frames.html"}
+    # Raw NV2A titles never reach the HLE Swap that emits FRMPROF.
+    # Require an uninterrupted scanout stream before forming comparable windows.
+    if not any(diagnostics[k] for k in ("malformed", "missing", "resets", "limit_reached")) and all(
+        r["scanout"] >= 0 for r in rows
+    ):
+        stats["scanout_windows_ms"] = [
+            sum(r["wall"] for r in rows[i : i + 128]) / 128_000
+            for i in range(0, len(rows) - 127, 128)
+        ]
     ordered = sorted(rows, key=lambda r: r["wall"])
     links: dict[int, str] = {}
     for r in (ordered[0], ordered[-1]):
@@ -319,10 +400,16 @@ def write(folder: Path, title: str = "") -> Row:
             f"<tr><th>{field}{unit}</th><td>{low if low is not None else '-'}</td>"
             f"<td>{high if high is not None else '-'}</td><td>{delta}</td></tr>"
         )
-    details = [
+    details: list[tuple[str, tuple[str, ...]]] = [
         ("CPU draw costs", ("wall", *CPU_TIMES, "returns", "checks")),
         ("Vulkan costs", (*TIMES, *VULKAN_COUNTS)),
     ]
+    if any(row["expand"] >= 0 for row in rows):
+        details.append(("Byte texture preparation", ("stage", "expand", *BYTE_COUNTS)))
+    if any(row["scanout"] >= 0 for row in rows):
+        details.append(("Raw scanout", ("wall", "scanout", "acquire", "present", "wait")))
+    if any(row["hits"] >= 0 for row in rows):
+        details.append(("2D texture uploads", ("bytes", "uploads", *TEXTURE_FIELDS)))
     tables = [
         f"<h3>{heading}</h3><div><table><tr><th>Present</th><th>HLE</th><th>Line</th>"
         + "".join(f"<th>{key}</th>" for key in fields)
@@ -408,7 +495,17 @@ The returns column counts transfers back to the host. CPU draw includes preparat
 clipping and submission for software vertex shaders. Preparation is the remainder after
 the other three. Deferred measures state updates and stage measures texture staging.
 Range measures memory validation across calls and can overlap other columns.
-The checks column counts calls to the memory validator.</p>
+The checks column counts calls to the memory validator.
+Expand measures byte texture conversion inside stage. Palette binds are a subset of byte binds.
+Scanout measures scaling and copying a raw guest frame before presentation.
+GPU timestamps are unavailable for raw frames.</p>
+<p>For 2D textures, hits skip an upload. Cold uploads lack a comparable snapshot.
+Changed uploads differ from a previous snapshot. Uncached sources have no snapshot.
+Reuploads reuse a texture entry in one interval. Superseded updates were replaced
+before a draw. Palette changes include changes
+to the index layout with identical pixel indices. Drains count staging overflows.
+Decode and copy measure format conversion and writing staging memory.
+Overall uploads and bytes include other texture types.</p>
 <table><tr><th>Measurement</th><th>Fast</th><th>Slow</th><th>Difference</th></tr>{comparison}</table>
 <h2>Fastest interval and longest intervals</h2>
 <p>Times in milliseconds. HLE links use the last observed draw frame before presentation.

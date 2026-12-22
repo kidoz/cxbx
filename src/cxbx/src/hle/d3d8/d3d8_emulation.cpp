@@ -261,7 +261,9 @@ static void EmuD3DTraceEntry(const char* Name)
 // the call sites stay legal inside __try bodies.
 struct EmuDrawCosts
 {
-    LONGLONG draws, deferred, clip, range, stage;
+    LONGLONG draws, deferred, clip, range, stage, expand;
+    unsigned byteBinds, paletteBinds;
+    std::uint64_t texels;
     double submitNs;
     unsigned checks;
 };
@@ -414,6 +416,8 @@ static void EmuFrameProfileFrame(void)
                fs.timeGuest ? us(fs.guestTicks) : -1LL, fs.guestReturns,
                us(costs.draws), us(costs.deferred), us(costs.clip), us(costs.range),
                costs.checks, us(costs.stage), static_cast<long long>(costs.submitNs / 1000.0));
+        printf("D3DTEX| v=1 byte_binds=%u palette_binds=%u texels=%llu expand=%lld\n",
+               costs.byteBinds, costs.paletteBinds, costs.texels, us(costs.expand));
         fs.timeGuest = g_bEmuFSContentSwap && fs.Active;
         fs.guestTicks = 0;
         fs.guestReturns = 0;
@@ -9985,6 +9989,13 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                     if(!native->PaletteIndices.empty() && Stage < EmuXboxTextureStageCount &&
                        native->PaletteIndices.size() == native->Pixels.size() / sizeof(DWORD))
                     {
+                        EmuDrawTimer paletteTimer(g_FrameProfile.costs.expand);
+                        if(g_FrameProfile.enabled)
+                        {
+                            ++g_FrameProfile.costs.byteBinds;
+                            ++g_FrameProfile.costs.paletteBinds;
+                            g_FrameProfile.costs.texels += native->PaletteIndices.size();
+                        }
                         cxbx::d3d::ExpandByteTexture(native->PaletteIndices.data(),
                                                      native->PaletteIndices.size(),
                                                      native->Pixels.data(), false, &g_EmuPalettes[Stage]);

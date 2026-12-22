@@ -16,6 +16,9 @@ struct FrameProfile
     struct Costs
     {
         Duration draw{}, texture{}, wait{}, acquire{}, present{};
+        Duration decode{}, copy{};
+        unsigned hits = 0, cold = 0, changed = 0, uncached = 0;
+        unsigned reuploads = 0, superseded = 0, indexed = 0, paletteChanges = 0, drains = 0;
         double gpuNs = 0;
         bool lost = false;
         unsigned draws = 0, uploads = 0, submits = 0, readbacks = 0;
@@ -98,6 +101,11 @@ struct FrameProfile
         }
         const auto now = Clock::now();
         const auto us = [](Duration d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+        printf("VKTEXCOST| v=1 frame=%u hits=%u cold=%u changed=%u uncached=%u "
+               "reuploads=%u superseded=%u indexed=%u palette_changes=%u drains=%u decode=%lld copy=%lld\n",
+               frame, costs.hits, costs.cold, costs.changed, costs.uncached,
+               costs.reuploads, costs.superseded, costs.indexed, costs.paletteChanges, costs.drains,
+               us(costs.decode), us(costs.copy));
         printf("VULKAN| profile v=1 frame=%u wall=%lld draw=%lld texture=%lld wait=%lld "
                "acquire=%lld present=%lld gpu=%lld draws=%u uploads=%u bytes=%llu submits=%u reads=%u\n",
                frame, frame ? us(now - previous) : 0LL, us(costs.draw), us(costs.texture),
