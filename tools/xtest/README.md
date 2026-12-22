@@ -30,6 +30,8 @@ each probe's complete trace after the report for deeper inspection.
 the requested runtime channels, captures the binary event stream, validates
 continuation groups and per-thread sequences, and writes a decoded text artifact
 alongside the normal run outputs. `--show-host-trace` prints that decoded stream.
+To inspect a window in `out/<probe>.evt` or compare two producer streams,
+see [Inspect host traces](../../docs/how-to/inspect-host-traces.md).
 
 ## Configuration — `tools/config.toml`
 

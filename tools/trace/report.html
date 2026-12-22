@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>CXBX trace</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f7;color:#182a39;font:15px/1.45 system-ui,sans-serif}
+header{background:#122535;color:#fff;padding:22px 4vw}
+main{margin:20px 4vw}
+h1{font-size:23px;margin:3px 0 8px;overflow-wrap:anywhere}
+h2,small{font-size:12px;letter-spacing:.1em;text-transform:uppercase}
+small{color:#75ebd8;font-weight:700}
+section{margin:14px 0;background:white;padding:16px;border:1px solid #d5dfe6;border-radius:8px}
+h2{margin:0 0 10px}
+button,input,select{font:inherit;padding:5px 9px;border-radius:5px;border:1px solid #b5c6cf;
+ background:white;color:#184564;max-width:100%}
+button{cursor:pointer;text-align:left;overflow-wrap:anywhere}
+button:hover,button:focus{background:#daf6f0;border-color:#138075}
+.flex{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#status{color:#ffcb85;font-weight:bold}
+#notes{color:#923900;white-space:pre-line}
+#detail,#difference{white-space:pre-wrap;overflow-wrap:anywhere}
+#detail{background:#eef6fa;padding:9px;margin:12px 0 0;user-select:all}
+#detail:empty,#diff:empty,#notes:empty{display:none}
+#plot{width:100%;margin-top:12px;cursor:crosshair;display:block}
+#range,#shown{font-size:13px;color:#496377}
+#shown{margin-left:auto}
+#scroll{overflow:auto;max-height:48vh;margin:12px -16px -16px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+td,pre,code{font:13px/1.5 ui-monospace,Consolas,monospace}
+td,th{padding:5px 12px;border-bottom:1px solid #e8edf0}
+th{position:sticky;top:0;background:#e5edf2;font-size:12px;color:#374e62}
+td:first-child,th:first-child{text-align:right}
+tr{cursor:pointer}
+tr:hover{background:#e2f6f2}
+tr.active{background:#ffe5b6}
+td:nth-child(4){color:#006d65;font-weight:bold}
+</style>
+<header>
+<small>CXBX &nbsp; / &nbsp; Host trace</small>
+<h1 id="file"></h1>
+<span id="status"></span> <span id="stats"></span>
+</header>
+<main>
+<div id="notes"></div>
+<div id="diff"></div>
+<section>
+<h2>Whole capture</h2>
+<div id="counts" class="flex"></div>
+<div id="highlights"></div><p id="lifetimes"></p>
+</section>
+<section>
+<h2>Event window</h2>
+<p id="selection"></p>
+<div class="flex">
+<select id="thread" aria-label="Thread"><option value="">All threads</option></select>
+<select id="channel" aria-label="Channel"><option value="">All channels</option></select>
+<input type="search" placeholder="Find event, value or #lseq" id="search" aria-label="Find event">
+<button id="reset">Reset</button><span id="shown"></span>
+</div>
+<canvas id="plot" aria-label="Each row shows one thread. Click a mark to locate its event."></canvas>
+<div id="range"></div>
+<code style="display:block" id="detail"></code>
+<div id="scroll"><table>
+<thead><tr><th>Time (µs)</th><th>Thread</th><th>Local seq</th><th>Event</th><th>Arguments</th><th>Duration (µs)</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+</section>
+<p>Time starts at the first event in this capture. Only events on the same thread have a guaranteed order.
+The recorded window can omit events outside the view or after a forced stop.</p>
+</main>
+<script type="application/json" id="data">__REPORT__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const report = JSON.parse($("data").textContent);
+const diff = report.comparison;
+const us = n => n.toLocaleString("en-US");
+const describe = r => r ? "t"+r.thread_index+" #"+r.lseq+"  "+r.event+"  "+r.display : "end of stream";
+function add(parent, tag, text) {
+  const node=document.createElement(tag);
+  node.textContent=text;
+  parent.append(node);
+  return node;
+}
+let data, rows, visible, points, active, baseline=false;
+if (diff) {
+  const box=add($("diff"),"section","");
+  add(box,"h2","Comparison · "+diff.verdict);
+  add(box,"div",diff.baseline.file+" (t"+diff.baseline_thread+") → "+report.file+" (t"+report.selection.thread+")");
+  if (diff.ignored_fields.length) add(box,"div","Ignored fields · "+diff.ignored_fields.join(", "));
+  if (diff.first_difference) {
+    add(box,"pre","First difference at event "+diff.first_difference+"\nOld  "+
+      describe(diff.baseline_rows[diff.baseline_focus])+"\nNew  "+describe(report.rows[report.focus])).id="difference";
+  }
+  const toggle=add(box,"button","Show baseline");
+  toggle.onclick=()=>{
+    baseline=!baseline;
+    toggle.textContent=baseline?"Show candidate":"Show baseline";
+    load();
+  };
+}
+function load() {
+  data=baseline?diff.baseline:report;
+  rows=baseline?diff.baseline_rows:report.rows;
+  $("file").textContent=data.file+(diff?(baseline?" · baseline":" · candidate"):"");
+  $("stats").textContent=us(data.events)+" events   /   "+us(data.span_us)+" µs   /   "+
+    us(data.dropped)+" dropped   /   "+data.issue_count+" issues   /   "+
+    data.d3d_pairs+" D3D pairs   /   "+data.d3d_unpaired+" unpaired";
+  $("status").textContent=data.status.toUpperCase()+"  ";
+  const view=report.selection;
+  const filters=[data.requested_channels?.join(", "),view.channel,view.event,
+    view.thread!=null?"t"+(baseline?diff.baseline_thread:view.thread):"",
+    view.around?"around "+view.around:"",view.across_threads?"across threads":"",
+    view.tail?"latest events":""].filter(Boolean);
+  $("selection").textContent=filters.join(" · ");
+  $("selection").hidden=!filters.length;
+  const notes=[...data.issues];
+  if(data.source==="flight snapshot") notes.unshift("Emergency snapshot only. Slot 65535 is shared by fallback producers.");
+  if(data.dropped) notes.push("Dropped by slot · "+Object.entries(data.dropped_by_thread).map(([k,v])=>"t"+k+" × "+us(v)).join(", "));
+  if(data.snapshot) {
+    const s=data.snapshot;
+    notes.push("Session "+s.session+" ? dump "+s.number+" ? byte "+s.offset+
+      " ? latest exception "+(s.exception??"none"));
+  }
+  if(data.trigger) {
+    const t=data.trigger;
+    notes.push("Trigger "+t.reason+" ? "+(t.position?"event "+t.position:"no hit")+
+      " ? "+(t.following??"unknown")+" following ? limits "+t.before+" before / "+t.after+" after");
+  }
+  $("lifetimes").textContent=Object.entries(data.lifetimes).map(([k,v])=>k.replaceAll("_"," ")+" "+us(v)).join("   ?   ");
+  $("lifetimes").hidden=!$("lifetimes").textContent;
+  $("notes").textContent=notes.join("\n");
+  $("counts").replaceChildren();
+  for (const [key,count] of Object.entries(data.counts)) {
+    add($("counts"),"button",key+"  "+us(count)).onclick=()=>reset(key);
+  }
+  $("highlights").replaceChildren();
+  for (const [label,r] of Object.entries(data.highlights)) {
+    const b=add($("highlights"),"button",label+"  ·  "+describe(r)+
+      (r.duration_us!=null?"  ·  "+us(r.duration_us)+" µs":""));
+    b.style.margin="10px 6px 0 0";
+    b.onclick=()=>{ reset(); locate(r); };
+  }
+  $("thread").length=$("channel").length=1;
+  for (const t of data.threads) {
+    const id=t.id==null?"unknown":"0x"+t.id.toString(16);
+    $("thread").add(new Option("t"+t.index+" · "+id+" · "+us(t.events),t.index));
+  }
+  for(const key of new Set(rows.map(r=>r.channel))) $("channel").add(new Option(key,key));
+  reset();
+  const focus=baseline?diff.baseline_focus:report.focus;
+  if (focus!=null && rows.length) locate(rows[Math.min(focus,rows.length-1)]);
+}
+function reset(query="") {
+  $("search").value=query;
+  $("thread").value=$("channel").value="";
+  draw();
+}
+function locate(r) {
+  if(active) active.classList.remove("active");
+  const index=visible.findIndex(v=>v.thread_index===r.thread_index && v.lseq===r.lseq && v.tick===r.tick && v.event===r.event);
+  active=$("rows").children[index];
+  if(active) {
+    active.classList.add("active");
+    const scroll=$("scroll");
+    scroll.scrollTop+=active.getBoundingClientRect().top-scroll.getBoundingClientRect().top-scroll.clientHeight/2;
+  }
+  $("detail").textContent=(active?"":"Outside this window. ")+describe(r)+"  ·  tick="+r.tick+
+    "\n"+(data.snapshot?"--flight --session "+data.snapshot.session+" --dump "+data.snapshot.number+" ":"")+"--thread "+r.thread_index+" --around "+r.lseq;
+}
+function plot() {
+  points=[];
+  const canvas=$("plot");
+  const lanes=[...new Set(visible.map(r=>r.thread_index))].sort((a,b)=>a-b);
+  const height=Math.max(1,lanes.length)*24+6;
+  const width=canvas.clientWidth;
+  const scale=window.devicePixelRatio || 1;
+  canvas.width=width*scale;
+  canvas.height=height*scale;
+  canvas.style.height=height+"px";
+  const c=canvas.getContext("2d");
+  c.scale(scale,scale);
+  if(!visible.length) {
+    $("range").textContent="No events in this window match. Check the filters and capture limits.";
+    return;
+  }
+  const times=visible.map(r=>r.time_us);
+  const start=Math.min(...times), end=Math.max(...times);
+  $("range").textContent=us(start)+" – "+us(end)+" µs   ·   Click a mark or a row to inspect it";
+  lanes.forEach((lane,i)=>{
+    c.fillStyle="#eff4f7"; c.fillRect(46,24*i+3,width-46,20);
+    c.fillStyle="#304661"; c.font="12px monospace"; c.fillText("t"+lane,1,24*i+17);
+  });
+  const hot=new Set(Object.values(data.highlights).map(r=>r.thread_index+"/"+r.lseq));
+  for (const r of visible) {
+    const x=48+(width-52)*(r.time_us-start)/Math.max(1,end-start);
+    const y=13+lanes.indexOf(r.thread_index)*24;
+    const mark=hot.has(r.thread_index+"/"+r.lseq);
+    c.fillStyle=mark?"#c45100":"#087d76";
+    c.fillRect(x-1,y-(mark?10:6),mark?4:2,mark?20:12);
+    points.push({x,y,r});
+  }
+}
+function draw() {
+  const channel=$("channel").value, thread=$("thread").value;
+  const q=$("search").value.toLowerCase().trim();
+  visible=rows.filter(r=>(!thread || String(r.thread_index)===thread) &&
+    (!channel || r.channel===channel) && describe(r).toLowerCase().includes(q));
+  $("shown").textContent=us(visible.length)+" shown / "+us(rows.length)+" in window / "+us(data.selected)+" selected";
+  $("detail").textContent="";
+  const batch=document.createDocumentFragment();
+  for (const r of visible) {
+    const tr=add(batch,"tr","");
+    for(const text of [us(r.time_us),"t"+r.thread_index,r.lseq,r.event,r.display,r.duration_us??""]) add(tr,"td",text);
+    tr.onclick=()=>locate(r);
+  }
+  $("rows").replaceChildren(batch);
+  plot();
+}
+$("plot").onclick=e=>{
+  const nearest=points.filter(p=>Math.abs(p.y-e.offsetY)<=12)
+    .sort((a,b)=>Math.abs(a.x-e.offsetX)-Math.abs(b.x-e.offsetX))[0];
+  if(nearest) locate(nearest.r);
+};
+$("search").oninput=$("thread").onchange=$("channel").onchange=draw;
+$("reset").onclick=()=>reset();
+window.onresize=plot;
+load();
+</script>
+</html>

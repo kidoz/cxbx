@@ -8,8 +8,10 @@ import json
 import struct
 import sys
 import tempfile
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import tracegrammar
 
@@ -38,62 +40,71 @@ def format_argument(value_format: str, value: int) -> str:
     return str(value_set["values"].get(value, f"0x{value:08X}"))
 
 
-def assemble_logical_records(
-    records: list[dict[str, int]],
-) -> tuple[list[dict[str, Any]], list[str]]:
-    enum_ids = {event["enum"]: identifier for identifier, event in tracegrammar.EVENTS.items()}
-    continuation_ids = {
-        enum_ids[enum] for event in tracegrammar.EVENTS.values() for enum in event["continuations"]
-    }
-    logical: list[dict[str, Any]] = []
-    violations: list[str] = []
-    index = 0
-    while index < len(records):
-        record = records[index]
-        event = tracegrammar.EVENTS.get(record["event_id"])
-        if event is None:
-            logical.append({"event": None, "values": [record["argument"]], **record})
-            index += 1
-            continue
-        if record["event_id"] in continuation_ids:
-            violations.append(f"orphan continuation event {record['event_id']} at record {index}")
-            index += 1
-            continue
+type Record = dict[str, int]
+type Logical = dict[str, Any]
 
-        expected = [enum_ids[enum] for enum in event["continuations"]]
+
+def iter_logical_records(
+    records: Iterable[Record], warn: Callable[[str], None]
+) -> Iterator[Logical]:
+    """Look ahead by at most one group. Leave a malformed group's tail for resync."""
+    enum_ids = {event["enum"]: identifier for identifier, event in tracegrammar.EVENTS.items()}
+    groups = {
+        identifier: tuple(enum_ids[enum] for enum in event["continuations"])
+        for identifier, event in tracegrammar.EVENTS.items()
+    }
+    continuations = {item for group in groups.values() for item in group}
+    source = enumerate(records)
+    pending: deque[tuple[int, Record]] = deque()
+    while True:
+        item = pending.popleft() if pending else next(source, None)
+        if item is None:
+            return
+        index, record = item
+        identifier = record["event_id"]
+        if identifier in continuations:
+            warn(f"orphan continuation event {identifier} at record {index}")
+            continue
+        event = tracegrammar.EVENTS.get(identifier)
         values = [record["argument"]]
-        valid = True
-        for offset, expected_id in enumerate(expected, start=1):
-            continuation_index = index + offset
-            if continuation_index >= len(records):
-                violations.append(f"event {event['key']} ends with a partial record group")
-                valid = False
-                break
-            continuation = records[continuation_index]
+        if event is None:
+            yield {"event": None, "values": values, **record}
+            continue
+        expected = groups[identifier]
+        for offset, expected_id in enumerate(expected):
+            if offset == len(pending):
+                following = next(source, None)
+                if following is None:
+                    warn(f"event {event['key']} ends with a partial record group")
+                    break
+                pending.append(following)
+            continuation = pending[offset][1]
             if (
                 continuation["event_id"] != expected_id
                 or continuation["tick"] != record["tick"]
                 or continuation["lseq"] != record["lseq"]
                 or continuation["thread_index"] != record["thread_index"]
             ):
-                violations.append(f"event {event['key']} has a malformed record group")
-                valid = False
+                warn(f"event {event['key']} has a malformed record group")
                 break
             values.append(continuation["argument"])
-        if valid:
-            logical.append({"event": event, "values": values, **record})
-            index += len(expected) + 1
         else:
-            index += 1
-    return logical, violations
+            for _ in expected:
+                pending.popleft()
+            yield {"event": event, "values": values, **record}
 
 
-def read_event_file(path: Path) -> tuple[dict[str, int], list[dict[str, int]]]:
-    data = path.read_bytes()
+def assemble_logical_records(records: list[Record]) -> tuple[list[Logical], list[str]]:
+    violations: list[str] = []
+    return list(iter_logical_records(records, violations.append)), violations
+
+
+def read_header(stream: BinaryIO) -> dict[str, int]:
+    data = stream.read(HEADER.size)
     if len(data) < HEADER.size:
         raise ValueError("event file is shorter than its header")
     magic, file_version, grammar_version, schema_version, header_size, frequency, record_size, _ = (
-        HEADER.unpack_from(data)
+        HEADER.unpack(data)
     )
     if magic != MAGIC:
         raise ValueError("invalid event-file magic")
@@ -103,53 +114,73 @@ def read_event_file(path: Path) -> tuple[dict[str, int], list[dict[str, int]]]:
         raise ValueError(f"unsupported grammar version {grammar_version}")
     if schema_version != RECORD_SCHEMA_VERSION or record_size != RECORD.size:
         raise ValueError("unsupported record schema")
-    if header_size < HEADER.size or header_size > len(data):
+    if not frequency:
+        raise ValueError("invalid zero tick frequency")
+    extra = header_size - HEADER.size
+    if extra < 0 or len(stream.read(extra)) != extra:
         raise ValueError("invalid event-file header size")
-    payload = data[header_size:]
-    if len(payload) % record_size != 0:
-        raise ValueError("event file ends with a partial record")
-
-    records = [
-        {
-            "tick": tick,
-            "lseq": sequence,
-            "event_id": event,
-            "thread_index": thread_index,
-            "argument": argument,
-        }
-        for tick, sequence, event, thread_index, argument in RECORD.iter_unpack(payload)
-    ]
-    header = {
+    return {
         "file_version": file_version,
         "grammar_version": grammar_version,
         "record_schema_version": schema_version,
         "tick_frequency": frequency,
         "record_size": record_size,
     }
-    return header, records
+
+
+def iter_records(stream: BinaryIO) -> Iterator[Record]:
+    while data := stream.read(RECORD.size * 4096):
+        if len(data) % RECORD.size:
+            raise ValueError("event file ends with a partial record")
+        for tick, sequence, event, thread_index, argument in RECORD.iter_unpack(data):
+            yield {
+                "tick": tick,
+                "lseq": sequence,
+                "event_id": event,
+                "thread_index": thread_index,
+                "argument": argument,
+            }
+
+
+def read_event_file(path: Path) -> tuple[dict[str, int], list[Record]]:
+    with path.open("rb") as stream:
+        return read_header(stream), list(iter_records(stream))
+
+
+def iter_events(stream: BinaryIO, warn: Callable[[str], None]) -> Iterator[Logical]:
+    """After read_header, check producer order before any display sorting."""
+    yield from checked_events(iter_records(stream), warn)
+
+
+def checked_events(
+    records: Iterable[Record], warn: Callable[[str], None], *, flight: bool = False
+) -> Iterator[Logical]:
+    markers = {event_id("thread_attach"), event_id("binary_dropped")}
+    previous_sequence: dict[int, int] = {}
+    for record in iter_logical_records(records, warn):
+        thread_index = record["thread_index"]
+        # The emergency fallback ring mixes producers, some with lseq=0.
+        if record["event_id"] not in markers and not (flight and thread_index == 0xFFFF):
+            sequence = record["lseq"]
+            previous = previous_sequence.get(thread_index)
+            if previous is not None and sequence <= previous:
+                warn(f"thread {thread_index}: lseq {sequence} follows {previous}")
+            previous_sequence[thread_index] = sequence
+        yield record
 
 
 def decode_event_file(path: Path) -> dict[str, Any]:
-    header, records = read_event_file(path)
+    violations: list[str] = []
+    with path.open("rb") as stream:
+        header = read_header(stream)
+        logical_records = list(iter_events(stream, violations.append))
     attach_id = event_id("thread_attach")
     dropped_id = event_id("binary_dropped")
     thread_ids = {
         record["thread_index"]: record["argument"]
-        for record in records
+        for record in logical_records
         if record["event_id"] == attach_id
     }
-
-    logical_records, violations = assemble_logical_records(records)
-    previous_sequence: dict[int, int] = {}
-    for record in logical_records:
-        if record["event_id"] in {attach_id, dropped_id}:
-            continue
-        thread_index = record["thread_index"]
-        sequence = record["lseq"]
-        previous = previous_sequence.get(thread_index)
-        if previous is not None and sequence <= previous:
-            violations.append(f"thread {thread_index}: lseq {sequence} follows {previous}")
-        previous_sequence[thread_index] = sequence
 
     decoded: list[dict[str, Any]] = []
     for record in sorted(

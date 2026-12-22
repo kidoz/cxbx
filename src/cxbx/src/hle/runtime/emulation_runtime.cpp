@@ -15210,6 +15210,30 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
                GetCurrentThreadId(), Tib->StackBase, Tib->StackLimit, Tib->ExceptionList,
                EspInBounds ? "inside" : "OUTSIDE");
 
+        // Follow saved EBP links only inside the current committed stack.
+        // Optimized guest code can reuse EBP. Keep the scan below separate.
+        const auto stackBase = reinterpret_cast<ULONG>(Tib->StackBase);
+        ULONG frame = e->ContextRecord->Ebp;
+        for(ULONG depth = 0; EspInBounds && depth < 24; ++depth)
+        {
+            ULONG pair[2]{};
+            if((frame & 3U) != 0 || frame < Esp || frame >= stackBase ||
+               stackBase - frame < sizeof(pair) || !EmuIsReadableRange(frame, sizeof(pair)) ||
+               !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(frame),
+                                  pair, sizeof(pair), nullptr) ||
+               pair[1] == 0)
+            {
+                break;
+            }
+            printf("Emu (0x%lX): Vectored chain[%lu] ebp=0x%08lX next=0x%08lX ret=0x%08lX\n",
+                   GetCurrentThreadId(), depth, frame, pair[0], pair[1]);
+            if(pair[0] <= frame)
+            {
+                break;
+            }
+            frame = pair[0];
+        }
+
         struct SehRecord
         {
             SehRecord* Next;
