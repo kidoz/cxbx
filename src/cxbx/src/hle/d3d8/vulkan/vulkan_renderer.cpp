@@ -1199,7 +1199,7 @@ unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
             *formatOut = VK_FORMAT_B8G8R8A8_UNORM;
             return 4;
         case 23: // D3DFMT_R5G6B5
-            *formatOut = VK_FORMAT_B5G6R5_UNORM_PACK16;
+            *formatOut = VK_FORMAT_R5G6B5_UNORM_PACK16;
             return 2;
         case 25: // D3DFMT_A1R5G5B5
             *formatOut = VK_FORMAT_A1R5G5B5_UNORM_PACK16;

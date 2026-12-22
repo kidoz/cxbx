@@ -661,6 +661,18 @@ bool Run(const char* scenario)
     }
     if(std::strcmp(scenario, "sampling") == 0)
     {
+        // D3DFMT_R5G6B5 keeps red in bits 15..11 and blue in bits 4..0.
+        int packedKey = 0;
+        const std::uint16_t red565 = 0xF800;
+        const std::uint16_t blue565 = 0x001F;
+        if(!vk::RendererSetTexture(0, &packedKey, &red565, 2, 1, 1, 23) ||
+           !Draw(8, 8, 0xFFFFFFFFu) || !Pixel(16, 16, Red) ||
+           !vk::RendererSetTexture(0, &packedKey, &blue565, 2, 1, 1, 23) ||
+           !Draw(40, 8, 0xFFFFFFFFu) || !Pixel(48, 16, Blue))
+        {
+            return false;
+        }
+
         // Reupload and resize a texture while earlier draws still reference
         // its previous contents. Each draw must retain its own sampled color.
         int textureKey = 0;
