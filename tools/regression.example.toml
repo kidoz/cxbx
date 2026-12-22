@@ -6,7 +6,7 @@ seconds = 10
 repeat = 3
 expect = "reboot"
 poll_input = [[0, 4, 255], [2, 0]]
-checkpoints = ["poll input frame=0 poll=0", "poll input frame=1 poll=2", "#result xinput_state verdict=PASS"]
+checkpoints = ["poll input frame=0 poll=0", "xi.packet_stable_without_change", "xi.stale_handle_disconnected", "poll input frame=1 poll=2", "xi.live_after_stale_close", "#result xinput_state verdict=PASS"]
 env = { CXBX_KERNEL_SKIP_INIT = "1", CXBX_INPUT_MASK_SEQUENCE = "1,1,0,1", CXBX_HLE_TRACE = "1" }
 
 [[scenario]]
@@ -46,3 +46,173 @@ repeat = 3
 expect = "reboot"
 checkpoints = ["stream.completed_size", "stream.callback_count expect=0x00000001 got=0x00000001 PASS", "stream.flush_callback_count", "#result ds_stream verdict=PASS"]
 env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "texture-stage-switch"
+xbe = "../tests/suite/probes/d3d_texture/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.im_diffuse", "d3d.up_split_left", "d3d.im_split_right", "d3d.between_quads", "#result d3d_texture verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "translated-vertex-shader"
+xbe = "../tests/suite/probes/d3d_vsh_translated/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["vsh.left_edge_red", "vsh.offset_red", "vsh.live_green", "vsh.up_white", "#result d3d_vsh_translated verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "nv2a-vertex-program"
+xbe = "../tests/suite/probes/nv2a_vp/bin/default.xbe"
+profile = "nv2a"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["nv2a_vp.left_outside", "nv2a_vp.right_inside", "nv2a_vp.centroid_balanced", "#result nv2a_vp verdict=PASS"]
+
+[[scenario]]
+name = "nv2a-semaphore-offset"
+xbe = "../tests/suite/probes/nv2a_pgraph_bind/bin/default.xbe"
+profile = "nv2a"
+seconds = 10
+repeat = 3
+expect = "reboot"
+checkpoints = ["nv2a.bind.invalid_does_not_rebind", "nv2a.bind.retarget_preserves_first", "nv2a.bind.retarget_second", "#result nv2a_pgraph_bind verdict=PASS"]
+
+[[scenario]]
+name = "ds-playback-state"
+xbe = "../tests/suite/probes/ds_status/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["ds.status_looping_bits", "ds.status_after_stop", "ds.status_once_not_looping", "ds.readback_persisted", "#result ds_status verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "ds-submix-routing"
+xbe = "../tests/suite/probes/ds_mixin_buffer/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["ds.output_reset_hr", "ds.routed_loop_active", "ds.unrouted_stopped", "#result ds_mixin_buffer verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "ds-loop-notifications"
+xbe = "../tests/suite/probes/ds_notify/bin/default.xbe"
+seconds = 25
+repeat = 3
+expect = "reboot"
+checkpoints = ["ds.offset_not_early", "ds.loop_second", "ds.loop_stop_on_stop", "ds.removed_stop", "#result ds_notify verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "kernel-event-reuse"
+xbe = "../tests/suite/probes/kernel_thread/bin/default.xbe"
+seconds = 10
+repeat = 3
+expect = "reboot"
+checkpoints = ["ke.sync_second_wait", "ke.sync_rearmed", "ke.notification_reset", "rtl.cs_released", "#result kernel_thread verdict=PASS"]
+
+[[scenario]]
+name = "nv2a-filter"
+xbe = "../tests/suite/probes/nv2a_filter/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["nv2a_filter.center_blended", "#result nv2a_filter verdict=PASS"]
+profile = "nv2a"
+
+[[scenario]]
+name = "d3d-tex-swizzle"
+xbe = "../tests/suite/probes/d3d_tex_swizzle/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["swz.xg_rect", "swz.mip_extent", "swz.mip_independent", "swz.unswizzled_66", "#result d3d_tex_swizzle verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-blend-op"
+xbe = "../tests/suite/probes/d3d_blend_op/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["blendop.add", "blendop.revsubtract", "blendop.min", "blendop.max", "#result d3d_blend_op verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-depth"
+xbe = "../tests/suite/probes/d3d_depth/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.depth_red_kept", "d3d.depth_overlap_green", "d3d.depth_white_rejected", "#result d3d_depth verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-stencil-state"
+xbe = "../tests/suite/probes/d3d_stencil_state/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.stencil_fail_repeat", "d3d.get_visibility_visible", "#result d3d_stencil_state verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-render-to-texture"
+xbe = "../tests/suite/probes/d3d_render_to_texture/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.rt_left_red", "d3d.texel_left", "d3d.wrap_red", "d3d.bb_clear", "#result d3d_render_to_texture verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-rt-copyrects"
+xbe = "../tests/suite/probes/d3d_rt_copyrects/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.copyrects_rect_called", "d3d.rt_whole_red", "d3d.rt_rect_green", "#result d3d_rt_copyrects verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-pixel-shader"
+xbe = "../tests/suite/probes/d3d_pixel_shader/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["ps.create_mapped_ok", "ps.px_modulate", "ps.px_mapped", "ps.px_clear", "#result d3d_pixel_shader verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-state-block"
+xbe = "../tests/suite/probes/d3d_state_block/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["d3d.sb_recorded_applied", "d3d.sb_noop_kept_red", "d3d.sb2_roundtrip_draws", "#result d3d_state_block verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "d3d-blend-constant"
+xbe = "../tests/suite/probes/d3d_blend_constant/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["blendconst.constantalpha_128", "blendconst.invconstantalpha_128", "blendconst.one_zero_ignores_color", "#result d3d_blend_constant verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "nv2a-stencil"
+xbe = "../tests/suite/probes/nv2a_stencil/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["nv2a_stencil.inside_blue", "nv2a_stencil.outside_masked", "#result nv2a_stencil verdict=PASS"]
+profile = "nv2a"
