@@ -521,14 +521,6 @@ static HRESULT EmuHostEndScene()
     }
 }
 
-/// Presents the backend render target through the Vulkan swapchain. The Xbox
-// Present rectangle parameters stay unused: the backend presents its whole
-// target.
-static bool EmuPresentViaVulkan()
-{
-    return cxbx::d3d8::HostBackendPresentFrame(nullptr, 0, 0, 0);
-}
-
 // The Vulkan backend presents windowed only: its swapchain owns the emulator
 // window, so the fullscreen video setting is ignored.
 static bool EmuHostFullscreen()
@@ -547,11 +539,14 @@ static bool EmuHostFullscreen()
     return false;
 }
 
-static HRESULT EmuHostPresent(const RECT*, const RECT*, HWND, const RGNDATA*)
+static HRESULT EmuHostPresent(const RECT*, const RECT*, HWND, const RGNDATA*,
+                              cxbx::d3d8::PresentPacing* pacing)
 {
     // Without a renderer there is nothing to present: the window keeps its
     // last frame and the guest keeps running.
-    EmuPresentViaVulkan();
+    cxbx::d3d8::HostBackendPresentFrame(nullptr, 0, 0, 0, pacing);
+    if(pacing)
+        pacing->Wait(); // No submission, or already consumed by the renderer.
     return D3D_OK;
 }
 
@@ -742,7 +737,7 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
                 break;
             case cxbx::d3d::PresentSceneStep::Present:
                 presentResult = EmuHostPresent(sourceRect, destinationRect, destinationWindow,
-                                               dirtyRegion);
+                                               dirtyRegion, pacing);
                 break;
             case cxbx::d3d::PresentSceneStep::BeginScene:
                 beginSceneResult = EmuHostBeginScene();
@@ -10746,9 +10741,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Swap(
     // attract-mode timeouts do not run at unrestricted host speed. If Present
     // already blocked, EmuPacePresent advances over that elapsed period without
     // adding another wait.
-    EmuPacePresent(g_NextSwapPresent, 1, 60);
-
-    const HRESULT hRet = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
+    cxbx::d3d8::PresentPacing pacing([] { EmuPacePresent(g_NextSwapPresent, 1, 60); });
+    const HRESULT hRet = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr, &pacing);
 
     if(g_pOverlayFrameBgra != nullptr &&
        cxbx::trace::IsEnabled(cxbx::trace::Channel::Media))

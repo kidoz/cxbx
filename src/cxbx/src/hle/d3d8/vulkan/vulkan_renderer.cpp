@@ -227,6 +227,7 @@ struct RendererState
     unsigned int shadowFunc = 4; // d3d8 D3DCMP_LESSEQUAL
 
     VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkFence batchComplete = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
 
     VkBuffer vertexStaging = VK_NULL_HANDLE;
@@ -922,6 +923,7 @@ struct PresentTarget
     VkImage image;
     unsigned width, height;
     VkSemaphore acquired;
+    PresentPacing* pacing;
 };
 
 void RecordPresentation(const PresentTarget& target)
@@ -1041,14 +1043,19 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     }
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
+    if(vkQueueSubmit(g_R.queue, 1, &submit, g_R.batchComplete) != VK_SUCCESS)
     {
         printf("VULKAN| renderer submit failed\n");
         g_R.frameOpen = false;
         return false;
     }
+    // Keep ownership of the command buffer, descriptors and mapped slots
+    // through completion. Only a presenting Swap has a pacing deadline.
+    if(target && target->pacing)
+        target->pacing->Wait();
     const auto waitStart = profile.Start();
-    if(vkQueueWaitIdle(g_R.queue) != VK_SUCCESS)
+    if(vkWaitForFences(g_R.device, 1, &g_R.batchComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+       vkResetFences(g_R.device, 1, &g_R.batchComplete) != VK_SUCCESS)
     {
         g_R.valid = false;
         return false;
@@ -1147,7 +1154,7 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     g_R.indexCursor = 0;
     g_R.textureCursor = 0;
     // Draws recorded this frame referenced descriptor sets from the pool;
-    // nothing is in flight after the idle wait, so the pool recycles.
+    // the batch fence now permits recycling the pool.
     vkResetDescriptorPool(g_R.device, g_R.descriptorPool, 0);
     g_R.descriptorSetCount = 0;
     g_R.combinerWriteSlot = 0;
@@ -2061,6 +2068,14 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         return false;
     }
 
+    VkFenceCreateInfo fenceInfo = {};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if(vkCreateFence(device, &fenceInfo, nullptr, &g_R.batchComplete) != VK_SUCCESS)
+    {
+        RendererShutdown();
+        return false;
+    }
+
     // Persistent host-visible staging for draw uploads and readback.
     VkBufferCreateInfo bufferInfo = {};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -2870,6 +2885,11 @@ void RendererShutdown()
     {
         vkFreeMemory(g_R.device, g_R.readbackMemory, nullptr);
         g_R.readbackMemory = VK_NULL_HANDLE;
+    }
+    if(g_R.batchComplete != VK_NULL_HANDLE)
+    {
+        vkDestroyFence(g_R.device, g_R.batchComplete, nullptr);
+        g_R.batchComplete = VK_NULL_HANDLE;
     }
     if(g_R.commandPool != VK_NULL_HANDLE)
     {
@@ -5880,7 +5900,7 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
 
 bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
                              unsigned int imageWidth, unsigned int imageHeight,
-                             std::uint64_t acquireSemaphoreHandle)
+                             std::uint64_t acquireSemaphoreHandle, PresentPacing* pacing)
 {
     RendererLockScope rendererLock;
     const VkImage swapchainImage = static_cast<VkImage>(swapchainImageHandle);
@@ -5888,8 +5908,8 @@ bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
     {
         return false;
     }
-    const PresentTarget target{swapchainImage, imageWidth, imageHeight,
-                               static_cast<VkSemaphore>(acquireSemaphoreHandle)};
+    const PresentTarget target{ swapchainImage, imageWidth, imageHeight,
+                                static_cast<VkSemaphore>(acquireSemaphoreHandle), pacing };
     if(!OpenFrame() || !SubmitFrame(nullptr, &target))
     {
         g_R.valid = false;

@@ -1151,11 +1151,21 @@ bool Run(const char* scenario, HWND window)
                     return false;
             }
         }
+        static unsigned deadlines = 0;
+        deadlines = 0;
         for(unsigned int i = 0; i < 8; ++i)
         {
+            cxbx::d3d8::PresentPacing pacing([]
+                                             { ++deadlines; });
             if(!vk::RendererClear(1, (i & 1u) ? Green : Red, 1, 0) ||
                !Draw(8, 8, Blue) ||
-               !vk::PresentFrame(nullptr, 0, 0, 0))
+               !vk::PresentFrame(nullptr, 0, 0, 0, &pacing) || deadlines != i + 1)
+            {
+                return false;
+            }
+            // The caller's fallback must not wait a second time.
+            pacing.Wait();
+            if(deadlines != i + 1)
             {
                 return false;
             }

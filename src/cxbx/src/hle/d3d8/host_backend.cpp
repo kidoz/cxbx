@@ -782,13 +782,13 @@ bool HostBackendSetVolumeTexture(unsigned int stage, void* key,
 }
 
 bool HostBackendPresentFrame(const void* pixels, unsigned int width,
-                             unsigned int height, unsigned int pitch)
+                             unsigned int height, unsigned int pitch, PresentPacing* pacing)
 {
     if(!HostBackendPresents())
     {
         return false;
     }
-    const bool presented = vulkan::PresentFrame(pixels, width, height, pitch);
+    const bool presented = vulkan::PresentFrame(pixels, width, height, pitch, pacing);
     // Follow the backend's latched validity: a hard failure inside the
     // presenter latches it off, and later presents become no-ops.
     g_PresenterReady = vulkan::PresenterValid();

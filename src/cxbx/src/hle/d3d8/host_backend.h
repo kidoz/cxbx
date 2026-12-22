@@ -8,6 +8,7 @@
 #ifndef CXBX_HLE_D3D8_HOST_BACKEND_H
 #define CXBX_HLE_D3D8_HOST_BACKEND_H
 
+#include "present_pacing.h"
 #include "texture_stage_state.h"
 
 #include <cstdint>
@@ -35,7 +36,7 @@ bool HostBackendPresents();
 // frame; a hard presenter failure latches off, and HostBackendPresents()
 // starts returning false.
 bool HostBackendPresentFrame(const void* pixels, unsigned int width,
-                             unsigned int height, unsigned int pitch);
+                             unsigned int height, unsigned int pitch, PresentPacing* pacing = nullptr);
 
 // Presents a caller-supplied frame even while the renderer is valid. Used by
 // raw-NV2A titles whose frames come from the guest scanout rather than HLE

@@ -882,16 +882,16 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
+    profile.Stop(profile.costs.acquire, acquireStart);
     if(renderPath)
     {
-        profile.Stop(profile.costs.acquire, acquireStart);
         // Submit the pending render batch, copy the target into the
         // acquired swapchain image (renderer transitions it to present
         // source), then hand the image to the presentation engine.
         if(!RendererCopyToSwapchain(g_Presenter.swapchainImages[imageIndex],
                                     g_Presenter.extent.width,
                                     g_Presenter.extent.height,
-                                    g_Presenter.acquireSemaphore))
+                                    g_Presenter.acquireSemaphore, pacing))
         {
             g_Presenter.valid = false;
             return false;

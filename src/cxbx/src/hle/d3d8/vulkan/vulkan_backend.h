@@ -8,6 +8,8 @@
 #ifndef CXBX_HLE_D3D8_VULKAN_BACKEND_H
 #define CXBX_HLE_D3D8_VULKAN_BACKEND_H
 
+#include "../present_pacing.h"
+
 namespace cxbx
 {
 namespace d3d8
@@ -32,7 +34,7 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
 // false when presentation is impossible this frame; a hard failure latches
 // the presenter off.
 bool PresentFrame(const void* pixels, unsigned int width, unsigned int height,
-                  unsigned int pitch);
+                  unsigned int pitch, PresentPacing* pacing = nullptr);
 
 // Presents a caller-supplied frame even while the renderer is valid: a raw
 // NV2A/pbkit title never submits HLE D3D8 draws, so the render target holds

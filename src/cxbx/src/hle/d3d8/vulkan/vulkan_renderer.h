@@ -12,6 +12,7 @@
 #ifndef CXBX_HLE_D3D8_VULKAN_RENDERER_H
 #define CXBX_HLE_D3D8_VULKAN_RENDERER_H
 
+#include "../present_pacing.h"
 #include "../texture_stage_state.h"
 
 #include <cstdint>
@@ -262,7 +263,7 @@ void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned p
 bool RendererCopyToSwapchain(std::uint64_t swapchainImage,
                              unsigned int imageWidth,
                              unsigned int imageHeight,
-                             std::uint64_t acquireSemaphore);
+                             std::uint64_t acquireSemaphore, PresentPacing* pacing);
 
 // P6 state blocks: capture/restore the guest-visible renderer state under a
 // caller-chosen token (the device's state-block token; 0 is rejected).
