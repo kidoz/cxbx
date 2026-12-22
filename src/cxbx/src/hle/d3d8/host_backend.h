@@ -105,8 +105,8 @@ bool HostBackendTargetSize(unsigned int* width, unsigned int* height);
 // (LockRect) and passes the level-0 bytes with hostFormat = the host
 // D3DFORMAT value; the renderer uploads, caches by hostTexture identity,
 // and maps the format. A P8 source also supplies its 256 ARGB entries
-// and width + height offsets. The index at (x,y) is stored at byte
-// offsets[x] + offsets[width + y].
+// and optionally width + height offsets for swizzled storage. The index
+// at (x,y) is at offsets[x] + offsets[width + y] or y * pitch + x.
 void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            const void* pixels, unsigned int pitch,
                            unsigned int width, unsigned int height,

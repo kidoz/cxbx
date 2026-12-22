@@ -9938,17 +9938,38 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
         const bool indexed = format == XTL::D3DFMT_P8 && Stage < EmuXboxTextureStageCount;
         if((format == XTL::D3DFMT_L8 || format == XTL::D3DFMT_A8 || indexed) && pitch >= width)
         {
-            const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
-            std::vector<DWORD> expanded(static_cast<size_t>(width) * height);
-            for(UINT row = 0; row < height; ++row)
+            const size_t count = static_cast<size_t>(width) * height;
+            if(g_FrameProfile.enabled)
             {
-                const auto* source = static_cast<const BYTE*>(pixels) + row * pitch;
-                auto* destination = reinterpret_cast<BYTE*>(expanded.data() + row * width);
-                if(format == XTL::D3DFMT_A8)
-                    cxbx::d3d::ExpandAlphaTexture(source, width, destination);
-                else
-                    cxbx::d3d::ExpandByteTexture(source, width, destination,
-                        linear && linear->alphaLuminance, indexed ? &g_EmuPalettes[Stage] : nullptr);
+                ++g_FrameProfile.costs.byteBinds;
+                g_FrameProfile.costs.paletteBinds += indexed;
+                g_FrameProfile.costs.texels += count;
+            }
+            // Let the renderer compare tightly packed indices and the stage
+            // palette before expanding them. Padded locks still use row copies.
+            if(indexed && pitch == width && static_cast<std::uint64_t>(width) * height <= 65536u)
+            {
+                std::array<unsigned long, 256> colors{};
+                std::copy_n(g_EmuPalettes[Stage].begin(), colors.size(), colors.begin());
+                cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
+                                                  format, colors.data());
+                return;
+            }
+            std::vector<DWORD> expanded;
+            {
+                EmuDrawTimer expandTimer(g_FrameProfile.costs.expand);
+                const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
+                expanded.resize(count);
+                for(UINT row = 0; row < height; ++row)
+                {
+                    const auto* source = static_cast<const BYTE*>(pixels) + row * pitch;
+                    auto* destination = reinterpret_cast<BYTE*>(expanded.data() + row * width);
+                    if(format == XTL::D3DFMT_A8)
+                        cxbx::d3d::ExpandAlphaTexture(source, width, destination);
+                    else
+                        cxbx::d3d::ExpandByteTexture(source, width, destination,
+                                                     linear && linear->alphaLuminance, indexed ? &g_EmuPalettes[Stage] : nullptr);
+                }
             }
             cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
                                               width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8);

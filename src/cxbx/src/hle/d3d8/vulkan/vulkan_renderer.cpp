@@ -96,6 +96,7 @@ struct RendererTexture
     void* key = nullptr;
     unsigned long long lastUse = 0;
     bool uploaded = false;
+    unsigned lastUploadFrame = ~0u;
     std::vector<std::uint8_t> source;
 };
 
@@ -252,6 +253,8 @@ struct RendererState
 
     // Texture mirror (P3): guest textures pulled at bind time.
     RendererTexture textures[kMaxTextures] = {};
+    RendererTexture* pendingTexture = nullptr;
+    std::vector<std::uint8_t> pendingPixels;
     // Video uploads must not evict guest textures or change stage bindings.
     RendererTexture overlayTexture;
     unsigned long long textureUseCounter = 0;
@@ -259,6 +262,7 @@ struct RendererState
     VkDeviceMemory textureStagingMemory = VK_NULL_HANDLE;
     void* textureMapped = nullptr;
     VkDeviceSize textureStagingSize = 0;
+    bool triedLargerStaging = false;
     // Next free byte in the texture staging ring; resets with each frame
     // (uploads recorded in one frame each own a range until submit).
     VkDeviceSize textureCursor = 0;
@@ -1583,12 +1587,8 @@ bool TextureTraceEnabled()
     return enabled == 1;
 }
 
-bool EnsureTextureStaging(VkDeviceSize needed)
+void ReleaseTextureStaging()
 {
-    if(g_R.textureStagingSize >= needed)
-    {
-        return true;
-    }
     if(g_R.textureMapped != nullptr)
     {
         vkUnmapMemory(g_R.device, g_R.textureStagingMemory);
@@ -1605,36 +1605,57 @@ bool EnsureTextureStaging(VkDeviceSize needed)
         g_R.textureStagingMemory = VK_NULL_HANDLE;
     }
     g_R.textureStagingSize = 0;
+}
 
+// Call only after all users of the old buffer have completed. Speculative
+// growth must leave the existing mapping usable on a 32-bit host.
+bool EnsureTextureStaging(VkDeviceSize needed)
+{
+    if(g_R.textureStagingSize >= needed)
+    {
+        return true;
+    }
     VkBufferCreateInfo bufferInfo = {};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = needed;
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    if(vkCreateBuffer(g_R.device, &bufferInfo, nullptr,
-                      &g_R.textureStaging) != VK_SUCCESS)
+    VkBuffer buffer = VK_NULL_HANDLE;
+    if(vkCreateBuffer(g_R.device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS)
     {
         return false;
     }
     VkMemoryRequirements requirements = {};
-    vkGetBufferMemoryRequirements(g_R.device, g_R.textureStaging,
-                                  &requirements);
-    if(!AllocateDeviceMemory(&g_R.textureStagingMemory, requirements.size,
-                             requirements.memoryTypeBits,
+    vkGetBufferMemoryRequirements(g_R.device, buffer, &requirements);
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if(!AllocateDeviceMemory(&memory, requirements.size, requirements.memoryTypeBits,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
-       vkBindBufferMemory(g_R.device, g_R.textureStaging,
-                          g_R.textureStagingMemory, 0) != VK_SUCCESS ||
-       vkMapMemory(g_R.device, g_R.textureStagingMemory, 0, needed, 0,
-                   &g_R.textureMapped) != VK_SUCCESS)
+                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
     {
+        vkDestroyBuffer(g_R.device, buffer, nullptr);
         return false;
     }
+    void* mapped = nullptr;
+    if(vkBindBufferMemory(g_R.device, buffer, memory, 0) != VK_SUCCESS ||
+       vkMapMemory(g_R.device, memory, 0, needed, 0, &mapped) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(g_R.device, buffer, nullptr);
+        vkFreeMemory(g_R.device, memory, nullptr);
+        return false;
+    }
+    ReleaseTextureStaging();
+    g_R.textureStaging = buffer;
+    g_R.textureStagingMemory = memory;
+    g_R.textureMapped = mapped;
     g_R.textureStagingSize = needed;
     return true;
 }
 
 void DestroyTextureEntry(RendererTexture* texture, bool unbind = true)
 {
+    if(g_R.pendingTexture == texture)
+    {
+        g_R.pendingTexture = nullptr;
+    }
     if(unbind)
     {
         for(auto& binding : g_R.stageTexture)
@@ -2714,22 +2735,9 @@ void RendererShutdown()
         vkFreeMemory(g_R.device, g_R.dummyVolumeMemory, nullptr);
         g_R.dummyVolumeMemory = VK_NULL_HANDLE;
     }
-    if(g_R.textureMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.textureStagingMemory);
-        g_R.textureMapped = nullptr;
-    }
-    if(g_R.textureStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.textureStaging, nullptr);
-        g_R.textureStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.textureStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.textureStagingMemory, nullptr);
-        g_R.textureStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.textureStagingSize = 0;
+    ReleaseTextureStaging();
+    g_R.triedLargerStaging = false;
+    g_R.pendingPixels = {};
     for(unsigned int i = 0; i < kMaxTextures; ++i)
     {
         DestroyTextureEntry(&g_R.textures[i]);
@@ -3197,6 +3205,177 @@ static unsigned int RenderTargetTexelMask(const void* data, VkDeviceSize bytes,
     return 0;
 }
 
+static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
+                            unsigned int uploadPitch, unsigned int bytesPerPixel,
+                            const unsigned long* linearPalette = nullptr)
+{
+    const auto width = entry->width;
+    const auto height = entry->height;
+    // Tight row copy into the upload staging ring, then buffer->image. The
+    // copies execute at submit, so every upload recorded in one frame needs
+    // its own staging range (reusing offset 0 would hand each earlier
+    // texture the last texture's pixels). A full ring submits and drains
+    // the batch first, then grows between submits.
+    const VkDeviceSize uploadBytes =
+        static_cast<VkDeviceSize>(width) * height * bytesPerPixel;
+    VkDeviceSize uploadOffset =
+        (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
+    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
+    {
+        if(!SubmitFrame())
+        {
+            g_R.valid = false;
+            return false;
+        }
+        if(profile.enabled && uploadOffset != 0)
+        {
+            ++profile.costs.drains;
+        }
+        uploadOffset = 0;
+        g_R.textureCursor = 0;
+        constexpr VkDeviceSize batchBytes = 16ULL * 1024 * 1024;
+        if(!g_R.triedLargerStaging && g_R.textureStagingSize >= batchBytes &&
+           g_R.textureStagingSize < 2 * batchBytes)
+        {
+            g_R.triedLargerStaging = true;
+            EnsureTextureStaging(2 * batchBytes);
+        }
+        if(!EnsureTextureStaging((std::max)(uploadBytes, batchBytes)))
+        {
+            return false;
+        }
+    }
+    const unsigned tightPitch = width * bytesPerPixel;
+    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
+    const auto copyStart = profile.Start();
+    if(linearPalette)
+    {
+        // Decode into the final staging range only after a cache miss.
+        const auto* indices = static_cast<const std::uint8_t*>(uploadPixels);
+        for(unsigned y = 0; y < height; ++y)
+        {
+            for(unsigned x = 0; x < width; ++x)
+            {
+                const auto color = linearPalette[indices[y * uploadPitch + x]];
+                std::memcpy(uploadBase + y * tightPitch + x * 4, &color, sizeof(color));
+            }
+        }
+        profile.Stop(profile.costs.decode, copyStart);
+    }
+    else if(uploadPitch == tightPitch)
+    {
+        memcpy(uploadBase, uploadPixels, static_cast<size_t>(uploadBytes));
+    }
+    else
+    {
+        for(unsigned row = 0; row < height; ++row)
+        {
+            memcpy(uploadBase + static_cast<size_t>(row) * tightPitch,
+                   static_cast<const char*>(uploadPixels) +
+                       static_cast<size_t>(row) * uploadPitch,
+                   tightPitch);
+        }
+    }
+
+    profile.Stop(profile.costs.copy, copyStart);
+    if(!OpenFrame())
+    {
+        g_R.valid = false;
+        return false;
+    }
+    // Transfer commands are illegal inside a rendering instance: close the
+    // batch's instance first (the next draw reopens it, loading the
+    // target). Recording the upload inside one faulted in the NVIDIA ICD
+    // (Turok Evolution's first world-load texture bind, ~50 s).
+    CloseRendering();
+    if(TextureTraceEnabled())
+    {
+        printf("VULKAN| tex upload key=0x%p %ux%u host format %u at staging "
+               "offset %llu\n",
+               entry->key, width, height, entry->hostFormat,
+               static_cast<unsigned long long>(uploadOffset));
+        fflush(stdout);
+    }
+    VkImageMemoryBarrier toDst = {};
+    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                      : VK_IMAGE_LAYOUT_UNDEFINED;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.image = entry->image;
+    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDst.subresourceRange.levelCount = 1;
+    toDst.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(g_R.commandBuffer,
+                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toDst);
+    VkBufferImageCopy region = {};
+    region.bufferOffset = uploadOffset;
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = { width, height, 1 };
+    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    VkImageMemoryBarrier toShader = toDst;
+    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                         0, nullptr, 1, &toShader);
+    if(profile.enabled)
+    {
+        ++profile.costs.uploads;
+        profile.costs.bytes += uploadBytes;
+        profile.costs.reuploads += entry->lastUploadFrame == profile.frame;
+        entry->lastUploadFrame = profile.frame;
+    }
+    g_R.textureCursor = uploadOffset + uploadBytes;
+    return true;
+}
+
+static bool FlushTextureUpdate()
+{
+    auto* entry = g_R.pendingTexture;
+    if(entry == nullptr)
+    {
+        return true;
+    }
+    // Pending P8 updates are always linear. Copy the palette out of the
+    // byte snapshot since an odd-sized level can leave it unaligned.
+    const bool indexed = entry->hostFormat == 41;
+    const auto pitch = indexed ? entry->width : static_cast<unsigned int>(g_R.pendingPixels.size() / entry->height);
+    std::array<unsigned long, 256> colors{};
+    if(indexed)
+        std::memcpy(colors.data(), g_R.pendingPixels.data() + pitch * entry->height, sizeof(colors));
+    if(!UploadTexture2D(entry, g_R.pendingPixels.data(), pitch, indexed ? 4 : pitch / entry->width,
+                        indexed ? colors.data() : nullptr))
+    {
+        return false;
+    }
+    entry->source.swap(g_R.pendingPixels);
+    g_R.pendingTexture = nullptr;
+    if(profile.enabled)
+    {
+        ++profile.costs.changed;
+        if(indexed)
+        {
+            ++profile.costs.indexed;
+            profile.costs.paletteChanges += std::memcmp(entry->source.data(), g_R.pendingPixels.data(),
+                                                        pitch * entry->height) == 0;
+        }
+    }
+    return true;
+}
+
 // Shared recording tail for both draw kinds: validates the vertex layout,
 // opens the frame, stages the vertex block, opens the rendering instance,
 // and binds pipeline and draw state. Returns true with the staging offset
@@ -3221,6 +3400,18 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
                    stride, diffuseOffset);
         }
         return false;
+    }
+
+    // Texture staging may submit the batch. Resolve it before computing
+    // vertex offsets or binding descriptors for either kind of draw.
+    if(g_R.pendingTexture != nullptr)
+    {
+        // A flush during a bind already runs inside its texture timer.
+        ProfileScope timer{ profile.costs.texture };
+        if(!FlushTextureUpdate())
+        {
+            return false;
+        }
     }
 
     // Submit before recording this draw when its descriptor pool is full.
@@ -3803,26 +3994,64 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     // A guest may modify a texture in place without issuing a new lock.
     // Compare the actual source on every bind. Only snapshot tightly packed
     // levels up to 1 MiB, so padded rows never require reading past a lock.
-    const bool indexed = hostFormat == 41 && palette && offsets;
+    const bool indexed = hostFormat == 41 && palette &&
+                         (offsets || (pitch == width && static_cast<VkDeviceSize>(width) * height <= kMediumTextureBytes / 4));
+    const bool linearIndexed = indexed && !offsets;
     const bool compressed = !indexed && bytesPerPixel == 0;
     const unsigned int rowBytes = indexed ? width : compressed ? ((width + 3) / 4) * (hostFormat == 0x31545844 ? 8u : 16u)
                                                                : width * bytesPerPixel;
     const unsigned int rows = compressed ? (height + 3) / 4 : height;
     const VkDeviceSize sourceSize = static_cast<VkDeviceSize>(rowBytes) * rows;
     constexpr size_t paletteBytes = 256 * sizeof(*palette);
-    const size_t offsetBytes = indexed ? (width + height) * sizeof(*offsets) : 0;
+    const size_t offsetBytes = indexed && offsets ? (width + height) * sizeof(*offsets) : 0;
     const auto snapshotBytes = sourceSize + (indexed ? paletteBytes + offsetBytes : 0);
     const bool cacheable = pitch == rowBytes && sourceSize > 0 &&
-                           sourceSize <= 1024 * 1024;
-    if(cacheable && entry != nullptr && entry->uploaded &&
-       !entry->cube && !entry->volume && entry->width == width &&
-       entry->height == height && entry->hostFormat == hostFormat &&
-       entry->source.size() == snapshotBytes &&
-       TextureBytesEqual(entry->source.data(), pixels, static_cast<size_t>(sourceSize)) &&
-       (!indexed || (TextureBytesEqual(entry->source.data() + sourceSize, palette, paletteBytes) &&
-                     TextureBytesEqual(entry->source.data() + sourceSize + paletteBytes,
-                                       offsets, offsetBytes))))
+                           sourceSize <= 1024ULL * 1024;
+    const bool comparable = cacheable && entry != nullptr && entry->uploaded &&
+                            !entry->cube && !entry->volume && entry->width == width &&
+                            entry->height == height && entry->hostFormat == hostFormat &&
+                            entry->source.size() == snapshotBytes;
+    // A rebind before the next draw supersedes the pending contents.
+    // The source snapshot still describes the image used by prior draws.
+    if(entry != nullptr && g_R.pendingTexture == entry)
     {
+        g_R.pendingTexture = nullptr;
+        if(profile.enabled)
+        {
+            ++profile.costs.superseded;
+        }
+    }
+    const bool samePixels = comparable &&
+                            TextureBytesEqual(entry->source.data(), pixels, static_cast<size_t>(sourceSize));
+    if(samePixels &&
+       (!indexed || (TextureBytesEqual(entry->source.data() + sourceSize, palette, paletteBytes) &&
+                     (linearIndexed || TextureBytesEqual(entry->source.data() + sourceSize + paletteBytes,
+                                                        offsets, offsetBytes)))))
+    {
+        if(profile.enabled)
+        {
+            ++profile.costs.hits;
+        }
+        entry->lastUse = ++g_R.textureUseCounter;
+        g_R.stageTexture[stage] = entry;
+        return true;
+    }
+
+    // A palette switch can temporarily replace a texture and restore its
+    // original bytes before any draw. Keep one owned copy of a changed,
+    // tightly packed level. Never retain the caller's lock or guest address.
+    if(comparable && !compressed && (linearIndexed ? sourceSize <= kMediumTextureBytes / 4 : !indexed && sourceSize <= kMediumTextureBytes))
+    {
+        if(!FlushTextureUpdate())
+        {
+            return false;
+        }
+        const auto* source = static_cast<const std::uint8_t*>(pixels);
+        g_R.pendingPixels.resize(static_cast<size_t>(snapshotBytes));
+        std::memcpy(g_R.pendingPixels.data(), source, static_cast<size_t>(sourceSize));
+        if(linearIndexed)
+            std::memcpy(g_R.pendingPixels.data() + sourceSize, palette, paletteBytes);
+        g_R.pendingTexture = entry;
         entry->lastUse = ++g_R.textureUseCounter;
         g_R.stageTexture[stage] = entry;
         return true;
@@ -3831,8 +4060,14 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     std::vector<std::uint32_t> decodedStorage;
     const void* uploadPixels = pixels;
     unsigned int uploadPitch = pitch;
-    if(indexed)
+    if(linearIndexed)
     {
+        format = VK_FORMAT_B8G8R8A8_UNORM;
+        bytesPerPixel = 4;
+    }
+    else if(indexed)
+    {
+        ProfileScope decode{ profile.costs.decode };
         decodedStorage.resize(static_cast<size_t>(width) * height);
         const auto* indices = static_cast<const std::uint8_t*>(pixels);
         for(unsigned int y = 0; y < height; ++y)
@@ -3850,6 +4085,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     }
     else if(compressed)
     {
+        ProfileScope decode{ profile.costs.decode };
         // Decode only on a cache miss or a change to the compressed blocks.
         if(!DecodeDxtToBgra(hostFormat, pixels, pitch, width, height,
                             &decodedStorage))
@@ -3890,8 +4126,10 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                     x += (std::max)(1u, width / 32u))
                 {
                     const unsigned int alphaValue =
-                        bytesPerPixel == 4 ? row[static_cast<size_t>(x) * 4 + 3]
-                                           : 255u;
+                        hostFormat == 22     ? 255u
+                        : linearIndexed      ? palette[row[x]] >> 24u
+                        : bytesPerPixel == 4 ? row[static_cast<size_t>(x) * 4 + 3]
+                                             : 255u;
                     if(alphaValue > 127u) { ++opaque; }
                     else { ++transparent; }
                     ++sampledCount;
@@ -3909,9 +4147,12 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                 for(unsigned int x = 0; x < width;
                     x += (std::max)(1u, width / 32u))
                 {
-                    const unsigned int rgb = (row[static_cast<size_t>(x) * 4] |
-                                              row[static_cast<size_t>(x) * 4 + 1] |
-                                              row[static_cast<size_t>(x) * 4 + 2]);
+                    unsigned long color = 0;
+                    if(linearIndexed)
+                        color = palette[row[x]];
+                    else
+                        std::memcpy(&color, row + static_cast<size_t>(x) * bytesPerPixel, bytesPerPixel);
+                    const unsigned int rgb = (color | (color >> 8u) | (color >> 16u)) & 255u;
                     rgbSum += rgb;
                     rgbMin = (std::min)(rgbMin, rgb);
                     rgbMax = (std::max)(rgbMax, rgb);
@@ -3998,6 +4239,9 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         VkImageViewCreateInfo viewInfo = {};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
+        // The unused byte in X8R8G8B8 must sample as opaque.
+        if(hostFormat == 22)
+            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -4019,110 +4263,28 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         entry->lastUse = ++g_R.textureUseCounter;
     }
 
-    // Tight row copy into the upload staging ring, then buffer->image. The
-    // copies execute at submit, so every upload recorded in one frame needs
-    // its own staging range (reusing offset 0 would hand each earlier
-    // texture the last texture's pixels). A full ring submits and drains
-    // the batch first, then grows between submits.
-    const VkDeviceSize uploadBytes =
-        static_cast<VkDeviceSize>(width) * height * bytesPerPixel;
-    VkDeviceSize uploadOffset =
-        (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
-    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
+    if(!UploadTexture2D(entry, uploadPixels, uploadPitch, bytesPerPixel, linearIndexed ? palette : nullptr))
     {
-        if(!SubmitFrame())
-        {
-            g_R.valid = false;
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        uploadOffset = 0;
-        g_R.textureCursor = 0;
-        // Keep enough room for a batch of uploads. The previous batch has
-        // drained, so the mapped allocation can now be safely replaced.
-        if(!EnsureTextureStaging((std::max)(uploadBytes, VkDeviceSize{ 16 } * 1024 * 1024)))
-        {
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-    }
-    const unsigned tightPitch = width * bytesPerPixel;
-    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
-    if(uploadPitch == tightPitch)
-    {
-        memcpy(uploadBase, uploadPixels, static_cast<size_t>(uploadBytes));
-    }
-    else
-    {
-        for(unsigned row = 0; row < height; ++row)
-        {
-            memcpy(uploadBase + static_cast<size_t>(row) * tightPitch,
-                   static_cast<const char*>(uploadPixels) +
-                       static_cast<size_t>(row) * uploadPitch,
-                   tightPitch);
-        }
-    }
-
-    if(!OpenFrame())
-    {
-        g_R.valid = false;
         g_R.stageTexture[stage] = nullptr;
         return false;
     }
-    // Transfer commands are illegal inside a rendering instance: close the
-    // batch's instance first (the next draw reopens it, loading the
-    // target). Recording the upload inside one faulted in the NVIDIA ICD
-    // (Turok Evolution's first world-load texture bind, ~50 s).
-    CloseRendering();
-    if(TextureTraceEnabled())
-    {
-        printf("VULKAN| tex upload key=0x%p %ux%u host format %u at staging "
-               "offset %llu\n",
-               key, width, height, hostFormat,
-               static_cast<unsigned long long>(uploadOffset));
-        fflush(stdout);
-    }
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                      : VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = entry->image;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer,
-                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-    VkBufferImageCopy region = {};
-    region.bufferOffset = uploadOffset;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { width, height, 1 };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier toShader = toDst;
-    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                         0, nullptr, 1, &toShader);
     if(profile.enabled)
     {
-        ++profile.costs.uploads;
-        profile.costs.bytes += uploadBytes;
+        profile.costs.indexed += indexed;
+        profile.costs.paletteChanges += samePixels;
+        if(!cacheable)
+        {
+            ++profile.costs.uncached;
+        }
+        else if(comparable)
+        {
+            ++profile.costs.changed;
+        }
+        else
+        {
+            ++profile.costs.cold;
+        }
     }
-    g_R.textureCursor = uploadOffset + uploadBytes;
     if(cacheable)
     {
         const auto* source = static_cast<const std::uint8_t*>(pixels);
@@ -4131,7 +4293,8 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         if(indexed)
         {
             memcpy(entry->source.data() + sourceSize, palette, paletteBytes);
-            memcpy(entry->source.data() + sourceSize + paletteBytes, offsets, offsetBytes);
+            if(offsets)
+                memcpy(entry->source.data() + sourceSize + paletteBytes, offsets, offsetBytes);
         }
     }
     else
@@ -4252,6 +4415,9 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
         VkImageViewCreateInfo viewInfo = {};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
+        // The unused byte in X8R8G8B8 must sample as opaque.
+        if(hostFormat == 22)
+            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -4503,6 +4669,9 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
         VkImageViewCreateInfo viewInfo = {};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
+        // The unused byte in X8R8G8B8 must sample as opaque.
+        if(hostFormat == 22)
+            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
         viewInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;

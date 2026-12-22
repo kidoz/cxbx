@@ -719,6 +719,81 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // A transient update can be superseded before a draw. Later draws
+        // must see the latest bind, even after the caller reuses its memory.
+        int transientKey = 0;
+        auto transientColor = Blue;
+        const auto bind = [&](const std::uint32_t& color)
+        {
+            return vk::RendererSetTexture(0, &transientKey, &color, 4, 1, 1, 21);
+        };
+        if(!bind(Red) || !bind(Blue) || !bind(Red) || !Draw(8, 72, 0xFFFFFFFFu) ||
+           !bind(transientColor))
+        {
+            return false;
+        }
+        transientColor = Green;
+        if(!Draw(40, 72, 0xFFFFFFFFu) || !bind(transientColor) || !bind(Red) ||
+           !Draw(72, 72, 0xFFFFFFFFu) || !Pixel(16, 80, Red) ||
+           !Pixel(48, 80, Blue) || !Pixel(80, 80, Red) || !bind(Blue))
+        {
+            return false;
+        }
+        vk::RendererReleaseTexture(&transientKey);
+        if(!bind(Green) || !Draw(104, 72, 0xFFFFFFFFu) || !Pixel(112, 80, Green))
+        {
+            return false;
+        }
+
+        // A three-byte linear P8 level leaves its palette unaligned in
+        // the snapshot. Later changes to either caller buffer must be safe.
+        int paletteKey = 0;
+        std::uint8_t indices[] = { 1, 1, 1 };
+        std::array<unsigned long, 256> colors{};
+        const auto bindPalette = [&]()
+        {
+            return vk::RendererSetTexture(0, &paletteKey, indices, 3, 3, 1, 41, colors.data());
+        };
+        colors[1] = Red;
+        colors[2] = Green;
+        if(!bindPalette() || !Draw(136, 72, 0xFFFFFFFFu))
+            return false;
+        colors[1] = Blue;
+        if(!bindPalette())
+            return false;
+        colors[1] = Red;
+        std::memset(indices, 2, sizeof(indices));
+        if(!Draw(168, 72, 0xFFFFFFFFu) || !bindPalette() || !Draw(200, 72, 0xFFFFFFFFu))
+            return false;
+        std::memset(indices, 1, sizeof(indices));
+        if(!bindPalette())
+            return false;
+        std::memset(indices, 2, sizeof(indices));
+        if(!bindPalette() || !Draw(232, 72, 0xFFFFFFFFu) ||
+           !Pixel(144, 80, Red) || !Pixel(176, 80, Blue) ||
+           !Pixel(208, 80, Green) || !Pixel(240, 80, Green))
+            return false;
+        vk::RendererReleaseTexture(&paletteKey);
+
+        // Cross both staging capacities with previously recorded draws.
+        int largeKey = 0;
+        std::vector<std::uint32_t> level(512 * 512, Red);
+        for(unsigned i = 0; i < 50; ++i)
+        {
+            const unsigned row = i / 20;
+            std::fill(level.begin(), level.end(), (i & 1u) ? Blue : Red);
+            if(!vk::RendererSetTexture(0, &largeKey, level.data(), 2048, 512, 512, 21) ||
+               !Draw(8.0f + static_cast<float>(i % 20) * 24.0f,
+                     120.0f + static_cast<float>(row) * 24.0f, 0xFFFFFFFFu))
+            {
+                return false;
+            }
+        }
+        if(!Pixel(16, 128, Red) || !Pixel(376, 128, Blue) || !Pixel(400, 128, Red) ||
+           !Pixel(208, 176, Red) || !Pixel(232, 176, Blue))
+        {
+            return false;
+        }
         // A projected lookup outside the texture must respect the guest
         // border, including when a state block restores a cached sampler.
         auto borderQuad = Quad(8, 80, 0xFFFFFFFFu);
@@ -943,6 +1018,17 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "lifetime") == 0)
     {
+        // The same bytes must preserve alpha in A8 and force it to one in X8.
+        const std::uint32_t transparent = 0x0000FF00u;
+        int formatKey = 0;
+        if(!vk::RendererSetTexture(0, &formatKey, &transparent, 4, 1, 1, 21) ||
+           !Draw(72, 8, 0xFFFFFFFFu) || !Pixel(80, 16, transparent, true) ||
+           !vk::RendererSetTexture(0, &formatKey, &transparent, 4, 1, 1, 22) ||
+           !Draw(104, 8, 0xFFFFFFFFu) || !Pixel(112, 16, Green, true))
+        {
+            return false;
+        }
+        vk::RendererReleaseTexture(&formatKey);
         // P6 resource lifetime: a released host key must not serve stale
         // cached content, and its registry entry must be gone.
         int keyA = 0;
