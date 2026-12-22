@@ -131,6 +131,49 @@ class CrossTitleTests(unittest.TestCase):
         self.assertTrue(report["scenarios"]["control"]["mixed"])
         self.assertEqual(report["attempts"][-1]["comparison"]["first_frame"], 7)
 
+    def test_report_lists_recovery_and_regression_without_changing_strict_gate(self) -> None:
+        self.broken.add("control")
+        code, batch = self.batch("comparison", "--report-against", str(self.baseline))
+        self.assertEqual(code, 1)
+        report = json.loads(batch.read_bytes())
+        self.assertEqual(report["scenarios"]["target"]["change"], "improved")
+        self.assertEqual(report["scenarios"]["control"]["change"], "regressed")
+        html = batch.with_name("dashboard.html").read_text(encoding="utf-8")
+        self.assertIn("Changes by scenario", html)
+        self.assertIn("regressed", html)
+        self.assertIn("improved", html)
+        self.assertEqual(self.batch("strict-again", "--baseline", str(self.baseline))[0], 2)
+
+    def test_crash_before_recording_completes_still_regresses(self) -> None:
+        def interrupted(argv: list[str]) -> int:
+            result = self.launch(argv)
+            if self.launches[-1] != "control":
+                return result
+            path = Path(argv[argv.index("--out") + 1]) / "run/summary.json"
+            run = json.loads(path.read_bytes())
+            run["log"]["batch_exit"] = 0xC0000005
+            run["recording_error"] = "missing controller recording"
+            path.write_text(json.dumps(run))
+            return 2
+
+        with patch.object(run_title, "main", side_effect=interrupted):
+            code, batch = self.batch("crash", "--report-against", str(self.baseline))
+        self.assertEqual(code, 1)
+        report = json.loads(batch.read_bytes())
+        self.assertEqual(report["scenarios"]["control"]["change"], "regressed")
+        for attempt in report["attempts"][-2:]:
+            self.assertEqual(attempt["status"], "fail")
+            self.assertEqual(attempt["comparison"]["confirmed_failure"], "guest error 0xC0000005")
+            self.assertEqual(attempt["replay_issue"], "missing controller recording")
+
+    def test_mixed_baseline_is_rejected_before_launch(self) -> None:
+        baseline = json.loads(self.baseline.read_bytes())
+        baseline["attempts"][0]["status"] = "pass"
+        self.baseline.write_text(json.dumps(baseline))
+        code, _ = self.batch("mixed", "--report-against", str(self.baseline))
+        self.assertEqual(code, 2)
+        self.assertFalse(self.launches)
+
     def test_target_must_reach_checkpoint_and_controls_still_run(self) -> None:
         self.broken.add("target")
         self.assertEqual(self.candidate()[0], 1)

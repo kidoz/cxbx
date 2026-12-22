@@ -142,7 +142,9 @@ class VisualTests(unittest.TestCase):
             rows = compatibility.scenarios(self.plan)
             self.assertEqual(len(rows), 6)
             for row in rows:
-                self.assertEqual(row["repeat"], 2)
+                self.assertEqual(row["repeat"], 3)
+                self.assertIn("max_gap_seconds", row["present"])
+                self.assertIn("max_slowdown_percent", row["present"])
                 self.assertTrue(row["review_goal"])
                 self.assertTrue(row["input"] and row["checkpoints"])
                 self.assertEqual(row["argv"].count("--visual-frame"), 3)

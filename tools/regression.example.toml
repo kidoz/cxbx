@@ -3,7 +3,7 @@
 name = "poll-pad"
 xbe = "../tests/suite/probes/xinput_state/bin/default.xbe"
 seconds = 10
-repeat = 2
+repeat = 3
 expect = "reboot"
 poll_input = [[0, 4, 255], [2, 0]]
 checkpoints = ["poll input frame=0 poll=0", "poll input frame=1 poll=2", "#result xinput_state verdict=PASS"]
@@ -13,7 +13,7 @@ env = { CXBX_KERNEL_SKIP_INIT = "1", CXBX_INPUT_MASK_SEQUENCE = "1,1,0,1", CXBX_
 name = "thread-reference"
 xbe = "../tests/suite/probes/kernel_thread_reference/bin/default.xbe"
 seconds = 10
-repeat = 2
+repeat = 3
 expect = "reboot"
 checkpoints = ["CHK self.restored", "#result kernel_thread_reference verdict=PASS"]
 
@@ -22,7 +22,27 @@ name = "nv2a-demo"
 xbe = "../tests/suite/probes/nv2a_demo/bin/default.xbe"
 profile = "nv2a"
 seconds = 10
-repeat = 2
+repeat = 3
 expect = "reboot"
 visual_frames = [2]
+present = { max_gap_seconds = 2 }
 checkpoints = ["CHK nv2a_demo.triangle_drawn expect=1 got=1 PASS", "#result nv2a_demo verdict=PASS"]
+
+[[scenario]]
+name = "d3d-clear-swap"
+xbe = "../tests/suite/probes/d3d_clear_present/bin/default.xbe"
+seconds = 10
+repeat = 3
+expect = "reboot"
+present = { max_gap_seconds = 2 }
+checkpoints = ["d3d.swap_hr", "d3d.px_center expect=0x00C03050 got=0x00C03050 PASS", "#result d3d_clear_present verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+
+[[scenario]]
+name = "ds-stream-completion"
+xbe = "../tests/suite/probes/ds_stream/bin/default.xbe"
+seconds = 15
+repeat = 3
+expect = "reboot"
+checkpoints = ["stream.completed_size", "stream.callback_count expect=0x00000001 got=0x00000001 PASS", "stream.flush_callback_count", "#result ds_stream verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1" }

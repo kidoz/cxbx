@@ -250,6 +250,8 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
         return "inconclusive"
     if state != row["expect"] or log["checkpoints"] != row["checkpoints"]:
         return "fail"
+    if run.get("recording_error"):
+        return "inconclusive"
     if row.get("present") != run.get("settings", {}).get("present"):
         return "inconclusive"
     unavailable, stalled = present_progress.check(run)
@@ -285,13 +287,36 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
     return "pass" if row["checkpoints"] else "observed"
 
 
+def change_label(attempt: Row) -> str:
+    comparison = attempt.get("comparison")
+    if not comparison:
+        return "uncompared"
+    status = attempt["status"]
+    verdict = comparison["verdict"]
+    if status == "fail" and comparison.get("confirmed_failure"):
+        return "regressed"
+    if status in ("error", "inconclusive", "observed") or verdict == "inconclusive":
+        return "inconclusive"
+    if verdict == "fixed":
+        return "improved"
+    if verdict == "fail":
+        return "still failing"
+    if status == "fail" or any(
+        key.endswith("_slowdown_percent") for key in comparison.get("changes", {})
+    ):
+        return "regressed"
+    return "unchanged" if verdict == "match" else "changed"
+
+
 def aggregate(attempts: list[Row]) -> dict[str, Row]:
     groups: dict[str, Row] = {}
     for name in sorted({a["name"] for a in attempts}):
         runs = [a for a in attempts if a["name"] == name]
         outcomes = [r.get("outcome", "error") for r in runs]
         medians = [r["timing"]["frame"]["median"] for r in runs if r.get("timing")]
+        labels = {change_label(r) for r in runs}
         groups[name] = {
+            "change": next(iter(labels)) if len(labels) == 1 else "mixed",
             "attempts": len(runs),
             "outcomes": {k: outcomes.count(k) for k in sorted(set(outcomes))},
             "mixed": len({(r.get("outcome"), r["status"]) for r in runs}) > 1,
@@ -301,19 +326,27 @@ def aggregate(attempts: list[Row]) -> dict[str, Row]:
 
 
 def baseline_paths(
-    rows: list[Row], baseline: Path, fix_target: str | None
+    rows: list[Row], baseline: Path, fix_target: str | None, *, recoveries: set[str] | None = None
 ) -> dict[tuple[str, int], Path]:
     reference = json.loads(baseline.read_bytes())
     if reference.get("schema_version") != 1 or not isinstance(reference.get("attempts"), list):
         raise ValueError("invalid baseline batch")
     expected = {(r["name"], n) for r in rows for n in range(1, r["repeat"] + 1)}
+    if recoveries is not None:
+        # A mix of passing and failing baseline attempts cannot prove a recovery.
+        eligible = {r["name"] for r in rows if r["checkpoints"] and not r["performance"]}
+        recoveries.update(
+            item["name"]
+            for item in reference["attempts"]
+            if item["status"] == "fail" and item["name"] in eligible
+        )
     paths = {}
     for item in reference["attempts"]:
         name, number = item["name"], item["attempt"]
         key = (name, number)
         if type(number) is not int or key not in expected or key in paths:
             raise ValueError(f"unexpected or duplicate baseline attempt: {name} #{number}")
-        required = "fail" if name == fix_target else "pass"
+        required = "fail" if name == fix_target or (recoveries and name in recoveries) else "pass"
         if item["status"] != required:
             raise ValueError(f"{name} #{number}: expected baseline status {required}")
         paths[key] = baseline.parent / item["summary"]
@@ -350,13 +383,23 @@ def execute(
     *,
     analyze: bool = False,
     dashboard: bool = False,
+    report_changes: bool = False,
 ) -> int:
-    prior = baseline_paths(rows, baseline, fix_target) if baseline else {}
+    recovered_targets: set[str] = set()
+    prior = (
+        baseline_paths(
+            rows, baseline, fix_target, recoveries=recovered_targets if report_changes else None
+        )
+        if baseline
+        else {}
+    )
+    if fix_target is not None:
+        recovered_targets.add(fix_target)
     print(folder / "batch.json")
     attempts: list[Row] = []
     for row in rows:
         reference: Row | None = None
-        comparing = bool(baseline and row["name"] != fix_target)
+        comparing = bool(baseline and row["name"] not in recovered_targets)
         for index in range(row["repeat"]):
             trial = folder / f"attempt-{len(attempts) + 1:04d}"
             trial.mkdir()
@@ -377,9 +420,13 @@ def execute(
                 ):
                     rc = run_title.main([*row["argv"], "--exe", str(exe), "--out", str(trial)])
                 paths = list(trial.glob("*/summary.json"))
-                if rc or len(paths) != 1:
+                if len(paths) != 1:
                     raise ValueError("runner failed or did not produce exactly one summary")
                 run = compare_runs.load(paths[0])
+                if rc and not (rc == 2 and run.get("recording_error")):
+                    raise ValueError(f"runner failed with code {rc}")
+                if error := run.get("recording_error"):
+                    attempt["replay_issue"] = error
                 if row.get("present"):
                     attempt["presents"] = present_progress.metrics(run)
                     unavailable, stalled = present_progress.check(run)
@@ -427,12 +474,28 @@ def execute(
                             ]
                 if baseline:
                     old = compare_runs.load(prior[row["name"], index + 1])
-                    if row["name"] == fix_target:
+                    if row["name"] in recovered_targets:
                         result = compare_fix(row, old, run, attempt["status"])
                     else:
                         result = compare_runs.compare(
                             old, run, budget if row["performance"] else None
                         )
+                        # A crash can prevent a later checkpoint, capture or controller
+                        # poll. Preserve the failure even if those comparisons are incomplete.
+                        outcome = attempt["outcome"]
+                        if (
+                            attempt["status"] == "fail"
+                            and (
+                                outcome == "fatal"
+                                or outcome.startswith("guest error")
+                                or "present_stall" in result["changes"]
+                            )
+                            and not compare_runs.input_mismatches(old, run)
+                            and assess(row, old) == "pass"
+                        ):
+                            result["confirmed_failure"] = result["changes"].get(
+                                "present_stall", outcome
+                            )
                     attempt["comparison"] = result
                     if attempt["status"] == "pass" and result["verdict"] not in ("match", "fixed"):
                         attempt["status"] = result["verdict"]
@@ -453,7 +516,11 @@ def execute(
                 f"{row['name']} #{index + 1}: {label} "
                 f"{attempt.get('error', attempt.get('outcome', ''))}"
             )
-            batch = {"schema_version": 1, "attempts": attempts, "scenarios": aggregate(attempts)}
+            batch: Row = {
+                "schema_version": 1,
+                "attempts": attempts,
+                "scenarios": aggregate(attempts),
+            }
             (folder / "batch.json").write_text(
                 json.dumps(batch, indent=2) + "\n",
                 encoding="utf-8",
@@ -461,6 +528,9 @@ def execute(
     if dashboard:
         compat_dashboard.write(folder, batch)
         print(folder / "dashboard.html")
+    if baseline:
+        for name, group in batch["scenarios"].items():
+            print(f"{name} · {group['change']}")
     statuses = {r["status"] for r in attempts}
     if "error" in statuses:
         return 2
@@ -479,7 +549,13 @@ def main() -> int:
     ap.add_argument(
         "--dashboard", action="store_true", help="diagnose and save an offline dashboard"
     )
-    ap.add_argument("--baseline", type=Path, help="previous batch.json")
+    comparison = ap.add_mutually_exclusive_group()
+    comparison.add_argument("--baseline", type=Path, help="previous batch.json")
+    comparison.add_argument(
+        "--report-against",
+        type=Path,
+        help="report changes against a batch including reproducible failures",
+    )
     ap.add_argument(
         "--fix-target",
         metavar="NAME",
@@ -489,6 +565,11 @@ def main() -> int:
     args = ap.parse_args()
     try:
         rows = scenarios(args.plan.resolve())
+        if args.report_against:
+            if args.fix_target:
+                raise ValueError("use --fix-target only with --baseline")
+            args.baseline = args.report_against
+            args.dashboard = True
         if args.fix_target is not None:
             target = next((r for r in rows if r["name"] == args.fix_target), None)
             if not args.baseline or not target or len(rows) < 2:
@@ -512,7 +593,12 @@ def main() -> int:
             )
         if args.dry_run:
             if args.baseline:
-                baseline_paths(rows, args.baseline, args.fix_target)
+                baseline_paths(
+                    rows,
+                    args.baseline,
+                    args.fix_target,
+                    recoveries=set() if args.report_against else None,
+                )
             root = tool_config.repo_root()
             sdk_env = os.environ.get("CXBX_XDK_ROOT") or os.environ.get("CXBX_XDK")
             sdk = (
@@ -550,6 +636,7 @@ def main() -> int:
             args.fix_target,
             analyze=args.diagnose,
             dashboard=args.dashboard,
+            report_changes=bool(args.report_against),
         )
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"compatibility: {exc}", file=sys.stderr)

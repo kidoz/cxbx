@@ -176,11 +176,18 @@ def write(folder: Path, batch: Row) -> None:
         f"<option>{escape(s)}</option>" for s in sorted({a["status"] for a in attempts})
     )
     rows = "".join(render_row(folder, a) for a in attempts)
+    changes = "".join(
+        f"<li><strong>{escape(name)}</strong> · {escape(group['change'])}</li>"
+        for name, group in batch["scenarios"].items()
+        if group.get("change") and group["change"] != "uncompared"
+    )
+    overview = f"<h2>Changes by scenario</h2><ul>{changes}</ul>" if changes else ""
     (folder / "dashboard.html").write_text(
         HEAD
         + f"""
 <header><h1>Compatibility runs</h1><a href="batch.json">Batch JSON</a></header>
 <aside>{metrics}</aside>
+{overview}
 <form onsubmit="return false">
 <input type="search" aria-label="Search runs" placeholder="Search runs">
 <select aria-label="Status"><option value="">All statuses</option>{options}</select>

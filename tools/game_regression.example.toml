@@ -1,7 +1,8 @@
 # Copy to a private folder next to a games/ directory containing trusted XBEs.
 # These timed inputs come from exploratory runs. They may stop in menus.
 # The proposed present indices need calibration for each build and game.
-# Inspect both repeats against the goal before accepting a local baseline.
+# Gap and slowdown limits are provisional. Calibrate them on the same host.
+# Inspect all three runs against the goal before accepting a local baseline.
 # Replace input and record_pad with controller = "path/to/controller.toml" for poll replay
 # and replace timed checkpoints with markers from the replay.
 # See docs/how-to/compare-title-runs.md.
@@ -12,7 +13,8 @@ review_goal = "Arcade fight through Continue or Game Over"
 title_id = "534E0004"
 xbe = "games/samurai-shodown-v/default.xbe"
 seconds = 300
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [900, 3300, 6500]
@@ -39,7 +41,8 @@ review_goal = "Quick Race with the sled moving"
 title_id = "4B4E0001"
 xbe = "games/whiteout/default.xbe"
 seconds = 155
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [300, 1000, 2100]
@@ -60,7 +63,8 @@ review_goal = "Arcade battle with a visible attack"
 title_id = "4E4D0003"
 xbe = "games/soul-calibur-2/default.xbe"
 seconds = 90
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [300, 900, 1650]
@@ -103,7 +107,8 @@ review_goal = "Dungeon with inventory open"
 title_id = "44430002"
 xbe = "games/arx-fatalis/default.xbe"
 seconds = 95
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [300, 900, 1500]
@@ -121,7 +126,8 @@ review_goal = "Quick Race with increasing speed"
 title_id = "45410047"
 xbe = "games/nfs-underground/default.xbe"
 seconds = 165
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [100, 400, 850]
@@ -147,7 +153,8 @@ review_goal = "Single Play through the match result"
 title_id = "534E0006"
 xbe = "games/kof2002/default.xbe"
 seconds = 300
-repeat = 2
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
 visual_frames = [300, 1500, 3900]

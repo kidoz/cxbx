@@ -1149,6 +1149,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             controller_sequence(frames, args.seconds, by_poll=True)
         except ValueError as exc:
             recording_failed = True
+            summary["recording_error"] = str(exc)
             print(f"  pad      : {exc}")
         else:
             recording_path = outdir / "controller.toml"
