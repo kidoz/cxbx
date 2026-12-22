@@ -24,6 +24,13 @@ int main()
     if(pair[0] != 0xFF808080u || pair[1] != 0xFFFFFFFFu)
         return 1;
 
+    const std::uint8_t coverage[] = { 0, 0x80, 0xFF };
+    std::uint32_t alphaPixels[3]{};
+    cxbx::d3d::ExpandAlphaTexture(coverage, 3, reinterpret_cast<std::uint8_t*>(alphaPixels));
+    if(alphaPixels[0] != 0x00FFFFFFu || alphaPixels[1] != 0x80FFFFFFu ||
+       alphaPixels[2] != 0xFFFFFFFFu)
+        return 1;
+
     constexpr bool pages[] = { false, false, true, false, false, true, false, false };
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 1) == 3);
     static_assert(cxbx::FindFreeXboxPages(pages, 1, 8, 2, 2) == 6);

@@ -16,7 +16,7 @@
 // memory, so every write path must reach the block -- a write that lands
 // only in a host copy is discarded by the next bind.
 //
-// Eight registered 64x64 textures, each written in its top-right quadrant
+// Nine registered 64x64 textures, each written in its top-right quadrant
 // unless noted:
 //   A  DXT1, CopyRects from a DXT1 image surface      (host-forward copy)
 //   B  swizzled A8R8G8B8, CopyRects from a render target (native readback)
@@ -29,6 +29,7 @@
 //   G  linear, writable sub-rect LockRect through the texture
 //   H  linear, quadrant streamed straight into the registered block, no D3D
 //      write at all (control: the block is the live source)
+//   I  swizzled A8, top-left quadrant at half opacity, transparent elsewhere
 // Every quad maps the whole texture, so one screen quadrant shows one
 // texture quadrant.
 //
@@ -107,12 +108,12 @@ static void fill_quadrant(DWORD* body, int left, int top, D3DCOLOR color)
 // Builds and registers a texture the way a resource system does: one
 // contiguous block holding the object and its texels, the header's Data an
 // offset into that block, then Register(base). dxt selects a DXT1 body of
-// solid blocks; otherwise the body is solid 32-bit texels. ppBlock, when
+// solid blocks. Other bodies hold A8 or 32-bit texels. ppBlock, when
 // given, receives the block so the caller can stream into it.
 static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
                                     BYTE** ppBlock = NULL)
 {
-    const UINT pitch = dxt ? (TEX_SIZE / 4) * 8 : TEX_SIZE * 4;
+    const UINT pitch = dxt ? (TEX_SIZE / 4) * 8 : TEX_SIZE * (format == D3DFMT_A8 ? 1 : 4);
     const DWORD bytes = TEXEL_OFFSET + pitch * (dxt ? TEX_SIZE / 4 : TEX_SIZE);
     BYTE* block = (BYTE*)D3D_AllocContiguousMemory(bytes, D3DTEXTURE_ALIGNMENT);
     if(ppBlock != NULL)
@@ -129,6 +130,12 @@ static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
         for(int i = 0; i < (TEX_SIZE / 4) * (TEX_SIZE / 4); ++i)
             put_dxt1_block(body + i * 8, base);
     }
+    else if(format == D3DFMT_A8)
+    {
+        // The top-left quadrant comes first in Morton order.
+        ZeroMemory(body, TEX_SIZE * TEX_SIZE);
+        memset(body, 0x80, TEX_HALF * TEX_HALF);
+    }
     else
     {
         // Swizzled bodies are written in Morton order; a solid colour is
@@ -143,9 +150,8 @@ static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
 // A QUAD x QUAD screen quad at (x, y) mapping the whole texture; the
 // diffuse white leaves the texture colour unchanged under the default
 // stage-0 MODULATE.
-static void draw_quad(float x, float y, D3DTexture* texture)
+static void draw_quad(float x, float y, D3DTexture* texture, float s = (float)QUAD)
 {
-    const float s = (float)QUAD;
     const VERTEX tris[6] = {
         { x, y, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 0.0f },
         { x + s, y, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 0.0f },
@@ -210,13 +216,14 @@ void __cdecl main()
     D3DTexture* pTexF = register_texture(D3DFMT_LIN_A8R8G8B8, COL_F_BASE, false);
     D3DTexture* pTexG = register_texture(D3DFMT_LIN_A8R8G8B8, COL_G_BASE, false);
     D3DTexture* pTexH = register_texture(D3DFMT_LIN_A8R8G8B8, COL_H_BASE, false, &pBlockH);
+    D3DTexture* pTexI = register_texture(D3DFMT_A8, 0, false);
     xt_chk("reg.textures_ok", 1,
            pTexA != NULL && pTexB != NULL && pTexC != NULL && pTexD != NULL &&
                pTexE != NULL && pTexF != NULL && pTexG != NULL && pTexH != NULL &&
-               pBlockD != NULL && pBlockH != NULL);
+               pTexI != NULL && pBlockD != NULL && pBlockH != NULL);
     if(pTexA == NULL || pTexB == NULL || pTexC == NULL || pTexD == NULL ||
        pTexE == NULL || pTexF == NULL || pTexG == NULL || pTexH == NULL ||
-       pBlockD == NULL || pBlockH == NULL)
+       pTexI == NULL || pBlockD == NULL || pBlockH == NULL)
         xt_end_and_exit();
 
     // Register resolves Data once. A later bind or header reuse must not
@@ -387,6 +394,31 @@ void __cdecl main()
     draw_quad(QUAD_X(0), QUAD_Y(2), pTexG);
     draw_quad(QUAD_X(1), QUAD_Y(2), pTexH);
 
+    // Blend white by the sampled alpha. The zero-alpha texels leave the clear intact.
+    D3DDevice_SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    D3DDevice_SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    D3DDevice_SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    D3DDevice_SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    D3DDevice_SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    draw_quad(QUAD_X(2), QUAD_Y(2), pTexI);
+    // Keep texture alpha while selecting diffuse RGB. The second draw begins
+    // halfway down the cell so its covered quadrant occupies the bottom left.
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    draw_quad(QUAD_X(2), QUAD_Y(2) + QUAD / 2, pTexI);
+
+    // In the left margin, combine B's green quadrant with white diffuse and
+    // an asymmetric RGB factor to distinguish all three arguments.
+    D3DDevice_SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    D3DDevice_SetRenderState_TextureFactor(0xFF4080C0);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG0, D3DTA_TFACTOR);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MULTIPLYADD);
+    draw_quad(8, 8, pTexB, 32);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_LERP);
+    draw_quad(8, 56, pTexB, 32);
+
     // -- Single readback at the end ----------------------------------------------
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -398,6 +430,8 @@ void __cdecl main()
         xt_chk("d3d.lock_ok", 1, lr.pBits != NULL);
         if(lr.pBits != NULL)
         {
+            xt_chk_u32("reg.multiply_add", 0x40FFC0, read_pixel(lr.pBits, lr.Pitch, 32, 16));
+            xt_chk_u32("reg.lerp", 0xBFFF3F, read_pixel(lr.pBits, lr.Pitch, 32, 64));
             // Written quadrant, then an untouched one, per texture.
             xt_chk_u32("reg.a_copy_quadrant", COL_A_COPY & 0xFFFFFF,
                        quad_pixel(lr.pBits, lr.Pitch, 0, 0, 1, 0));
@@ -443,7 +477,11 @@ void __cdecl main()
             xt_chk_u32("reg.h_untouched", COL_H_BASE & 0xFFFFFF,
                        quad_pixel(lr.pBits, lr.Pitch, 1, 2, 0, 1));
 
-            // The ninth cell was never drawn.
+            // 128/255 white over 0x20 grey rounds to 0x90.
+            xt_chk_u32("reg.i_alpha", 0x909090,
+                       quad_pixel(lr.pBits, lr.Pitch, 2, 2, 0, 0));
+            xt_chk_u32("reg.i_diffuse_texture_alpha", 0x909090,
+                       quad_pixel(lr.pBits, lr.Pitch, 2, 2, 0, 1));
             xt_chk_u32("d3d.px_clear", COL_CLEAR & 0xFFFFFF,
                        quad_pixel(lr.pBits, lr.Pitch, 2, 2, 1, 1));
         }

@@ -513,6 +513,24 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
     }
 }
 
+void HostBackendApplyTextureStates(std::span<const TextureStageUpdate> updates)
+{
+    const bool render = HostBackendRenders();
+    for(const auto& update : updates)
+    {
+        HostBackendRecordTextureStageState(update.stage, update.state, update.value);
+        if(render && g_StateRecording && update.target != TextureStateTarget::Mirror)
+        {
+            const auto kind = update.target == TextureStateTarget::Sampler
+                                  ? RecordedStateOp::Kind::SamplerState
+                                  : RecordedStateOp::Kind::TextureOp;
+            RecordStateOp(kind, update.stage, update.slot, update.value);
+        }
+    }
+    if(render && !updates.empty())
+        vulkan::RendererApplyTextureStates(updates);
+}
+
 void HostBackendSetTextureOp(unsigned int stage, unsigned int type,
                              unsigned int value)
 {

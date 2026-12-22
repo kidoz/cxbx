@@ -108,6 +108,19 @@ void __cdecl main()
     D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 256.0f, 192.0f, 0.0f, 1.0f);
     D3DDevice_End();
 
+    // A stage change between immediate draws must be visible without an
+    // intervening DrawVerticesUP. The texture stays bound for this strip.
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    D3DDevice_Begin(D3DPT_TRIANGLESTRIP);
+    D3DDevice_SetVertexDataColor(D3DVSDE_DIFFUSE, 0xFF4080C0);
+    D3DDevice_SetVertexData2f(9, 0.25f, 0.25f);
+    D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 416.0f, 64.0f, 0.0f, 1.0f);
+    D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 544.0f, 64.0f, 0.0f, 1.0f);
+    D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 416.0f, 192.0f, 0.0f, 1.0f);
+    D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 544.0f, 192.0f, 0.0f, 1.0f);
+    D3DDevice_End();
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -129,6 +142,7 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 288, 128));
             xt_chk_u32("d3d.im_px_right", COL_RIGHT & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 352, 128));
+            xt_chk_u32("d3d.im_diffuse", 0x4080C0, read_pixel(lr.pBits, lr.Pitch, 480, 128));
             // untouched background
             xt_chk_u32("d3d.px_clear", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 480, 360));

@@ -142,6 +142,28 @@ void __cdecl main()
             { 0.0f, s, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 1.0f },
         };
         D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, quad, sizeof(VTX));
+
+        // Two normalized repeats must stay normalized even though U exceeds one.
+        for(int i = 0; i < 6; ++i)
+        {
+            quad[i].y = s + quad[i].y * 0.5f;
+            quad[i].u *= 2.0f;
+        }
+        D3DDevice_SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+        D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, quad, sizeof(VTX));
+
+        // Repeat on the right with texel coordinates at pixel centers.
+        // Clamping unnormalized inputs would read the last column throughout.
+        D3DDevice_SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+        D3DDevice_SetTextureStageState(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+        for(int i = 0; i < 6; ++i)
+        {
+            quad[i].x += s;
+            quad[i].y = (quad[i].y - s) * 2.0f;
+            quad[i].u = quad[i].u * 0.5f * s + 0.5f;
+            quad[i].v = quad[i].v * s + 0.5f;
+        }
+        D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, quad, sizeof(VTX));
     }
 
     // -- Single readback at the end ---------------------------------------
@@ -162,7 +184,15 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 64, 128));
             xt_chk_u32("d3d.rt_right_green", RT_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 192, 128));
-            // Untouched back-buffer background beyond the 256x256 quad.
+            xt_chk_u32("d3d.texel_left", RT_LEFT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 320, 128));
+            xt_chk_u32("d3d.texel_right", RT_CLEAR & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 448, 128));
+            xt_chk_u32("d3d.wrap_green", RT_CLEAR & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 96, 320));
+            xt_chk_u32("d3d.wrap_red", RT_LEFT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 160, 320));
+            // Untouched back-buffer background below the quads.
             xt_chk_u32("d3d.bb_clear", BB_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 500, 400));
         }

@@ -64,6 +64,20 @@ constexpr unsigned int kDefaultColorOpOff = 1; // D3DTOP_DISABLE
 constexpr unsigned int kDefaultArg1 = 2;       // D3DTA_TEXTURE
 constexpr unsigned int kDefaultArg2 = 1;       // D3DTA_CURRENT
 
+struct TextureOperation
+{
+    unsigned int op = kDefaultColorOpOff;
+    unsigned int arg1 = kDefaultArg1;
+    unsigned int arg2 = kDefaultArg2;
+    unsigned int arg0 = kDefaultArg2; // CURRENT
+
+    std::uint32_t Packed() const
+    {
+        return (op & 255u) | ((arg1 & 255u) << 8u) |
+               ((arg2 & 255u) << 16u) | ((arg0 & 255u) << 24u);
+    }
+};
+
 struct RendererTexture
 {
     VkImage image = VK_NULL_HANDLE;
@@ -129,12 +143,12 @@ struct RendererState
     bool gpuWroteTarget = false;
 
     // Texture-stage state (d3d8 values), stage order 0..3.
-    std::uint32_t stageOp[4] = { kDefaultColorOp, kDefaultColorOpOff,
-                                 kDefaultColorOpOff, kDefaultColorOpOff };
-    std::uint32_t stageArg1[4] = { kDefaultArg1, kDefaultArg1, kDefaultArg1,
-                                   kDefaultArg1 };
-    std::uint32_t stageArg2[4] = { kDefaultArg2, kDefaultArg2, kDefaultArg2,
-                                   kDefaultArg2 };
+    // Until the guest sets ALPHAOP, modulate stage zero to retain diffuse
+    // alpha on untextured draws that sample the white dummy texture.
+    TextureOperation stageColor[4] = { { kDefaultColorOp } };
+    TextureOperation stageAlpha[4] = { { kDefaultColorOp } };
+    std::uint32_t textureFactor = 0xFFFFFFFFu;
+    bool specularEnabled = false;
     std::uint32_t stageAddressU[4] = {}; // d3d8 D3DTADDRESS_WRAP = 1
     std::uint32_t stageAddressV[4] = {};
     std::uint32_t stageBorderColor[4] = {};
@@ -298,9 +312,10 @@ struct RendererStateSnapshot
     bool alphaTest = false;
     unsigned int alphaRef = 0;
     unsigned int alphaFunc = 8; // ALWAYS
-    unsigned int stageOp[4] = {};
-    unsigned int stageArg1[4] = {};
-    unsigned int stageArg2[4] = {};
+    TextureOperation stageColor[4] = {};
+    TextureOperation stageAlpha[4] = {};
+    std::uint32_t textureFactor = 0xFFFFFFFFu;
+    bool specularEnabled = false;
     unsigned int stageAddressU[4] = {};
     unsigned int stageAddressV[4] = {};
     unsigned int stageBorderColor[4] = {};
@@ -1998,7 +2013,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         return false;
     }
 
-    // Push constants: vec4 viewport + uvec4 stageOp[4] (80 bytes), shared
+    // Push constants: viewport, four texture stages and draw flags, shared
     // by the vertex (viewport) and fragment (stage cascade) stages.
     VkPushConstantRange pushRanges[2] = {};
     // The vertex SPIR-V declares the viewport, the per-draw texcoord layout
@@ -2968,6 +2983,8 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
     }
     switch(state)
     {
+        case 29: g_R.specularEnabled = value != 0; break; // D3DRS_SPECULARENABLE
+        case 60: g_R.textureFactor = value; break; // D3DRS_TEXTUREFACTOR
         case 15: g_R.alphaTest = value != 0; break;
         case 19: g_R.sourceBlend = value; break;
         case 20: g_R.destinationBlend = value; break;
@@ -2987,6 +3004,46 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
             break;
         default: break;
     }
+}
+
+// Linear render targets can be sampled in texels by pretransformed quads.
+// Require clamping on both axes to preserve normalized texture repeats.
+// The single fixed-function UV set is broadcast to all active stages.
+static unsigned int RenderTargetTexelMask(const void* data, VkDeviceSize bytes,
+                                         unsigned int stride, unsigned int texCoordOffset,
+                                         unsigned int texCoordSets)
+{
+    if(texCoordSets != 0 || texCoordOffset > stride - 8)
+    {
+        return 0;
+    }
+    unsigned int mask = 0;
+    for(unsigned int stage = 0; stage < 4; ++stage)
+    {
+        const auto clamps = [](unsigned int mode)
+        {
+            return mode == 3 || mode == 5; // CLAMP or Xbox CLAMPTOEDGE
+        };
+        if(g_R.stageOverrideView[stage] != VK_NULL_HANDLE &&
+           clamps(g_R.stageAddressU[stage]) && clamps(g_R.stageAddressV[stage]))
+        {
+            mask |= 1u << stage;
+        }
+    }
+    if(mask != 0)
+    {
+        const auto* vertices = static_cast<const std::uint8_t*>(data);
+        for(VkDeviceSize offset = texCoordOffset; offset + 8 <= bytes; offset += stride)
+        {
+            float uv[2];
+            std::memcpy(uv, vertices + offset, sizeof(uv));
+            if(uv[0] > 1.0f || uv[1] > 1.0f)
+            {
+                return mask;
+            }
+        }
+    }
+    return 0;
 }
 
 // Shared recording tail for both draw kinds: validates the vertex layout,
@@ -3267,18 +3324,18 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     std::uint32_t stageConstants[20] = {};
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
-        stageConstants[stage * 4 + 0] = g_R.stageOp[stage];
-        stageConstants[stage * 4 + 1] = g_R.stageArg1[stage];
-        stageConstants[stage * 4 + 2] = g_R.stageArg2[stage];
+        stageConstants[stage * 4 + 0] = g_R.stageColor[stage].Packed();
+        stageConstants[stage * 4 + 1] = g_R.stageAlpha[stage].Packed();
     }
+    stageConstants[2] = g_R.textureFactor;
     // Point sprites use the Xbox stage 3 sampler and generated coordinates.
-    stageConstants[3] = spriteSizeOffset != kNoSprite ? 1u : 0u;
+    stageConstants[3] = (spriteSizeOffset != kNoSprite ? 1u : 0u) | (g_R.specularEnabled ? 2u : 0u);
     stageConstants[16] = g_R.useCombiner ? 1u : 0u;
     stageConstants[17] = g_R.alphaTest ? g_R.alphaFunc : 8u;
     stageConstants[18] = g_R.alphaRef;
     // extra.w packs the stage texture modes: bits 0..3 cube sampling,
     // bits 4..7 shadow-map sampling, bits 8..10 the D3DRS_SHADOWFUNC
-    // comparison (d3d8 enumeration).
+    // comparison, bits 11..14 volume sampling and 15..18 render-target texels.
     unsigned int shadowMask = 0;
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
@@ -3287,9 +3344,10 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             shadowMask |= 1u << stage;
         }
     }
-    stageConstants[19] = g_R.stageCubeMask | (shadowMask << 4) |
-                         ((g_R.shadowFunc & 7u) << 8) |
-                         ((g_R.stageVolumeMask & 0xFu) << 11);
+    stageConstants[19] = g_R.stageCubeMask | (shadowMask << 4u) |
+                         ((g_R.shadowFunc & 7u) << 8u) |
+                         ((g_R.stageVolumeMask & 0xFu) << 11u) |
+                         (RenderTargetTexelMask(data, bytes, stride, texCoordOffset, texCoordSets) << 15u);
     // The vertex range [0,100] overlaps these bytes, so the call's
     // stageFlags must include the vertex stage as well.
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
@@ -3362,7 +3420,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u op=%u bc=%08X "
                "cw=%u comb=%u "
                "tex0=%p tss0=%u,%u,%u sets=%u fog=%u stride=%u diff=%u tc=%u "
-               "wrapU=%u wrapV=%u\n",
+               "wrapU=%u wrapV=%u alpha0=%u,%u,%u tss1=%u,%u,%u alpha1=%u,%u,%u\n",
                s_VkDrawTraceThisFrame - 1, primitiveType, vertexCount,
                g_R.viewport[0], g_R.viewport[1], g_R.viewport[2],
                g_R.viewport[3], g_R.depthEnable ? 1u : 0u,
@@ -3375,28 +3433,41 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                static_cast<void*>(g_R.stageTexture[0] != nullptr
                                       ? g_R.stageTexture[0]->key
                                       : nullptr),
-               g_R.stageOp[0], g_R.stageArg1[0], g_R.stageArg2[0],
+               g_R.stageColor[0].op, g_R.stageColor[0].arg1, g_R.stageColor[0].arg2,
                texCoordSets, fogOffset, stride, diffuseOffset,
-               texCoordOffset, g_R.stageAddressU[0], g_R.stageAddressV[0]);
-        if(stride >= 144 && data != nullptr &&
+               texCoordOffset, g_R.stageAddressU[0], g_R.stageAddressV[0],
+               g_R.stageAlpha[0].op, g_R.stageAlpha[0].arg1, g_R.stageAlpha[0].arg2,
+               g_R.stageColor[1].op, g_R.stageColor[1].arg1, g_R.stageColor[1].arg2,
+               g_R.stageAlpha[1].op, g_R.stageAlpha[1].arg1, g_R.stageAlpha[1].arg2);
+        if(stride >= 16 && data != nullptr &&
            (s_VkDrawTraceThisFrame == 1 || vertexCount <= 32))
         {
-            // EmuVshCpuVertex: x/y/z/rhw @0, pointSize @16, diffuse @20,
-            // specular @24, texCoords[0] @28, fogValue @140.
+            // Immediate and UP draws use different layouts from CPU shader
+            // output. Trace only the attributes present in this vertex.
             const auto* vertices = static_cast<const std::uint8_t*>(data);
             for(unsigned int vertex = 0; vertex < 3 && vertex < vertexCount;
                 ++vertex)
             {
-                float x, y, z, w, u, v;
-                std::uint32_t diffuse, specular;
+                float x, y, z, w, u = 0, v = 0;
+                std::uint32_t diffuse = 0xFFFFFFFFu, specular = 0;
                 std::memcpy(&x, vertices + vertex * stride + 0, 4);
                 std::memcpy(&y, vertices + vertex * stride + 4, 4);
                 std::memcpy(&z, vertices + vertex * stride + 8, 4);
                 std::memcpy(&w, vertices + vertex * stride + 12, 4);
-                std::memcpy(&diffuse, vertices + vertex * stride + 20, 4);
-                std::memcpy(&specular, vertices + vertex * stride + 24, 4);
-                std::memcpy(&u, vertices + vertex * stride + 28, 4);
-                std::memcpy(&v, vertices + vertex * stride + 32, 4);
+                const auto* base = vertices + vertex * stride;
+                if(diffuseOffset <= stride - 4)
+                {
+                    std::memcpy(&diffuse, base + diffuseOffset, 4);
+                }
+                if(specularOffset <= stride - 4)
+                {
+                    std::memcpy(&specular, base + specularOffset, 4);
+                }
+                if(texCoordOffset <= stride - 8)
+                {
+                    std::memcpy(&u, base + texCoordOffset, 4);
+                    std::memcpy(&v, base + texCoordOffset + 4, 4);
+                }
                 printf("VKVTX| v%u pos=%.2f,%.2f z=%.7f rhw=%.7f "
                        "diff=%08X spec=%08X st0=%.4f,%.4f\n",
                        vertex, x, y, z, w, diffuse, specular, u, v);
@@ -4565,10 +4636,9 @@ void RendererSetShadowFunc(unsigned int func)
     g_R.shadowFunc = func;
 }
 
-void RendererSetTextureOp(unsigned int stage, unsigned int type,
-                          unsigned int value)
+static void SetTextureOpLocked(unsigned int stage, unsigned int type,
+                               unsigned int value)
 {
-    RendererLockScope rendererLock;
     if(stage >= 4)
     {
         return;
@@ -4576,23 +4646,37 @@ void RendererSetTextureOp(unsigned int stage, unsigned int type,
     switch(type)
     {
         case 0:
-            g_R.stageOp[stage] = value;
+            g_R.stageColor[stage].op = value;
             break;
         case 1:
-            g_R.stageArg1[stage] = value;
+            g_R.stageColor[stage].arg1 = value;
             break;
         case 2:
-            g_R.stageArg2[stage] = value;
+            g_R.stageColor[stage].arg2 = value;
+            break;
+        case 3:
+            g_R.stageAlpha[stage].op = value;
+            break;
+        case 4:
+            g_R.stageAlpha[stage].arg1 = value;
+            break;
+        case 5:
+            g_R.stageAlpha[stage].arg2 = value;
+            break;
+        case 6:
+            g_R.stageColor[stage].arg0 = value;
+            break;
+        case 7:
+            g_R.stageAlpha[stage].arg0 = value;
             break;
         default:
             break;
     }
 }
 
-void RendererSetSamplerState(unsigned int stage, unsigned int type,
-                             unsigned int value)
+static void SetSamplerStateLocked(unsigned int stage, unsigned int type,
+                                  unsigned int value)
 {
-    RendererLockScope rendererLock;
     if(stage >= 4)
     {
         return;
@@ -4617,6 +4701,37 @@ void RendererSetSamplerState(unsigned int stage, unsigned int type,
         default:
             break;
     }
+}
+
+void RendererApplyTextureStates(std::span<const TextureStageUpdate> updates)
+{
+    RendererLockScope rendererLock;
+    for(const auto& update : updates)
+    {
+        switch(update.target)
+        {
+            case TextureStateTarget::Sampler:
+                SetSamplerStateLocked(update.stage, update.slot, update.value);
+                break;
+            case TextureStateTarget::Combiner:
+                SetTextureOpLocked(update.stage, update.slot, update.value);
+                break;
+            case TextureStateTarget::Mirror:
+                break;
+        }
+    }
+}
+
+void RendererSetTextureOp(unsigned int stage, unsigned int type, unsigned int value)
+{
+    RendererLockScope rendererLock;
+    SetTextureOpLocked(stage, type, value);
+}
+
+void RendererSetSamplerState(unsigned int stage, unsigned int type, unsigned int value)
+{
+    RendererLockScope rendererLock;
+    SetSamplerStateLocked(stage, type, value);
 }
 
 // UBO map (std140 offsets into the CombinConfig block):
@@ -4845,9 +4960,8 @@ bool RendererStateBlockCapture(unsigned int token)
     for(unsigned int i = 0; i < 4; ++i)
     {
         snapshot.viewport[i] = g_R.viewport[i];
-        snapshot.stageOp[i] = g_R.stageOp[i];
-        snapshot.stageArg1[i] = g_R.stageArg1[i];
-        snapshot.stageArg2[i] = g_R.stageArg2[i];
+        snapshot.stageAlpha[i] = g_R.stageAlpha[i];
+        snapshot.stageColor[i] = g_R.stageColor[i];
         snapshot.stageAddressU[i] = g_R.stageAddressU[i];
         snapshot.stageAddressV[i] = g_R.stageAddressV[i];
         snapshot.stageBorderColor[i] = g_R.stageBorderColor[i];
@@ -4865,6 +4979,8 @@ bool RendererStateBlockCapture(unsigned int token)
     snapshot.sourceBlend = g_R.sourceBlend;
     snapshot.destinationBlend = g_R.destinationBlend;
     snapshot.blendOp = g_R.blendOp;
+    snapshot.textureFactor = g_R.textureFactor;
+    snapshot.specularEnabled = g_R.specularEnabled;
     memcpy(snapshot.blendColor, g_R.blendColor, sizeof(g_R.blendColor));
     snapshot.colorWriteMask = g_R.colorWriteMask;
     snapshot.cullMode = g_R.cullMode;
@@ -4901,9 +5017,8 @@ bool RendererStateBlockApply(unsigned int token)
     for(unsigned int i = 0; i < 4; ++i)
     {
         g_R.viewport[i] = snapshot.viewport[i];
-        g_R.stageOp[i] = snapshot.stageOp[i];
-        g_R.stageArg1[i] = snapshot.stageArg1[i];
-        g_R.stageArg2[i] = snapshot.stageArg2[i];
+        g_R.stageAlpha[i] = snapshot.stageAlpha[i];
+        g_R.stageColor[i] = snapshot.stageColor[i];
         g_R.stageAddressU[i] = snapshot.stageAddressU[i];
         g_R.stageAddressV[i] = snapshot.stageAddressV[i];
         g_R.stageBorderColor[i] = snapshot.stageBorderColor[i];
@@ -4947,6 +5062,8 @@ bool RendererStateBlockApply(unsigned int token)
     g_R.sourceBlend = snapshot.sourceBlend;
     g_R.destinationBlend = snapshot.destinationBlend;
     g_R.blendOp = snapshot.blendOp;
+    g_R.textureFactor = snapshot.textureFactor;
+    g_R.specularEnabled = snapshot.specularEnabled;
     memcpy(g_R.blendColor, snapshot.blendColor, sizeof(g_R.blendColor));
     g_R.colorWriteMask = snapshot.colorWriteMask;
     g_R.cullMode = snapshot.cullMode;

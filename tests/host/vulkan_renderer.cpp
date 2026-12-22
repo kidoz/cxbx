@@ -86,8 +86,14 @@ bool Run(const char* scenario)
         const float sprite[] = { 80, 80, 0.5f, 1, 16 };
         const std::uint32_t texels[] = { Red, Green };
         int key = 0;
-        vk::RendererSetTextureOp(3, 0, 2);
-        vk::RendererSetTextureOp(3, 1, 2);
+        using cxbx::d3d8::TextureStateTarget;
+        const cxbx::d3d8::TextureStageUpdate states[] = {
+            { 3, 1, TextureStateTarget::Combiner, 0, 1 },
+            { 3, 1, TextureStateTarget::Combiner, 0, 2 },
+            { 3, 2, TextureStateTarget::Combiner, 1, 2 },
+            { 3, 3, TextureStateTarget::Mirror, 0, 1 },
+        };
+        vk::RendererApplyTextureStates(states);
         if(!vk::RendererSetTexture(3, &key, texels, 8, 2, 1, 21) ||
            !vk::RendererDrawUP(1, 1, sprite, sizeof(sprite), NoAttribute, NoAttribute,
                                0, NoAttribute, NoAttribute, 16) ||
@@ -702,8 +708,12 @@ bool Run(const char* scenario)
                                       0, NoAttribute) &&
                    Pixel(16, 88, expected, true);
         };
-        vk::RendererSetSamplerState(0, 0, 4);
-        vk::RendererSetSamplerState(0, 4, 0xFFFFFFFFu);
+        using cxbx::d3d8::TextureStateTarget;
+        const cxbx::d3d8::TextureStageUpdate border[] = {
+            { 0, 13, TextureStateTarget::Sampler, 0, 4 },
+            { 0, 15, TextureStateTarget::Sampler, 4, 0xFFFFFFFFu },
+        };
+        vk::RendererApplyTextureStates(border);
         if(!sampleBorder(0xFFFFFFFFu) || !vk::RendererStateBlockCapture(1))
         {
             return false;
@@ -879,7 +889,31 @@ bool Run(const char* scenario)
         }
         // The restored mask must write all channels again and the restored
         // stage-0 binding must sample the red texture (not the white dummy).
-        return Draw(40, 8, 0xFFFFFFFFu) && Pixel(48, 16, Red);
+        if(!Draw(40, 8, 0xFFFFFFFFu) || !Pixel(48, 16, Red))
+        {
+            return false;
+        }
+        // Select diffuse RGB and complemented texture alpha, then restore
+        // both independent argument selectors and the alpha operation.
+        vk::RendererSetTextureOp(0, 0, 2);
+        vk::RendererSetTextureOp(0, 1, 0);
+        vk::RendererSetTextureOp(0, 3, 3);    // SELECTARG2
+        vk::RendererSetTextureOp(0, 4, 0);    // DIFFUSE
+        vk::RendererSetTextureOp(0, 5, 0x12); // TEXTURE | COMPLEMENT
+        if(!vk::RendererStateBlockCapture(2) || !Draw(72, 8, Green) ||
+           !Pixel(80, 16, 0x0000FF00u, true))
+        {
+            return false;
+        }
+        vk::RendererSetTextureOp(0, 3, 4); // MODULATE
+        vk::RendererSetTextureOp(0, 4, 2);
+        vk::RendererSetTextureOp(0, 5, 1);
+        if(!Draw(104, 8, 0x400000FFu) || !Pixel(112, 16, 0x400000FFu, true) ||
+           !vk::RendererStateBlockApply(2))
+        {
+            return false;
+        }
+        return Draw(136, 8, Green) && Pixel(144, 16, 0x0000FF00u, true);
     }
     if(std::strcmp(scenario, "lifetime") == 0)
     {
@@ -1189,6 +1223,44 @@ bool Run(const char* scenario)
         if(!quad(16, 176, 0.9998686f, quadrant, 1.0f, true) || !Pixel(48, 208, Red))
         {
             return false;
+        }
+        // Fixed-function specular is added after texturing, before fog.
+        // The secondary alpha must not replace the primary alpha.
+        vk::RendererSetPixelShader(nullptr);
+        vk::RendererSetTextureOp(0, 0, 2); // SELECTARG1
+        vk::RendererSetTextureOp(0, 1, 0); // DIFFUSE
+        vk::RendererSetTextureOp(0, 3, 2);
+        vk::RendererSetTextureOp(0, 4, 0);
+        vk::RendererSetRasterState(29, 1);
+        vk::RendererSetFogState(1, 3, 0, 0x40000000u, 0x3F800000u);
+        if(!quad(336, 176, 0.5f, whiteTexel, 1.0f, false) ||
+           !Pixel(368, 208, 0xFF20C060u, true, 1))
+        {
+            return false;
+        }
+        // Negative fog coordinates cannot amplify the incoming color.
+        vk::RendererSetFogState(1, 1, 0, 0x3F800000u, 0x3F800000u);
+        if(!quad(336, 176, 0.4f, whiteTexel, -1.0f, false) ||
+           !Pixel(368, 208, 0xFF4080C0u, true, 1))
+        {
+            return false;
+        }
+        vk::RendererSetRasterState(29, 0);
+        vk::RendererSetFogState(0, 0, 0, 0x3F800000u, 0x3F800000u);
+        vk::RendererSetRasterState(60, 0xFF404040u);
+        vk::RendererSetTextureOp(0, 1, 4); // SPECULAR
+        vk::RendererSetTextureOp(0, 2, 3); // TFACTOR
+        constexpr std::uint32_t expected[] = {
+            0xFF60A0E0u, 0xFF90A0B0u, 0xFF60A0E0u, 0xFFB0A090u, 0x00000000u
+        };
+        for(unsigned op = 18; op <= 22; ++op)
+        {
+            vk::RendererSetTextureOp(0, 0, op);
+            if(!quad(336, 176, 0.3f, whiteTexel, 1.0f, false) ||
+               !Pixel(368, 208, expected[op - 18], true, 1))
+            {
+                return false;
+            }
         }
         // The secondary color feeds V1 independently of the fog coordinate.
         // Blend V1 * T0 with green via FOG.a, preserving V1.a.

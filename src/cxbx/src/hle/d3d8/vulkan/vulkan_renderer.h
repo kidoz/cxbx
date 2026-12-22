@@ -12,6 +12,8 @@
 #ifndef CXBX_HLE_D3D8_VULKAN_RENDERER_H
 #define CXBX_HLE_D3D8_VULKAN_RENDERER_H
 
+#include "../texture_stage_state.h"
+
 #include <cstdint>
 #include <mutex>
 
@@ -157,9 +159,11 @@ void RendererSetShadowFunc(unsigned int func);
 
 // d3d8 texture-stage state, one component at a time (mirrors the HLE's
 // deferred texture-state apply loop). TextureOp types: 0 = COLOROP,
-// 1 = COLORARG1, 2 = COLORARG2 (D3DTOP/D3DTA values consumed by the
-// fragment shader). SamplerState types: 0 = ADDRESSU, 1 = ADDRESSV,
+// 1 = COLORARG1, 2 = COLORARG2, 3 = ALPHAOP, 4 = ALPHAARG1,
+// 5 = ALPHAARG2, 6 = COLORARG0, 7 = ALPHAARG0 (Xbox D3DTOP/D3DTA values).
+// SamplerState types: 0 = ADDRESSU, 1 = ADDRESSV,
 // 2 = MAGFILTER, 3 = MINFILTER, 4 = BORDERCOLOR (packed ARGB).
+void RendererApplyTextureStates(std::span<const TextureStageUpdate> updates);
 void RendererSetTextureOp(unsigned int stage, unsigned int type,
                           unsigned int value);
 void RendererSetSamplerState(unsigned int stage, unsigned int type,

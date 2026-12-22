@@ -5537,7 +5537,8 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
     }
     else if(format != XTL::D3DFMT_A8R8G8B8 && format != XTL::D3DFMT_X8R8G8B8 &&
             format != XTL::D3DFMT_R5G6B5 && format != XTL::D3DFMT_A1R5G5B5 &&
-            format != XTL::D3DFMT_A4R4G4B4 && format != XTL::D3DFMT_L8)
+            format != XTL::D3DFMT_A4R4G4B4 && format != XTL::D3DFMT_L8 &&
+            format != XTL::D3DFMT_A8)
         return false;
 
     HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
@@ -5570,6 +5571,10 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
         if(format == XTL::D3DFMT_A8R8G8B8 || format == XTL::D3DFMT_X8R8G8B8)
         {
             std::memcpy(row.data(), source, width * 4);
+        }
+        else if(format == XTL::D3DFMT_A8)
+        {
+            cxbx::d3d::ExpandAlphaTexture(source, width, reinterpret_cast<BYTE*>(row.data()));
         }
         else if(format == XTL::D3DFMT_L8)
         {
@@ -9796,15 +9801,19 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     const auto upload = [&](const void* pixels, UINT pitch, UINT width, UINT height, UINT format)
     {
         const bool indexed = format == XTL::D3DFMT_P8 && Stage < EmuXboxTextureStageCount;
-        if((format == XTL::D3DFMT_L8 || indexed) && pitch >= width)
+        if((format == XTL::D3DFMT_L8 || format == XTL::D3DFMT_A8 || indexed) && pitch >= width)
         {
             const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
             std::vector<DWORD> expanded(static_cast<size_t>(width) * height);
             for(UINT row = 0; row < height; ++row)
             {
-                cxbx::d3d::ExpandByteTexture(static_cast<const BYTE*>(pixels) + row * pitch, width,
-                                             reinterpret_cast<BYTE*>(expanded.data() + row * width),
-                                             linear && linear->alphaLuminance, indexed ? &g_EmuPalettes[Stage] : nullptr);
+                const auto* source = static_cast<const BYTE*>(pixels) + row * pitch;
+                auto* destination = reinterpret_cast<BYTE*>(expanded.data() + row * width);
+                if(format == XTL::D3DFMT_A8)
+                    cxbx::d3d::ExpandAlphaTexture(source, width, destination);
+                else
+                    cxbx::d3d::ExpandByteTexture(source, width, destination,
+                        linear && linear->alphaLuminance, indexed ? &g_EmuPalettes[Stage] : nullptr);
             }
             cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
                                               width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8);
@@ -10750,6 +10759,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexDataColor(
     EmuSwapFS(); // XBox FS
 }
 
+static void EmuUpdateDeferredStates();
+
 VOID WINAPI XTL::EmuIDirect3DDevice8_End()
 {
     EmuSwapFS(); // Win2k/XP FS
@@ -10761,6 +10772,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
 
     if(g_EmuImActive && g_EmuImCount >= 3 && g_pD3DDevice8 != 0)
     {
+        EmuUpdateDeferredStates();
         g_pD3DDevice8->SetVertexShader(EMU_IM_FVF);
 
         if(g_EmuImPrim == 8) // X_D3DPT_QUADLIST: expand each quad to two triangles
@@ -11640,9 +11652,11 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 X_D3DPixelContainer* pPixelContainer = (X_D3DPixelContainer*)pResource;
 
                 X_D3DFORMAT X_Format = (X_D3DFORMAT)((pPixelContainer->Format & X_D3DFORMAT_FORMAT_MASK) >> X_D3DFORMAT_FORMAT_SHIFT);
-                const bool byteTexture = dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
-                    (pPixelContainer->Format & (DWORD{X_D3DFORMAT_CUBEMAP} | X_D3DFORMAT_PSIZE_MASK)) == 0 &&
-                    (X_Format == 0x00 || X_Format == 0x01 || X_Format == 0x0B);
+                const bool texture2D = dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
+                    (pPixelContainer->Format & (DWORD{X_D3DFORMAT_CUBEMAP} | X_D3DFORMAT_PSIZE_MASK)) == 0;
+                // Keep A8 in its native one-byte layout until upload so locks see the original bytes.
+                const bool alphaTexture = texture2D && X_Format == 0x19;
+                const bool byteTexture = texture2D && (X_Format == 0x00 || X_Format == 0x01 || X_Format == 0x0B);
                 D3DFORMAT Format = byteTexture ? D3DFMT_A8R8G8B8 : EmuXB2PC_D3DFormat(X_Format);
 
                 // TODO: HACK: Temporary?
@@ -11676,15 +11690,15 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 // ******************************************************************
                 // * Interpret Width/Height/BPP
                 // ******************************************************************
-                if(byteTexture || X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
+                if(byteTexture || alphaTexture || X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
                 {
                     bSwizzled = TRUE;
 
-                    // Swizzled 32 Bit
+                    // Swizzled byte or 32-bit texels
                     dwWidth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_USIZE_MASK) >> X_D3DFORMAT_USIZE_SHIFT);
                     dwHeight = 1 << ((pPixelContainer->Format & X_D3DFORMAT_VSIZE_MASK) >> X_D3DFORMAT_VSIZE_SHIFT);
                     dwDepth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_PSIZE_MASK) >> X_D3DFORMAT_PSIZE_SHIFT);
-                    dwBPP = byteTexture ? 1 : 4;
+                    dwBPP = (byteTexture || alphaTexture) ? 1 : 4;
                     dwPitch = dwWidth * dwBPP;
                 }
                 else if(X_Format == 0x05 /* X_D3DFMT_R5G6B5 */ || X_Format == 0x04 /* X_D3DFMT_A4R4G4B4 */ ||
@@ -14203,7 +14217,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_TextureFactor(
     }
 #endif
 
-    // Accepted and unused: the backend does not model this state.
+    cxbx::d3d8::HostBackendSetRasterState(D3DRS_TEXTUREFACTOR, Value);
 
     EmuSwapFS(); // XBox FS
 
@@ -15716,6 +15730,12 @@ static void EmuUpdateDeferredStates()
             cxbx::d3d8::HostBackendRecordRenderState(D3DRS_LIGHTING, XTL::EmuD3DDeferredRenderState[10]);
         }
 
+        // Xbox D3DRS_SPECULARENABLE (103) relative to FOGENABLE (92).
+        if(XTL::EmuD3DDeferredRenderState[11] != X_D3DRS_UNK)
+        {
+            cxbx::d3d8::HostBackendSetRasterState(D3DRS_SPECULARENABLE, XTL::EmuD3DDeferredRenderState[11]);
+        }
+
         /** To check for unhandled RenderStates
         for(int v=0;v<117-82;v++)
         {
@@ -15733,149 +15753,52 @@ static void EmuUpdateDeferredStates()
     // Certain D3DTS values need to be checked on each Draw[Indexed]Vertices
     if(EmuD3DDeferredTextureState != 0)
     {
-        for(int v = 0; v < 4; v++)
+        using cxbx::d3d8::TextureStageUpdate;
+        using Target = cxbx::d3d8::TextureStateTarget;
+        struct Binding
         {
-            ::DWORD* pCur = &EmuD3DDeferredTextureState[v * 32];
-
-            // Xbox-only filters and combiner operations are guest state,
-            // even when the renderer can only approximate them.
-            if(pCur[0] != X_D3DTSS_UNK)
+            std::uint8_t word;
+            std::uint8_t state;
+            Target target;
+            std::uint8_t slot;
+        };
+        // Preserve the original Xbox values for guest queries, including
+        // words without a corresponding hardware sampler or combiner slot.
+        static constexpr Binding bindings[] = {
+            { 0, D3DTSS_ADDRESSU, Target::Sampler, 0 },
+            { 1, D3DTSS_ADDRESSV, Target::Sampler, 1 },
+            { 2, D3DTSS_ADDRESSW, Target::Mirror, 0 },
+            { 3, D3DTSS_MAGFILTER, Target::Sampler, 2 },
+            { 4, D3DTSS_MINFILTER, Target::Sampler, 3 },
+            { 5, D3DTSS_MIPFILTER, Target::Mirror, 0 },
+            { 6, D3DTSS_MIPMAPLODBIAS, Target::Mirror, 0 },
+            { 7, D3DTSS_MAXMIPLEVEL, Target::Mirror, 0 },
+            { 8, D3DTSS_MAXANISOTROPY, Target::Mirror, 0 },
+            { 12, D3DTSS_COLOROP, Target::Combiner, 0 },
+            { 13, D3DTSS_COLORARG0, Target::Combiner, 6 },
+            { 14, D3DTSS_COLORARG1, Target::Combiner, 1 },
+            { 15, D3DTSS_COLORARG2, Target::Combiner, 2 },
+            { 16, D3DTSS_ALPHAOP, Target::Combiner, 3 },
+            { 17, D3DTSS_ALPHAARG0, Target::Combiner, 7 },
+            { 18, D3DTSS_ALPHAARG1, Target::Combiner, 4 },
+            { 19, D3DTSS_ALPHAARG2, Target::Combiner, 5 },
+            { 20, D3DTSS_RESULTARG, Target::Mirror, 0 },
+            { 21, D3DTSS_TEXTURETRANSFORMFLAGS, Target::Mirror, 0 },
+            { 29, D3DTSS_BORDERCOLOR, Target::Sampler, 4 },
+        };
+        TextureStageUpdate updates[EmuXboxTextureStageCount * std::size(bindings)];
+        std::size_t count = 0;
+        for(std::uint8_t stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+        {
+            const auto* words = EmuD3DDeferredTextureState + stage * 32;
+            for(const auto& binding : bindings)
             {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSU, pCur[0]);
-                cxbx::d3d8::HostBackendSetSamplerState(v, 0, pCur[0]);
+                const auto value = words[binding.word];
+                if(value != X_D3DTSS_UNK)
+                    updates[count++] = { stage, binding.state, binding.target, binding.slot, value };
             }
-
-            if(pCur[1] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSV, pCur[1]);
-                cxbx::d3d8::HostBackendSetSamplerState(v, 1, pCur[1]);
-            }
-
-            if(pCur[2] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ADDRESSW, pCur[2]);
-            }
-
-            if(pCur[3] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAGFILTER, pCur[3]);
-                cxbx::d3d8::HostBackendSetSamplerState(v, 2, pCur[3]);
-            }
-
-            if(pCur[4] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MINFILTER, pCur[4]);
-                cxbx::d3d8::HostBackendSetSamplerState(v, 3, pCur[4]);
-            }
-
-            if(pCur[5] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MIPFILTER, pCur[5]);
-            }
-
-            if(pCur[6] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MIPMAPLODBIAS, pCur[6]);
-            }
-
-            if(pCur[7] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAXMIPLEVEL, pCur[7]);
-            }
-
-            if(pCur[8] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_MAXANISOTROPY, pCur[8]);
-            }
-
-            // TODO: Use a lookup table, this is not always a 1:1 map
-            if(pCur[12] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLOROP, pCur[12]);
-                cxbx::d3d8::HostBackendSetTextureOp(v, 0, pCur[12]);
-            }
-
-            if(pCur[13] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG0, pCur[13]);
-            }
-
-            if(pCur[14] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG1, pCur[14]);
-                cxbx::d3d8::HostBackendSetTextureOp(v, 1, pCur[14]);
-            }
-
-            if(pCur[15] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_COLORARG2, pCur[15]);
-                cxbx::d3d8::HostBackendSetTextureOp(v, 2, pCur[15]);
-            }
-
-            // TODO: Use a lookup table, this is not always a 1:1 map (same as D3DTSS_COLOROP)
-            if(pCur[16] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAOP, pCur[16]);
-            }
-
-            if(pCur[17] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG0, pCur[17]);
-            }
-
-            if(pCur[18] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG1, pCur[18]);
-            }
-
-            if(pCur[19] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_ALPHAARG2, pCur[19]);
-            }
-
-            if(pCur[20] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_RESULTARG, pCur[20]);
-            }
-
-            if(pCur[21] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_TEXTURETRANSFORMFLAGS, pCur[21]);
-            }
-
-            if(pCur[29] != X_D3DTSS_UNK)
-            {
-                cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_BORDERCOLOR, pCur[29]);
-                cxbx::d3d8::HostBackendSetSamplerState(v, 4, pCur[29]);
-            }
-
-            /** To check for unhandled texture stage state changes
-            for(int r=0;r<32;r++)
-            {
-                static const int unchecked[] =
-                {
-                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 29, 30, 31
-                };
-
-                if(pCur[r] != X_D3DTSS_UNK)
-                {
-                    bool pass = true;
-
-                    for(int q=0;q<sizeof(unchecked)/sizeof(int);q++)
-                    {
-                        if(r == unchecked[q])
-                        {
-                            pass = false;
-                            break;
-                        }
-                    }
-
-                    if(pass)
-                        printf("*Warning* Unhandled TextureState Change @ %d->%d\n", v, r);
-                }
-            }
-            //**/
         }
+        cxbx::d3d8::HostBackendApplyTextureStates({ updates, count });
     }
 }
 

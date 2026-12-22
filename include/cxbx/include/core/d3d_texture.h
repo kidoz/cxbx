@@ -32,6 +32,17 @@ inline void ExpandByteTexture(const std::uint8_t* source, std::size_t count,
     }
 }
 
+// A8 stores only coverage. Supply white for the missing color channels.
+inline void ExpandAlphaTexture(const std::uint8_t* source, std::size_t count,
+                               std::uint8_t* output) noexcept
+{
+    for(std::size_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t pixel = (std::uint32_t{source[i]} << 24) | 0x00FFFFFFu;
+        std::memcpy(output + i * sizeof(pixel), &pixel, sizeof(pixel));
+    }
+}
+
 inline std::uint32_t ResourceContentHash(
     const void* data, std::size_t size) noexcept
 {

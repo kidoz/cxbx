@@ -17,7 +17,7 @@ layout(set = 0, binding = 1, std140) uniform CombinerConfig
 layout(push_constant) uniform DrawState
 {
     vec4 viewport;
-    uvec4 stageOp[4];
+    uvec4 stageOp[4]; // packed RGB and alpha operations, stage 0 factor and draw flags
     uvec4 extra;
 } pc;
 layout(location = 0) in vec4 color;
@@ -107,9 +107,44 @@ vec4 fixedArgument(uint selector, vec4 textureColor, vec4 current)
 {
     uint source = selector & 15u;
     vec4 value = source == 2u ? textureColor : (source == 1u ? current : color);
+    if(source == 3u) { value = constantColor(pc.stageOp[0].z, 8u); }
+    if(source == 4u) { value = specular; }
     if((selector & 32u) != 0u) { value = vec4(value.a); }
     if((selector & 16u) != 0u) { value = 1.0 - value; }
     return value;
+}
+
+vec4 fixedOperation(uint state, vec4 texel, vec4 current)
+{
+    // One byte each for the Xbox operation, argument 1, argument 2 and argument 0.
+    vec4 a = fixedArgument(state >> 8u, texel, current);
+    vec4 b = fixedArgument(state >> 16u, texel, current);
+    switch(state & 255u)
+    {
+        case 2u: return a;
+        case 3u: return b;
+        case 4u: return a * b;
+        case 5u: return 2.0 * a * b;
+        case 6u: return 4.0 * a * b;
+        case 7u: return a + b;
+        case 8u: return a + b - 0.5;
+        case 9u: return 2.0 * (a + b - 0.5);
+        case 10u: return a - b;
+        case 11u: return a + b * (1.0 - a);
+        case 12u: return mix(b, a, color.a);
+        case 13u: return mix(b, a, current.a);
+        case 14u: return mix(b, a, texel.a);
+        case 15u: return mix(b, a, float(pc.stageOp[0].z >> 24u) / 255.0);
+        case 16u: return a + b * (1.0 - texel.a);
+        case 18u: return a + a.a * b;
+        case 19u: return a * b + a.a;
+        case 20u: return a + (1.0 - a.a) * b;
+        case 21u: return (1.0 - a) * b + a.a;
+        case 22u: return vec4(dot(2.0 * a.rgb - 1.0, 2.0 * b.rgb - 1.0));
+        case 23u: return fixedArgument(state >> 24u, texel, current) + a * b;
+        case 24u: return mix(b, a, fixedArgument(state >> 24u, texel, current));
+        default: return current;
+    }
 }
 
 void writeColor(vec4 result)
@@ -189,7 +224,7 @@ vec4 fogRegister()
     vec3 fogColor = vec3(float((fogWord >> 24u) & 255u),
                          float((fogWord >> 16u) & 255u),
                          float((fogWord >> 8u) & 255u)) / 255.0;
-    return vec4(fogColor, factor);
+    return vec4(fogColor, clamp(factor, 0.0, 1.0));
 }
 
 void applyFog(inout vec4 shade)
@@ -217,7 +252,7 @@ void main()
     // source is t0 for stage 1 and the PSInputTexture-selected stage for
     // stages 2/3; a source at or after the stage samples plain. Stages
     // run in order, so a bump stage always sees its source's texel.
-    bool sprite = pc.stageOp[0].w != 0u;
+    bool sprite = (pc.stageOp[0].w & 1u) != 0u;
     vec2 stageTexCoord[4];
     vec4 sampled[4];
     for(uint set = 0u; set < 4u; ++set)
@@ -225,6 +260,10 @@ void main()
         float q = texCoord[set].w;
         q = abs(q) < 1.0e-6 ? 1.0 : q;
         stageTexCoord[set] = sprite && set == 3u ? gl_PointCoord : texCoord[set].xy / q;
+        if((pc.extra.w & (32768u << set)) != 0u)
+        {
+            stageTexCoord[set] /= vec2(textureSize(textures[set], 0));
+        }
         uint mode = (comb.meta3.x >> (set * 5u)) & 31u;
         bool bump = set > 0u && (mode == 6u || mode == 7u);
         uint bumpSource = 0u;
@@ -279,21 +318,17 @@ void main()
         vec4 current = color;
         for(uint stage = sprite ? 3u : 0u; stage < 4u; ++stage)
         {
-            uint op = pc.stageOp[stage].x;
-            if(op == 1u) { break; }
-            vec4 a = fixedArgument(pc.stageOp[stage].y, sampled[stage], current);
-            vec4 b = fixedArgument(pc.stageOp[stage].z, sampled[stage], current);
-            switch(op)
-            {
-                case 2u: current = a; break;
-                case 3u: current = b; break;
-                case 4u: current = a * b; break;
-                case 5u: current = 2.0 * a * b; break;
-                case 6u: current = 4.0 * a * b; break;
-                case 7u: current = a + b; break;
-                case 8u: current = a + b - 0.5; break;
-            }
-            current = clamp(current, 0.0, 1.0);
+            uint rgb = pc.stageOp[stage].x;
+            if((rgb & 255u) == 1u) { break; }
+            uint alpha = pc.stageOp[stage].y;
+            // Both operations read the previous stage's CURRENT register.
+            vec3 nextRGB = fixedOperation(rgb, sampled[stage], current).rgb;
+            float nextAlpha = fixedOperation(alpha, sampled[stage], current).a;
+            current = clamp(vec4(nextRGB, (rgb & 255u) == 22u ? nextRGB.r : nextAlpha), 0.0, 1.0);
+        }
+        if((pc.stageOp[0].w & 2u) != 0u)
+        {
+            current.rgb = min(current.rgb + specular.rgb, vec3(1.0));
         }
         applyFog(current);
         writeColor(current);

@@ -8,6 +8,8 @@
 #ifndef CXBX_HLE_D3D8_HOST_BACKEND_H
 #define CXBX_HLE_D3D8_HOST_BACKEND_H
 
+#include "texture_stage_state.h"
+
 #include <cstdint>
 #include <string.h>
 
@@ -114,6 +116,7 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
 
 // d3d8 texture-stage state, one component at a time (types documented in
 // the renderer contract; mirrors the HLE deferred texture-state loop).
+void HostBackendApplyTextureStates(std::span<const TextureStageUpdate> updates);
 void HostBackendSetTextureOp(unsigned int stage, unsigned int type,
                              unsigned int value);
 void HostBackendSetSamplerState(unsigned int stage, unsigned int type,
