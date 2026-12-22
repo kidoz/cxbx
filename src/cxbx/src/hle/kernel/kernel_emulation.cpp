@@ -7873,6 +7873,8 @@ typedef struct _PCSTProxyParam
 #pragma warning(disable : 4731) // disable ebp modification warning
 extern "C" bool g_EmuSoulCaliburProfile;
 
+static void EmuDiscardThreadApcs();
+
 static DWORD WINAPI PCSTProxy(
     IN PVOID Parameter)
 {
@@ -7994,6 +7996,7 @@ callComplete:
 
     EmuSwapFS(); // Win2k/XP FS
 
+    EmuDiscardThreadApcs();
     EmuCleanThread();
 
     return 0;
@@ -11306,6 +11309,48 @@ extern "C" NTSTATUS NTAPI EmuNtPulseEvent(
     return Ok ? STATUS_SUCCESS : EmuStatusInvalidHandle;
 }
 
+// QueueUserAPC delivers a single word in host FS. Keep the three Xbox
+// arguments until dispatch, or discard them if the target exits first.
+using GuestApcRoutine = void(NTAPI*)(PVOID, PVOID, PVOID);
+struct GuestApc
+{
+    DWORD threadId;
+    GuestApcRoutine routine;
+    PVOID first;
+    PVOID second;
+    PVOID third;
+};
+
+static std::mutex g_GuestApcMutex;
+static auto& EmuPendingApcs()
+{
+    static std::map<::ULONG_PTR, GuestApc> pending;
+    return pending;
+}
+
+static void EmuDiscardThreadApcs()
+{
+    const DWORD id = GetCurrentThreadId();
+    const std::lock_guard lock(g_GuestApcMutex);
+    std::erase_if(EmuPendingApcs(), [id](const auto& entry) { return entry.second.threadId == id; });
+}
+
+static void CALLBACK EmuDispatchGuestApc(::ULONG_PTR key)
+{
+    GuestApc apc{};
+    {
+        const std::lock_guard lock(g_GuestApcMutex);
+        const auto found = EmuPendingApcs().find(key);
+        if(found == EmuPendingApcs().end())
+            return;
+        apc = found->second;
+        EmuPendingApcs().erase(found);
+    }
+    EmuSwapFS(); // Xbox FS
+    apc.routine(apc.first, apc.second, apc.third);
+    EmuSwapFS(); // Win2k/XP FS
+}
+
 extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     IN HANDLE ThreadHandle,
     IN PVOID ApcRoutine,
@@ -11313,16 +11358,32 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     IN PVOID ApcArgument2,
     IN PVOID ApcArgument3)
 {
-    (void)ApcArgument2;
-    (void)ApcArgument3;
-
     EmuSwapFS(); // Win2k/XP FS
 
-    BOOL Ok = (ThreadHandle != NULL && ApcRoutine != NULL) ? QueueUserAPC((PAPCFUNC)ApcRoutine, ThreadHandle, (::ULONG_PTR)ApcArgument1) != 0 : FALSE;
+    bool queued = false;
+    if(ThreadHandle != nullptr && ApcRoutine != nullptr)
+    {
+        const std::lock_guard lock(g_GuestApcMutex);
+        static ::ULONG_PTR nextKey = 0;
+        while(EmuPendingApcs().contains(nextKey))
+            ++nextKey;
+        const auto key = nextKey++;
+        EmuPendingApcs().emplace(key, GuestApc{GetThreadId(ThreadHandle),
+            reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3});
+        queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
+        if(!queued)
+            EmuPendingApcs().erase(key);
+    }
+    if(EmuSyncTraceEnabled())
+    {
+        static LONG calls = 0;
+        if(InterlockedIncrement(&calls) <= 64)
+            printf("SYNC| queue-apc tid=0x%lX handle=%p routine=%p args=%p,%p,%p queued=%d\n",
+                   GetCurrentThreadId(), ThreadHandle, ApcRoutine, ApcArgument1, ApcArgument2, ApcArgument3, queued);
+    }
 
     EmuSwapFS(); // Xbox FS
-
-    return Ok ? STATUS_SUCCESS : EmuStatusInvalidParameter;
+    return queued ? NTSTATUS{0} : static_cast<NTSTATUS>(EmuStatusInvalidParameter);
 }
 
 extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(
@@ -11466,7 +11527,9 @@ XBSYSAPI EXPORTNUM(197) NTSTATUS NTAPI xboxkrnl::NtDuplicateObject(
         SourceHandle,
         GetCurrentProcess(),
         TargetHandle,
-        0, 0, Options);
+        // The Xbox ABI supplies no desired access mask. A zero mask on
+        // Windows would leave even a duplicate of the current thread unusable.
+        0, 0, Options | DUPLICATE_SAME_ACCESS);
 
     if(ret != STATUS_SUCCESS)
         printf("*Warning* Object was not duplicated\n");
@@ -13000,6 +13063,7 @@ XBSYSAPI EXPORTNUM(258) VOID NTAPI xboxkrnl::PsTerminateSystemThread(IN NTSTATUS
     }
 #endif
 
+    EmuDiscardThreadApcs();
     ExitThread(ExitStatus);
 
     EmuSwapFS(); // Xbox FS

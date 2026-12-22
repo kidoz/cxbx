@@ -4,8 +4,13 @@ CHK duplicate.status PASS
 CHK duplicate.real PASS
 CHK reference.status PASS
 CHK reference.object PASS
+CHK apc.queue PASS
+CHK apc.deferred PASS
+CHK apc.woke PASS
+CHK apc.delivered PASS
+CHK apc.arguments PASS
 CHK duplicate.close PASS
 CHK self.status PASS
 CHK self.identity PASS
 CHK self.restored PASS
-#result kernel_thread_reference verdict=PASS checks=8 fail=0
+#result kernel_thread_reference verdict=PASS checks=13 fail=0

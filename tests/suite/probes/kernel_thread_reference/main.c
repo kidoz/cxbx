@@ -5,13 +5,22 @@
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 
+static volatile unsigned deliveries;
+static volatile int arguments_ok;
+
+static VOID NTAPI on_apc(PVOID first, PVOID second, PVOID third)
+{
+    arguments_ok = (uintptr_t)first == 11 && (uintptr_t)second == 22 && (uintptr_t)third == 33;
+    ++deliveries;
+}
+
 int main(void)
 {
     xt_begin("v1", "kernel_thread_reference");
     PKTHREAD current = KeGetCurrentThread();
     HANDLE pseudo = (HANDLE)(intptr_t)-2;
     HANDLE handle = NULL;
-    NTSTATUS status = NtDuplicateObject(pseudo, &handle, 2); // DUPLICATE_SAME_ACCESS
+    NTSTATUS status = NtDuplicateObject(pseudo, &handle, 0);
     xt_check_u32("duplicate.status", 0, (uint32_t)status);
     xt_check_bool("duplicate.real", 1, handle != NULL && handle != pseudo);
     if(status == 0 && handle != NULL && handle != pseudo)
@@ -24,6 +33,17 @@ int main(void)
         {
             ObfDereferenceObject(thread);
         }
+        status = NtQueueApcThread(handle, on_apc, (PVOID)11, (PVOID)22, (PVOID)33);
+        xt_check_u32("apc.queue", 0, (uint32_t)status);
+        LARGE_INTEGER delay;
+        delay.QuadPart = -10000;
+        KeDelayExecutionThread(UserMode, FALSE, &delay);
+        xt_check_u32("apc.deferred", 0, deliveries);
+        delay.QuadPart = -500000;
+        status = KeDelayExecutionThread(UserMode, TRUE, &delay);
+        xt_check_u32("apc.woke", 0xC0, (uint32_t)status);
+        xt_check_u32("apc.delivered", 1, deliveries);
+        xt_check_bool("apc.arguments", 1, arguments_ok);
         xt_check_u32("duplicate.close", 0, (uint32_t)NtClose(handle));
     }
     PVOID self = NULL;
