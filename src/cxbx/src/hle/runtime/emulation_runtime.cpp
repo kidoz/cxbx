@@ -682,6 +682,8 @@ static const ULONG EmuNv2aPgraphFifoAccess = 0x00000001;
 static const ULONG EmuNv2aPfifoRunoutStatus = 0x002400;
 static const ULONG EmuNv2aPfifoCache1Push1 = 0x003204;
 static const ULONG EmuNv2aPfifoCache1Status = 0x003214;
+static const ULONG EmuNv2aPvideoBuffer = NV_PVIDEO + 0x700;
+static const ULONG EmuNv2aPvideoStop = NV_PVIDEO + 0x704;
 static const ULONG EmuNv2aPfbWbc = 0x100410;
 static const ULONG EmuNv2aUserChannel0Put = 0x800040;
 static const ULONG EmuNv2aUserChannel0Get = 0x800044;
@@ -3671,6 +3673,7 @@ static ULONG EmuReadMmioRegister32(ULONG Address)
             Value = EmuNv2aCachedRegister(Offset, 0);
             break;
 
+        case EmuNv2aPvideoStop:
         case EmuNv2aPfbWbc:
             Value = 0;
             break;
@@ -3842,11 +3845,21 @@ static void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
     }
 
     if(Offset == NV_PMC_INTR_0)
-        Value = EmuNv2aPendingPmcInterrupts() & ~Value;
-    else if(Offset == NV_PFIFO_INTR_0 || Offset == NV_PGRAPH_INTR || Offset == NV_PCRTC_INTR_0)
-        Value = EmuReadMmioRegister32(Address) & ~Value;
-    else if(Offset == EmuNv2aPfbWbc)
     {
+        Value = EmuNv2aPendingPmcInterrupts() & ~Value;
+    }
+    else if(Offset == NV_PFIFO_INTR_0 || Offset == NV_PGRAPH_INTR || Offset == NV_PCRTC_INTR_0)
+    {
+        Value = EmuReadMmioRegister32(Address) & ~Value;
+    }
+    else if(Offset == EmuNv2aPfbWbc || Offset == EmuNv2aPvideoStop)
+    {
+        // STOP is a command. With no pending overlay DMA, both slots
+        // become idle immediately and the guest can reclaim their memory.
+        if(Offset == EmuNv2aPvideoStop && (Value & 1u) != 0)
+        {
+            EmuNv2aStoreRegister(EmuNv2aPvideoBuffer, 0);
+        }
         NV2A_TRACE_REG("wr", Offset, Value);
         cxbx::trace::RecordNv2aRegister(true, static_cast<std::uint32_t>(Offset),
                                         static_cast<std::uint32_t>(Value));
@@ -3865,6 +3878,11 @@ static void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
     {
         g_EmuNv2aScanoutAddress = Value & 0x0FFFFFFF;
         EmuNv2aDumpScanout(Value & 0x0FFFFFFF);
+    }
+    else if(Offset == EmuNv2aPvideoBuffer && (Value & 0x11u))
+    {
+        // A movie can update the overlay without flipping the backbuffer.
+        EmuNv2aDumpScanout(g_EmuNv2aScanoutAddress);
     }
 
     // The Xbox pushbuffer kickoff is a write to the per-channel USER PUT register
@@ -6766,6 +6784,43 @@ static ULONG EmuNv2aScanoutDumpBudget()
     return s_Budget > 0 ? (ULONG)s_Budget : 16;
 }
 
+// Opaque full-screen YUY2 overlays with a 1:1 source and destination.
+// Keep the converted image in the display snapshot, outside guest RAM.
+static void EmuNv2aCompositePvideo(ULONG* pixels, ULONG width, ULONG height)
+{
+    const ULONG active = EmuNv2aCachedRegister(EmuNv2aPvideoBuffer, 0) & 0x11u;
+    if(!active)
+    {
+        return;
+    }
+    const ULONG slot = (active & 1u) ? 0u : 4u;
+    const auto reg = [slot](ULONG offset)
+    { return EmuNv2aCachedRegister(NV_PVIDEO + offset + slot, 0); };
+    const ULONG format = reg(0x958);
+    const ULONG pitch = format & 0x1FFFu;
+    const ULONG size = (height << 16u) | width;
+    if((format & 0x130000u) != 0x10000u || pitch < width * 2u || (width & 1u) ||
+       reg(0x928) != size || reg(0x950) != size || reg(0x930) || reg(0x948) ||
+       reg(0x938) != 0x100000u || reg(0x940) != 0x100000u)
+    {
+        return;
+    }
+    const ULONG base = reg(0x900);
+    const ULONG limit = reg(0x908);
+    const ULONG offset = reg(0x920);
+    const ULONG bytes = (height - 1u) * pitch + width * 2u;
+    if(offset > limit || bytes - 1u > limit - offset || base > MAXDWORD - offset - (bytes - 1u))
+    {
+        return;
+    }
+    const ULONG host = EmuNv2aPushHostSpan(base + offset, bytes);
+    if(host)
+    {
+        CxbxVideo::ConvertYuy2ToBgra(reinterpret_cast<const BYTE*>(host), pitch,
+                                     reinterpret_cast<BYTE*>(pixels), width * 4u, width, height);
+    }
+}
+
 static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
 {
     if(PhysicalAddress == 0)
@@ -6855,6 +6910,8 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
                 DistinctSample = 2;
         }
     }
+
+    EmuNv2aCompositePvideo(Pixels, Width, Height);
 
     // The guest recycles front buffers. Publish an owned copy so the UI thread
     // cannot sample the same memory while it is being rendered into again.
