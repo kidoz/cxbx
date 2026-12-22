@@ -2975,6 +2975,26 @@ static inline void EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
     }
 }
 
+// A stale guest header can carry arbitrary data in the Lock/host-pointer
+// union. Only texture headers can be registered here. Some HLE-created
+// textures have no guest header and already have a host backing object.
+static bool EmuCanBindTexture(XTL::X_D3DResource* resource)
+{
+    if(resource == nullptr || (reinterpret_cast<std::uintptr_t>(resource) & 0x80000000u) != 0)
+    {
+        return true;
+    }
+    if(!EmuD3DIsReadableRange(resource, sizeof(*resource)))
+    {
+        return false;
+    }
+    const DWORD type = resource->Common & static_cast<DWORD>(X_D3DCOMMON_TYPE_MASK);
+    return type == X_D3DCOMMON_TYPE_TEXTURE ||
+           (type == 0 && resource->Lock != 0 &&
+            std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), resource) !=
+                g_EmuOwnedGuestResources.end());
+}
+
 static EmuYuy2TextureInfo* EmuResolveYuy2Texture(XTL::X_D3DResource* pResource)
 {
     EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture(pResource);
@@ -9331,7 +9351,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     if(pGuestKey != nullptr)
     {
         if(EmuYuy2TextureInfo* pYuy2 =
-               EmuResolveYuy2Texture(reinterpret_cast<XTL::X_D3DResource*>(
+               EmuFindYuy2Texture(reinterpret_cast<XTL::X_D3DResource*>(
                    pGuestKey)))
         {
             if(!EmuVulkanStageYuy2Upload(Stage, pYuy2, pGuestKey))
@@ -9746,6 +9766,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
 
     IDirect3DBaseTexture8* pBaseTexture8 = NULL;
     BOOL bConvertedYuv = FALSE;
+
+    if(!EmuCanBindTexture(pTexture))
+    {
+        EmuWarning("SetTexture rejected invalid texture header at %p", pTexture);
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
 
     if(pTexture != NULL)
     {
@@ -15951,6 +15978,10 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
     {
         XTL::X_D3DResource* guestTexture = draw.guestTextures[stage];
         XTL::IDirect3DBaseTexture8* hostTexture = nullptr;
+        if(!EmuCanBindTexture(guestTexture))
+        {
+            guestTexture = nullptr;
+        }
         if(guestTexture != nullptr)
         {
             if(EmuD3DIsReadableRange(guestTexture, sizeof(*guestTexture)))
