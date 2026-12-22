@@ -71,13 +71,23 @@ applies. Keep diagnostic overrides and scene setup identical.
 
 ## Protect a gameplay scene
 
+The [fighting game plan](../../tools/fighting_games.example.toml) exercises
+long matches in Bloody Roar Extreme and Capcom Fighting Evolution. Copy
+it beside your local games directory and adjust the XBE paths. Inspect
+the screenshots to confirm the round and opponent transitions. The input
+checkpoints confirm delivery of controller events, and the presentation
+check detects stalls. Neither establishes the match result. Use the
+[frame report](../reference/title-run.md#frame-performance) to investigate
+slow intervals. Run one title at a time for performance comparisons.
+
 Copy the [six-game plan](../../tools/game_regression.example.toml) into
 a private directory and point each `xbe` at a trusted local installation.
 The runner checks the eight-digit `title_id` before launch. The plan pairs
 two fighting games with WhiteOut, Underground, Soul Calibur 2 and Arx Fatalis.
 The timed inputs are starting points from exploratory sessions. The sample
-present numbers are estimates. Neither establishes that the listed
-`review_goal` was reached. The dashboard shows that goal for manual review.
+present numbers and timing limits need local calibration. Check the
+`review_goal` on all three consecutive attempts before keeping a baseline.
+Matching input markers alone cannot establish gameplay progress.
 
 For a reproducible route, play through it once with keyboard input or a
 controller and record successful port-zero HLE reads. For example, run
@@ -133,16 +143,48 @@ slightly, set `visual_tolerance = [2, 4]` in that scenario and collect a fresh
 baseline. With these example limits, a pixel counts as an outlier if any
 RGB channel changes by more than two levels. Five or more outlier pixels
 fail the frame. The report shows the outlier count and maximum channel
-change. Tile locations still include all exact differences. A changed
+change. For matching dimensions, source and solid status, `bounds_xyxy`
+encloses the changed pixels above the channel threshold, including the left
+and top edges and excluding the right and bottom edges. Exact comparisons
+use a zero threshold. Tile locations still include all exact differences. A changed
 source, changed dimensions or a newly solid frame always counts as a
 difference. Keep exact comparisons for deterministic probes.
+
+### Detect stalls and slowdowns
+
+The six-game plan uses `present = { max_gap_seconds = 30, max_slowdown_percent = 20 }`.
+Adjust either limit per title. These example values are provisional. A
+guest crash or unexpected exit fails the scenario even when it prevents a
+later input recording or image from being saved.
+
+The Vulkan presenter counts successful frames from both the main render
+target and uploaded scanouts. It reports the first three frames and then
+samples at intervals of at least 500 ms. The longest gap includes pauses
+between samples. At the deadline the check allows for the last half-second
+of unreported frames. A gap above the configured limit fails the check.
+Investigate loading screens and static menus before diagnosing a hang.
+A guest can also present the same image continuously while logic stalls.
+Keep independent checkpoints and visible scene checks.
+
+The slowdown limit compares mean milliseconds between presents on the
+same host after the first frame. It needs at least three seconds between
+the first and last sample. Missing samples or an incompatible timing host
+make the comparison inconclusive. Use a separate run without readback
+for precise performance profiling.
 
 ### Check sound
 
 Build the trusted `ds_tone` probe and run the [audio plan](../../tools/audio_regression.example.toml)
-on a quiet Windows playback device. Loopback includes sound from other
-applications. The plan retains levels and tone measurements without
-saving the waveform.
+with a working Windows playback device. The example uses
+`audio_source = "process"` to isolate the runner and its children. The
+[Windows process loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+requires Windows build 20348 or later. Meson builds
+`tests/host/process_loopback.exe` under the emulator build directory
+when the SDK provides the activation header. The helper sends stereo
+48 kHz PCM to the runner. The plan saves measurements without the waveform.
+On older systems use `audio_source = "endpoint"`, the default. Endpoint
+loopback includes other applications. There is no automatic switch between
+sources. Collect a new baseline when changing sources.
 
 ```powershell
 uv run python tools/compatibility.py tools/audio_regression.example.toml --dashboard
@@ -157,18 +199,23 @@ For gameplay, choose limits from known good runs. For example,
 `audio = { min_active_seconds = 8, max_peak_db = -1.0, max_underruns = 0 }`
 checks activity in one-second windows, peak headroom in dBFS and complete
 audio trace counts. Each check is optional. Using only `max_underruns`
-avoids loopback and cannot establish audible output. Unavailable capture
-or an incomplete trace makes the corresponding check inconclusive.
+avoids loopback and cannot establish audible output. Unavailable capture,
+emulator fallback to silent buffers or an incomplete trace makes the
+corresponding check inconclusive. A working recording of unexpected
+silence fails the active sound and tone checks.
 
 ## Inspect progress across attempts
 
-Build the three trusted probes in `tools/regression.example.toml` to check
-controller replay, thread references and a rendered triangle and quad.
-The visual check requires a Vulkan presenter.
+Build the five trusted probes in `tools/regression.example.toml`. Each runs
+three times. The checks cover controller replay, thread references, an
+NV2A triangle and quad, D3D8 clear and swap readback, and DirectSound
+stream completion and flush callbacks. The graphics checks require a
+Vulkan presenter. Use the separate audio plan to verify audible output.
 
 ```powershell
-uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference nv2a_demo
+uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference nv2a_demo d3d_clear_present ds_stream
 uv run python tools/compatibility.py tools/regression.example.toml --diagnose --dashboard
+uv run python tools/compatibility.py tools/regression.example.toml --report-against path/to/batch.json
 ```
 
 `--diagnose` writes a local `diagnosis.json` beside each summary. It uses
@@ -178,6 +225,24 @@ to capture additional events. `--dashboard` includes diagnosis and writes
 or checkpoint, and follow the log line numbers to the first divergence.
 Check each repeat in a mixed scenario. A fixed attempt only covers the
 requested checkpoints. Keep the whole directory together for relative links.
+
+`--report-against` writes a dashboard and a `change` field per scenario in
+`batch.json`. It can compare several reproducible functional failures
+and working controls in one batch. A passing scenario that now fails a
+required check is marked regressed. Recovery of a failing checkpoint is
+marked improved. A pixel difference without an independent failure is
+marked changed for review. Inconsistent candidate results are mixed.
+Mixed passing and failing baseline attempts are rejected. Keep using
+`--baseline` for the strict gate and `--fix-target` when only one named
+failure is allowed.
+
+The dashboard separates guest startup and visible samples. Use checkpoints
+or a manual review goal for menus and gameplay. With file tracing enabled,
+the dashboard reports successful reads and writes on the guest user-data
+drive. These counts include metadata. Verify the save contents after reload
+before claiming that saving works. With HLE draw logging enabled, follow
+**Inspect draws** to the first refused draw, review hint or captured texture
+when available. See [Inspect an HLE frame](diagnose-title.md#inspect-an-hle-frame).
 
 ## Check changes before committing
 
@@ -312,6 +377,45 @@ or inconclusive evidence. Keep these records local. Report the test name,
 game, scene, renderer, repeat count and observed results in the pull request.
 Hosted CI runs host and automation tests. The game comparison runs locally
 with trusted images.
+
+## Run a local nightly comparison
+
+Keep a trusted reference build with its matching `Cxbx.dll` in a separate
+directory. Build the candidate and its process loopback helper. Build the
+six probes once with the configured nxdk and XDK tools so both emulators
+receive identical guest binaries.
+
+```powershell
+uv run python tools/xtest/xtest.py build xinput_state kernel_thread_reference nv2a_demo d3d_clear_present ds_stream ds_tone
+if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
+$run = Join-Path $env:LOCALAPPDATA ("Cxbx/nightly/" + (Get-Date -Format yyyyMMdd-HHmmss))
+uv run python tools/nightly_regression.py --exe build/src/cxbx/cxbx.exe --reference D:/reference/cxbx.exe --games D:/private/games.toml --baseline D:/private/reviewed/batch.json --out $run
+```
+
+The local command runs once. It accepts `CXBX_NIGHTLY_REFERENCE`,
+`CXBX_NIGHTLY_GAMES` and `CXBX_NIGHTLY_BASELINE` as defaults for the three
+corresponding paths. Use a new output directory each time. Open
+`summary.md` there to reach each dashboard or setup log.
+
+The five shared scenarios run three times on each build. If the reference
+is missing or fails, the candidate still gets standalone functional checks.
+The two live tone checks run independently. Silent host playback leaves
+sound quality inconclusive even when stream callbacks pass.
+
+For games, start with the six names and title IDs in the
+[game plan](../../tools/game_regression.example.toml). Replace timed inputs
+and recording flags with reviewed controller files, update the checkpoints,
+and calibrate visual frames and both timing limits. Save three passing
+replays per title with `compatibility.py --dashboard`. Inspect the stated
+gameplay goal on every attempt before selecting that batch as the baseline.
+Keep the entire batch directory, including its frame files. The nightly
+command checks all 18 saved attempts before launching the first game.
+It never promotes a candidate to a baseline.
+
+Exit 0 means every check passed. Exit 1 means a check failed, even if
+another check lacked evidence. Exit 2 means setup or evidence was incomplete.
+Omitting the private plan or its baseline keeps the game check inconclusive.
+Keep local reports private and retain reviewed references separately.
 
 ## Compare against a saved baseline
 
