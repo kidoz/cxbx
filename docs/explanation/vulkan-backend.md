@@ -58,6 +58,21 @@ heuristic can misread normalized coordinates that extend past the edge.
 The `d3d_render_to_texture` probe checks normalized sampling, wrapping and
 clamped texel coordinates.
 
+For a resident 2D texture, the renderer can hold one changed level in
+owned memory until the next draw. This applies to tightly packed,
+uncompressed pixels up to 256 KiB. For linear P8 textures with up to
+65,536 texels the renderer compares indices and the entire stage palette.
+It snapshots both on a pending update and expands them directly into
+staging memory only when the upload is needed. Rebinding the original
+bytes before drawing avoids both transfers. A different
+pending update forces the previous one into staging. Releasing the
+texture discards its pending update.
+
+Ordinary 2D uploads use a staging buffer of at least 16 MiB. When the
+buffer fills, the renderer submits the batch and waits for completion
+before reusing its memory. It tries once to grow to 32 MiB and retains
+the previous mapping if the larger allocation fails.
+
 Registered 2D A8 textures keep one byte per texel for guest locks. On upload
 the renderer expands that byte to alpha and supplies white for RGB. The
 `d3d_registered_texture` probe checks half opacity and full transparency
@@ -102,7 +117,10 @@ For consecutive vertices it starts at the requested first vertex and ends
 at the last declared attribute or skip. A registered range of at most
 64 KiB is copied with an access check for each draw. This avoids walking
 the rest of the guest allocation and keeps later guest edits visible.
-Larger ranges and indexed draws retain direct access after validation.
+Indexed draws use the span between the smallest and largest indices.
+Larger ranges retain direct access after validation. Grouped shader execution
+packs only the input registers selected by the program, plus register zero
+for the initial position. Editing a program in place refreshes the selection.
 The `d3d_vsh_translated` probe checks the first vertex offset and two
 different colors drawn from the same registered addresses.
 
@@ -116,6 +134,13 @@ swapchain together. The presenter fits the image to the physical client
 area, preserves the aspect ratio and clears unused borders to black.
 Resizing the window leaves the guest render target and readback dimensions
 unchanged. Presentation is windowed. The fullscreen setting is ignored.
+
+For a paced `Swap`, the renderer submits the final batch before waiting
+for the 60 Hz deadline. The GPU can execute during this interval. A fence
+confirms completion before the renderer reuses the command buffer, descriptors
+or staging memory and queues the presentation. Intermediate batches and
+readbacks wait for completion immediately. If no batch reaches the queue,
+the caller still observes the pacing deadline.
 
 The [frame profiler](../reference/title-run.md#frame-performance) records
 host waits and submission counts. It uses GPU timestamps when the selected
