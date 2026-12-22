@@ -37,6 +37,18 @@ static short g_mono[BUFFER_SAMPLES];
 static short g_packets[PACKETS][PACKET_FRAMES * 2];
 static DWORD g_status[PACKETS];
 
+static int marker_exists(const char* path)
+{
+    HANDLE file = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    if(file == INVALID_HANDLE_VALUE)
+    {
+        return 0;
+    }
+    CloseHandle(file);
+    return 1;
+}
+
 static VOID CALLBACK stream_callback(LPVOID stream_context, LPVOID packet_context, DWORD status)
 {
     (void)stream_context;
@@ -206,6 +218,23 @@ void __cdecl main()
     xt_chk_u32("tone.default_count", 2, props.dwMixBinCount);
     xt_chk("tone.default_volume", -600, props.MixBinVolumePairs[0].lVolume);
     xt_chk("tone.default_volume_right", -600, props.MixBinVolumePairs[1].lVolume);
+
+    // The process recorder creates the request only in a private title
+    // directory. Standalone runs retain the ordinary attachment delay.
+    if(marker_exists("T:\\tone.wait"))
+    {
+        unsigned tries = 0;
+        while(tries < 360 && !marker_exists("T:\\tone.ready"))
+        {
+            Sleep(50);
+            ++tries;
+        }
+        xt_emit(tries < 360 ? "#capture ready" : "#capture timeout");
+    }
+    else
+    {
+        Sleep(2500);
+    }
 
     // As created: the sine at its own frequency and level.
     sound(pBuffer);

@@ -27,9 +27,9 @@ stay gaps. Levels are RMS unless named peak; a full-scale sine reads -3.01 dBFS.
 import argparse
 import array
 import ctypes
+import io
 import json
 import math
-import os
 import struct
 import subprocess
 import sys
@@ -672,15 +672,19 @@ OPEN_TIMEOUT_SECONDS = 10.0
 
 
 class ProcessRecorder:
-    """Capture only this runner's process tree via the Windows test helper."""
+    """Capture the discovered guest process via the Windows test helper."""
 
-    def __init__(self, helper: Path) -> None:
+    def __init__(self, helper: Path, guest_pid: int, *, prime: bool = False) -> None:
         self.helper = helper
+        self.guest_pid = guest_pid
+        self.prime = prime
         self.process: subprocess.Popen[bytes] | None = None
         self.opened = threading.Event()
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.data = b""
         self.error = ""
+        self.started = 0.0
+        self.diagnostic = ""
 
     def _read(self) -> None:
         process = self.process
@@ -690,9 +694,16 @@ class ProcessRecorder:
                 if process.stdout.readline(64) != b"PCM16 48000 2\n":
                     self.error = "missing process audio header"
                 else:
+                    self.started = time.monotonic()
                     self.opened.set()
-                    self.data = process.stdout.read()
+                    # Longer recordings can flush while the guest is running.
+                    chunks = bytearray()
+                    reader = cast(io.BufferedReader, process.stdout)
+                    while chunk := reader.read1(8192):
+                        chunks.extend(chunk)
+                    self.data = bytes(chunks)
                 detail = process.stderr.read().decode(errors="replace").strip()
+                self.diagnostic = detail
                 if process.wait():
                     self.error = detail or "process audio helper failed"
             except OSError as exc:
@@ -703,7 +714,7 @@ class ProcessRecorder:
     def start(self, timeout: float = OPEN_TIMEOUT_SECONDS) -> None:
         try:
             self.process = subprocess.Popen(
-                [str(self.helper), str(os.getpid())],
+                [str(self.helper), str(self.guest_pid), *(["--prime"] if self.prime else [])],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -720,6 +731,7 @@ class ProcessRecorder:
         process = self.process
         if process is None or process.stdin is None:
             raise AudioCaptureError("process recording has not started")
+        elapsed = time.monotonic() - self.started
         process.stdin.close()
         self.thread.join(timeout)
         if self.thread.is_alive():
@@ -729,7 +741,13 @@ class ProcessRecorder:
             raise AudioCaptureError("process audio helper timed out")
         if self.error or not self.data or len(self.data) % 4:
             raise AudioCaptureError(self.error or "missing or truncated process audio")
-        return Recording(AudioFormat(2, 48000, "h"), self.data)
+        recording = Recording(AudioFormat(2, 48000, "h"), self.data)
+        if recording.duration_seconds + 0.5 < elapsed:
+            raise AudioCaptureError(
+                f"incomplete process audio: {recording.duration_seconds:.2f} of {elapsed:.2f} s "
+                f"{self.diagnostic}"
+            )
+        return recording
 
 
 class Recorder:

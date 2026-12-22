@@ -1,11 +1,12 @@
-# Capture the runner and emulator together on Windows build 20348 or newer.
+# Capture the guest directly on Windows build 20348 or newer.
 [[scenario]]
 name = "ds-tone"
 xbe = "../tests/suite/probes/ds_tone/bin/default.xbe"
-seconds = 25
+seconds = 34
 expect = "reboot"
 repeat = 2
 audio_source = "process"
+audio_prime = true
 env = { CXBX_KERNEL_SKIP_INIT = "1" }
 checkpoints = ["#result ds_tone verdict=PASS"]
 # Each of three finite stream packets can drain the playback queue once.

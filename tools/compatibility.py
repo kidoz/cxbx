@@ -98,6 +98,7 @@ def scenarios(
             "visual_tolerance",
             "audio",
             "audio_source",
+            "audio_prime",
             "checkpoints",
             "crc_range",
             "expect",
@@ -263,6 +264,15 @@ def scenarios(
             if s["audio_source"] not in ("endpoint", "process") or "audio" not in s:
                 raise ValueError("audio_source requires audio checks and endpoint or process")
             argv.extend(["--audio-source", s["audio_source"]])
+        if "audio_prime" in s:
+            if (
+                s["audio_prime"] is not True
+                or s.get("audio_source") != "process"
+                or not isinstance(s.get("audio"), dict)
+                or not s.get("audio", {}).get("tones")
+            ):
+                raise ValueError("audio_prime requires process capture and a tone probe")
+            argv.append("--audio-prime")
         if "audio" in s:
             audio_regression.validate(s["audio"])
             if s.get("performance") or "CXBX_TRACE_EVT_FILE" in env or "trace_trigger" in s:

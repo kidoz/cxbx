@@ -681,6 +681,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=None, help="base output dir (default: tools/run)")
     ap.add_argument("--source-root", type=Path, help="checkout used to build the emulator")
     ap.add_argument("--audio-tones", type=Path, help="check ordered tones from probe TOML")
+    ap.add_argument(
+        "--audio-prime", action="store_true", help="coordinate isolated tone probe startup"
+    )
     ap.add_argument("--audio-source", choices=("endpoint", "process"), default="endpoint")
     ap.add_argument("--audio-min-active-seconds", type=int)
     ap.add_argument("--audio-max-peak-db", type=float)
@@ -741,6 +744,10 @@ def main(argv: list[str] | None = None) -> int:
         for key in ("min_active_seconds", "max_peak_db", "max_underruns")
         if (value := getattr(args, "audio_" + key)) is not None
     }
+    if args.audio_prime and not (
+        args.audio_tones and args.audio_source == "process" and args.isolated_data
+    ):
+        die("--audio-prime needs process capture, --audio-tones and --isolated-data")
     try:
         if args.audio_tones:
             audio_checks["tones"], expected_tones = audio_regression.tones(args.audio_tones)
@@ -925,6 +932,15 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         if k in env
     }
 
+    tone_dirs = []
+    if args.audio_prime:
+        # The XDK probe can mount T: under the zero ID during early boot.
+        # Only use this launch's private storage, never the user's saves.
+        for key in {title_key, "00000000"}:
+            storage = temp / "TDATA" / key
+            storage.mkdir(parents=True, exist_ok=True)
+            (storage / "tone.wait").touch()
+            tone_dirs.append(storage)
     cmd = [str(exe), "--run", str(xbe), "--log", str(logpath)]
     print(f"run_title: {xbe.parent.name}")
     print(f"  exe      : {exe}")
@@ -940,14 +956,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     # Endpoint loopback may include other applications.
     recorder: audio_level.Recorder | audio_level.ProcessRecorder | None = None
     audio_error: str | None = None
-    if args.audio_levels:
-        recorder = (
-            audio_level.ProcessRecorder(
-                exe.resolve().parent.parent.parent / "tests/host/process_loopback.exe"
-            )
-            if args.audio_source == "process"
-            else audio_level.Recorder()
-        )
+    if args.audio_levels and args.audio_source == "endpoint":
+        recorder = audio_level.Recorder()
         try:
             recorder.start()
         except audio_level.AudioCaptureError as error:
@@ -981,6 +991,27 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         print(f"  guest pid    {guest if guest else '(not found -- window shots disabled)'}")
         if guest is None and p.poll() is not None:
             print("  WARNING: launcher exited before child discovery. Check run.log.")
+
+        if args.audio_levels and args.audio_source == "process":
+            # Target the process that owns the render stream. Capturing the
+            # Python runner before the guest exists can return only silence.
+            if guest is None or p.poll() is not None:
+                audio_error = "no live guest found for process audio"
+            else:
+                recorder = audio_level.ProcessRecorder(
+                    exe.resolve().parent.parent.parent / "tests/host/process_loopback.exe",
+                    guest,
+                    prime=args.audio_prime,
+                )
+                try:
+                    recorder.start(
+                        timeout=16 if args.audio_prime else audio_level.OPEN_TIMEOUT_SECONDS
+                    )
+                except audio_level.AudioCaptureError as error:
+                    recorder, audio_error = None, str(error)
+                else:
+                    for storage in tone_dirs:
+                        (storage / "tone.ready").touch()
 
         # Schedule shots evenly across the run; always sample near the end too.
         shot_times: list[float] = []
@@ -1058,8 +1089,15 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                 except OSError as error:
                     audio["error"] = str(error)
 
+    if isinstance(recorder, audio_level.ProcessRecorder) and recorder.diagnostic:
+        audio["capture_diagnostic"] = recorder.diagnostic
     n_frames = collect_dumps(frames_dir, temp) if args.dump_frames else 0
     log_summary = summarize_log(logpath, tuple(args.checkpoint))
+    if args.audio_prime and not log_summary.get("capture_ready"):
+        audio.update(
+            recorded=False,
+            error=audio.get("error") or "tone probe did not confirm capture readiness",
+        )
     symbols_path: Path | None = None
     if not args.no_symbols:
         symbols_path = write_symbol_sidecar(outdir, xbe, logpath, repo)
@@ -1126,6 +1164,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "capture_frame": args.capture_pushbuffer,
             "audio_levels": args.audio_levels,
             **({"audio_source": "process"} if args.audio_source == "process" else {}),
+            **({"audio_prime": True} if args.audio_prime else {}),
             **({"audio_checks": args.audio_checks} if args.audio_checks else {}),
         },
         "launcher_exit": launcher_exit,

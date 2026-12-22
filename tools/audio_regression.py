@@ -67,7 +67,7 @@ def check(run: Row) -> tuple[list[str], list[str]]:
             missing.append(silent)
             return missing, failures
         if not audio.get("recorded") or not audio.get("duration_seconds"):
-            missing.append("missing audio capture")
+            missing.append(audio.get("error") or "missing audio capture")
             return missing, failures
         for key, field in (("min_active_seconds", "active_seconds"), ("max_peak_db", "peak_db")):
             if key not in policy:

@@ -2,7 +2,8 @@ if not build_host_asan
   audio_cpp = meson.get_compiler('cpp')
   if audio_cpp.has_header('audioclientactivationparams.h', prefix : '#include <windows.h>')
     executable('process_loopback', 'process_loopback.cpp',
-      dependencies : [audio_cpp.find_library('mmdevapi'), audio_cpp.find_library('ole32')])
+      dependencies : [audio_cpp.find_library('mmdevapi'), audio_cpp.find_library('ole32'),
+                      audio_cpp.find_library('avrt')])
   endif
 
   launcher_session_test = executable(

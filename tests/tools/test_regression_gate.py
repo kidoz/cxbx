@@ -30,6 +30,25 @@ def sine(third: float) -> audio_level.Recording:
 
 
 class AudioRegressionTests(unittest.TestCase):
+    def test_primed_capture_requires_helper_readiness(self) -> None:
+        for header in (b"PCM16 48000 2\n", b""):
+            helper = Mock(
+                stdin=io.BytesIO(),
+                stdout=io.BytesIO(header + bytes(480)),
+                stderr=io.BytesIO(b"prime_ms=3150"),
+            )
+            helper.wait.return_value = 0
+            with patch("audio_level.subprocess.Popen", return_value=helper) as spawn:
+                recorder = audio_level.ProcessRecorder(Path("helper"), 1234, prime=True)
+                if header:
+                    recorder.start()
+                    self.assertEqual(len(recorder.stop().pcm), 480)
+                else:
+                    with self.assertRaises(audio_level.AudioCaptureError):
+                        recorder.start()
+                self.assertEqual(spawn.call_args.args[0], ["helper", "1234", "--prime"])
+                self.assertEqual(recorder.diagnostic, "prime_ms=3150")
+
     def test_process_loopback_delivers_pcm_and_rejects_truncation(self) -> None:
         pcm = struct.pack("<hh", 100, -100) * 64
         for data in (pcm, pcm[:-1]):
@@ -39,9 +58,10 @@ class AudioRegressionTests(unittest.TestCase):
                 stderr=io.BytesIO(),
             )
             helper.wait.return_value = 0
-            with patch("audio_level.subprocess.Popen", return_value=helper):
-                capture = audio_level.ProcessRecorder(Path("test-helper"))
+            with patch("audio_level.subprocess.Popen", return_value=helper) as spawn:
+                capture = audio_level.ProcessRecorder(Path("test-helper"), 1234)
                 capture.start()
+                self.assertEqual(spawn.call_args.args[0], ["test-helper", "1234"])
                 if data == pcm:
                     recording = capture.stop()
                     self.assertEqual(recording.format, audio_level.AudioFormat(2, 48000, "h"))
@@ -57,6 +77,20 @@ class AudioRegressionTests(unittest.TestCase):
         self.assertEqual(audio_regression.check(run), (["host playback unavailable"], []))
         run["settings"]["audio_checks"] = {"max_underruns": 0}
         self.assertEqual(audio_regression.check(run), ([], []))
+
+    def test_process_loopback_detects_lost_whole_packets(self) -> None:
+        helper = Mock(
+            stdin=io.BytesIO(),
+            stdout=io.BytesIO(b"PCM16 48000 2\n" + bytes(192000)),
+            stderr=io.BytesIO(),
+        )
+        helper.wait.return_value = 0
+        with patch("audio_level.subprocess.Popen", return_value=helper):
+            capture = audio_level.ProcessRecorder(Path("test-helper"), 1234)
+            capture.start()
+            capture.started -= 3
+            with self.assertRaisesRegex(audio_level.AudioCaptureError, "incomplete process audio"):
+                capture.stop()
 
     def report(self, third: float = 0.0) -> dict[str, Any]:
         wave = sine(third)
@@ -108,6 +142,9 @@ class AudioRegressionTests(unittest.TestCase):
 
     def test_missing_audio_cannot_pass(self) -> None:
         run = self.report()
+        issue = "incomplete process audio: 8.44 of 13.62 s"
+        interrupted = {**run, "audio": {"recorded": False, "error": issue}}
+        self.assertEqual(audio_regression.check(interrupted), ([issue], []))
         for key in ("recorded", "tone_checks", "peak_db", "active_seconds"):
             with self.subTest(key=key):
                 copy = dict(run["audio"])
