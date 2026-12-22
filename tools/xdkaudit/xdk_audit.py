@@ -76,12 +76,18 @@ def parse_xbe_libraries(path: Path) -> list[dict[str, Any]]:
         data = path.read_bytes()
     except OSError as exc:
         raise AuditError(f"cannot read XBE: {path}") from exc
+    return library_versions(data, path)
+
+
+def library_versions(data: bytes, path: Path) -> list[dict[str, Any]]:
     if len(data) < 0x16C or data[:4] != b"XBEH":
         raise AuditError(f"invalid XBE header: {path}")
 
     image_base = struct.unpack_from("<I", data, 0x104)[0]
     count = struct.unpack_from("<I", data, 0x160)[0]
     versions_address = struct.unpack_from("<I", data, 0x164)[0]
+    if not count:
+        return []
     if versions_address < image_base:
         raise AuditError(f"invalid XBE library-version address: {path}")
     versions_offset = versions_address - image_base

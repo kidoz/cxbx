@@ -299,8 +299,11 @@ The [documentation index](docs/README.md) organizes the docs by reader need:
 ## Contributing
 
 Good contributions are narrow, testable, and preserve the current Meson build.
-For emulator behavior changes, prefer adding or updating a conformance probe so
-the expected behavior is captured in a repeatable way.
+For each emulation fix, include a focused regression test and verify at least
+one previously working scene in a different game. Record the failure before
+the fix, the expected result afterwards, and what stayed unchanged in the
+control. The [cross-game regression guide](docs/how-to/compare-title-runs.md#check-an-emulation-fix-in-one-session)
+shows how to run these checks together. Keep game files and private logs local.
 
 Before submitting changes:
 

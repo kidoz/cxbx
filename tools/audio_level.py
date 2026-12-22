@@ -777,6 +777,7 @@ class ToneExpectation:
     rel_to: str | None = None
     rel_db: tuple[float, float] | None = None
     balance_db: tuple[float, float] | None = None
+    max_thd_percent: float | None = None
 
 
 def _span(
@@ -808,6 +809,7 @@ def parse_tone_expectations(raw: Sequence[Any]) -> list[ToneExpectation]:
         "rel_tol",
         "balance_db",
         "balance_tol",
+        "max_thd_percent",
     }
     out: list[ToneExpectation] = []
     for entry in raw:
@@ -822,6 +824,11 @@ def parse_tone_expectations(raw: Sequence[Any]) -> list[ToneExpectation]:
         if ("rel_to" in entry) != ("rel_db" in entry):
             raise ValueError(f"audio_tone {name!r}: rel_db and rel_to go together")
         hz = float(entry["hz"])
+        limit = entry.get("max_thd_percent")
+        if limit is not None and (
+            type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0
+        ):
+            raise ValueError(f"audio_tone {name!r}: invalid max_thd_percent")
         if not math.isfinite(hz) or hz <= 0.0:
             raise ValueError(f"audio_tone {name!r}: hz must be a positive number")
         out.append(
@@ -833,6 +840,7 @@ def parse_tone_expectations(raw: Sequence[Any]) -> list[ToneExpectation]:
                 rel_to=str(entry["rel_to"]) if "rel_to" in entry else None,
                 rel_db=_span(entry, "rel_db", "rel_tol", 1.5),
                 balance_db=_span(entry, "balance_db", "balance_tol", 1.5),
+                max_thd_percent=limit,
             )
         )
     names = {expectation.name for expectation in out}
@@ -854,6 +862,22 @@ def _range_text(span: tuple[float, float]) -> str:
     return f"[{span[0]:g}, {span[1]:g}]"
 
 
+def harmonic_distortion(channel: Sequence[float], rate: int, hz: float) -> float | None:
+    """Estimate percent distortion from harmonics 2 through 5 of a steady sine."""
+    n = len(channel)
+    if hz <= 0 or hz * n < 10 * rate or 2 * hz >= rate / 2:
+        return None
+    # Window the segment so a partial cycle does not look like a harmonic.
+    window = [v * (0.5 - 0.5 * math.cos(2 * math.pi * i / n)) for i, v in enumerate(channel)]
+    fundamental = goertzel_power(window, rate, hz)
+    if fundamental <= 0:
+        return None
+    harmonics = math.fsum(
+        max(0.0, goertzel_power(window, rate, k * hz)) for k in range(2, 6) if k * hz < rate / 2
+    )
+    return 100 * math.sqrt(harmonics / fundamental)
+
+
 def check_tones(
     recording: Recording,
     expectations: Sequence[ToneExpectation],
@@ -866,6 +890,9 @@ def check_tones(
     """
     segments = recording.segments(threshold_db)
     matched = list(zip(segments, expectations, strict=False))
+    samples = (
+        recording.samples() if any(e.max_thd_percent is not None for e in expectations) else None
+    )
     same_count = len(segments) == len(expectations)
     lines = [
         f"AUDIO segments expect={len(expectations)} got={len(segments)} "
@@ -879,6 +906,18 @@ def check_tones(
             + ("PASS" if abs(segment.hz - expectation.hz) <= tolerance else "FAIL")
         )
         level = segment.level_db
+        if expectation.max_thd_percent is not None and samples is not None:
+            rate, stride = recording.format.sample_rate, recording.format.channels
+            start = round(segment.start_seconds * rate) * stride + segment.levels_db.index(level)
+            end = round(segment.end_seconds * rate) * stride
+            distortion = harmonic_distortion(samples[start:end:stride], rate, segment.hz)
+            limit = expectation.max_thd_percent
+            if distortion is None:
+                lines.append(f"AUDIO {name} thd_percent unmeasurable FAIL")
+            else:
+                lines.append(
+                    _line(name, "thd_percent", f"<={limit:g}", distortion, distortion <= limit)
+                )
         if expectation.db is not None:
             lines.append(
                 _line(

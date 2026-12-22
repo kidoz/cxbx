@@ -1,0 +1,19 @@
+# Build the two suite probes before running this plan. Paths are relative to this file.
+[[scenario]]
+name = "directory"
+xbe = "../tests/suite/probes/fileio_directory/bin/default.xbe"
+seconds = 10
+repeat = 2
+expect = "reboot"
+checkpoints = ["FIO| querydir", "FIO| dup", "#result fileio_directory verdict=PASS"]
+env = { CXBX_FILEIO_TRACE = "1" }
+
+[[scenario]]
+name = "pad"
+xbe = "../tests/suite/probes/xinput_state/bin/default.xbe"
+seconds = 10
+repeat = 2
+expect = "reboot"
+checkpoints = ["timed input injection active", "#result xinput_state verdict=PASS"]
+input = [[0, 4, 255], [3000, 0]]
+env = { CXBX_KERNEL_SKIP_INIT = "1", CXBX_INPUT_MASK_SEQUENCE = "1,1,0,1", CXBX_HLE_TRACE = "1" }

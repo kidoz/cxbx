@@ -42,7 +42,8 @@ def derive_name(expr: str) -> str | None:
 
 
 def load_thunks() -> dict[int, str]:
-    text = open(THUNK, encoding="utf-8", errors="replace").read()
+    with open(THUNK, encoding="utf-8", errors="replace") as stream:
+        text = stream.read()
     tbl = text[text.index("KernelThunkTable[367]") :]
     out: dict[int, str] = {}
     for m in re.finditer(r"\(uint32\)\s*(.+?),\s*//\s*0x[0-9A-Fa-f]+\s*\((\d+)\)", tbl):

@@ -1,0 +1,11 @@
+# Use the default Windows playback device in a quiet session.
+[[scenario]]
+name = "ds-tone"
+xbe = "../tests/suite/probes/ds_tone/bin/default.xbe"
+seconds = 25
+expect = "reboot"
+repeat = 2
+env = { CXBX_KERNEL_SKIP_INIT = "1" }
+checkpoints = ["#result ds_tone verdict=PASS"]
+# Each of three finite stream packets can drain the playback queue once.
+audio = { tones = "../tests/suite/probes/ds_tone/probe.toml", min_active_seconds = 8, max_peak_db = -1.0, max_underruns = 3 }

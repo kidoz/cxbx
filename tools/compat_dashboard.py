@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: MIT
+"""Render an offline compatibility dashboard from the current batch."""
+
+from html import escape
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+type Row = dict[str, Any]
+
+
+def details(run: Row, report: Row) -> Row:
+    findings = []
+    for finding in report["findings"]:
+        text = finding["kind"]
+        evidence = finding["evidence"]
+        if isinstance(evidence, dict) and "eip" in evidence:
+            text += f" at {evidence['eip']} · {evidence['location']}"
+            if frames := evidence.get("stack", {}).get("frames"):
+                text += f" · return 0x{frames[0]['return_address']:08X}"
+        elif text == "file observation" and isinstance(evidence, dict):
+            text = f"L{evidence['line']} · {evidence['op']} {evidence.get('path', '')}"
+            if evidence.get("status"):
+                text += f" · {evidence['status']}"
+            if "len" in evidence and "info" in evidence:
+                text += f" · {evidence['info']} / {evidence['len']} bytes"
+        findings.append(text)
+    counts = report["trace"].get("counts", {})
+    if "media_overlay_update" in counts:
+        findings.append(
+            f"Overlay · {counts.get('media_present', 0)} presents / "
+            f"{counts['media_overlay_update']} updates"
+        )
+    if "audio_packet_queued" in counts:
+        findings.append(
+            f"Audio · {counts.get('audio_packet_completed', 0)} completed / "
+            f"{counts['audio_packet_queued']} queued"
+        )
+    return {
+        "findings": findings,
+        "milestones": report["progress"]["milestones"],
+        "missing": report["progress"]["first_missing"],
+        "shot": run.get("representative_shot"),
+        "drops": report["trace"].get("dropped"),
+    }
+
+
+def link(root: Path, path: Path, label: str, *, thumbnail: bool = False) -> str:
+    try:
+        relative = path.resolve().relative_to(root.resolve())
+        if not path.is_file():
+            return ""
+    except OSError, ValueError, RuntimeError:
+        return ""
+    url = quote(relative.as_posix())
+    content = f'<img loading="lazy" src="{url}" alt="Capture">' if thumbnail else escape(label)
+    return f'<a href="{url}">{content}</a>'
+
+
+def render_row(folder: Path, attempt: Row) -> str:
+    trial = folder / attempt["directory"]
+    run = (folder / attempt.get("summary", "")).parent
+    links = [link(folder, trial / "runner.txt", "Runner")]
+    if "summary" in attempt:
+        for name in ("summary.json", "run.log", "diagnosis.json", "trace.html", "controller.toml"):
+            links.append(link(folder, run / name, name))
+    info = attempt.get("diagnosis", {})
+    shot = info.get("shot")
+    preview = link(folder, run / shot, "", thumbnail=True) if shot else ""
+    for frame in attempt.get("visual_frames", []):
+        preview += link(folder, run / frame, "", thumbnail=True)
+    status = attempt["status"]
+    color = (
+        "ok" if status == "pass" else "bad" if status in {"error", "fail", "different"} else "warn"
+    )
+    comparison = attempt.get("comparison", {})
+    notes = [*info.get("findings", []), *comparison.get("reasons", [])]
+    if goal := attempt.get("review_goal"):
+        notes.insert(0, f"Check manually for {goal}")
+    notes.extend(attempt.get("visual_issues", []))
+    if issue := attempt.get("replay_issue"):
+        notes.append(issue)
+    if audio := attempt.get("audio"):
+        if audio.get("active_seconds") is not None:
+            notes.append(f"Audio active {audio['active_seconds']} s, peak {audio['peak_db']} dBFS")
+        if audio.get("underruns") is not None:
+            notes.append(f"Audio underruns {audio['underruns']}")
+        notes.extend(attempt.get("audio_issues", []))
+    if "error" in attempt:
+        notes.insert(0, attempt["error"])
+    if changes := comparison.get("changes"):
+        if diff := changes.get("visual"):
+            notes.append(
+                f"Present {diff['frame']} changed in {len(diff['changed_tiles_xy'])}/64 tiles"
+            )
+            if "outlier_pixels" in diff:
+                notes.append(
+                    f"{diff['outlier_pixels']} pixels over tolerance, largest channel change "
+                    f"{diff['max_channel_delta']}"
+                )
+        notes.append(f"Changed fields · {', '.join(changes)}")
+    if info.get("drops") is not None:
+        notes.append(f"Trace drops · {info['drops']}")
+    progress = "".join(
+        f"<div><small>L{int(m['line'])}</small> {escape(m['marker'])}</div>"
+        for m in info.get("milestones", [])
+    )
+    if info.get("missing"):
+        progress += f'<div class="bad">Missing · {escape(info["missing"])}</div>'
+    timing = attempt.get("timing", {}).get("frame")
+    times = f"{timing['median']:.2f} / {timing['p95']:.2f}" if timing else "—"
+    evidence = "".join(f"<div>{escape(item)}</div>" for item in notes)
+    return f"""<tr data-status="{escape(status)}">
+<td><strong>{escape(attempt["name"])}</strong> #{attempt["attempt"]}<div>{preview}</div></td>
+<td><b class="{color}">{escape(status)}</b> {escape(comparison.get("verdict", ""))}
+<div>{escape(attempt.get("outcome", ""))}</div></td>
+<td>{progress or "—"}</td><td>{times}</td>
+<td>{evidence}<nav>{" ".join(links)}</nav></td></tr>"""
+
+
+def write(folder: Path, batch: Row) -> None:
+    attempts = batch["attempts"]
+    cards = {
+        "Scenarios": len(batch["scenarios"]),
+        "Attempts passed": f"{sum(a['status'] == 'pass' for a in attempts)} / {len(attempts)}",
+        "Verified fixes": sum(a.get("comparison", {}).get("verdict") == "fixed" for a in attempts),
+        "Mixed results": sum(s["mixed"] for s in batch["scenarios"].values()),
+    }
+    metrics = "".join(
+        f"<section>{key}<strong>{value}</strong></section>" for key, value in cards.items()
+    )
+    options = "".join(
+        f"<option>{escape(s)}</option>" for s in sorted({a["status"] for a in attempts})
+    )
+    rows = "".join(render_row(folder, a) for a in attempts)
+    (folder / "dashboard.html").write_text(
+        HEAD
+        + f"""
+<header><h1>Compatibility runs</h1><a href="batch.json">Batch JSON</a></header>
+<aside>{metrics}</aside>
+<form onsubmit="return false">
+<input type="search" aria-label="Search runs" placeholder="Search runs">
+<select aria-label="Status"><option value="">All statuses</option>{options}</select>
+<output></output></form>
+<main><table><thead><tr><th>Scenario</th><th>Result</th><th>Progress</th>
+<th>Median / p95<br>frame time, ms</th><th>Evidence</th></tr></thead>
+<tbody>{rows}</tbody></table></main>"""
+        + FILTER,
+        encoding="utf-8",
+    )
+
+
+HEAD = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cxbx compatibility runs</title>
+<style>
+*{box-sizing:border-box}body{margin:4vw auto;padding:0 3vw;max-width:1480px;
+background:#111822;color:#e4edf5;font:15px/1.55 system-ui}
+header,aside,form,nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:clamp(23px,3vw,34px)}
+section,input,select{background:#1a2736;border:1px solid #334358;border-radius:8px;
+color:inherit;padding:10px 15px;font:inherit}section{flex:1;min-width:145px;color:#b1c3d6}
+section strong{display:block;color:white;font-size:26px;font-variant-numeric:tabular-nums}
+form{margin:24px 0}main{overflow:auto}table{width:100%;border-collapse:collapse}
+th,td{text-align:left;vertical-align:top;padding:14px;border-bottom:1px solid #334358}
+th{white-space:nowrap}td{min-width:140px;max-width:380px;overflow-wrap:anywhere}
+th,small,output{color:#a7bbcf}small{font-family:monospace}
+a{color:#88ceff;text-underline-offset:3px}nav{gap:4px 12px;font-size:13px;margin-top:8px}
+img{width:142px;max-height:105px;object-fit:contain;margin-top:8px;border-radius:5px}
+.ok{color:#67e7bc}.bad{color:#ff998b}.warn{color:#fdd080}
+</style><body>"""
+
+FILTER = """<script>
+const form=document.querySelector('form'), rows=document.querySelectorAll('tbody tr');
+function update(){
+ const [search,status,count]=form.elements;
+ let shown=0;
+ for(const row of rows){
+   row.hidden=(status.value && row.dataset.status!==status.value) ||
+     !row.textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+   if(!row.hidden) shown++;
+ }
+ count.value=shown+' of '+rows.length+' attempts';
+}
+form.addEventListener('input',update);update();
+</script></body></html>"""

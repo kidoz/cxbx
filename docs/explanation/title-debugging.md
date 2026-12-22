@@ -22,15 +22,29 @@ compares PFIFO commands, PGRAPH checkpoints, and a bounded set of pixel
 operations without booting the title. Its reference defines the supported
 boundary and exit codes.
 
-## Planned tooling
+The [title comparison workflow](../how-to/compare-title-runs.md) adds
+repeatable scenarios and offline comparisons. It checks image identity,
+settings and progress before interpreting frame or timing differences.
+Historical runs with missing provenance can still supply diagnostic evidence.
 
-The following are development directions, not available commands.
+## Host trace analysis
 
-### Manifest comparison
+The native recorder already captures typed arguments and local sequence
+numbers. The [trace report](../how-to/inspect-host-traces.md) reuses the
+generated registry and decodes continuation groups before selecting a window.
+Both the full decoder and the report validate producer order before merging
+timestamps for display. The report retains aggregate counts, selected
+highlights and a bounded window. Formatting takes place offline, so enabling
+the report adds no work to the emulator's event producers.
 
-Compare two `summary.json` files by aligned frame CRC, draw count, faults, and
-representative-image metrics. This should become the title-level CI verdict and
-the predicate for automated `git bisect run`.
+This design follows [QEMU's use of generated event definitions for offline
+analysis](https://www.qemu.org/docs/master/devel/tracing.html) and draws on
+[apitrace's call trimming and trace comparisons](https://github.com/apitrace/apitrace/blob/master/docs/USAGE.markdown).
+CXBX compares one selected producer at a time because draining multiple
+threads can change the order of unrelated events. The first changed argument
+provides a location for a debugger or a smaller conformance probe.
+
+## Further development
 
 ### State diffs at the first divergent draw
 

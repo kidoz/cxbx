@@ -73,6 +73,7 @@ Self-test: `python tools/oovpa/xdklib.py --self-test`.
 - `scan_oovpa.py` — run the in-tree OOVPA tables against an XBE and report
   OK/MISS/ambiguous per signature (coverage report; feeds
   `cxbxdbg symbols --missing`).
-- `xbe_api_usage.py` — find every call/jmp edge from game code into each
-  statically-linked library section: the entry points the title actually uses
-  (and therefore the only ones HLE must patch).
+- `xbe_api_usage.py --kernel IMAGE` lists static kernel imports. Add
+  `--section NAME` to estimate direct calls and jumps into that section with
+  optional Capstone. Static sites can include dead code and miss indirect
+  calls. [Join these results with runtime evidence](../../docs/how-to/compare-title-runs.md).

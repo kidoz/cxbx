@@ -1,73 +1,30 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""
-xbe_api_usage - which library APIs does a title actually call?
+"""Estimate cross-section direct CALL and JMP sites in a linked XBE.
 
-An XDK title statically links its libraries, so there is no import table to read:
-the D3D/DSOUND/XAPI entry points are just addresses inside the XBE, reached by
-direct CALLs from the game's own code. This walks that edge.
-
-For each library code section (D3D, DSOUND, XGRPH, ...), it finds every site OUTSIDE
-that section which CALLs or JMPs into it. Those targets are the library's real entry
-points -- the functions the game actually uses. Everything else in the section is
-internal: helpers only ever reached from within the library, which the HLE never has
-to patch because guest code never calls them directly.
-
-That distinction is what makes the LTCG coverage problem tractable. tools/oovpa
-can locate ~111 D3D functions, but a title only calls a fraction of them, and only
-the called ones must be patched: once CreateDevice is HLE'd the guest's own D3D
-globals are never initialised, so a called-but-unpatched function faults -- while an
-uncalled one is harmless dead code.
-
-Cross-reference with --located (addresses where the table's OOVPAs resolve, from
-scan_oovpa.py --located-out) to get the exact gap: entry points the game calls
-that are NOT yet covered.
-
-    python xbe_api_usage.py "other/games/Samurai Showdown V/default.xbe" \\
-        [--section D3D] [--located addrs.txt] [--kernel]
+Static sites are leads. Indirect calls, compiler folding, data in executable
+sections and nonstandard function alignment limit the estimate. Use --located
+to include known targets even without padding or alignment. --kernel alone
+lists static import ordinals without needing a disassembler.
 """
 
 import argparse
-import struct
 import sys
 from collections import Counter
 from pathlib import Path
 
-from capstone import CS_ARCH_X86, CS_MODE_32, Cs
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from xbe_metadata import Image
 
-MD = Cs(CS_ARCH_X86, CS_MODE_32)
 INT3 = 0xCC
 BRANCH = ("call", "jmp")
 
 
-class Xbe:
-    base: int  # struct.unpack_from yields Any; pin the header scalars
-    kernel_thunk: int
-
+class Xbe(Image):
     def __init__(self, path: Path) -> None:
-        d = path.read_bytes()
-        if d[:4] != b"XBEH":
-            sys.exit(f"{path.name}: not an XBE")
-        self.path = path
-        (self.base,) = struct.unpack_from("<I", d, 0x104)
-        (size,) = struct.unpack_from("<I", d, 0x10C)
-        (nsec,) = struct.unpack_from("<I", d, 0x11C)
-        (psec,) = struct.unpack_from("<I", d, 0x120)
-        (self.kernel_thunk,) = struct.unpack_from("<I", d, 0x158)
-
-        img = bytearray(size)
-        self.sections: dict[str, tuple[int, int]] = {}
-        off = psec - self.base
-        for i in range(nsec):
-            h = d[off + 0x38 * i : off + 0x38 * (i + 1)]
-            vaddr, vsize, raw, rawsize = struct.unpack_from("<IIII", h, 4)
-            (pname,) = struct.unpack_from("<I", h, 0x14)
-            end = d.find(b"\0", pname - self.base)
-            name = d[pname - self.base : end].decode("ascii", "replace")
-            n = min(rawsize, len(d) - raw)
-            img[vaddr - self.base : vaddr - self.base + n] = d[raw : raw + n]
-            self.sections[name] = (vaddr, vaddr + vsize)
-        self.data = bytes(img)
+        super().__init__(path)
+        self.data = self.mapped()
+        self.sections = {s.name: (s.address, s.address + s.length) for s in self.regions}
 
     def va(self, off: int) -> int:
         return self.base + off
@@ -77,22 +34,28 @@ class Xbe:
 
 
 def scan_calls(
-    xbe: Xbe, target: tuple[int, int], exclude: tuple[int, int]
+    xbe: Xbe, target: tuple[int, int], exclude: tuple[int, int], known: set[int] | None = None
 ) -> list[tuple[int, int, str]]:
     """Every (caller_va, target_va) where code outside `exclude` branches into
     `target`. Linear disassembly of an entire image mis-decodes some data, so a hit
     is only trusted when the target lands on a plausible function start -- i.e. the
-    byte before it is int3 padding, or the target is 16-byte aligned (MSVC aligns
-    every function entry). That filters the noise a raw rel32 scan would produce."""
+    target is known, follows int3 padding or is 16-byte aligned."""
+    from capstone import CS_ARCH_X86, CS_MODE_32, Cs
+
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.skipdata = True
     lo, hi = target
     ex_lo, ex_hi = exclude
     hits: list[tuple[int, int, str]] = []
 
-    for name, (s_lo, s_hi) in xbe.sections.items():
+    for section in xbe.regions:
+        if not section.executable:
+            continue
+        name, s_lo, s_hi = section.name, section.address, section.address + section.length
         if s_lo >= ex_lo and s_hi <= ex_hi:
             continue  # inside the library itself: not a caller
         blob = xbe.data[xbe.off(s_lo) : xbe.off(s_hi)]
-        for ins in MD.disasm(blob, s_lo):
+        for ins in md.disasm(blob, s_lo):
             if ins.mnemonic not in BRANCH:
                 continue
             op = ins.op_str.strip()
@@ -106,7 +69,7 @@ def scan_calls(
                 continue
             o = xbe.off(tgt)
             plausible = (tgt % 16 == 0) or (o > 0 and xbe.data[o - 1] == INT3)
-            if plausible:
+            if plausible or (known is not None and tgt in known):
                 hits.append((ins.address, tgt, name))
     return hits
 
@@ -125,11 +88,23 @@ def main() -> int:
         help="file of 0x-addresses already covered by an OOVPA table; reports the uncovered gap",
     )
     ap.add_argument(
-        "--kernel", action="store_true", help="also dump the kernel import ordinals the title links"
+        "--kernel",
+        action="store_true",
+        help="list kernel imports only, or combine with --section for disassembly",
     )
     args = ap.parse_args()
 
-    xbe = Xbe(Path(args.xbe))
+    try:
+        xbe = Xbe(Path(args.xbe))
+        if args.kernel:
+            ordinals = xbe.imports()
+            if ordinals is None:
+                ap.error("kernel import table could not be located")
+            print("Kernel imports:", *ordinals)
+            if not args.section and not args.located:
+                return 0
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
     print(f"{Path(args.xbe).parent.name}  base=0x{xbe.base:08X}")
 
     # Default to the XDK library sections (the game's own code lives in .text).
@@ -148,7 +123,10 @@ def main() -> int:
         if sec not in xbe.sections:
             continue
         lo, hi = xbe.sections[sec]
-        hits = scan_calls(xbe, (lo, hi), (lo, hi))
+        try:
+            hits = scan_calls(xbe, (lo, hi), (lo, hi), located)
+        except ImportError:
+            ap.error("disassembly requires optional capstone. Use --kernel alone for imports")
         targets = Counter(t for _c, t, _s in hits)
         callers_by_sec = Counter(s for _c, _t, s in hits)
 
@@ -162,7 +140,7 @@ def main() -> int:
             covered = [t for t in targets if t in located]
             missing = [t for t in targets if t not in located]
             print(f"    COVERED by the OOVPA table : {len(covered)}")
-            print(f"    NOT COVERED (must patch)   : {len(missing)}")
+            print(f"    NOT COVERED (candidate)   : {len(missing)}")
             if missing:
                 print("    uncovered entry points, by call count:")
                 for t in sorted(missing, key=lambda t: -targets[t]):
@@ -172,9 +150,6 @@ def main() -> int:
             for t, n in targets.most_common(40):
                 print(f"       0x{t:08X}  called {n:4d}x")
 
-    if args.kernel:
-        print(f"\n=== kernel thunk table @ 0x{xbe.kernel_thunk:08X} (XOR-encoded)")
-        print("    (ordinals resolve at load; see cxbxdbg thunks)")
     return 0
 
 

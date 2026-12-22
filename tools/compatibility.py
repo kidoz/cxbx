@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Run explicitly listed trusted XBEs serially and compare repeated scenarios."""
+
+import argparse
+import contextlib
+import importlib.util
+import json
+import math
+import os
+import statistics
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import audio_regression
+import compare_runs
+import compat_dashboard
+import diagnose
+import run_title
+import tool_config
+import trace_analysis
+import trace_report
+import visual_frames
+from xbe_metadata import Image
+
+type Row = dict[str, Any]
+
+
+sequence = run_title.controller_sequence
+
+
+def scenarios(path: Path) -> list[Row]:
+    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    if set(data) != {"scenario"} or not isinstance(data["scenario"], list) or not data["scenario"]:
+        raise ValueError("expected [[scenario]] entries")
+    rows: list[Row] = []
+    for s in data["scenario"]:
+        if not isinstance(s, dict) or set(s) - {
+            "name",
+            "xbe",
+            "seconds",
+            "shots",
+            "profile",
+            "env",
+            "input",
+            "poll_input",
+            "controller",
+            "record_pad",
+            "title_id",
+            "review_goal",
+            "visual_frames",
+            "visual_tolerance",
+            "audio",
+            "checkpoints",
+            "crc_range",
+            "expect",
+            "no_title_profile",
+            "repeat",
+            "performance",
+            "trace",
+            "trace_trigger",
+            "compact_mmio",
+        }:
+            raise ValueError("unknown scenario option")
+        name = s["name"]
+        if not isinstance(name, str) or not name.strip() or any(name == r["name"] for r in rows):
+            raise ValueError("scenario names must be nonempty and unique")
+        xbe = (path.parent / s["xbe"]).resolve()
+        if xbe.suffix.lower() != ".xbe" or not xbe.is_file():
+            raise ValueError(f"{name}: missing XBE {xbe}")
+        if "title_id" in s:
+            actual = run_title.read_xbe_info(xbe)["title_id"]
+            if s["title_id"] != f"{actual:08X}":
+                raise ValueError(f"{name}: unexpected XBE title ID {actual:08X}")
+        if "review_goal" in s and (
+            not isinstance(s["review_goal"], str) or not s["review_goal"].strip()
+        ):
+            raise ValueError(f"{name}: provide a nonempty review goal")
+        if "controller" in s:
+            if "input" in s or "poll_input" in s:
+                raise ValueError("controller cannot be combined with inline input")
+            recording = path.parent / s["controller"]
+            pad = tomllib.loads(recording.read_text(encoding="utf-8-sig"))
+            if set(pad) != {"poll_input"}:
+                raise ValueError(f"{name}: expected a poll_input recording")
+            s["poll_input"] = pad["poll_input"]
+        seconds = s.get("seconds", 30)
+        shots = s.get("shots", 0)
+        repeat = s.get("repeat", 1)
+        if (
+            type(seconds) not in (int, float)
+            or not math.isfinite(seconds)
+            or not 0 < seconds <= 86400
+            or type(shots) is not int
+            or not 0 <= shots <= 10000
+            or type(repeat) is not int
+            or not 1 <= repeat <= 100
+        ):
+            raise ValueError(f"{name}: invalid seconds, shots or repeat count")
+        for flag in ("performance", "no_title_profile", "compact_mmio", "record_pad"):
+            if type(s.get(flag, False)) is not bool:
+                raise ValueError(f"{name}: {flag} must be a boolean")
+        profile = s.get("profile", "default")
+        expect = s.get("expect", "deadline")
+        if profile not in run_title.PROFILES or expect not in ("clean exit", "deadline", "reboot"):
+            raise ValueError(f"{name}: invalid profile or expected outcome")
+        markers = s.get("checkpoints", [])
+        if not isinstance(markers, list) or not all(
+            isinstance(m, str) and m.strip() and not m.startswith("-") for m in markers
+        ):
+            raise ValueError("checkpoints must be nonempty log strings")
+        env = s.get("env", {})
+        if not isinstance(env, dict) or any(
+            not k.startswith("CXBX_")
+            or not k.isidentifier()
+            or k != k.upper()
+            or not isinstance(v, str)
+            for k, v in env.items()
+        ):
+            raise ValueError("env must be a table of uppercase CXBX_ strings")
+        if {"CXBX_INPUT_STATE_SEQUENCE", "CXBX_INPUT_POLL_SEQUENCE"} & env.keys() or (
+            "input" in s and "poll_input" in s
+        ):
+            raise ValueError("provide exactly one input sequence using input or poll_input")
+        if "trace" in s and (
+            not isinstance(s["trace"], str)
+            or s["trace"] not in trace_report.PRESETS
+            or "CXBX_TRACE_EVT_FILE" in env
+        ):
+            raise ValueError("trace needs a known preset and manages its own event file")
+        if "trace_trigger" in s and (
+            not isinstance(s["trace_trigger"], str)
+            or s["trace_trigger"] not in trace_analysis.TRIGGERS
+            or "CXBX_TRACE_EVT_FILE" in env
+            or "CXBX_TRACE_TRIGGER" in env
+        ):
+            raise ValueError("use a known trace_trigger without a manual trigger or output path")
+        if "input" in s:
+            if os.environ.get("CXBX_INPUT_POLL_SEQUENCE"):
+                raise ValueError("inherited CXBX_INPUT_POLL_SEQUENCE overrides timed input")
+            env["CXBX_INPUT_STATE_SEQUENCE"] = sequence(s["input"], seconds)
+        if "poll_input" in s:
+            env["CXBX_INPUT_POLL_SEQUENCE"] = sequence(s["poll_input"], seconds, by_poll=True)
+        if s.get("performance"):
+            env["CXBX_FRAME_PROFILE"] = "1"
+        argv = [
+            str(xbe),
+            "--scenario",
+            name,
+            "--profile",
+            profile,
+            "--seconds",
+            str(seconds),
+            "--shots",
+            str(shots),
+            "--isolated-data",
+        ]
+        if s.get("no_title_profile"):
+            argv.append("--no-title-profile")
+        if s.get("record_pad"):
+            if "input" not in s or s.get("performance"):
+                raise ValueError("record_pad requires a timed, functional input scenario")
+            argv.append("--record-pad")
+        if "audio" in s:
+            audio_regression.validate(s["audio"])
+            if s.get("performance") or "CXBX_TRACE_EVT_FILE" in env or "trace_trigger" in s:
+                raise ValueError("use audio checks separately from performance or partial traces")
+            for key, value in s["audio"].items():
+                if key == "tones":
+                    value = (path.parent / value).resolve()
+                    audio_regression.tones(value)
+                argv.extend(["--audio-" + key.replace("_", "-"), str(value)])
+        if "CXBX_VISUAL_FRAMES" in env or "CXBX_RECORD_PAD" in env:
+            raise ValueError("use visual_frames and replay a saved controller recording")
+        if "visual_tolerance" in s:
+            if "visual_frames" not in s:
+                raise ValueError("visual_tolerance requires visual_frames")
+            visual_frames.validate_tolerance(s["visual_tolerance"])
+            argv.extend(["--visual-tolerance", *map(str, s["visual_tolerance"])])
+        if "visual_frames" in s:
+            visual_frames.validate(s["visual_frames"])
+            if s.get("performance"):
+                raise ValueError("measure performance separately from visual readback")
+            for frame in s["visual_frames"]:
+                argv.extend(["--visual-frame", str(frame)])
+        if "trace" in s:
+            argv.extend(["--trace-preset", s["trace"]])
+        if "trace_trigger" in s:
+            argv.extend(["--trace-trigger", s["trace_trigger"]])
+        if s.get("compact_mmio"):
+            argv.append("--compact-mmio")
+        for k, v in env.items():
+            argv.extend(["--env", f"{k}={v}"])
+        for marker in markers:
+            argv.extend(["--checkpoint", marker])
+        if "crc_range" in s:
+            bounds = s["crc_range"]
+            if (
+                not isinstance(bounds, list)
+                or len(bounds) != 2
+                or any(type(n) is not int for n in bounds)
+                or not 0 <= bounds[0] <= bounds[1] <= 0xFFFFFFFF
+                or "CXBX_NV2A_CRC" in env
+            ):
+                raise ValueError(f"{name}: use crc_range = [first, last] without CXBX_NV2A_CRC")
+            argv.extend(["--crc-range", str(bounds[0]), str(bounds[1])])
+        rows.append(
+            {
+                "name": name,
+                "argv": argv,
+                "expect": expect,
+                "repeat": repeat,
+                "visual_frames": s.get("visual_frames"),
+                "audio": "audio" in s,
+                "review_goal": s.get("review_goal"),
+                "checkpoints": markers,
+                "input": "input" in s or "poll_input" in s,
+                "polls": [[index, frame[0]] for index, frame in enumerate(s.get("poll_input", []))],
+                "performance": s.get("performance", False),
+                "trace": s.get("trace"),
+                "trace_trigger": s.get("trace_trigger"),
+            }
+        )
+    return rows
+
+
+def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
+    log = run["log"]
+    state = compare_runs.outcome(run)
+    if state in ("unknown", "launch failed", "launcher error"):
+        return "inconclusive"
+    if state != row["expect"] or log["checkpoints"] != row["checkpoints"]:
+        return "fail"
+    if row["input"] and not log["input_active"]:
+        return "inconclusive"
+    if row.get("polls") and (
+        row["polls"] != log.get("input_polls") or compare_runs.replay_issue(run)
+    ):
+        return "inconclusive"
+    if not compare_runs.has_crc_range(run):
+        return "inconclusive"
+    if row.get("visual_frames") != run.get("settings", {}).get("visual_frames"):
+        return "inconclusive"
+    if visual_frames.issues(run, allow_solid=allow_solid):
+        return "inconclusive"
+    if row.get("audio") and not run.get("settings", {}).get("audio_checks"):
+        return "inconclusive"
+    missing, failures = audio_regression.check(run)
+    if missing:
+        return "inconclusive"
+    if failures:
+        return "fail"
+    if row["performance"] and len(log["frame_windows_ms"]) < 3:
+        return "inconclusive"
+    if (row.get("trace") or row.get("trace_trigger")) and run.get("trace", {}).get(
+        "status"
+    ) != "ok":
+        return "inconclusive"
+    return "pass" if row["checkpoints"] else "observed"
+
+
+def aggregate(attempts: list[Row]) -> dict[str, Row]:
+    groups: dict[str, Row] = {}
+    for name in sorted({a["name"] for a in attempts}):
+        runs = [a for a in attempts if a["name"] == name]
+        outcomes = [r.get("outcome", "error") for r in runs]
+        medians = [r["timing"]["frame"]["median"] for r in runs if r.get("timing")]
+        groups[name] = {
+            "attempts": len(runs),
+            "outcomes": {k: outcomes.count(k) for k in sorted(set(outcomes))},
+            "mixed": len({(r.get("outcome"), r["status"]) for r in runs}) > 1,
+            "median_frame_ms": statistics.median(medians) if medians else None,
+        }
+    return groups
+
+
+def baseline_paths(
+    rows: list[Row], baseline: Path, fix_target: str | None
+) -> dict[tuple[str, int], Path]:
+    reference = json.loads(baseline.read_bytes())
+    if reference.get("schema_version") != 1 or not isinstance(reference.get("attempts"), list):
+        raise ValueError("invalid baseline batch")
+    expected = {(r["name"], n) for r in rows for n in range(1, r["repeat"] + 1)}
+    paths = {}
+    for item in reference["attempts"]:
+        name, number = item["name"], item["attempt"]
+        key = (name, number)
+        if type(number) is not int or key not in expected or key in paths:
+            raise ValueError(f"unexpected or duplicate baseline attempt: {name} #{number}")
+        required = "fail" if name == fix_target else "pass"
+        if item["status"] != required:
+            raise ValueError(f"{name} #{number}: expected baseline status {required}")
+        paths[key] = baseline.parent / item["summary"]
+    if paths.keys() != expected:
+        raise ValueError("missing baseline attempts")
+    return paths
+
+
+def compare_fix(row: Row, old: Row, run: Row, status: str) -> Row:
+    # A successful fix may change every frame after the old failure point.
+    # Require the same inputs and independent evidence of failure and recovery.
+    reasons = compare_runs.input_mismatches(old, run)
+    if assess(row, old) != "fail":
+        reasons.append("baseline does not reproduce the requested failure")
+    if row["input"] and not old["log"].get("input_active"):
+        reasons.append("baseline input was inactive")
+    if run["settings"].get("shots") and not compare_runs.shot(run):
+        reasons.append("no representative shot")
+    return {
+        "verdict": "inconclusive" if reasons else "fixed" if status == "pass" else status,
+        "reasons": reasons,
+        "outcomes": [compare_runs.outcome(old), compare_runs.outcome(run)],
+        "checkpoints": [old["log"]["checkpoints"], run["log"]["checkpoints"]],
+    }
+
+
+def execute(
+    rows: list[Row],
+    folder: Path,
+    exe: Path,
+    baseline: Path | None,
+    budget: float | None,
+    fix_target: str | None = None,
+    *,
+    analyze: bool = False,
+    dashboard: bool = False,
+) -> int:
+    prior = baseline_paths(rows, baseline, fix_target) if baseline else {}
+    print(folder / "batch.json")
+    attempts: list[Row] = []
+    for row in rows:
+        reference: Row | None = None
+        comparing = bool(baseline and row["name"] != fix_target)
+        for index in range(row["repeat"]):
+            trial = folder / f"attempt-{len(attempts) + 1:04d}"
+            trial.mkdir()
+            attempt: Row = {
+                "name": row["name"],
+                "attempt": index + 1,
+                "status": "error",
+                "directory": trial.name,
+            }
+            attempts.append(attempt)
+            if row.get("review_goal"):
+                attempt["review_goal"] = row["review_goal"]
+            try:
+                with (
+                    (trial / "runner.txt").open("w", encoding="utf-8") as output,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(output),
+                ):
+                    rc = run_title.main([*row["argv"], "--exe", str(exe), "--out", str(trial)])
+                paths = list(trial.glob("*/summary.json"))
+                if rc or len(paths) != 1:
+                    raise ValueError("runner failed or did not produce exactly one summary")
+                run = compare_runs.load(paths[0])
+                if issue := compare_runs.replay_issue(run):
+                    attempt["replay_issue"] = issue
+                if "trace" in run:
+                    attempt["trace"] = run["trace"]
+                if row.get("audio"):
+                    missing, failures = audio_regression.check(run)
+                    attempt["audio_issues"] = missing + failures
+                    attempt["audio"] = {
+                        k: run["audio"].get(k) for k in ("active_seconds", "peak_db")
+                    }
+                    attempt["audio"]["underruns"] = (
+                        run.get("trace", {}).get("counts", {}).get("audio_underrun", 0)
+                        if run.get("trace", {}).get("status") == "ok"
+                        else None
+                    )
+                attempt.update(
+                    summary=str(paths[0].relative_to(folder)),
+                    outcome=compare_runs.outcome(run),
+                    timing=compare_runs.timing(run),
+                    status=assess(row, run, allow_solid=comparing),
+                )
+                if "visual_frames" in run:
+                    attempt["visual_frames"] = [
+                        r["path"]
+                        for r in run["visual_frames"]
+                        if "path" in r and not r.get("error")
+                    ]
+                    issues = visual_frames.issues(run, allow_solid=comparing)
+                    if issues:
+                        attempt["visual_issues"] = issues
+                    elif attempt["status"] == "pass" and not comparing:
+                        if reference is None:
+                            reference = run
+                        elif diff := visual_frames.first_change(reference, run):
+                            attempt["status"] = "inconclusive"
+                            attempt["visual_issues"] = [
+                                f"unstable reference at frame {diff['frame']}"
+                            ]
+                if baseline:
+                    old = compare_runs.load(prior[row["name"], index + 1])
+                    if row["name"] == fix_target:
+                        result = compare_fix(row, old, run, attempt["status"])
+                    else:
+                        result = compare_runs.compare(
+                            old, run, budget if row["performance"] else None
+                        )
+                    attempt["comparison"] = result
+                    if attempt["status"] == "pass" and result["verdict"] not in ("match", "fixed"):
+                        attempt["status"] = result["verdict"]
+                if analyze or dashboard:
+                    report = diagnose.diagnose(paths[0].parent, run, Path(row["argv"][0]))
+                    paths[0].with_name("diagnosis.json").write_text(
+                        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                    )
+                    attempt["diagnosis"] = compat_dashboard.details(run, report)
+            except (OSError, ValueError, TypeError, KeyError, SystemExit) as exc:
+                attempt.update(status="error", error=str(exc))
+            label = attempt["status"]
+            if attempt.get("comparison", {}).get("verdict") == "fixed":
+                label = "fixed"
+            print(
+                f"{row['name']} #{index + 1}: {label} "
+                f"{attempt.get('error', attempt.get('outcome', ''))}"
+            )
+            batch = {"schema_version": 1, "attempts": attempts, "scenarios": aggregate(attempts)}
+            (folder / "batch.json").write_text(
+                json.dumps(batch, indent=2) + "\n",
+                encoding="utf-8",
+            )
+    if dashboard:
+        compat_dashboard.write(folder, batch)
+        print(folder / "dashboard.html")
+    statuses = {r["status"] for r in attempts}
+    if "error" in statuses:
+        return 2
+    if statuses & {"fail", "different"}:
+        return 1
+    return 0 if statuses == {"pass"} else 2
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("plan", type=Path)
+    ap.add_argument("--out", type=Path, default=Path(__file__).parent / "run")
+    ap.add_argument("--exe", type=Path)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--diagnose", action="store_true", help="save diagnosis.json with each run")
+    ap.add_argument(
+        "--dashboard", action="store_true", help="diagnose and save an offline dashboard"
+    )
+    ap.add_argument("--baseline", type=Path, help="previous batch.json")
+    ap.add_argument(
+        "--fix-target",
+        metavar="NAME",
+        help="require this failing baseline scenario to pass and all others to match",
+    )
+    ap.add_argument("--max-slowdown", type=float, metavar="PERCENT")
+    args = ap.parse_args()
+    try:
+        rows = scenarios(args.plan.resolve())
+        if args.fix_target is not None:
+            target = next((r for r in rows if r["name"] == args.fix_target), None)
+            if not args.baseline or not target or len(rows) < 2:
+                raise ValueError("--fix-target needs a baseline, a named scenario and a control")
+            if not target["checkpoints"] or target["performance"]:
+                raise ValueError("use a functional fix target with explicit checkpoints")
+        exe = args.exe or tool_config.config_path_value(
+            tool_config.load_config(), "emulator", "cxbx", "exe", required=True
+        )
+        if not exe or not exe.is_file():
+            raise ValueError("missing emulator executable")
+        budget = args.max_slowdown
+        if budget is not None and (
+            not args.baseline
+            or not any(r["performance"] for r in rows)
+            or not math.isfinite(budget)
+            or budget < 0
+        ):
+            raise ValueError(
+                "a nonnegative slowdown budget requires a baseline and performance scenario"
+            )
+        if args.dry_run:
+            if args.baseline:
+                baseline_paths(rows, args.baseline, args.fix_target)
+            root = tool_config.repo_root()
+            sdk_env = os.environ.get("CXBX_XDK_ROOT") or os.environ.get("CXBX_XDK")
+            sdk = (
+                Path(sdk_env)
+                if sdk_env
+                else tool_config.config_path_value(
+                    tool_config.load_config(required=False), "xdkaudit", "xdk_root"
+                )
+            )
+            for row in rows:
+                image = Image(Path(row["argv"][0]))
+                row["identity"] = run_title.provenance(root, image.path, exe)
+            capabilities = {
+                "runtime_dll": exe.with_name("Cxbx.dll").is_file(),
+                "sdk_libraries": bool(sdk and (sdk / "xbox/lib").is_dir()),
+                "capstone": importlib.util.find_spec("capstone") is not None,
+                "symbol_oracle": (
+                    root / "build-xsdb/projects/cli/Release/XbSymbolDatabaseCLI.exe"
+                ).is_file(),
+            }
+            print(
+                json.dumps(
+                    {"exe": str(exe), "capabilities": capabilities, "scenarios": rows}, indent=2
+                )
+            )
+            return 0
+        args.out.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="batch-", dir=args.out))
+        return execute(
+            rows,
+            folder,
+            exe.resolve(),
+            args.baseline,
+            budget,
+            args.fix_target,
+            analyze=args.diagnose,
+            dashboard=args.dashboard,
+        )
+    except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
+        print(f"compatibility: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

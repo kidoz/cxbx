@@ -1,0 +1,28 @@
+# Build the listed probes before running this plan.
+[[scenario]]
+name = "poll-pad"
+xbe = "../tests/suite/probes/xinput_state/bin/default.xbe"
+seconds = 10
+repeat = 2
+expect = "reboot"
+poll_input = [[0, 4, 255], [2, 0]]
+checkpoints = ["poll input frame=0 poll=0", "poll input frame=1 poll=2", "#result xinput_state verdict=PASS"]
+env = { CXBX_KERNEL_SKIP_INIT = "1", CXBX_INPUT_MASK_SEQUENCE = "1,1,0,1", CXBX_HLE_TRACE = "1" }
+
+[[scenario]]
+name = "thread-reference"
+xbe = "../tests/suite/probes/kernel_thread_reference/bin/default.xbe"
+seconds = 10
+repeat = 2
+expect = "reboot"
+checkpoints = ["CHK self.restored", "#result kernel_thread_reference verdict=PASS"]
+
+[[scenario]]
+name = "nv2a-demo"
+xbe = "../tests/suite/probes/nv2a_demo/bin/default.xbe"
+profile = "nv2a"
+seconds = 10
+repeat = 2
+expect = "reboot"
+visual_frames = [2]
+checkpoints = ["CHK nv2a_demo.triangle_drawn expect=1 got=1 PASS", "#result nv2a_demo verdict=PASS"]

@@ -17,8 +17,11 @@ Feed the run log straight into crash triage:
 """
 
 import argparse
+import hashlib
 import json
+import math
 import os
+import platform
 import re
 import shutil
 import struct
@@ -32,8 +35,13 @@ from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audio_level
+import audio_regression
 import nv2a_capture
 import tool_config
+import trace_analysis
+import trace_crashes
+import trace_report
+import visual_frames
 from launch_temp import launch_directory
 
 GUEST_IMAGE = "default.exe"
@@ -127,7 +135,7 @@ def read_xbe_info(path: Path) -> dict[str, Any]:
     inside [0, header size) resolves them without loading the image.
     """
     data = path.read_bytes()
-    if data[:4] != b"XBEH":
+    if len(data) < 0x16C or data[:4] != b"XBEH":
         die(f"{path.name}: not an XBE")
     (base,) = struct.unpack_from("<I", data, 0x104)
     (image_size,) = struct.unpack_from("<I", data, 0x10C)
@@ -184,25 +192,25 @@ def write_symbol_sidecar(outdir: Path, xbe: Path, logpath: Path, repo: Path) -> 
     library = "?"
     patches = 0
     if logpath.is_file():
-        for line in logpath.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = re.search(r"Locating HLE Information for (\w+)", line)
-            if m:
-                library = m.group(1)
-                continue
-            m = re.match(
-                r"HLE\| (patch|miss) entry=(\d+) addr=0x([0-9A-Fa-f]+)"
-                r"(?: redirect=0x([0-9A-Fa-f]+))?",
-                line,
-            )
-            if m:
+        with logpath.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                m = re.search(r"Locating HLE Information for (\w+)", line)
+                if m:
+                    library = m.group(1)
+                m = re.search(
+                    r"HLE\| (patch|miss) entry=(\d+)(?: addr=0x([0-9A-Fa-f]+))?"
+                    r"(?: redirect=0x([0-9A-Fa-f]+))?",
+                    line,
+                )
+                if not m:
+                    continue
                 patches += 1
                 kind, entry, addr, redirect = m.groups()
                 if kind == "miss":
                     lines.append(f"hle-miss  {library:10s} entry={entry}")
-                elif redirect == "00000000":
-                    lines.append(f"hle-xref  {library:10s} entry={entry} addr=0x{addr}")
-                else:
-                    lines.append(f"hle-hook  {library:10s} entry={entry} addr=0x{addr}")
+                elif addr:
+                    tag = "xref" if redirect == "00000000" else "hook"
+                    lines.append(f"hle-{tag}  {library:10s} entry={entry} addr=0x{addr}")
 
     # XbSymbolDatabase oracle symbols (independent OOVPA database).
     oracle = repo / "build-xsdb" / "projects" / "cli" / "Release" / "XbSymbolDatabaseCLI.exe"
@@ -226,7 +234,9 @@ def write_symbol_sidecar(outdir: Path, xbe: Path, logpath: Path, repo: Path) -> 
     return sidecar
 
 
-def child_guest_pid(parent_pid: int, guest_image: str = GUEST_IMAGE) -> int | None:
+def child_guest_pid(
+    parent_pid: int, guest_image: str = GUEST_IMAGE, timeout: float = 15
+) -> int | None:
     """The guest exe spawned by our launcher, by PARENT PID (never by name
     alone -- so a concurrent unrelated Cxbx session is never touched). The
     launcher names the temp exe after the XBE stem (default.xbe -> default.exe,
@@ -241,7 +251,7 @@ def child_guest_pid(parent_pid: int, guest_image: str = GUEST_IMAGE) -> int | No
             ["powershell", "-NoProfile", "-Command", ps],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=timeout,
             env=dict(os.environ, CXBX_EXPECTED_IMAGE=guest_image),
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -351,7 +361,83 @@ def collect_dumps(dest: Path, t: Path) -> int:
     return n
 
 
-def summarize_log(logpath: Path) -> dict[str, Any]:
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def provenance(repo: Path, xbe: Path, exe: Path) -> dict[str, Any]:
+    dll = exe.with_name("Cxbx.dll")
+    result: dict[str, Any] = {
+        "xbe": digest(xbe),
+        "exe": digest(exe),
+        "dll": digest(dll) if dll.is_file() else None,
+        "host": hashlib.sha256(platform.node().encode()).hexdigest()[:16],
+        "revision": None,
+        "dirty": None,
+    }
+    try:
+
+        def git(*args: str) -> str:
+            return subprocess.check_output(
+                ["git", *args],
+                cwd=repo,
+                timeout=5,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                errors="replace",
+            ).strip()
+
+        result["revision"] = git("rev-parse", "HEAD")
+        result["dirty"] = bool(git("status", "--porcelain", "--untracked-files=no"))
+    except OSError, subprocess.SubprocessError:
+        pass
+    return result
+
+
+FRAME_TIME = re.compile(
+    r"FRMPROF\| frame=([\d.]+)ms replay=([\d.]+)ms \(cpuDraw=([\d.]+)ms "
+    r"apply=([\d.]+)ms\) other=(-?[\d.]+)ms"
+)
+BATCH_EXIT = re.compile(r"batch process exited with code (-?\d+)")
+
+
+def controller_sequence(frames: list[list[int]], seconds: float, *, by_poll: bool = False) -> str:
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 256:
+        raise ValueError("input requires 1..256 frames")
+    previous = -1
+    result = []
+    for frame in frames:
+        if (
+            not isinstance(frame, list)
+            or not 2 <= len(frame) <= 14
+            or any(type(v) is not int for v in frame)
+        ):
+            raise ValueError("expected [position, buttons, up to 8 analog buttons and 4 axes]")
+        position, buttons, *values = frame
+        if by_poll and previous == -1 and position != 0:
+            raise ValueError("poll input must start at zero")
+        if (
+            not previous < position <= 0xFFFFFFFF
+            or (not by_poll and position >= seconds * 1000)
+            or not 0 <= buttons <= 65535
+        ):
+            raise ValueError(
+                "input positions must increase within range and buttons must fit 16 bits"
+            )
+        if any(not 0 <= v <= 255 for v in values[:8]) or any(
+            not -32768 <= v <= 32767 for v in values[8:]
+        ):
+            raise ValueError("invalid input value")
+        result.append(f"{position}@" + ",".join(map(str, frame[1:])))
+        previous = position
+    encoded = ";".join(result)
+    if len(encoded) >= 16384:
+        raise ValueError("input sequence exceeds the runtime buffer")
+    return encoded
+
+
+def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "lines": 0,
         "exception_lines": 0,
@@ -360,16 +446,100 @@ def summarize_log(logpath: Path) -> dict[str, Any]:
         "overlay_visible": False,
         "nv2a_crc": [],
         "nv2a_draws_per_frame": {},
+        "batch_exit": None,
+        "launch_error": None,
+        "termination_lines": 0,
+        "fatal_messages": [],
+        "exception_codes": {},
+        "checkpoints": [],
+        "milestones": [],
+        "frame_windows_ms": [],
+        "guest_started": False,
+        "input_active": False,
+        "input_polls": [],
+        "visual_sources": {},
+        "native_d3d": False,
     }
     try:
         lines = logpath.open(encoding="utf-8", errors="replace")
     except OSError:
         return summary
+    pending_fatal = False
+    index = 0
     with lines:
         for line in lines:
             summary["lines"] += 1
+            if pending_fatal and line.strip():
+                summary["fatal_messages"][-1] = line.strip()[:512]
+                pending_fatal = False
+            if "Fatal Message" in line:
+                detail = line.partition("Fatal Message")[2].removeprefix(" ->").strip()
+                summary["fatal_messages"].append(detail[:512])
+                pending_fatal = not detail
+            if "Terminating Process" in line:
+                summary["termination_lines"] += 1
+            if match := BATCH_EXIT.search(line):
+                summary["batch_exit"] = int(match[1]) & 0xFFFFFFFF
+            if "Could not create guest process" in line:
+                summary["launch_error"] = line.strip()[:512]
+            if "Initial thread starting" in line:
+                summary["guest_started"] = True
+            if "timed input injection active" in line or "poll input injection active" in line:
+                summary["input_active"] = True
+            if event := re.search(r"EmuXapi: poll input frame=(\d+) poll=(\d+)", line):
+                if len(summary["input_polls"]) <= 256:
+                    summary["input_polls"].append([int(event[1]), int(event[2])])
+            if line.startswith("VULKAN| visual frame="):
+                capture = re.match(r"VULKAN\| visual frame=(\d+) source=(target|upload) ", line)
+                if capture and len(summary["visual_sources"]) < 64:
+                    summary["visual_sources"][capture[1]] = capture[2]
+            if line.startswith("EmuXapi: recorded poll="):
+                recorded = summary.setdefault("recorded_pad", [])
+                match_pad = re.fullmatch(
+                    r"EmuXapi: recorded poll=(\d{1,10}) state=(\d{1,5}(?:,-?\d{1,5}){12})",
+                    line.strip(),
+                )
+                if (
+                    match_pad
+                    and len(recorded) < 256
+                    and (
+                        int(match_pad[1]) > recorded[-1][0] if recorded else int(match_pad[1]) == 0
+                    )
+                ):
+                    recorded.append([int(match_pad[1]), *map(int, match_pad[2].split(","))])
+                else:
+                    summary["pad_overflow"] = True
+            if line.startswith("EmuXapi: recording overflow"):
+                summary["pad_overflow"] = True
+            if "Skipped (native D3D submission)" in line:
+                summary["native_d3d"] = True
+            if index < len(checkpoints) and checkpoints[index] in line:
+                summary["checkpoints"].append(checkpoints[index])
+                summary["milestones"].append(
+                    {"line": summary["lines"], "marker": checkpoints[index]}
+                )
+                index += 1
+            if match := FRAME_TIME.search(line):
+                try:
+                    times = [float(v) for v in match.groups()]
+                except ValueError:
+                    continue
+                if all(map(math.isfinite, times)) and times[0] > 0:
+                    summary["frame_windows_ms"].append(
+                        dict(
+                            zip(
+                                ("frame", "replay", "cpu_draw", "apply", "other"),
+                                times,
+                                strict=True,
+                            )
+                        )
+                    )
             if "EXC| " in line or "Vectored exception" in line:
                 summary["exception_lines"] += 1
+                if match := re.search(r"(?:code=|exception \[)0x([a-fA-F0-9]{8})", line):
+                    code = match[1].upper()
+                    counts = summary["exception_codes"]
+                    counts[code] = counts.get(code, 0) + 1
             if "Terminating Process" in line or "Fatal Message" in line:
                 summary["fatal_lines"] += 1
             if "*Warning*" in line or "*WARNING*" in line:
@@ -418,7 +588,27 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="sampled client colors required by --until-visible (default 32)",
     )
+    ap.add_argument(
+        "--compact-mmio", action="store_true", help="summarize repeated 32-bit MMIO comparisons"
+    )
+    ap.add_argument(
+        "--trace-trigger",
+        choices=sorted(trace_analysis.TRIGGERS),
+        help="retain the first matching event with bounded context",
+    )
     ap.add_argument("--profile", choices=sorted(PROFILES), default="default", help="env recipe")
+    ap.add_argument(
+        "--trace-preset",
+        choices=sorted(trace_report.PRESETS),
+        help="save events.evt and trace.html in the run directory",
+    )
+    ap.add_argument(
+        "--host-channel",
+        choices=trace_report.CHANNELS,
+        action="append",
+        default=[],
+        help="capture a binary host channel (repeatable, combines with a preset)",
+    )
     ap.add_argument(
         "--no-title-profile",
         action="store_true",
@@ -455,11 +645,91 @@ def main(argv: list[str] | None = None) -> int:
         help="with --audio-levels, also keep the recording as audio.wav (large)",
     )
     ap.add_argument("--out", default=None, help="base output dir (default: tools/run)")
+    ap.add_argument("--source-root", type=Path, help="checkout used to build the emulator")
+    ap.add_argument("--audio-tones", type=Path, help="check ordered tones from probe TOML")
+    ap.add_argument("--audio-min-active-seconds", type=int)
+    ap.add_argument("--audio-max-peak-db", type=float)
+    ap.add_argument("--audio-max-underruns", type=int, help="check complete host audio trace")
+    ap.add_argument("--scenario", default="", help="name of the scenario being measured")
+    ap.add_argument("--record-pad", action="store_true", help="save port-zero transitions by poll")
+    ap.add_argument("--visual-tolerance", type=int, nargs=2, metavar=("DELTA", "PIXELS"))
+    ap.add_argument(
+        "--visual-frame",
+        type=int,
+        action="append",
+        default=[],
+        help="save a zero-based Vulkan present as a BMP (repeat in increasing order)",
+    )
+    ap.add_argument(
+        "--crc-range",
+        nargs=2,
+        type=int,
+        metavar=("FIRST", "LAST"),
+        help="record NV2A CRCs and compare only this inclusive range of frames",
+    )
+    ap.add_argument(
+        "--checkpoint", action="append", default=[], help="ordered literal log marker (repeatable)"
+    )
+    storage = ap.add_mutually_exclusive_group()
+    storage.add_argument(
+        "--isolated-data", action="store_true", help="use fresh temporary title saves and caches"
+    )
+    storage.add_argument(
+        "--data-root", type=Path, help="reuse a dedicated writable directory for saves and caches"
+    )
     ap.add_argument("--exe", default=None, help="cxbx.exe path (default: from tools/config.toml)")
     ap.add_argument(
         "--keep-temp", action="store_true", help="retain this run's private temporary directory"
     )
     args = ap.parse_args(argv)
+    audio_checks: dict[str, Any] = {
+        key: value
+        for key in ("min_active_seconds", "max_peak_db", "max_underruns")
+        if (value := getattr(args, "audio_" + key)) is not None
+    }
+    try:
+        if args.audio_tones:
+            audio_checks["tones"], expected_tones = audio_regression.tones(args.audio_tones)
+            args.expected_tones = expected_tones
+        if audio_checks:
+            audio_regression.validate(audio_checks)
+    except (OSError, ValueError, TypeError) as exc:
+        ap.error(str(exc))
+    args.audio_checks = audio_checks
+    if audio_checks.keys() - {"max_underruns"}:
+        args.audio_levels = True
+    if "max_underruns" in audio_checks:
+        if args.trace_trigger:
+            ap.error("underrun counts require a full trace")
+        args.host_channel.append("audio")
+    if any(
+        entry.partition("=")[0].upper() in {"CXBX_VISUAL_FRAMES", "CXBX_RECORD_PAD"}
+        for entry in args.env
+    ):
+        ap.error("use --visual-frame or --record-pad for managed captures")
+    if args.visual_tolerance:
+        if not args.visual_frame:
+            ap.error("visual tolerance requires selected frames")
+        try:
+            visual_frames.validate_tolerance(args.visual_tolerance)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if args.visual_frame:
+        try:
+            visual_frames.validate(args.visual_frame)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if args.crc_range and (
+        not 0 <= args.crc_range[0] <= args.crc_range[1] <= 0xFFFFFFFF
+        or any(entry.partition("=")[0].upper() == "CXBX_NV2A_CRC" for entry in args.env)
+    ):
+        ap.error("use --crc-range FIRST LAST in ascending order without --env CXBX_NV2A_CRC")
+    if (args.trace_preset or args.host_channel or args.trace_trigger) and any(
+        entry.partition("=")[0].upper() == "CXBX_TRACE_EVT_FILE" for entry in args.env
+    ):
+        ap.error("managed tracing chooses its own CXBX_TRACE_EVT_FILE")
+    if not math.isfinite(args.seconds) or args.seconds <= 0 or args.shots < 0:
+        ap.error("require positive finite seconds and non-negative shots")
     with launch_directory("cxbx-title-", keep=args.keep_temp) as temp:
         if args.keep_temp:
             print(f"Retaining temporary output in {temp}")
@@ -475,12 +745,18 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     if not exe:
         try:
             cfg = tool_config.load_config(required=True)
-            exe = tool_config.config_value(cfg, "emulator", "cxbx", "exe", required=True)
+            exe = tool_config.config_path_value(cfg, "emulator", "cxbx", "exe", required=True)
         except (FileNotFoundError, KeyError) as e:
             die(f"{e}\n(or pass --exe <path-to-cxbx.exe>)")
     exe = Path(exe)
     if not exe.is_file():
         die(f"emulator exe not found: {exe}")
+    if args.data_root is not None:
+        args.data_root = args.data_root.resolve()
+        try:
+            args.data_root.mkdir(exist_ok=True, parents=True)
+        except OSError as error:
+            die(f"could not prepare --data-root: {error}")
 
     helper = Path(__file__).resolve().parent / "capture_window.py"
 
@@ -491,11 +767,14 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     shots_dir = outdir / "shots"
     frames_dir = outdir / "frames"
     shots_dir.mkdir(exist_ok=True)
-    if args.dump_frames:
+    if args.dump_frames or args.visual_frame:
         frames_dir.mkdir(exist_ok=True)
     logpath = outdir / "run.log"
 
     env = dict(os.environ)
+    # Never inherit a request to record player input or write renderer captures.
+    env.pop("CXBX_RECORD_PAD", None)
+    env.pop("CXBX_VISUAL_FRAMES", None)
     env.update(PROFILES[args.profile])
     xbe_info = read_xbe_info(xbe)
     title_profile: dict[str, str] | None = None
@@ -512,6 +791,21 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         k, v = kv.split("=", 1)
         env[k] = v
         env_overrides[k] = v
+    if args.visual_frame:
+        env["CXBX_VISUAL_FRAMES"] = ",".join(map(str, args.visual_frame))
+    if args.record_pad or env.get("CXBX_INPUT_POLL_SEQUENCE"):
+        env["CXBX_RECORD_PAD"] = "1"
+    if args.crc_range:
+        env["CXBX_NV2A_CRC"] = "1"
+    if args.compact_mmio:
+        env["CXBX_COMPACT_MMIO"] = "1"
+    trace_channels = set(args.host_channel)
+    if args.trace_trigger:
+        env["CXBX_TRACE_TRIGGER"] = args.trace_trigger
+        trace_channels.add(trace_analysis.TRIGGERS[args.trace_trigger])
+    if args.trace_preset:
+        trace_channels.update(trace_report.PRESETS[args.trace_preset])
+    trace_path = trace_report.configure(env, outdir, trace_channels) if trace_channels else None
     if args.dump_frames:
         env.setdefault("CXBX_D3D_DUMP_DRAWS", "0:1")
         env.setdefault("CXBX_D3D_DUMP_FRAMES", "1:100000")
@@ -529,8 +823,41 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
     guest_image = xbe.stem + ".exe"
     # Keep persistent title data at its usual location while isolating dumps.
-    env["CXBX_TITLE_DATA_ROOT"] = tempfile.gettempdir()
+    env["CXBX_TITLE_DATA_ROOT"] = str(temp if args.isolated_data else args.data_root or tempfile.gettempdir())
     env["TEMP"] = env["TMP"] = str(temp)
+    identity = provenance(args.source_root or repo, xbe, exe)
+    options = {
+        k: env[k]
+        for k in (
+            "CXBX_FS_SWAP",
+            "CXBX_SURVIVE_BUGCHECK",
+            "CXBX_NO_TITLE_PROFILE",
+            "CXBX_HLE_SKIP",
+            "CXBX_NV2A_GPU",
+            "CXBX_NV2A_RASTER",
+            "CXBX_FRAME_PROFILE",
+            "CXBX_KEYBOARD_PAD",
+            "CXBX_INPUT_STATE",
+            "CXBX_INPUT_STATE_SEQUENCE",
+            "CXBX_INPUT_POLL_SEQUENCE",
+            "CXBX_INPUT_MASK_SEQUENCE",
+            "CXBX_KERNEL_SKIP_INIT",
+            "CXBX_HLE_TRACE",
+            "CXBX_FILEIO_TRACE",
+            "CXBX_SYNC_TRACE",
+            "CXBX_THREAD_SAMPLE_MS",
+            "CXBX_TRACE",
+            "CXBX_COMPACT_MMIO",
+            "CXBX_TRACE_TRIGGER",
+            "CXBX_NV2A_METHOD_STATS",
+            "CXBX_NV2A_DRAW_TRACE",
+            "CXBX_NV2A_CRC",
+            "CXBX_NV2A_PERF",
+            "CXBX_D3D_CALL_STATS",
+            "CXBX_CRC_TRACE",
+        )
+        if k in env
+    }
 
     cmd = [str(exe), "--run", str(xbe), "--log", str(logpath)]
     print(f"run_title: {xbe.parent.name}")
@@ -556,7 +883,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             recorder, audio_error = None, str(error)
 
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
-    started = time.time()
+    started = time.monotonic()
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     except BaseException:
@@ -571,12 +898,14 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
         guest: int | None = None
         for _ in range(20):  # guest spawns after XBE->exe convert (~1-2s)
-            if p.poll() is not None:
+            if p.poll() is not None or time.monotonic() - started >= args.seconds:
                 break
-            guest = child_guest_pid(p.pid, guest_image)
+            guest = child_guest_pid(
+                p.pid, guest_image, max(0.01, min(15, args.seconds - (time.monotonic() - started)))
+            )
             if guest:
                 break
-            time.sleep(0.5)
+            time.sleep(min(0.5, max(0, args.seconds - (time.monotonic() - started))))
         print(f"  guest pid    {guest if guest else '(not found -- window shots disabled)'}")
         if guest is None and p.poll() is not None:
             print("  WARNING: launcher exited before child discovery. Check run.log.")
@@ -590,17 +919,20 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         shots: list[dict[str, Any]] = []
         shots_taken, exited_early, stopped_on_visible = 0, False, False
         for i, when in enumerate([*shot_times, args.seconds]):
-            remaining = when - (time.time() - started)
+            remaining = when - (time.monotonic() - started)
             if remaining > 0:
-                time.sleep(remaining)
+                try:
+                    p.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    pass
             if p.poll() is not None:
                 exited_early = True
-                print(f"  [{time.time() - started:4.0f}s] guest exited (code {p.returncode}).")
+                print(f"  [{time.monotonic() - started:4.0f}s] guest exited (code {p.returncode}).")
                 break
             if i < len(shot_times):
                 png = shots_dir / f"shot{i + 1:03d}-t{int(when):03d}s.png"
                 capture = capture_window(helper, guest, png)
-                capture["at_seconds"] = round(time.time() - started, 3)
+                capture["at_seconds"] = round(time.monotonic() - started, 3)
                 capture["path"] = str(png.relative_to(outdir))
                 shots.append(capture)
                 shots_taken += capture.get("saved", False)
@@ -611,20 +943,21 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                     )
                 else:
                     detail = capture["status"]
-                print(f"  [{time.time() - started:4.0f}s] shot -> {png.name}  ({detail})")
+                print(f"  [{time.monotonic() - started:4.0f}s] shot -> {png.name}  ({detail})")
                 if args.until_visible and capture_is_visible(capture, args.visible_colors):
                     if capture_path is not None and not nv2a_capture_complete(capture_path):
-                        print(
-                            f"  [{time.time() - started:4.0f}s] visible frame; waiting for capture."
-                        )
+                        print(f"  [{time.monotonic() - started:4.0f}s] waiting for capture.")
                         continue
                     stopped_on_visible = True
-                    print(f"  [{time.time() - started:4.0f}s] visible-frame threshold reached.")
+                    print(
+                        f"  [{time.monotonic() - started:4.0f}s] visible-frame threshold reached."
+                    )
                     break
 
-        alive = time.time() - started
+        alive = time.monotonic() - started
     finally:
-        if p.poll() is None:
+        launcher_exit = p.poll()
+        if launcher_exit is None:
             print(f"Stopping launcher {p.pid} and its guest job...")
             p.kill()
             p.wait(timeout=5)
@@ -637,6 +970,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             audio["error"] = str(error)
         else:
             audio = {"recorded": True, "error": None, **recording.summary()}
+            if args.audio_tones:
+                audio["tone_checks"] = audio_level.check_tones(recording, args.expected_tones)
             if args.audio_wav:
                 try:
                     recording.write_wav(outdir / "audio.wav")
@@ -645,7 +980,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                     audio["error"] = str(error)
 
     n_frames = collect_dumps(frames_dir, temp) if args.dump_frames else 0
-    log_summary = summarize_log(logpath)
+    log_summary = summarize_log(logpath, tuple(args.checkpoint))
     symbols_path: Path | None = None
     if not args.no_symbols:
         symbols_path = write_symbol_sidecar(outdir, xbe, logpath, repo)
@@ -676,7 +1011,9 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                 capture_summary["replay"] = "fail"
                 capture_summary["replay_error"] = str(error)
 
-    if guest is None:
+    if log_summary["launch_error"]:
+        outcome = "launch failed"
+    elif guest is None:
         outcome = "guest process was not observed during child discovery"
     elif exited_early:
         outcome = f"guest exited on its own after {alive:.0f}s"
@@ -688,6 +1025,34 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         )
     summary = {
         "schema_version": 1,
+        "provenance": identity,
+        "scenario": args.scenario,
+        "settings": {
+            "seconds": args.seconds,
+            "shots": args.shots,
+            "isolated_data": args.isolated_data,
+            **({"data_root": str(args.data_root)} if args.data_root is not None else {}),
+            "until_visible": args.until_visible,
+            "visible_colors": args.visible_colors,
+            "checkpoints": args.checkpoint,
+            **({"crc_range": args.crc_range} if args.crc_range else {}),
+            **({"visual_frames": args.visual_frame} if args.visual_frame else {}),
+            **({"visual_tolerance": args.visual_tolerance} if args.visual_tolerance else {}),
+            **({"record_pad": True} if args.record_pad else {}),
+            **({"verify_pad": True} if env.get("CXBX_INPUT_POLL_SEQUENCE") else {}),
+            "options": options,
+            "no_title_profile": args.no_title_profile,
+            "dump_frames": args.dump_frames,
+            "capture_frame": args.capture_pushbuffer,
+            "audio_levels": args.audio_levels,
+            **({"audio_checks": args.audio_checks} if args.audio_checks else {}),
+        },
+        "launcher_exit": launcher_exit,
+        "stop_reason": "exit"
+        if launcher_exit is not None
+        else "visible"
+        if stopped_on_visible
+        else "deadline",
         "title": xbe.parent.name,
         "title_id": f"{xbe_info['title_id']:08X}",
         "xbe": str(xbe),
@@ -710,6 +1075,45 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         "pushbuffer_capture": capture_summary,
         "audio": audio,
     }
+    recording_failed = False
+    if args.visual_frame:
+        summary["visual_frames"] = visual_frames.collect(
+            outdir, temp, args.visual_frame, log_summary["visual_sources"]
+        )
+        for reason in visual_frames.issues(summary):
+            print(f"  visual   : {reason}")
+    if args.record_pad:
+        frames = log_summary.get("recorded_pad", [])
+        try:
+            if not frames or log_summary.get("pad_overflow"):
+                raise ValueError("missing or incomplete recording")
+            controller_sequence(frames, args.seconds, by_poll=True)
+        except ValueError as exc:
+            recording_failed = True
+            print(f"  pad      : {exc}")
+        else:
+            recording_path = outdir / "controller.toml"
+            recording_path.write_text(f"poll_input = {json.dumps(frames)}\n", encoding="utf-8")
+            print(f"  pad      : {recording_path}")
+    if trace_path:
+        trace = trace_report.collect(trace_path, trace_channels, env.get("CXBX_TRACE_TRIGGER"))
+        trace["requested_channels"] = sorted(trace_channels)
+        summary["trace"] = trace
+        print(
+            f"  trace    : {trace['status']}  {trace.get('events', 0)} events  "
+            f"{trace.get('dropped', 0)} dropped  {trace.get('report', trace.get('error', ''))}"
+        )
+    missing, failures = audio_regression.check(summary)
+    for reason in missing + failures:
+        print(f"  audio    : {reason}")
+    if log_summary["batch_exit"]:
+        try:
+            crash = trace_crashes.identify(outdir, summary, xbe)
+            if crash:
+                summary["crash"] = crash
+                print(f"  fault    : {crash['code']}  {crash['location']} {crash['symbol'] or ''}")
+        except OSError as error:
+            print(f"  fault    : unavailable ({error})")
     summary_path = outdir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print("\nrun_title: done")
@@ -729,9 +1133,11 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         print(f"  capture  : {capture_path}  ({status}, {capture_summary['bytes']} bytes)")
         if capture_summary["complete"]:
             print(f'             replay: python tools/nv2a_capture.py "{capture_path}"')
+    if log_summary["launch_error"]:
+        print(f"  launch   : {log_summary['launch_error']}")
     if log_summary["exception_lines"] or log_summary["fatal_lines"]:
         print(
-            f"  faults   : {log_summary['exception_lines']} exception line(s), "
+            f"  markers  : {log_summary['exception_lines']} exception line(s), "
             f"{log_summary['fatal_lines']} fatal/terminate marker(s)"
         )
         print(f'             triage: cxbxdbg locate "{xbe}" --log "{logpath}"')
@@ -747,7 +1153,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     print(f"  shots    : {shots_taken}/{len(shot_times)} saved in {shots_dir}")
     if args.dump_frames:
         print(f"  frames   : {n_frames} backbuffer BMP(s) in {frames_dir}")
-    return 0
+    return 2 if recording_failed else 0
 
 
 if __name__ == "__main__":

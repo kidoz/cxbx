@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: MIT
+"""Verify audio evidence and bisect decisions without needing a live playback device."""
+
+import math
+import struct
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+
+import audio_level
+import audio_regression
+import compare_runs
+import regression_gate
+
+
+def sine(third: float) -> audio_level.Recording:
+    rate = 48000
+    phase = 2 * math.pi * 1000 / rate
+    values = [
+        int(8192 * (math.sin(i * phase) + third * math.sin(3 * i * phase)))
+        for i in range(rate // 2)
+    ]
+    fmt = audio_level.decode_format(struct.pack("<HHIIHHH", 1, 1, rate, rate * 2, 2, 16, 0))
+    return audio_level.Recording(fmt, struct.pack(f"<{len(values)}h", *values))
+
+
+class AudioRegressionTests(unittest.TestCase):
+    def report(self, third: float = 0.0) -> dict[str, Any]:
+        wave = sine(third)
+        expected = audio_level.parse_tone_expectations(
+            [{"name": "reference", "hz": 1000, "max_thd_percent": 3}]
+        )
+        return {
+            "provenance": {"xbe": "probe", "exe": "launcher", "dll": "runtime"},
+            "settings": {
+                "audio_checks": {
+                    "min_active_seconds": 1,
+                    "max_peak_db": -1,
+                    "max_underruns": 0,
+                    "tones": "fixture",
+                },
+                "checkpoints": ["done"],
+            },
+            "audio": {
+                "recorded": True,
+                **wave.summary(),
+                "tone_checks": audio_level.check_tones(wave, expected),
+            },
+            "log": {"batch_exit": 0, "checkpoints": ["done"]},
+            "trace": {"status": "ok", "dropped": 0, "counts": {"audio_submit": 1}},
+        }
+
+    def test_detect_harmonics_without_changing_the_fundamental(self) -> None:
+        clean, distorted = self.report(), self.report(0.1)
+        self.assertEqual(audio_regression.check(clean), ([], []))
+        failures = audio_regression.check(distorted)[1]
+        self.assertEqual(len(failures), 1)
+        self.assertIn("thd_percent", failures[0])
+        self.assertIn("10.0", failures[0])
+        self.assertEqual(compare_runs.compare(clean, distorted)["verdict"], "different")
+        self.assertEqual(compare_runs.compare(distorted, clean)["verdict"], "inconclusive")
+        self.assertIsNone(audio_level.harmonic_distortion([], 48000, 1000))
+
+    def test_silence_excessive_peak_and_underrun_are_independent(self) -> None:
+        baseline = self.report()
+        for key, value in (("active_seconds", 0), ("peak_db", 0)):
+            candidate = self.report()
+            candidate["audio"][key] = value
+            self.assertEqual(compare_runs.compare(baseline, candidate)["verdict"], "different")
+        candidate = self.report()
+        candidate["trace"]["counts"]["audio_underrun"] = 1
+        self.assertEqual(compare_runs.compare(baseline, candidate)["verdict"], "different")
+        candidate["trace"]["dropped"] = 1
+        self.assertEqual(compare_runs.compare(baseline, candidate)["verdict"], "inconclusive")
+
+    def test_missing_audio_cannot_pass(self) -> None:
+        run = self.report()
+        for key in ("recorded", "tone_checks", "peak_db", "active_seconds"):
+            with self.subTest(key=key):
+                copy = dict(run["audio"])
+                del copy[key]
+                self.assertTrue(audio_regression.check({**run, "audio": copy})[0])
+        for policy in (
+            {},
+            {"max_peak_db": math.nan},
+            {"min_active_seconds": 0},
+            {"max_underruns": False},
+        ):
+            with self.assertRaises(ValueError):
+                audio_regression.validate(policy)
+
+
+class GateTests(unittest.TestCase):
+    def test_mixed_results_and_invalid_evidence_skip_bisection(self) -> None:
+        passed = {"name": "demo", "status": "pass", "comparison": {"verdict": "match"}}
+        failed = {"name": "demo", "status": "different", "comparison": {"verdict": "different"}}
+        for runs, code in (
+            ([passed], 0),
+            ([failed, failed], 1),
+            ([passed, failed], 2),
+            ([], 2),
+            ([{**failed, "comparison": {"verdict": "inconclusive"}}], 2),
+        ):
+            self.assertEqual(regression_gate.classify({"attempts": runs}), code)
+        with patch.object(regression_gate, "check", return_value=2):
+            self.assertEqual(regression_gate.main(["--bisect"]), 125)
+            self.assertEqual(regression_gate.main(["--pre-commit"]), 2)
