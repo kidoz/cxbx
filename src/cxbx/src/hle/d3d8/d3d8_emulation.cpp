@@ -150,6 +150,7 @@ static DWORD g_dwOverlayH = 480;                        // Cached Overlay Height
 static const BYTE* g_pOverlayFrameBgra = nullptr;
 static DWORD g_dwOverlayFrameW = 0, g_dwOverlayFrameH = 0;
 static std::atomic<std::uint32_t> g_OverlayFrameGeneration{ 0 };
+static std::atomic<bool> g_OverlayAwaitingSwap{ false };
 static LARGE_INTEGER g_NextOverlayUpdate = {};
 static LARGE_INTEGER g_NextSwapPresent = {};
 static Xbe::Header* g_XbeHeader = NULL; // XbeHeader
@@ -10404,6 +10405,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Swap(
     EmuCommitTextureContainerLocks();
 
     EmuComposeOverlay();
+    g_OverlayAwaitingSwap.store(false, std::memory_order_relaxed);
 
     // Windowed host Present does not reliably block for the Xbox's 60 Hz
     // display cadence. Pace every Swap so frame-counted title animations and
@@ -13652,6 +13654,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EnableOverlay(
         g_dwOverlayFrameW = 0;
         g_dwOverlayFrameH = 0;
         g_OverlayFrameGeneration.store(0, std::memory_order_relaxed);
+        g_OverlayAwaitingSwap.store(false, std::memory_order_relaxed);
         g_NextOverlayUpdate.QuadPart = 0;
         g_NextSwapPresent.QuadPart = 0;
     }
@@ -13847,12 +13850,26 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
                     pInfo, &g_dwOverlayFrameW, &g_dwOverlayFrameH);
             }
         }
-        if(g_pOverlayFrameBgra != nullptr &&
-           cxbx::trace::IsEnabled(cxbx::trace::Channel::Media))
+        if(g_pOverlayFrameBgra != nullptr)
         {
-            const std::uint32_t frame =
-                g_OverlayFrameGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-            cxbx::trace::RecordBinary(cxbx::trace::Event::MediaOverlayUpdate, frame);
+            const bool traceMedia = cxbx::trace::IsEnabled(cxbx::trace::Channel::Media);
+            std::uint32_t frame = 0;
+            if(traceMedia)
+            {
+                frame = g_OverlayFrameGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+                cxbx::trace::RecordBinary(cxbx::trace::Event::MediaOverlayUpdate, frame);
+            }
+
+            // Hardware overlays scan out independently of the 3D backbuffer.
+            // If another video frame arrived without a guest Swap, present
+            // at the already paced video cadence without advancing guest draws.
+            if(g_OverlayAwaitingSwap.exchange(true, std::memory_order_relaxed))
+            {
+                EmuComposeOverlay();
+                const HRESULT result = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
+                if(SUCCEEDED(result) && traceMedia)
+                    cxbx::trace::RecordBinary(cxbx::trace::Event::MediaPresent, frame);
+            }
         }
     }
 
