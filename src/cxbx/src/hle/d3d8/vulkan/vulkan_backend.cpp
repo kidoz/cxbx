@@ -12,6 +12,10 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <charconv>
+#include <cwchar>
+#include <memory>
+#include <new>
 
 #define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES
@@ -63,6 +67,102 @@ struct PresenterState
 };
 
 PresenterState g_Presenter;
+
+// Count successful presents under QueueMutex. Sample the source, never the
+// desktop, so an occluding window cannot become a regression reference.
+void CaptureVisualFrame(const void* pixels, unsigned int width,
+                        unsigned int height, unsigned int pitch)
+{
+    static char selection[768] = {};
+    static const DWORD length = GetEnvironmentVariableA(
+        "CXBX_VISUAL_FRAMES", selection, sizeof(selection));
+    if(length == 0 || length >= sizeof(selection))
+    {
+        return;
+    }
+    static const char* next = selection;
+    static unsigned int frame = 0;
+    const unsigned int current = frame++;
+    const char* end = selection + length;
+    if(next == end)
+    {
+        return;
+    }
+    unsigned int requested = 0;
+    const auto parsed = std::from_chars(next, end, requested);
+    if(parsed.ec != std::errc{} || (parsed.ptr != end && *parsed.ptr != ',') ||
+       current != requested)
+    {
+        return;
+    }
+    next = parsed.ptr == end ? end : parsed.ptr + 1;
+    const bool mainTarget = pixels == nullptr;
+    if(mainTarget)
+    {
+        width = RendererTargetWidth();
+        height = RendererTargetHeight();
+        pitch = width * 4u;
+    }
+    if(width == 0 || height == 0 || width > 4096 || height > 4096 ||
+       pitch < width * 4u || pitch > MAXDWORD / height)
+    {
+        return;
+    }
+    std::unique_ptr<unsigned char[]> readback;
+    if(mainTarget)
+    {
+        readback.reset(new(std::nothrow) unsigned char[pitch * height]);
+        if(!readback || !RendererReadMainTarget(readback.get(), pitch))
+        {
+            return;
+        }
+        pixels = readback.get();
+    }
+    wchar_t path[MAX_PATH] = {};
+    const DWORD base = GetTempPathW(MAX_PATH, path);
+    if(base == 0 || base >= MAX_PATH ||
+       std::swprintf(path + base, MAX_PATH - base, L"cxbx_visual_%u.bmp", current) < 0)
+    {
+        return;
+    }
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = static_cast<LONG>(width);
+    info.biHeight = -static_cast<LONG>(height);
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biSizeImage = width * height * 4u;
+    BITMAPFILEHEADER header{};
+    header.bfType = 0x4D42;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + info.biSizeImage;
+    FILE* output = nullptr;
+    if(_wfopen_s(&output, path, L"wb") != 0)
+    {
+        return;
+    }
+    std::unique_ptr<FILE, decltype(&std::fclose)> file(output, &std::fclose);
+    if(std::fwrite(&header, sizeof(header), 1, file.get()) != 1 ||
+       std::fwrite(&info, sizeof(info), 1, file.get()) != 1)
+    {
+        return;
+    }
+    for(unsigned int y = 0; y < height; ++y)
+    {
+        const auto* row = static_cast<const unsigned char*>(pixels) + y * pitch;
+        if(std::fwrite(row, width * 4u, 1, file.get()) != 1)
+        {
+            return;
+        }
+    }
+    if(std::fclose(file.release()) == 0)
+    {
+        printf("VULKAN| visual frame=%u source=%s size=%ux%u\n", current,
+               mainTarget ? "target" : "upload", width, height);
+        fflush(stdout);
+    }
+}
+
 // Driver validation callbacks may arrive on different threads. This counter
 // is diagnostic only and publishes no renderer state.
 std::atomic<unsigned int> g_ValidationErrors{ 0 };
@@ -749,6 +849,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
             g_Presenter.presenting = true;
             printf("VULKAN| presenting the render target via swapchain\n");
         }
+        CaptureVisualFrame(nullptr, 0, 0, 0);
         return true;
     }
 
@@ -868,6 +969,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         printf("VULKAN| presenting via swapchain (frame upload %ux%u)\n", width,
                height);
     }
+    CaptureVisualFrame(pixels, copyWidth, copyHeight, pitch);
     return true;
 }
 

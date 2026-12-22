@@ -974,12 +974,15 @@ bool Run(const char* scenario)
         for(unsigned int i = 0; i < 8; ++i)
         {
             if(!vk::RendererClear(1, (i & 1u) ? Green : Red, 1, 0) ||
+               !Draw(8, 8, Blue) ||
                !vk::PresentFrame(nullptr, 0, 0, 0))
             {
                 return false;
             }
         }
-        return Pixel(100, 100, Green);
+        const std::uint32_t padded[] = {Red, Green, 0, Blue, Red, 0};
+        return Pixel(100, 100, Green) && Pixel(16, 16, Blue) &&
+               vk::PresentExternalFrame(padded, 2, 2, 12);
     }
     if(std::strcmp(scenario, "overlay") == 0)
     {
