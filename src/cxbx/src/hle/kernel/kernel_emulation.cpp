@@ -169,6 +169,7 @@ struct EmuThreadSuspendState
     bool SelfSuspendPending = false;
 };
 
+static bool EmuFileIoTraceEnabled();
 static bool EmuSyncTraceEnabled(); // defined near the file-IO trace helpers
 
 // Per-thread user-apc nesting depth (defined at NtUserIoApcDispatcher). All
@@ -3629,11 +3630,11 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
     const bool Trace = EmuSyncTraceEnabled();
     if(Trace)
     {
-        printf("SYNC| cs-enter tid=0x%lX cs=0x%.08lX owner=0x%.08lX recursion=%ld caller=0x%08lX\n",
+        printf("SYNC| cs-enter tid=0x%lX cs=0x%.08lX owner=0x%.08lX recursion=%ld caller=0x%08lX guest=0x%08lX\n",
                GetCurrentThreadId(), (ULONG)(uintptr_t)CriticalSection,
                (ULONG)CriticalSection->OwningThread,
                (LONG)CriticalSection->RecursionCount,
-               (ULONG)(uintptr_t)_ReturnAddress());
+               (ULONG)(uintptr_t)_ReturnAddress(), CurrentThread);
         fflush(stdout);
     }
 
@@ -10537,6 +10538,12 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     else
     {
         ret = NtDll::NtClose(Handle);
+        if(EmuFileIoTraceEnabled())
+        {
+            printf("FIO| close tid=0x%lX handle=0x%lX status=0x%08lX\n",
+                   GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(Handle)),
+                   static_cast<uint32>(ret));
+        }
         if(ret == STATUS_SUCCESS)
         {
             EmuSetUnbufferedFileHandle(Handle, false);
@@ -10553,15 +10560,14 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
 // this thread parked on and who was supposed to signal it".
 static bool EmuSyncTraceEnabled()
 {
-    static int Enabled = -1;
-    if(Enabled < 0)
+    static const bool Enabled = []
     {
         char Buffer[8] = {};
         const ::DWORD Length =
             GetEnvironmentVariableA("CXBX_SYNC_TRACE", Buffer, sizeof(Buffer));
-        Enabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-    }
-    return Enabled == 1;
+        return Length > 0 && Length < sizeof(Buffer) && Buffer[0] == '1';
+    }();
+    return Enabled;
 }
 
 // ******************************************************************
@@ -10661,14 +10667,17 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
 // diagnostic mode only.
 static int EmuFileIoTraceLevel()
 {
-    static int Level = -1;
-
-    if(Level < 0)
+    static const int Level = []
     {
         const char* v = getenv("CXBX_FILEIO_TRACE");
-        Level = (v == NULL) ? 0 : max(1, atoi(v));
-    }
-
+        if(v == nullptr)
+        {
+            return 0;
+        }
+        char* end = nullptr;
+        const long level = strtol(v, &end, 10);
+        return end != v && level >= 2 ? 2 : 1;
+    }();
     return Level;
 }
 
@@ -10676,6 +10685,32 @@ static bool EmuFileIoTraceEnabled()
 {
     return EmuFileIoTraceLevel() >= 1;
 }
+
+// Opt-in host call latency. Pending requests measure only submission.
+struct FileIoTimer
+{
+    ::LARGE_INTEGER start{};
+
+    FileIoTimer() noexcept
+    {
+        if(EmuFileIoTraceEnabled())
+        {
+            QueryPerformanceCounter(&start);
+        }
+    }
+
+    unsigned long long ElapsedUs() const noexcept
+    {
+        ::LARGE_INTEGER end{}, frequency{};
+        if(!start.QuadPart || !QueryPerformanceCounter(&end) ||
+           !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+        {
+            return 0;
+        }
+        return static_cast<unsigned long long>(end.QuadPart - start.QuadPart) * 1000000ULL /
+               static_cast<unsigned long long>(frequency.QuadPart);
+    }
+};
 
 // One shared backing file, many independent handles.
 //
@@ -10826,6 +10861,11 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     const auto pathStatus = request.Resolve(ObjectAttributes, true);
     if(pathStatus != STATUS_SUCCESS)
     {
+        if(EmuFileIoTraceEnabled())
+        {
+            printf("FIO| resolve tid=0x%lX status=0x%08lX\n", GetCurrentThreadId(),
+                   static_cast<uint32>(pathStatus));
+        }
         EmuSwapFS();
         return pathStatus;
     }
@@ -12045,6 +12085,13 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     // if(Buffer == (PVOID)0x09740040)
     //    _asm int 3
 
+    if(EmuFileIoTraceEnabled())
+    {
+        printf("FIO| read-begin tid=0x%lX handle=0x%lX len=0x%lX caller=0x%08lX\n",
+               GetCurrentThreadId(), reinterpret_cast<uint32>(FileHandle),
+               static_cast<uint32>(Length), reinterpret_cast<uint32>(_ReturnAddress()));
+    }
+    const FileIoTimer timer;
     NTSTATUS ret = NtDll::NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
 
     // Directory-backed host files do not reproduce the optical drive's
@@ -12074,9 +12121,10 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
 
             if(EmuFileIoTraceEnabled())
             {
-                printf("FIO| read-inline tid=0x%X handle=0x%X event=0x%X status=0x%.08X info=0x%X\n",
-                       (uint32)GetCurrentThreadId(), FileHandle, Event,
-                       (uint32)ret, (uint32)IoStatus->Information);
+                printf("FIO| read-inline tid=0x%lX handle=0x%lX event=0x%lX status=0x%08lX info=0x%lX\n",
+                       GetCurrentThreadId(), reinterpret_cast<uint32>(FileHandle),
+                       reinterpret_cast<uint32>(Event), static_cast<uint32>(ret),
+                       reinterpret_cast<uint32>(IoStatus->Information));
             }
         }
     }
@@ -12085,22 +12133,31 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     // without the opt-in trace. STATUS_PENDING (0x103) is not a failure.
     if(EmuFileIoTraceEnabled() || FAILED(ret))
     {
-        xboxkrnl::PIO_STATUS_BLOCK iosb = (xboxkrnl::PIO_STATUS_BLOCK)IoStatusBlock;
-        uint32 info = (iosb != NULL && !IsBadReadPtr(iosb, sizeof(*iosb))) ? (uint32)iosb->Information : 0xFFFFFFFF;
-        uint32 ioStatus = (iosb != NULL && !IsBadReadPtr(iosb, sizeof(*iosb))) ? (uint32)iosb->u1.Status : 0xFFFFFFFF;
+        const auto elapsed = timer.ElapsedUs();
+        const auto* iosb = static_cast<const xboxkrnl::IO_STATUS_BLOCK*>(IoStatusBlock);
+        const bool completed = ret == STATUS_SUCCESS && iosb && !IsBadReadPtr(iosb, sizeof(*iosb));
+        const uint32 info = completed ? reinterpret_cast<uint32>(iosb->Information) : 0xFFFFFFFFU;
+        // The Xbox ABI selects Status after a synchronous completion.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+        const uint32 ioStatus = completed ? static_cast<uint32>(iosb->u1.Status) : 0xFFFFFFFFU;
 
-        if(ByteOffset != NULL)
+        if(ByteOffset != nullptr && !IsBadReadPtr(ByteOffset, sizeof(*ByteOffset)))
         {
-            printf("FIO| read tid=0x%X handle=0x%X off=0x%.08X%.08X len=0x%X event=0x%X apc=0x%X buffer=0x%X iosb=0x%X status=0x%.08X io_status=0x%.08X info=0x%X\n",
-                   (uint32)GetCurrentThreadId(), FileHandle, (uint32)ByteOffset->u.HighPart,
-                   (uint32)ByteOffset->u.LowPart, Length, Event, ApcRoutine, Buffer,
-                   IoStatusBlock, (uint32)ret, ioStatus, info);
+            printf("FIO| read tid=0x%lX handle=0x%lX off=0x%08lX%08lX len=0x%lX event=0x%lX apc=0x%lX buffer=0x%lX iosb=0x%lX status=0x%08lX io_status=0x%08lX info=0x%lX elapsed_us=%llu\n",
+                   GetCurrentThreadId(), reinterpret_cast<uint32>(FileHandle),
+                   static_cast<uint32>(ByteOffset->u.HighPart), static_cast<uint32>(ByteOffset->u.LowPart),
+                   static_cast<uint32>(Length), reinterpret_cast<uint32>(Event),
+                   reinterpret_cast<uint32>(ApcRoutine), reinterpret_cast<uint32>(Buffer),
+                   reinterpret_cast<uint32>(IoStatusBlock), static_cast<uint32>(ret), ioStatus, info, elapsed);
         }
         else
         {
-            printf("FIO| read tid=0x%X handle=0x%X off=current len=0x%X event=0x%X apc=0x%X buffer=0x%X iosb=0x%X status=0x%.08X io_status=0x%.08X info=0x%X\n",
-                   (uint32)GetCurrentThreadId(), FileHandle, Length, Event, ApcRoutine, Buffer,
-                   IoStatusBlock, (uint32)ret, ioStatus, info);
+            printf("FIO| read tid=0x%lX handle=0x%lX off=%s len=0x%lX event=0x%lX apc=0x%lX buffer=0x%lX iosb=0x%lX status=0x%08lX io_status=0x%08lX info=0x%lX elapsed_us=%llu\n",
+                   GetCurrentThreadId(), reinterpret_cast<uint32>(FileHandle),
+                   ByteOffset == nullptr ? "current" : "invalid", static_cast<uint32>(Length),
+                   reinterpret_cast<uint32>(Event), reinterpret_cast<uint32>(ApcRoutine),
+                   reinterpret_cast<uint32>(Buffer), reinterpret_cast<uint32>(IoStatusBlock),
+                   static_cast<uint32>(ret), ioStatus, info, elapsed);
         }
 
         if(ret == 0x00000103 && EmuFileIoTraceLevel() >= 2 &&
@@ -12659,7 +12716,19 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
     }
 #endif
 
+    const FileIoTimer timer;
     NTSTATUS ret = NtDll::NtWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
+    if(EmuFileIoTraceEnabled())
+    {
+        const auto elapsed = timer.ElapsedUs();
+        const auto* iosb = static_cast<const xboxkrnl::IO_STATUS_BLOCK*>(IoStatusBlock);
+        const auto info = ret == STATUS_SUCCESS && iosb && !IsBadReadPtr(iosb, sizeof(*iosb))
+                              ? reinterpret_cast<uint32>(iosb->Information)
+                              : 0xFFFFFFFFU;
+        printf("FIO| write tid=0x%lX handle=0x%lX len=0x%lX status=0x%08lX info=0x%lX elapsed_us=%llu\n",
+               GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(FileHandle)),
+               static_cast<uint32>(Length), static_cast<uint32>(ret), info, elapsed);
+    }
 
     EmuSwapFS(); // Xbox FS
 
