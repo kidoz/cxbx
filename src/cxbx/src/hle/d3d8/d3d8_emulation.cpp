@@ -6157,11 +6157,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTextureState_BorderColor(
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("SetTextureState_BorderColor");
 
-HRESULT Result = D3D_OK;
+    cxbx::d3d8::HostBackendRecordTextureStageState(Stage, D3DTSS_BORDERCOLOR, Value);
+    cxbx::d3d8::HostBackendSetSamplerState(Stage, 4, Value);
 
     EmuSwapFS(); // Xbox FS
 
-    return Result;
+    return D3D_OK;
 }
 
 // ******************************************************************
@@ -15665,6 +15666,7 @@ static void EmuUpdateDeferredStates()
             if(pCur[29] != X_D3DTSS_UNK)
             {
                 cxbx::d3d8::HostBackendRecordTextureStageState(v, D3DTSS_BORDERCOLOR, pCur[29]);
+                cxbx::d3d8::HostBackendSetSamplerState(v, 4, pCur[29]);
             }
 
             /** To check for unhandled texture stage state changes

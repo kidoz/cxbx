@@ -687,6 +687,39 @@ bool Run(const char* scenario)
         {
             return false;
         }
+        // A projected lookup outside the texture must respect the guest
+        // border, including when a state block restores a cached sampler.
+        auto borderQuad = Quad(8, 80, 0xFFFFFFFFu);
+        for(auto& vertex : borderQuad)
+        {
+            vertex.u = -2.0f;
+            vertex.v = 0.5f;
+        }
+        const auto sampleBorder = [&](std::uint32_t expected)
+        {
+            return vk::RendererDrawUP(4, 2, borderQuad.data(), sizeof(Vertex),
+                                      offsetof(Vertex, color), offsetof(Vertex, u),
+                                      0, NoAttribute) &&
+                   Pixel(16, 88, expected, true);
+        };
+        vk::RendererSetSamplerState(0, 0, 4);
+        vk::RendererSetSamplerState(0, 4, 0xFFFFFFFFu);
+        if(!sampleBorder(0xFFFFFFFFu) || !vk::RendererStateBlockCapture(1))
+        {
+            return false;
+        }
+        vk::RendererSetSamplerState(0, 4, 0xFF000000u);
+        if(!sampleBorder(0xFF000000u))
+        {
+            return false;
+        }
+        vk::RendererSetSamplerState(0, 4, 0);
+        if(!sampleBorder(0) || !vk::RendererStateBlockApply(1) || !sampleBorder(0xFFFFFFFFu))
+        {
+            return false;
+        }
+        vk::RendererSetSamplerState(0, 0, 1);
+        vk::RendererSetSamplerState(0, 4, 0);
         // A 33-texel row spans two full comparison blocks and one tail
         // texel. Mutations in either region must refresh an existing image.
         std::array<std::uint32_t, 33> row;

@@ -136,6 +136,7 @@ struct RendererState
                                    kDefaultArg2 };
     std::uint32_t stageAddressU[4] = {}; // d3d8 D3DTADDRESS_WRAP = 1
     std::uint32_t stageAddressV[4] = {};
+    std::uint32_t stageBorderColor[4] = {};
     std::uint32_t stageMagFilter[4] = {}; // d3d8 D3DTEXF_POINT = 1, LINEAR = 2
     std::uint32_t stageMinFilter[4] = {};
     RendererTexture* stageTexture[4] = {};
@@ -301,6 +302,7 @@ struct RendererStateSnapshot
     unsigned int stageArg2[4] = {};
     unsigned int stageAddressU[4] = {};
     unsigned int stageAddressV[4] = {};
+    unsigned int stageBorderColor[4] = {};
     unsigned int stageMagFilter[4] = {};
     unsigned int stageMinFilter[4] = {};
     void* stageTextureKey[4] = {};
@@ -1608,8 +1610,13 @@ VkSampler SamplerFor(unsigned int stage)
     const unsigned int minFilter =
         g_R.stageMinFilter[stage] != 0 ? g_R.stageMinFilter[stage] : 1;
 
+    const unsigned int color = g_R.stageBorderColor[stage];
+    const VkBorderColor border = color == 0xFFFFFFFFu   ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+                                 : color == 0xFF000000u ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+                                                        : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     const unsigned long long key =
-        addressU | (addressV << 8) | (magFilter << 16) | (minFilter << 24);
+        addressU | (addressV << 8u) | (magFilter << 16u) | (minFilter << 24u) |
+        (static_cast<unsigned long long>(border) << 32u);
     auto found = g_R.samplers.find(key);
     if(found != g_R.samplers.end())
     {
@@ -1646,6 +1653,7 @@ VkSampler SamplerFor(unsigned int stage)
     samplerInfo.addressModeU = addressMode(addressU);
     samplerInfo.addressModeV = addressMode(addressV);
     samplerInfo.addressModeW = addressMode(addressU);
+    samplerInfo.borderColor = border;
     samplerInfo.maxLod = 0.0f; // level 0 only in P3
     samplerInfo.minLod = 0.0f;
     VkSampler sampler = VK_NULL_HANDLE;
@@ -4557,6 +4565,9 @@ void RendererSetSamplerState(unsigned int stage, unsigned int type,
         case 3:
             g_R.stageMinFilter[stage] = value;
             break;
+        case 4:
+            g_R.stageBorderColor[stage] = value;
+            break;
         default:
             break;
     }
@@ -4793,6 +4804,7 @@ bool RendererStateBlockCapture(unsigned int token)
         snapshot.stageArg2[i] = g_R.stageArg2[i];
         snapshot.stageAddressU[i] = g_R.stageAddressU[i];
         snapshot.stageAddressV[i] = g_R.stageAddressV[i];
+        snapshot.stageBorderColor[i] = g_R.stageBorderColor[i];
         snapshot.stageMagFilter[i] = g_R.stageMagFilter[i];
         snapshot.stageMinFilter[i] = g_R.stageMinFilter[i];
         snapshot.stageTextureKey[i] = g_R.stageTexture[i] != nullptr
@@ -4848,6 +4860,7 @@ bool RendererStateBlockApply(unsigned int token)
         g_R.stageArg2[i] = snapshot.stageArg2[i];
         g_R.stageAddressU[i] = snapshot.stageAddressU[i];
         g_R.stageAddressV[i] = snapshot.stageAddressV[i];
+        g_R.stageBorderColor[i] = snapshot.stageBorderColor[i];
         g_R.stageMagFilter[i] = snapshot.stageMagFilter[i];
         g_R.stageMinFilter[i] = snapshot.stageMinFilter[i];
         // Re-resolve texture bindings by key: the entry the block captured

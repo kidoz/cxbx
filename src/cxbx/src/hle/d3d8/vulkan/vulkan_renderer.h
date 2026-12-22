@@ -159,7 +159,7 @@ void RendererSetShadowFunc(unsigned int func);
 // deferred texture-state apply loop). TextureOp types: 0 = COLOROP,
 // 1 = COLORARG1, 2 = COLORARG2 (D3DTOP/D3DTA values consumed by the
 // fragment shader). SamplerState types: 0 = ADDRESSU, 1 = ADDRESSV,
-// 2 = MAGFILTER, 3 = MINFILTER (D3DTADDRESS_*/D3DTEXF_* values).
+// 2 = MAGFILTER, 3 = MINFILTER, 4 = BORDERCOLOR (packed ARGB).
 void RendererSetTextureOp(unsigned int stage, unsigned int type,
                           unsigned int value);
 void RendererSetSamplerState(unsigned int stage, unsigned int type,
