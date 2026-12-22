@@ -38,12 +38,40 @@ bool Expect(bool condition, const char* message) noexcept
     return false;
 }
 
+bool CheckViewportScaleAppliedOnce() noexcept
+{
+    // Both encodings place the vertex at NDC (+1/2, -1/2) in a 640x480
+    // viewport. Keep the same nontrivial registers for both draws.
+    cxbx::nv2a::PgraphTransformState state{};
+    state.viewportOffset = { 320.0f, 240.0f, 0.0f, 0.0f };
+    state.viewportScale = { 320.0f, -240.0f, 1.0f, 1.0f };
+    constexpr std::array position{ 1.0f, -1.0f, 1.0f, 2.0f };
+    constexpr std::array expected{ 480.0f, 360.0f, 0.5f };
+    const auto clip = cxbx::nv2a::TransformPgraphFixedFunctionPosition(
+        state, { position });
+
+    state.compositeMatrix[0] = 320.0f;
+    state.compositeMatrix[5] = -240.0f;
+    const auto baked = cxbx::nv2a::TransformPgraphFixedFunctionPosition(
+        state, { position, true });
+
+    return Expect(clip.screenPosition == expected,
+                  "clip-space draw lost viewport scale or Y inversion") &&
+           Expect(baked.screenPosition == expected,
+                  "pre-scaled draw applied the viewport twice");
+}
+
 } // namespace
 
 int main() noexcept
 {
     using cxbx::nv2a::PgraphTransformMethod;
     using cxbx::nv2a::PgraphTransformState;
+
+    if(!CheckViewportScaleAppliedOnce())
+    {
+        return 1;
+    }
 
     PgraphTransformState state{};
     for(std::uint32_t component = 0;
