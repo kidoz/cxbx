@@ -879,7 +879,7 @@ bool Run(const char* scenario)
     {
         // More draws than the pool can hold, with no constant changes or
         // readbacks to hide exhaustion by submitting early.
-        for(unsigned int i = 0; i < 1100; ++i)
+        for(unsigned int i = 0; i < 1800; ++i)
         {
             if(!Draw(8, 8, Red))
             {

@@ -53,7 +53,7 @@ constexpr unsigned int kSmallTextureBytes = 64 * 1024;
 constexpr unsigned int kMediumTextureBytes = 256 * 1024;
 constexpr unsigned int kMediumTextureEnd = kGeneralTextureSlots + 256;
 constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
-constexpr unsigned int kMaxDescriptorSets = 512;
+constexpr unsigned int kMaxDescriptorSets = 1536;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
 using PipelineKey = std::array<unsigned int, 14>;
@@ -3797,8 +3797,6 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
             unsigned int transparent = 0;
             unsigned int sampledCount = 0;
             const auto* texels = static_cast<const std::uint8_t*>(uploadPixels);
-            const unsigned int texelStride =
-                bytesPerPixel == 4 ? 4u : bytesPerPixel;
             for(unsigned int y = 0; y < height;
                 y += (std::max)(1u, height / 32u))
             {
@@ -3958,7 +3956,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         g_R.textureCursor = 0;
         // Keep enough room for a batch of uploads. The previous batch has
         // drained, so the mapped allocation can now be safely replaced.
-        if(!EnsureTextureStaging((std::max)(uploadBytes, VkDeviceSize{ 8 * 1024 * 1024 })))
+        if(!EnsureTextureStaging((std::max)(uploadBytes, VkDeviceSize{ 16 } * 1024 * 1024)))
         {
             g_R.stageTexture[stage] = nullptr;
             return false;
