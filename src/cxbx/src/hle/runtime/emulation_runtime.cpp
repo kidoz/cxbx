@@ -10706,12 +10706,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
     }
     // The host vertex shader adds a half pixel and reconstructs W.
     // Kelvin has already transformed these positions into screen space.
-    struct Vertex
-    {
-        float X, Y, Z, Rhw;
-        ULONG Color;
-        float Tex[4][4];
-    };
+    using Vertex = RawRasterVertex;
     static std::vector<Vertex> Vertices;
     const bool Quads = Draw.BeginOp == 8 || Draw.BeginOp == 9;
     const ULONG Step = Draw.BeginOp == 8 ? 4 : 2;
@@ -10735,6 +10730,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
         V.Z = std::clamp(Draw.VZ[Src] / (T.DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
         V.Rhw = 1.0f / Draw.VW[Src];
         V.Color = Draw.VC[Src];
+        V.Secondary = T.SecondaryColor ? T.SecondaryColor[Src] : 0;
         for(int Stage = 0; Stage < 4; ++Stage)
         {
             V.Tex[Stage][0] = Draw.TexCoords->U[Stage][Src];
@@ -10746,7 +10742,8 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
     const ULONG Type = Quads || Draw.BeginOp == 5 ? 4 : Draw.BeginOp == 6 ? 5
                                                                           : 6;
     HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Vertices.data(),
-                      sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4, MAXDWORD);
+                      sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
+                      offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
 }
 
 static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)

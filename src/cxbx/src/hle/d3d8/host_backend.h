@@ -67,6 +67,17 @@ void HostBackendClear(unsigned int flags, unsigned int color, float z,
                       unsigned int stencil, const int* rects,
                       unsigned int rectCount);
 
+// Raw PGRAPH uses the software rasterizer's zero-initialized fog register.
+// Omitting the attribute instead would request the HLE no-fog factor of one.
+struct RawRasterVertex
+{
+    float X, Y, Z, Rhw;
+    std::uint32_t Color;
+    float Tex[4][4];
+    float Fog = 0.0f;
+    std::uint32_t Secondary;
+};
+
 // Draws CPU vertices: position float4 (x, y, z, rhw) at offset 0, optional
 // D3DCOLOR diffuse at diffuseOffset (0xFFFFFFFF = none), optional float2
 // texcoord at texCoordOffset (0xFFFFFFFF = none), and an optional per-vertex

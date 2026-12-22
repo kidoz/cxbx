@@ -1,6 +1,7 @@
 // GPU integration coverage linked to the production Vulkan renderer. This
 // deliberately bypasses guest boot and D3D8. Opt in with CXBX_TEST_VULKAN=1;
 // an enabled run requires a working Windows Vulkan device (no silent fallback).
+#include "host_backend.h"
 #include "vulkan/vulkan_backend.h"
 #include "vulkan/vulkan_renderer.h"
 
@@ -497,6 +498,41 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // Raw NV2A: FOG.a * C0 + (1 - FOG.a) * R0, with R0 = primary
+        // and C0 black. The raw layout must supply a zero fog factor.
+        using Raw = cxbx::d3d8::RawRasterVertex;
+        Raw raw[6]{};
+        const auto quad = Quad(264, 8, Red);
+        for(unsigned i = 0; i < 6; ++i)
+        {
+            raw[i].X = quad[i].x;
+            raw[i].Y = quad[i].y;
+            raw[i].Rhw = 1.0f;
+            raw[i].Color = Red;
+            raw[i].Secondary = Green;
+        }
+        std::array<std::uint32_t, 60> program{};
+        program[53] = 1;
+        program[34] = 0x04200000;
+        program[45] = 0xC0;
+        program[8] = 0x13010C00;
+        program[9] = 0x00001400;
+        const auto drawRaw = [&]()
+        {
+            vk::RendererSetPixelShader(program.data());
+            return vk::RendererDrawUP(4, 2, raw, sizeof(Raw), offsetof(Raw, Color), offsetof(Raw, Tex),
+                                      4, offsetof(Raw, Fog), offsetof(Raw, Secondary));
+        };
+        if(!drawRaw() || !Pixel(272, 16, Red))
+        {
+            return false;
+        }
+        program[34] = 0x05200000;
+        if(!drawRaw() || !Pixel(272, 16, Green))
+        {
+            return false;
+        }
+        vk::RendererSetPixelShader(shader.data());
         // An explicit final combiner owns the blend even with fog enabled.
         vk::RendererSetFogState(1, 0, 0u, 0x3F800000u, 0x3F800000u);
         return fogQuad(232, 8, 0.5f) && Pixel(240, 16, 0x808000u, false, 1);
