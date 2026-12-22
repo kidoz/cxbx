@@ -142,6 +142,25 @@ int main() noexcept
 
     static_cast<void>(cxbx::nv2a::ApplyPgraphDrawMethod(
         state, PgraphDrawMethod::SetBeginEnd, 5));
+    const auto first = cxbx::nv2a::ApplyPgraphDrawMethod(
+        state, PgraphDrawMethod::DrawArrays, 0xFF000020u);
+    const auto second = cxbx::nv2a::ApplyPgraphDrawMethod(
+        state, PgraphDrawMethod::DrawArrays, 0x01000300u);
+    const auto splitEnd = cxbx::nv2a::ApplyPgraphDrawMethod(
+        state, PgraphDrawMethod::SetBeginEnd, 0);
+    if(!ExpectKind(first.kind, PgraphDrawStepKind::State, "split triangle start") ||
+       !ExpectKind(second.kind, PgraphDrawStepKind::State, "split triangle tail") ||
+       !ExpectKind(splitEnd.action.kind, PgraphDrawActionKind::Indexed, "split triangle draw") ||
+       !ExpectSize(splitEnd.action.vertexCount, 258, "split triangle count") ||
+       !ExpectEqual(state.elementIndices[255], 0x11Fu, "split triangle A") ||
+       !ExpectEqual(state.elementIndices[256], 0x300u, "split triangle B") ||
+       !ExpectEqual(state.elementIndices[257], 0x301u, "split triangle C"))
+    {
+        return 1;
+    }
+
+    static_cast<void>(cxbx::nv2a::ApplyPgraphDrawMethod(
+        state, PgraphDrawMethod::SetBeginEnd, 5));
     for(std::size_t index = 0; index < PgraphDrawIndexCapacity / 2; ++index)
     {
         static_cast<void>(cxbx::nv2a::ApplyPgraphDrawMethod(

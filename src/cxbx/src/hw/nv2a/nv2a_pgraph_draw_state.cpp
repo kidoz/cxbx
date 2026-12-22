@@ -36,6 +36,7 @@ PgraphDrawStep ApplyPgraphDrawMethod(
     {
         case PgraphDrawMethod::SetBeginEnd:
         {
+            state.collectingTriangles = false;
             if(data != 0)
             {
                 state.beginOp = data;
@@ -62,15 +63,31 @@ PgraphDrawStep ApplyPgraphDrawMethod(
             AppendElementIndex(state, data);
             return { PgraphDrawStepKind::State, {} };
         case PgraphDrawMethod::DrawArrays:
+        {
+            const auto first = data & 0x00FFFFFFu;
+            const auto count = (data >> 24u) + 1u;
+            // DRAW_ARRAYS is limited to 256 vertices. A triangle can
+            // straddle two packets, even with nonconsecutive start indices.
+            // Preserve the rest of that list until END like ARRAY_ELEMENT.
+            if(state.beginOp == 5u && (state.collectingTriangles || count % 3u != 0))
+            {
+                state.collectingTriangles = true;
+                for(std::uint32_t i = 0; i < count; ++i)
+                {
+                    AppendElementIndex(state, first + i);
+                }
+                return { PgraphDrawStepKind::State, {} };
+            }
             return {
                 PgraphDrawStepKind::Draw,
                 {
                     PgraphDrawActionKind::Direct,
                     state.beginOp,
-                    data & 0x00FFFFFFu,
-                    ((data >> 24) & 0xFFu) + 1u,
+                    first,
+                    count,
                 },
             };
+        }
         default:
             return {};
     }

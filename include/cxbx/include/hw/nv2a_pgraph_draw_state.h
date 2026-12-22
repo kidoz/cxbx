@@ -8,7 +8,8 @@
 namespace cxbx::nv2a
 {
 
-inline constexpr std::size_t PgraphDrawIndexCapacity = 4096;
+// Multiple packed index packets can belong to a single BEGIN/END.
+inline constexpr std::size_t PgraphDrawIndexCapacity = 16384;
 
 struct PgraphDrawMethod final
 {
@@ -23,6 +24,7 @@ struct PgraphDrawState
     std::uint32_t beginOp = 0;
     std::array<std::uint32_t, PgraphDrawIndexCapacity> elementIndices{};
     std::size_t elementIndexCount = 0;
+    bool collectingTriangles = false;
 };
 
 enum class PgraphDrawActionKind : std::uint8_t

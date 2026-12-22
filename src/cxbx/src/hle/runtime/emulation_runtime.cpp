@@ -3488,6 +3488,10 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
             case cxbx::nv2a::PgraphDrawMethod::ArrayElement32:
                 break;
             case cxbx::nv2a::PgraphDrawMethod::DrawArrays:
+                if(DrawStep.kind != cxbx::nv2a::PgraphDrawStepKind::Draw)
+                {
+                    break;
+                }
                 EmuNv2aRasterizeDrawArrays(
                     cxbx::nv2a::BuildPgraphVertexFetchPlan(
                         g_EmuNv2aVertexState),
