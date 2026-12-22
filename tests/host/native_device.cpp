@@ -760,6 +760,22 @@ void TestCubeAndVolume(Device* device)
 
 void TestBuffersAndSurfaces(Device* device)
 {
+    auto* registered = static_cast<IDirect3DVertexBuffer8*>(
+        cxbx::d3d8::native::CreateRegisteredVertexBuffer(device, 8u << 20));
+    Check(registered != nullptr, "registered vertex buffer");
+    if(registered != nullptr)
+    {
+        D3DVERTEXBUFFER_DESC desc{};
+        CheckHr(registered->GetDesc(&desc), D3D_OK, "registered buffer description");
+        Check(desc.Size == (8u << 20), "registered buffer range");
+        BYTE* data = nullptr;
+        CheckHr(registered->Lock(0, 0, &data, 0), D3DERR_INVALIDCALL,
+                "registered buffer has no private copy");
+        Check(data == nullptr, "registered buffer exposes no stale bytes");
+        registered->Release();
+    }
+    Check(cxbx::d3d8::native::CreateRegisteredVertexBuffer(device, 0) == nullptr,
+          "empty registration rejected");
     IDirect3DVertexBuffer8* vertexBuffer = nullptr;
     CheckHr(device->CreateVertexBuffer(256, 0, D3DFVF_XYZRHW, D3DPOOL_MANAGED, &vertexBuffer),
             D3D_OK, "CreateVertexBuffer");

@@ -2693,6 +2693,20 @@ void* DeviceInterface(Device* device)
     return device == nullptr ? nullptr : device->Interface();
 }
 
+void* CreateRegisteredVertexBuffer(Device* device, unsigned int length)
+{
+    if(device == nullptr || length == 0 || length > kMaxResourceBytes)
+        return nullptr;
+    try
+    {
+        return static_cast<::IDirect3DVertexBuffer8*>(new VertexBuffer(device, length));
+    }
+    catch(...)
+    {
+        return nullptr;
+    }
+}
+
 void SetSurfaceBackendTarget(void* surfaceInterface, void* targetKey)
 {
     Surface* surface = AsSurface(static_cast<::IDirect3DSurface8*>(surfaceInterface));

@@ -552,6 +552,7 @@ class VertexBuffer final : public ::IDirect3DVertexBuffer8, public BufferBase
 {
   public:
     VertexBuffer(Device* device, UINT length, DWORD usage, DWORD fvf, D3DPOOL pool);
+    VertexBuffer(Device* device, UINT registeredLength);
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override;
     ULONG STDMETHODCALLTYPE AddRef() override;
@@ -570,6 +571,9 @@ class VertexBuffer final : public ::IDirect3DVertexBuffer8, public BufferBase
     HRESULT STDMETHODCALLTYPE Lock(UINT offsetToLock, UINT sizeToLock, BYTE** data,
                                    DWORD flags) override;
     HRESULT STDMETHODCALLTYPE Unlock() override;
+
+  private:
+    UINT m_registeredLength = 0;
 };
 
 class IndexBuffer final : public ::IDirect3DIndexBuffer8, public BufferBase

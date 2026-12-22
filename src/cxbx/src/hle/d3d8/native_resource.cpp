@@ -1342,6 +1342,13 @@ VertexBuffer::VertexBuffer(Device* device, UINT length, DWORD usage, DWORD fvf, 
     m_interface = static_cast<::IDirect3DVertexBuffer8*>(this);
 }
 
+VertexBuffer::VertexBuffer(Device* device, UINT registeredLength)
+    : BufferBase(device, D3DRTYPE_VERTEXBUFFER, 0, 0, D3DPOOL_MANAGED, 0),
+      m_registeredLength(registeredLength)
+{
+    m_interface = static_cast<::IDirect3DVertexBuffer8*>(this);
+}
+
 HRESULT STDMETHODCALLTYPE VertexBuffer::QueryInterface(REFIID, void** object)
 {
     if(object != nullptr)
@@ -1413,13 +1420,19 @@ HRESULT STDMETHODCALLTYPE VertexBuffer::GetDesc(D3DVERTEXBUFFER_DESC* descriptio
     description->Type = Kind();
     description->Usage = m_usage;
     description->Pool = m_pool;
-    description->Size = static_cast<UINT>(m_bytes.size());
+    description->Size = m_registeredLength != 0 ? m_registeredLength : Size();
     return D3D_OK;
 }
 
 HRESULT STDMETHODCALLTYPE VertexBuffer::Lock(UINT offsetToLock, UINT sizeToLock, BYTE** data,
                                              DWORD flags)
 {
+    if(m_registeredLength != 0)
+    {
+        if(data != nullptr)
+            *data = nullptr;
+        return D3DERR_INVALIDCALL;
+    }
     return LockBuffer(offsetToLock, sizeToLock, data, flags);
 }
 

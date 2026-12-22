@@ -75,6 +75,10 @@ void DestroyDevice(Device* device);
 // The device's IDirect3DDevice8 interface.
 void* DeviceInterface(Device* device);
 
+// Registered vertex data stays in guest memory. The interface supplies
+// identity, lifetime and description only. The HLE serves guest locks.
+void* CreateRegisteredVertexBuffer(Device* device, unsigned int length);
+
 // Makes a native surface the backend's render target addressed by
 // `targetKey`, so the device serves the surface's copies and clears through
 // the backend (Surface::SetBackendTarget). Other pointers are ignored.

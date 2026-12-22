@@ -11173,6 +11173,25 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     // D3D copy so CPU vertex-shader draws observe later guest writes.
                     EmuResetRegisteredVertexBuffer(pVertexBuffer, vertexData, dwSize);
 
+                    // The allocation tracker supplies an upper bound, often
+                    // the entire remaining arena. A copy per mesh exhausts
+                    // the 32-bit address space. Locks and draw paths validate
+                    // the live registration before consuming its bytes.
+                    if(cxbx::d3d8::HostBackendRenders() &&
+                       EmuFindRegisteredVertexBuffer(pVertexBuffer) != nullptr &&
+                       EmuD3DIsReadableRange(vertexData, dwSize))
+                    {
+                        pResource->EmuVertexBuffer8 = static_cast<IDirect3DVertexBuffer8*>(
+                            cxbx::d3d8::native::CreateRegisteredVertexBuffer(g_pNativeDevice, dwSize));
+                        if(pResource->EmuVertexBuffer8 == nullptr)
+                        {
+                            EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
+                            return D3DERR_OUTOFVIDEOMEMORY;
+                        }
+                        pResource->Data = dwHostDataAddress;
+                        break;
+                    }
+
                     hRet = g_pD3DDevice8->CreateVertexBuffer(
                         dwSize, 0, 0, D3DPOOL_MANAGED,
                         &pResource->EmuVertexBuffer8);
@@ -11215,18 +11234,6 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->Data = 0;
                         EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
                         break;
-                    }
-
-                    // Slice B: dual-write — the container mirrors the
-                    // registered bytes for the Vulkan backend's reads.
-                    if(cxbx::d3d8::HostBackendRenders())
-                    {
-                        EmuNativeBufferAdopt(pResource->EmuVertexBuffer8,
-                                             pData, dwSize);
-                        // Slice C: attach the guest wrapper identity so the
-                        // release drops the container by it.
-                        EmuNativeBufferAttachGuest(pResource->EmuVertexBuffer8,
-                                                   pResource);
                     }
 
                     pResource->EmuVertexBuffer8->Unlock();
@@ -11320,7 +11327,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         break;
                     }
 
-                    // Slice B: dual-write — see the vertex-buffer branch.
+                    // Index-buffer locks can still consume the native mirror.
                     if(cxbx::d3d8::HostBackendRenders())
                     {
                         EmuNativeBufferAdopt(pResource->EmuIndexBuffer8,
