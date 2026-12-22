@@ -43,6 +43,11 @@ using FlightVisitor = void (*)(const TraceRecord& record, void* context) noexcep
 void RecordFlight(Event event, std::uint32_t argument) noexcept;
 void RecordFlightFallback(Event event, std::uint32_t argument) noexcept;
 void RecordBinary(Event event, std::uint32_t argument) noexcept;
+// Four-word registry events share the producer's local sequence and timestamp.
+std::uint32_t RecordDetail(Event event, std::uint32_t first, std::uint32_t second,
+                           std::uint32_t third, std::uint32_t fourth) noexcept;
+[[nodiscard]] bool CompactMmioCompare(std::uint32_t eip, std::uint32_t address,
+                                      std::uint32_t left, std::uint32_t right) noexcept;
 [[nodiscard]] std::uint32_t RecordD3dCall(D3dApi api, std::uint32_t flags,
                                           std::uint32_t marker) noexcept;
 void RecordD3dReturn(D3dApi api, std::uint32_t sequence, std::uint32_t result) noexcept;

@@ -12468,9 +12468,12 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
                 e->ContextRecord->Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-                       GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
-                fflush(stdout);
+                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
+                {
+                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
+                           GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
+                    fflush(stdout);
+                }
 
                 return true;
             }
@@ -13334,12 +13337,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
             {
                 ULONG Left = EmuReadMmio(FaultAddress, 4);
                 ULONG Right = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                const ULONG CompareEip = e->ContextRecord->Eip;
                 EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
                 e->ContextRecord->Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
-                fflush(stdout);
+                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
+                {
+                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+                           GetCurrentThreadId(), FaultAddress, Right);
+                    fflush(stdout);
+                }
 
                 return true;
             }
@@ -13359,9 +13366,12 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
                 EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
                 e->ContextRecord->Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-                       GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
-                fflush(stdout);
+                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
+                {
+                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
+                           GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
+                    fflush(stdout);
+                }
 
                 return true;
             }
@@ -13377,12 +13387,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
             {
                 ULONG Left = EmuReadMmio(FaultAddress, 4);
                 ULONG Right = (ULONG)(LONG)(CHAR)Instruction[OperandLength];
+                const ULONG CompareEip = e->ContextRecord->Eip;
                 EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
                 e->ContextRecord->Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
-                fflush(stdout);
+                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
+                {
+                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+                           GetCurrentThreadId(), FaultAddress, Right);
+                    fflush(stdout);
+                }
 
                 return true;
             }

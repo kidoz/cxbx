@@ -425,3 +425,198 @@ argument = "elapsed_ms"
 argument_type = "u32"
 verb = "wait_timeout"
 formats = ["dec"]
+
+[[value_sets]]
+key = "wait_kind"
+enum = "WaitKind"
+
+[[value_sets.values]]
+id = 1
+enum = "Single"
+key = "single"
+
+[[value_sets.values]]
+id = 2
+enum = "Any"
+key = "any"
+
+[[value_sets.values]]
+id = 3
+enum = "All"
+key = "all"
+
+[[value_sets]]
+key = "wait_mode"
+enum = "WaitMode"
+
+[[value_sets.values]]
+id = 1
+enum = "Infinite"
+key = "infinite"
+
+[[value_sets.values]]
+id = 2
+enum = "Finite"
+key = "finite"
+
+[[value_sets.values]]
+id = 3
+enum = "Poll"
+key = "poll"
+
+[[value_sets.values]]
+id = 4
+enum = "Unknown"
+key = "unknown"
+
+[[value_sets]]
+key = "wait_result"
+enum = "WaitResult"
+
+[[value_sets.values]]
+id = 1
+enum = "Satisfied"
+key = "satisfied"
+
+[[value_sets.values]]
+id = 2
+enum = "Timeout"
+key = "timeout"
+
+[[value_sets.values]]
+id = 3
+enum = "Fallback"
+key = "fallback"
+
+[[value_sets.values]]
+id = 4
+enum = "Paced"
+key = "paced"
+
+[[value_sets]]
+key = "capture_reason"
+enum = "CaptureReason"
+
+[[value_sets.values]]
+id = 0
+enum = "Disabled"
+key = "disabled"
+
+[[value_sets.values]]
+id = 1
+enum = "AudioStarved"
+key = "audio_starved"
+
+[[value_sets.values]]
+id = 2
+enum = "FailedHresult"
+key = "failed_hresult"
+
+[[value_sets.values]]
+id = 3
+enum = "Nv2aMethod"
+key = "nv2a_method"
+
+[[events]]
+id = 27
+enum = "WaitBegin"
+key = "wait_begin"
+channel = "sync"
+argument = "kind"
+argument_type = "u32"
+verb = "wait_begin"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["mode", "count", "caller"]
+formats = ["wait_kind", "wait_mode", "dec", "hex"]
+
+[[events]]
+id = 28
+enum = "WaitObject"
+key = "wait_object"
+channel = "sync"
+argument = "wait_id"
+argument_type = "u32"
+verb = "wait_object"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["index", "type", "object"]
+formats = ["dec", "dec", "dec", "hex"]
+
+[[events]]
+id = 29
+enum = "WaitEnd"
+key = "wait_end"
+channel = "sync"
+argument = "wait_id"
+argument_type = "u32"
+verb = "wait_end"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["result", "status", "winner"]
+formats = ["dec", "wait_result", "hex", "hex"]
+
+[[events]]
+id = 30
+enum = "AudioSubmit"
+key = "audio_submit"
+channel = "audio"
+argument = "stream"
+argument_type = "u32"
+verb = "audio_submit"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["packet", "bytes", "depth"]
+formats = ["dec", "dec", "dec", "dec"]
+
+[[events]]
+id = 31
+enum = "AudioFinish"
+key = "audio_finish"
+channel = "audio"
+argument = "stream"
+argument_type = "u32"
+verb = "audio_finish"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["packet", "bytes", "status"]
+formats = ["dec", "dec", "dec", "hex"]
+
+[[events]]
+id = 32
+enum = "AudioUnderrun"
+key = "audio_underrun"
+channel = "audio"
+argument = "stream"
+argument_type = "u32"
+verb = "audio_underrun"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["played_bytes", "queued_bytes", "depth"]
+formats = ["dec", "dec", "dec", "dec"]
+
+[[events]]
+id = 33
+enum = "CaptureArmed"
+key = "capture_armed"
+channel = "ktrace"
+argument = "reason"
+argument_type = "u32"
+verb = "capture_armed"
+continuations = ["Continuation0", "Continuation1"]
+continuation_arguments = ["before", "after"]
+formats = ["capture_reason", "dec", "dec"]
+
+[[events]]
+id = 34
+enum = "CaptureHit"
+key = "capture_hit"
+channel = "ktrace"
+argument = "reason"
+argument_type = "u32"
+verb = "capture_hit"
+formats = ["capture_reason"]
+
+[[events]]
+id = 35
+enum = "CaptureEnd"
+key = "capture_end"
+channel = "ktrace"
+argument = "following"
+argument_type = "u32"
+verb = "capture_end"
+formats = ["dec"]

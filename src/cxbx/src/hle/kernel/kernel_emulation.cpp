@@ -8790,6 +8790,49 @@ static bool EmuDispatcherObjectSupportsWait(const xboxkrnl::DISPATCHER_HEADER* H
 static bool EmuTrySatisfyDispatcherWait(xboxkrnl::DISPATCHER_HEADER* Header);
 static DWORD EmuDispatcherTimeoutMilliseconds(const xboxkrnl::LARGE_INTEGER& Timeout);
 
+// Explicit completion keeps every trace write on the host side of EmuSwapFS.
+// A nested APC can start another wait before the first one returns.
+struct DispatcherTrace
+{
+    bool enabled = cxbx::trace::IsEnabled(cxbx::trace::Channel::Sync);
+    std::uint32_t id = 0;
+
+    void Begin(cxbx::trace::WaitKind kind, DWORD count, ULONG caller,
+               const xboxkrnl::LARGE_INTEGER* timeout, bool supported) noexcept
+    {
+        if(!enabled)
+        {
+            return;
+        }
+        using Mode = cxbx::trace::WaitMode;
+        Mode mode = Mode::Infinite;
+        if(timeout != nullptr)
+        {
+            mode = !supported ? Mode::Unknown : timeout->QuadPart == 0 ? Mode::Poll
+                                                                       : Mode::Finite;
+        }
+        id = cxbx::trace::RecordDetail(cxbx::trace::Event::WaitBegin,
+                                       static_cast<std::uint32_t>(kind),
+                                       static_cast<std::uint32_t>(mode), count, caller);
+    }
+
+    void Object(DWORD index, const xboxkrnl::DISPATCHER_HEADER* header) const noexcept
+    {
+        cxbx::trace::RecordDetail(cxbx::trace::Event::WaitObject, id, index, header->Type,
+                                  reinterpret_cast<std::uintptr_t>(header));
+    }
+
+    void End(cxbx::trace::WaitResult result, NTSTATUS status, DWORD winner = MAXDWORD) const noexcept
+    {
+        if(enabled)
+        {
+            cxbx::trace::RecordDetail(cxbx::trace::Event::WaitEnd, id,
+                                      static_cast<std::uint32_t>(result),
+                                      static_cast<std::uint32_t>(status), winner);
+        }
+    }
+};
+
 // Xbox ABI: 8 stdcall parameters, `ret 0x20`. This implementation previously
 // omitted WaitReason (7 parameters, `ret 0x1C`), so every call leaked 4 bytes
 // of the caller's stack and shifted WaitMode/Alertable/Timeout/WaitBlockArray
@@ -8864,11 +8907,22 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         }
     }
 
+    DispatcherTrace trace;
+    trace.Begin(WaitType == 1 ? cxbx::trace::WaitKind::Any : cxbx::trace::WaitKind::All,
+                Count, reinterpret_cast<std::uintptr_t>(CallerRet), Timeout, AllSupported);
+    if(trace.enabled && AllSupported)
+    {
+        for(ULONG index = 0; index < Count; ++index)
+        {
+            trace.Object(index, static_cast<const xboxkrnl::DISPATCHER_HEADER*>(Object[index]));
+        }
+    }
     if(!AllSupported)
     {
         // Preserve the legacy permissive result for object types the HLE does
         // not model: blocking them would introduce a new indefinite hang
         // without implementing their wake mechanism.
+        trace.End(cxbx::trace::WaitResult::Fallback, STATUS_SUCCESS);
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -8893,6 +8947,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
                                GetCurrentThreadId(), Index);
                         fflush(stdout);
                     }
+                    trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_WAIT_0 + Index, Index);
                     EmuSwapFS(); // Xbox FS
                     return STATUS_WAIT_0 + Index;
                 }
@@ -8917,6 +8972,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
                     EmuTrySatisfyDispatcherWait(
                         (xboxkrnl::DISPATCHER_HEADER*)Object[Index]);
                 }
+                trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS);
                 EmuSwapFS(); // Xbox FS
                 return STATUS_SUCCESS;
             }
@@ -8924,6 +8980,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
 
         if(HasTimeout && GetTickCount() - Started >= TimeoutMilliseconds)
         {
+            trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
             EmuSwapFS(); // Xbox FS
             return STATUS_TIMEOUT;
         }
@@ -9129,12 +9186,21 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     }
 
     xboxkrnl::DISPATCHER_HEADER* Header = (xboxkrnl::DISPATCHER_HEADER*)Object;
-    if(Header == NULL || !EmuIsWritableMemoryRange(Header, sizeof(*Header)) ||
-       !EmuDispatcherObjectSupportsWait(Header))
+    const bool supported = Header != nullptr && EmuIsWritableMemoryRange(Header, sizeof(*Header)) &&
+                           EmuDispatcherObjectSupportsWait(Header);
+    const ULONG Caller = (ULONG)_ReturnAddress();
+    DispatcherTrace trace;
+    trace.Begin(cxbx::trace::WaitKind::Single, 1, Caller, Timeout, supported);
+    if(trace.enabled && supported)
+    {
+        trace.Object(0, Header);
+    }
+    if(!supported)
     {
         // Preserve the legacy permissive result for dispatcher types that the
         // HLE does not model yet. Blocking an unknown object would introduce a
         // new indefinite hang without implementing its wake mechanism.
+        trace.End(cxbx::trace::WaitResult::Fallback, STATUS_SUCCESS);
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -9143,7 +9209,6 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     const bool HasTimeout = Timeout != NULL;
     const DWORD TimeoutMilliseconds =
         HasTimeout ? EmuDispatcherTimeoutMilliseconds(*Timeout) : 0;
-    const ULONG Caller = (ULONG)_ReturnAddress();
     const bool DisplayWait = !HasTimeout && !Alertable && WaitMode == 1 && EmuNv2aRenderStarted();
     const bool D3dCaller = DisplayWait && EmuIsNativeD3dWaitCaller(Caller);
     const bool DisplayEvent = DisplayWait && WaitReason == 6 && Header->Type <= 1;
@@ -9156,6 +9221,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         if(EmuTrySatisfyDispatcherWait(Header))
         {
             EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
+            trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS, 0);
             EmuSwapFS(); // Xbox FS
             return STATUS_SUCCESS;
         }
@@ -9163,6 +9229,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         if(HasTimeout && GetTickCount() - Started >= TimeoutMilliseconds)
         {
             EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitTimeout, Started);
+            trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
             EmuSwapFS(); // Xbox FS
             return STATUS_TIMEOUT;
         }
@@ -9187,6 +9254,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
                 fflush(stdout);
             }
             EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
+            trace.End(cxbx::trace::WaitResult::Paced, STATUS_SUCCESS, 0);
             EmuSwapFS(); // Xbox FS
             return STATUS_SUCCESS;
         }

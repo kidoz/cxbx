@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <process.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -195,13 +196,119 @@ void CheckEventFile(const char* path)
     }
 }
 
+void CheckTriggerAndPolls(const char* path)
+{
+    using namespace cxbx::trace;
+    std::FILE* output = nullptr;
+    if(tmpfile_s(&output) != 0 || _putenv_s("CXBX_TRACE_EVT_FILE", path) != 0 ||
+       _putenv_s("CXBX_COMPACT_MMIO", "1") != 0 ||
+       _putenv_s("CXBX_TRACE_TRIGGER", "failed_hresult") != 0)
+    {
+        Fail("could not configure trigger test");
+    }
+    Initialize(output);
+    SetEnabled(Channel::D3d, true);
+    SetEnabled(Channel::Mmio, true);
+    // Each producer fits in a single ring. Joined producers get successive
+    // slot numbers so no wall-clock sleeps are needed to fill the window.
+    for(unsigned int batch = 0; batch < 2; ++batch)
+    {
+        std::thread producer([batch]
+                             {
+            for(unsigned int n=0;n<600;++n)
+            {
+                RecordBinary(Event::MmioAccess,600*batch+n);
+            } });
+        producer.join();
+    }
+    std::thread failure([]
+                        {
+        RecordD3dReturn(D3dApi::Clear,1,0);
+        RecordD3dReturn(D3dApi::Clear,2,0x80004005U);
+        for(unsigned int n=0;n<300;++n)
+        {
+            RecordBinary(Event::MmioAccess,2000+n);
+        } });
+    failure.join();
+    for(unsigned int i = 0; i < 10000; ++i)
+    {
+        if(!CompactMmioCompare(0x10, 0x20, i == 9999 ? 1U : 0U, 0))
+        {
+            Fail("unexpected compact poll fallback");
+        }
+    }
+    Shutdown();
+    const auto text = ReadAll(output);
+    std::fclose(output);
+    unsigned long total = 0;
+    for(auto at = text.find(" count="); at != std::string::npos; at = text.find(" count=", at + 1))
+    {
+        total += std::strtoul(text.c_str() + at + 7, nullptr, 10);
+    }
+    if(total != 10000 || text.find("left=0x00000001") == std::string::npos)
+    {
+        Fail("poll count or transition lost");
+    }
+    std::FILE* file = nullptr;
+    if(fopen_s(&file, path, "rb") != 0 || std::fseek(file, sizeof(EventFileHeader), SEEK_SET) != 0)
+    {
+        Fail("missing trigger output");
+    }
+    TraceRecord item{};
+    unsigned int before = 0, after = 0, returns = 0, parts = 0;
+    bool armed = false, hit = false, ended = false;
+    while(std::fread(&item, sizeof(item), 1, file) == 1)
+    {
+        switch(static_cast<Event>(item.event))
+        {
+            case Event::CaptureArmed:
+                armed = item.argument == static_cast<unsigned int>(CaptureReason::FailedHresult);
+                break;
+            case Event::CaptureHit:
+                hit = true;
+                break;
+            case Event::CaptureEnd:
+                ended = item.argument == 256;
+                break;
+            case Event::MmioAccess:
+                if(item.argument != (hit ? 2000 + after++ : 177 + before++))
+                {
+                    Fail("incorrect retained MMIO range");
+                }
+                break;
+            case Event::D3dReturn:
+                if(hit != (returns == 1))
+                {
+                    Fail("wrong HRESULT triggered capture");
+                }
+                ++returns;
+                break;
+            case Event::Continuation0:
+            case Event::Continuation1:
+                ++parts;
+                break;
+            case Event::ThreadAttach:
+                break;
+            default:
+                Fail("unexpected event or loss in bounded capture");
+        }
+    }
+    std::fclose(file);
+    if(!armed || !hit || !ended || before != 1023 || after != 256 || returns != 2 || parts != 6)
+    {
+        Fail("incomplete trigger window");
+    }
+}
+
 } // namespace
 
 int Run()
 {
-    constexpr char eventPath[] = "trace_core_test.evt";
+    char eventPath[64]{};
+    std::snprintf(eventPath, sizeof(eventPath), "trace_core_test_%d.evt", _getpid());
     std::remove(eventPath);
-    if(_putenv_s("CXBX_TRACE_EVT_FILE", eventPath) != 0)
+    if(_putenv_s("CXBX_TRACE_EVT_FILE", eventPath) != 0 ||
+       _putenv_s("CXBX_TRACE_TRIGGER", "") != 0 || _putenv_s("CXBX_COMPACT_MMIO", "") != 0)
     {
         Fail("could not configure binary trace output");
     }
@@ -310,6 +417,7 @@ int Run()
     }
 
     CheckEventFile(eventPath);
+    CheckTriggerAndPolls(eventPath);
     std::remove(eventPath);
 
     return 0;

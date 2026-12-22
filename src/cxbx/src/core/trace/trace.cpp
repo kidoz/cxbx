@@ -1,5 +1,7 @@
 // Runtime-owned structured text tracing.
 #include "core/trace.h"
+#include "mmio_poll_queue.h"
+#include <array>
 #include "core/trace_atomic_flight.h"
 #include "core/trace_ring.h"
 
@@ -55,6 +57,7 @@ struct FlightThreadSlot
     std::atomic<std::uint32_t> osThreadId{ 0 };
     TraceConcurrentFlightRing<kFlightRecordCapacity> flight{};
     TraceSpscRing<kBinaryRingCapacity> binary{};
+    MmioPollQueue polls{};
 };
 
 FlightThreadSlot g_FlightThreads[kFlightThreadCapacity]{};
@@ -72,6 +75,7 @@ struct BinaryState
 };
 
 BinaryState g_BinaryState{};
+std::atomic<bool> g_CompactPolls{ false };
 
 struct ThreadTraceState
 {
@@ -138,6 +142,194 @@ void AttachFlightThread() noexcept
     return false;
 }
 
+// Owned by the drainer after startup. Retain complete logical groups in
+// drain order, never a partial continuation at the window boundary.
+struct TriggerWindow
+{
+    static constexpr std::size_t kBefore = 1024;
+    static constexpr std::size_t kAfter = 256;
+    struct Group
+    {
+        std::array<TraceRecord, 4> records{};
+        std::size_t length = 0;
+    };
+
+    std::array<Group, kBefore> history{};
+    std::array<std::uint32_t, kFlightThreadCapacity + 1> drops{};
+    CaptureReason reason = CaptureReason::Disabled;
+    std::size_t next = 0;
+    std::size_t retained = 0;
+    std::uint32_t following = 0;
+    bool hit = false;
+    bool finished = false;
+
+    bool Enabled() const noexcept
+    {
+        return reason != CaptureReason::Disabled;
+    }
+
+    void Start() noexcept
+    {
+        next = retained = following = 0;
+        hit = finished = false;
+        drops.fill(0);
+        reason = CaptureReason::Disabled;
+        char value[64]{};
+        if(!TraceOsReadEnvironment("CXBX_TRACE_TRIGGER", value, sizeof(value)))
+        {
+            if(TraceOsEnvironmentExists("CXBX_TRACE_TRIGGER"))
+            {
+                g_BinaryState.writeFailed.store(true, std::memory_order_release);
+            }
+            return;
+        }
+        if(std::strcmp(value, "audio_starved") == 0)
+        {
+            reason = CaptureReason::AudioStarved;
+        }
+        else if(std::strcmp(value, "failed_hresult") == 0)
+        {
+            reason = CaptureReason::FailedHresult;
+        }
+        else if(std::strcmp(value, "nv2a_method") == 0)
+        {
+            reason = CaptureReason::Nv2aMethod;
+        }
+        else
+        {
+            // An invalid trigger must not silently enable unlimited recording.
+            g_BinaryState.writeFailed.store(true, std::memory_order_release);
+            return;
+        }
+        const TraceRecord armed[]{
+            { 0, 1, static_cast<std::uint16_t>(Event::CaptureArmed), 0, static_cast<std::uint32_t>(reason) },
+            { 0, 1, static_cast<std::uint16_t>(Event::Continuation0), 0, kBefore },
+            { 0, 1, static_cast<std::uint16_t>(Event::Continuation1), 0, kAfter }
+        };
+        static_cast<void>(WriteBinaryRecords(armed, 3));
+        std::fflush(g_BinaryState.output);
+    }
+
+    bool Matches(const TraceRecord* records, std::size_t count) const noexcept
+    {
+        const auto event = static_cast<Event>(records->event);
+        switch(reason)
+        {
+            case CaptureReason::AudioStarved:
+                return event == Event::AudioStarved;
+            case CaptureReason::FailedHresult:
+                return event == Event::D3dReturn && count == 3 && (records[2].argument & 0x80000000U) != 0;
+            case CaptureReason::Nv2aMethod:
+                return event == Event::Nv2aMethod;
+            default:
+                return false;
+        }
+    }
+
+    bool Loss(const TraceRecord& record) noexcept
+    {
+        if(!Enabled())
+        {
+            return WriteBinaryRecords(&record, 1);
+        }
+        if(!finished)
+        {
+            auto& count = drops[record.threadIndex == UINT16_MAX ? 0 : record.threadIndex];
+            count = count > UINT32_MAX - record.argument ? UINT32_MAX : count + record.argument;
+        }
+        return false;
+    }
+
+    void FlushLoss() noexcept
+    {
+        for(std::size_t i = 0; i < drops.size(); ++i)
+        {
+            if(drops[i] != 0)
+            {
+                const TraceRecord lost{ FlightTick(), 0, static_cast<std::uint16_t>(Event::BinaryDropped),
+                                        static_cast<std::uint16_t>(i == 0 ? UINT16_MAX : i), drops[i] };
+                static_cast<void>(WriteBinaryRecords(&lost, 1));
+                drops[i] = 0;
+            }
+        }
+    }
+
+    void Finish() noexcept
+    {
+        if(!Enabled() || finished)
+        {
+            return;
+        }
+        FlushLoss();
+        const TraceRecord end{ FlightTick(), 3, static_cast<std::uint16_t>(Event::CaptureEnd), 0, following };
+        static_cast<void>(WriteBinaryRecords(&end, 1));
+        finished = true;
+        g_BinaryState.accepting.store(false, std::memory_order_release);
+    }
+
+    bool Write(const TraceRecord* records, std::size_t count) noexcept
+    {
+        if(!Enabled())
+        {
+            return WriteBinaryRecords(records, count);
+        }
+        bool wrote = false;
+        while(count && !finished && !g_BinaryState.writeFailed.load(std::memory_order_relaxed))
+        {
+            // Pop never splits a group. All its words share the same local sequence.
+            std::size_t length = 1;
+            while(length < count && length < 4 &&
+                  records[length].localSequence == records[0].localSequence)
+            {
+                ++length;
+            }
+            if(hit)
+            {
+                wrote |= WriteBinaryRecords(records, length);
+                if(++following == kAfter)
+                {
+                    Finish();
+                }
+            }
+            else if(Matches(records, length))
+            {
+                FlushLoss();
+                for(std::size_t i = 0; i < retained; ++i)
+                {
+                    const auto& group = history[(next + kBefore - retained + i) % kBefore];
+                    if(!WriteBinaryRecords(group.records.data(), group.length))
+                    {
+                        return false;
+                    }
+                }
+                const TraceRecord marker{ records->tick, 2, static_cast<std::uint16_t>(Event::CaptureHit), 0,
+                                          static_cast<std::uint32_t>(reason) };
+                wrote = WriteBinaryRecords(&marker, 1) && WriteBinaryRecords(records, length);
+                hit = true;
+            }
+            else
+            {
+                auto& group = history[next];
+                group.length = length;
+                for(std::size_t i = 0; i < length; ++i)
+                {
+                    group.records[i] = records[i];
+                }
+                next = (next + 1) % kBefore;
+                if(retained < kBefore)
+                {
+                    ++retained;
+                }
+            }
+            records += length;
+            count -= length;
+        }
+        return wrote;
+    }
+};
+
+TriggerWindow g_Window{};
+
 [[nodiscard]] bool DrainBinaryOnce(bool* announcedThreads) noexcept
 {
     bool wrote = false;
@@ -152,7 +344,7 @@ void AttachFlightThread() noexcept
             UINT16_MAX,
             unregisteredDropped,
         };
-        wrote = WriteBinaryRecords(&marker, 1);
+        wrote = g_Window.Loss(marker);
         if(g_BinaryState.writeFailed.load(std::memory_order_acquire))
         {
             return wrote;
@@ -165,7 +357,7 @@ void AttachFlightThread() noexcept
     {
         FlightThreadSlot& slot = g_FlightThreads[index];
         const std::uint16_t threadIndex = static_cast<std::uint16_t>(index + 1);
-        if(!announcedThreads[index])
+        if(!announcedThreads[index] && !g_Window.finished)
         {
             const std::uint32_t osThreadId = slot.osThreadId.load(std::memory_order_acquire);
             if(osThreadId != 0)
@@ -198,7 +390,7 @@ void AttachFlightThread() noexcept
                     ? std::numeric_limits<std::uint32_t>::max()
                     : static_cast<std::uint32_t>(dropped),
             };
-            wrote |= WriteBinaryRecords(&marker, 1);
+            wrote |= g_Window.Loss(marker);
             if(g_BinaryState.writeFailed.load(std::memory_order_acquire))
             {
                 return wrote;
@@ -212,7 +404,7 @@ void AttachFlightThread() noexcept
             drained = slot.binary.Pop(records, kBinaryDrainCapacity);
             if(drained != 0)
             {
-                wrote |= WriteBinaryRecords(records, drained);
+                wrote |= g_Window.Write(records, drained);
                 if(g_BinaryState.writeFailed.load(std::memory_order_acquire))
                 {
                     return wrote;
@@ -223,28 +415,54 @@ void AttachFlightThread() noexcept
     return wrote;
 }
 
+void DrainPolls(bool final) noexcept
+{
+    bool wrote = false;
+    for(auto& slot : g_FlightThreads)
+    {
+        const auto tid = slot.osThreadId.load(std::memory_order_acquire);
+        if(tid != 0)
+        {
+            wrote |= slot.polls.Drain(g_State.output, tid, final);
+        }
+    }
+    if(wrote)
+    {
+        std::fflush(g_State.output);
+    }
+}
+
 void BinaryDrainer(void*) noexcept
 {
     bool announcedThreads[kFlightThreadCapacity]{};
-    while(!g_BinaryState.stopRequested.load(std::memory_order_acquire))
+    for(;;)
     {
-        if(DrainBinaryOnce(announcedThreads))
+        const bool final = g_BinaryState.stopRequested.load(std::memory_order_acquire);
+        if(g_CompactPolls.load(std::memory_order_relaxed))
         {
-            static_cast<void>(std::fflush(g_BinaryState.output));
+            DrainPolls(final);
         }
-        if(g_BinaryState.writeFailed.load(std::memory_order_acquire))
+        if(g_BinaryState.output != nullptr &&
+           !g_BinaryState.writeFailed.load(std::memory_order_acquire))
+        {
+            if(DrainBinaryOnce(announcedThreads))
+            {
+                static_cast<void>(std::fflush(g_BinaryState.output));
+            }
+            if(final)
+            {
+                g_Window.Finish();
+            }
+        }
+        if(final)
         {
             break;
         }
         TraceOsSleep(10);
     }
-    if(DrainBinaryOnce(announcedThreads))
-    {
-        static_cast<void>(std::fflush(g_BinaryState.output));
-    }
 }
 
-void StartBinarySink() noexcept
+void OpenBinaryFile() noexcept
 {
     char path[1024]{};
     if(!TraceOsReadEnvironment("CXBX_TRACE_EVT_FILE", path, sizeof(path)))
@@ -274,30 +492,56 @@ void StartBinarySink() noexcept
     }
 
     g_BinaryState.output = output;
-    g_BinaryState.stopRequested.store(false, std::memory_order_relaxed);
-    g_BinaryState.writeFailed.store(false, std::memory_order_relaxed);
-    g_UnregisteredBinaryDropped.store(0, std::memory_order_relaxed);
-    if(!TraceOsStartBackgroundThread(BinaryDrainer, nullptr))
+    g_Window.Start();
+    if(g_BinaryState.writeFailed.load(std::memory_order_relaxed))
     {
         std::fclose(output);
         g_BinaryState.output = nullptr;
+    }
+}
+
+void StartBinarySink() noexcept
+{
+    OpenBinaryFile();
+    char value[8]{};
+    const bool compact = TraceOsReadEnvironment("CXBX_COMPACT_MMIO", value, sizeof(value)) &&
+                         std::strcmp(value, "1") == 0;
+    if(g_BinaryState.output == nullptr && !compact)
+    {
         return;
     }
-    g_BinaryState.accepting.store(true, std::memory_order_release);
+    g_BinaryState.stopRequested.store(false, std::memory_order_relaxed);
+    g_UnregisteredBinaryDropped.store(0, std::memory_order_relaxed);
+    g_CompactPolls.store(compact, std::memory_order_release);
+    if(!TraceOsStartBackgroundThread(BinaryDrainer, nullptr))
+    {
+        g_CompactPolls.store(false, std::memory_order_relaxed);
+        if(g_BinaryState.output != nullptr)
+        {
+            std::fclose(g_BinaryState.output);
+            g_BinaryState.output = nullptr;
+        }
+        return;
+    }
+    g_BinaryState.accepting.store(g_BinaryState.output != nullptr, std::memory_order_release);
 }
 
 void StopBinarySink() noexcept
 {
     g_BinaryState.accepting.store(false, std::memory_order_release);
-    if(g_BinaryState.output == nullptr)
+    if(g_BinaryState.output == nullptr && !g_CompactPolls.load(std::memory_order_relaxed))
     {
         return;
     }
     g_BinaryState.stopRequested.store(true, std::memory_order_release);
     TraceOsJoinBackgroundThread();
-    static_cast<void>(std::fflush(g_BinaryState.output));
-    std::fclose(g_BinaryState.output);
-    g_BinaryState.output = nullptr;
+    g_CompactPolls.store(false, std::memory_order_release);
+    if(g_BinaryState.output != nullptr)
+    {
+        static_cast<void>(std::fflush(g_BinaryState.output));
+        std::fclose(g_BinaryState.output);
+        g_BinaryState.output = nullptr;
+    }
 }
 
 struct EmergencyLine
@@ -734,6 +978,27 @@ void RecordFlight(Event event, std::uint32_t argument) noexcept
 void RecordBinary(Event event, std::uint32_t argument) noexcept
 {
     static_cast<void>(RecordLogicalEvent(event, nullptr, &argument, 1, SIZE_MAX));
+}
+
+bool CompactMmioCompare(std::uint32_t eip, std::uint32_t address,
+                        std::uint32_t left, std::uint32_t right) noexcept
+{
+    if(!g_CompactPolls.load(std::memory_order_relaxed))
+    {
+        return false;
+    }
+    AttachFlightThread();
+    return g_ThreadState.flight != nullptr &&
+           g_ThreadState.flight->polls.Push({ eip, address, left, right });
+}
+
+std::uint32_t RecordDetail(Event event, std::uint32_t first, std::uint32_t second,
+                           std::uint32_t third, std::uint32_t fourth) noexcept
+{
+    constexpr Event continuations[]{ Event::Continuation0, Event::Continuation1,
+                                     Event::Continuation2 };
+    const std::uint32_t arguments[]{ first, second, third, fourth };
+    return RecordLogicalEvent(event, continuations, arguments, 4, SIZE_MAX);
 }
 
 std::uint32_t RecordD3dCall(D3dApi api, std::uint32_t flags,

@@ -109,6 +109,7 @@ constexpr DWORD kXbPlaySynchPlayback = 0x00000004;
 
 struct StreamPacket
 {
+    DWORD TraceId;
     LPDWORD CompletedSize;
     LPDWORD Status;
     HANDLE CompletionEvent;
@@ -384,6 +385,8 @@ DWORD StaticXboxAdpcmHostToGuestPosition(
 
 struct XTL::X_DSoundStreamState
 {
+    DWORD TraceGeneration;
+    DWORD TraceSequence;
     X_CDirectSoundStream* Owner;
     IDirectSoundBuffer* HostBuffer;
     WAVEFORMATEX Format;
@@ -1116,6 +1119,16 @@ void ClearStreamBuffer(XTL::X_DSoundStreamState* state)
     state->HostBuffer->Unlock(first, firstSize, second, secondSize);
 }
 
+void TraceStreamFinish(const XTL::X_DSoundStreamState* state,
+                       const StreamPacket& packet, DWORD status) noexcept
+{
+    if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
+    {
+        cxbx::trace::RecordDetail(cxbx::trace::Event::AudioFinish, state->TraceGeneration,
+                                  packet.TraceId, packet.Size, status);
+    }
+}
+
 void FinishStreamPacket(XTL::X_DSoundStreamState* state, const StreamPacket& packet, DWORD status)
 {
     if(packet.CompletedSize != NULL)
@@ -1127,6 +1140,7 @@ void FinishStreamPacket(XTL::X_DSoundStreamState* state, const StreamPacket& pac
         *packet.Status = status;
     }
 
+    TraceStreamFinish(state, packet, status);
     if(status == kXMediaPacketStatusSuccess &&
        cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
     {
@@ -1196,6 +1210,8 @@ void PumpStream(XTL::X_DSoundStreamState* state)
         {
             if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
             {
+                cxbx::trace::RecordDetail(cxbx::trace::Event::AudioUnderrun, state->TraceGeneration,
+                                          static_cast<DWORD>(state->PlayedBytes), 0, state->PacketCount);
                 cxbx::trace::RecordBinary(
                     cxbx::trace::Event::AudioStarved,
                     static_cast<std::uint32_t>(state->PlayedBytes));
@@ -1248,6 +1264,7 @@ void FlushStream(XTL::X_DSoundStreamState* state, bool invokeCallbacks)
         }
         else
         {
+            TraceStreamFinish(state, flushed, kXMediaPacketStatusFlushed);
             if(flushed.CompletedSize != NULL)
             {
                 *flushed.CompletedSize = 0;
@@ -1436,6 +1453,10 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     std::memset(state, 0, sizeof(*state));
     std::memset(packets, 0, sizeof(*packets) * packetCapacity);
 
+    // A generation names a stream lifetime even when its host address is reused.
+    // Only creation needs a unique number. Packet IDs advance under the stream lock.
+    static std::atomic<DWORD> nextGeneration{ 1 };
+    state->TraceGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed);
     state->Owner = stream;
     state->Callback = descriptor->lpfnCallback;
     state->CallbackContext = descriptor->lpvContext;
@@ -2167,6 +2188,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
         packet.Status = pInputBuffer->pdwStatus;
         packet.CompletionEvent = state->Callback == NULL ? pInputBuffer->hCompletionEvent : NULL;
         packet.Context = state->Callback != NULL ? pInputBuffer->pContext : NULL;
+        packet.TraceId = ++state->TraceSequence;
         packet.Size = pInputBuffer->dwMaxSize;
         state->WrittenBytes += hostPacketBytes;
         packet.EndPosition = state->WrittenBytes;
@@ -2174,6 +2196,8 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
 
         if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
         {
+            cxbx::trace::RecordDetail(cxbx::trace::Event::AudioSubmit, state->TraceGeneration,
+                                      packet.TraceId, packet.Size, state->PacketCount);
             cxbx::trace::RecordBinary(cxbx::trace::Event::AudioPacketQueued,
                                       pInputBuffer->dwMaxSize);
         }
@@ -2196,6 +2220,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
         {
             state->PacketCount--;
             state->WrittenBytes -= hostPacketBytes;
+            TraceStreamFinish(state, packet, kXMediaPacketStatusFailure);
             if(packet.Status != NULL)
             {
                 *packet.Status = kXMediaPacketStatusFailure;
