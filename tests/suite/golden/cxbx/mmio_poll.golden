@@ -1,0 +1,5 @@
+#suite xbox-conformance v1
+#probe mmio_poll
+CHK poll.changed PASS
+CHK poll.final PASS
+#result mmio_poll verdict=PASS checks=2 fail=0

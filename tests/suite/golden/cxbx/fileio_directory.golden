@@ -1,0 +1,10 @@
+#suite xbox-conformance v1
+#probe fileio_directory
+CHK directory.create PASS
+CHK directory.fixtures PASS
+CHK directory.complete PASS
+CHK directory.filtered PASS
+CHK duplicate.created PASS
+CHK duplicate.shared_offset_after_close PASS
+CHK directory.cleanup PASS
+#result fileio_directory verdict=PASS checks=7 fail=0

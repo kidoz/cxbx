@@ -19,9 +19,7 @@
 // The PCM sounds use a 1000 Hz sine at half amplitude, 400 ms long and
 // 400 ms apart. Two ADPCM tones check a stream format change and a static
 // buffer play region. The runner matches recorded sounds to the tables in
-// order, skipping the silent step. SetFrequency is the same
-// call as SetPitch on Xbox and is left out: its 5849 entry point is not
-// hooked.
+// order, skipping the silent step. ds_voice_properties checks SetFrequency.
 #include "xdk_xtrace.h"
 
 #include <math.h>

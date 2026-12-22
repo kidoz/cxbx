@@ -2,6 +2,7 @@
 // of an Xbox texture output and keeps a successfully translated pixel shader.
 #include "xdk_xtrace.h"
 #include "cpu_bridge.h"
+#include <xgraphics.h>
 
 static const D3DCOLOR COL_CLEAR = 0xFF0000FF;
 static const D3DCOLOR COL_RED = 0xFFFF0000;
@@ -136,6 +137,49 @@ void __cdecl main()
     D3DDevice_SetVertexShader(vertexShader);
     D3DDevice_SetPixelShader(pixelShader);
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, quad, sizeof(VERTEX));
+
+    // Sample one green texel in a non-square registered atlas. The
+    // projected coordinates (5.5, 2.5) must use the two different extents.
+    BYTE* block = (BYTE*)D3D_AllocContiguousMemory(
+        D3DTEXTURE_ALIGNMENT + 64 * 8, D3DTEXTURE_ALIGNMENT);
+    xt_chk("atlas.alloc_ok", 1, block != NULL);
+    if(block == NULL)
+        xt_end_and_exit();
+    D3DTexture* atlas = (D3DTexture*)block;
+    ZeroMemory(atlas, sizeof(*atlas));
+    XGSetTextureHeader(16, 8, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT,
+                       atlas, D3DTEXTURE_ALIGNMENT, 64);
+    DWORD* pixels = (DWORD*)(block + D3DTEXTURE_ALIGNMENT);
+    for(int j = 0; j < 16 * 8; ++j)
+        pixels[j] = j == 2 * 16 + 5 ? COL_GREEN : COL_WHITE;
+    D3DTexture_Register(atlas, block);
+    VERTEX right[6];
+    for(int i = 0; i < 6; ++i)
+    {
+        right[i] = quad[i];
+        right[i].position[0] += 1.0f;
+        right[i].texCoord[0] = 16.5f;
+        right[i].texCoord[1] = 7.5f;
+    }
+    D3DDevice_SetTexture(0, atlas);
+    D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, right, sizeof(VERTEX));
+
+    // Submit the same layout through NV097_INLINE_ARRAY below the first quad.
+    for(int k = 0; k < 6; ++k)
+        right[k].position[1] -= 1.0f;
+    const DWORD words = sizeof(right) / sizeof(DWORD);
+    DWORD* push = D3DDevice_BeginPush(5 + words);
+    xt_chk("push.begin_ok", 1, push != NULL);
+    if(push == NULL)
+        xt_end_and_exit();
+    *push++ = 0x000417FC;
+    *push++ = D3DPT_TRIANGLELIST;
+    *push++ = 0x40001818 | (words << 18);
+    memcpy(push, right, sizeof(right));
+    push += words;
+    *push++ = 0x000417FC;
+    *push++ = 0;
+    D3DDevice_EndPush(push);
     D3DDevice_SetPixelShader(0);
 
     D3DSurface* backBuffer = D3DDevice_GetBackBuffer2(0);
@@ -150,8 +194,12 @@ void __cdecl main()
         {
             xt_chk_u32("vsh.projected_texture", COL_RED & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 160, 120));
-            xt_chk_u32("vsh.clear", COL_CLEAR & 0x00FFFFFF,
+            xt_chk_u32("vsh.registered_atlas", COL_GREEN & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 480, 120));
+            xt_chk_u32("vsh.inline_atlas", COL_GREEN & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 480, 360));
+            xt_chk_u32("vsh.clear", COL_CLEAR & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 160, 360));
         }
     }
 

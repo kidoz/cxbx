@@ -1,0 +1,11 @@
+#suite xbox-conformance v1
+#probe kernel_wait_multiple
+CHK any.second PASS
+CHK any.consumed PASS
+CHK any.timeout PASS
+CHK all.timeout PASS
+CHK all.preserved PASS
+CHK all.ready PASS
+CHK all.first PASS
+CHK all.second PASS
+#result kernel_wait_multiple verdict=PASS checks=8 fail=0

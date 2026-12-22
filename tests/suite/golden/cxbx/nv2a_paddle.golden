@@ -1,0 +1,11 @@
+#suite xbox-conformance v1
+#probe nv2a_paddle
+CHK nv2a_paddle.init PASS
+CHK nv2a_paddle.surface PASS
+CHK nv2a_paddle.vertices PASS
+CHK nv2a_paddle.serve PASS
+CHK nv2a_paddle.contact PASS
+CHK nv2a_paddle.moved PASS
+CHK nv2a_paddle.return PASS
+CHK nv2a_paddle.cleared PASS
+#result nv2a_paddle verdict=PASS checks=8 fail=0

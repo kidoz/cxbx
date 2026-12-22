@@ -157,6 +157,15 @@ void __cdecl main()
     hr = IDirectSoundBuffer_Stop(pBuf);
     xt_chk("ds.fromstart_stop_hr", 1, SUCCEEDED(hr));
 
+    hr = IDirectSoundBuffer_Play(pBuf, 0, 0, DSBPLAY_LOOPING);
+    xt_chk("ds.stopex_play_hr", 1, SUCCEEDED(hr));
+    hr = IDirectSoundBuffer_StopEx(pBuf, 0, DSBSTOPEX_IMMEDIATE);
+    xt_chk("ds.stopex_hr", 1, SUCCEEDED(hr));
+    statusS = 0xFFFFFFFF;
+    hr = IDirectSoundBuffer_GetStatus(pBuf, &statusS);
+    xt_chk("ds.stopex_status_hr", 1, SUCCEEDED(hr));
+    xt_chk_u32("ds.stopex_stopped", 0u, statusS & (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING));
+
     // A final release retires the wrapper and permits a fresh allocation.
     xt_chk("ds.release_final", 0, IDirectSoundBuffer_Release(pBuf));
     pBuf = NULL;

@@ -6,22 +6,8 @@
 // target they hit the real GPU model. Self-checking against deterministic
 // values.
 //
-// This is a GAP probe, not a behavior probe. Cxbx's NV2A model special-cases
-// PMC/PFIFO/PGRAPH/PCRTC/PFB/PRAMDAC but does NOT model the PVIDEO engine, so
-// PVIDEO register offsets fall through to the MMIO decoder's default path:
-// reads return the cache (0 on first access), writes are cached, and there is
-// no overlay/buffer/scanout behavior. Two groups of checks encode CURRENT
-// reality so the golden locks it:
-//
-//   nv2a.pvideo_*.read_zero   expect=0  -- fresh read returns 0 (no model)
-//   nv2a.pvideo_*.roundtrip   expect=P  -- a write is cached and reads back
-//
-// When a real PVIDEO model lands, the read-zero group flips (the engine now
-// reports real state) and the round-trip group may change semantics; update
-// the expectations and the golden then, exactly like d3d_tex_swizzle.
-//
-// Tagged "nv2a" (probe.toml) so it is skipped on targets that do not advertise
-// a GPU model.
+// Configuration registers retain writes. Stopping the overlay must also
+// release the active buffers so the caller can reclaim their memory.
 
 #include "xtest.h"
 #include <stdint.h>
@@ -30,24 +16,22 @@
 #define REG32(off) (*(volatile uint32_t*)(NV2A_BASE + (uint32_t)(off)))
 
 // PMC anchor -- a modeled register, so this confirms the aperture is live and
-// the trap-and-emulate path works before we probe the unmodeled PVIDEO block.
+// the trap-and-emulate path works before we probe PVIDEO.
 #define PMC_BOOT_0 0x000000u
 
-// PVIDEO register offsets (0x008000..0x00809C). These names follow the
-// canonical NV2A register map (xemu/open-rate); they are not in nxdk's
-// nv_regs.h, so the offsets are defined here directly, like nv2a_pmc.
-#define PVIDEO_SIZE_IN   0x008000u
-#define PVIDEO_POINT_IN  0x008004u
-#define PVIDEO_SIZE_OUT  0x008008u
-#define PVIDEO_POINT_OUT 0x00800Cu
-#define PVIDEO_FORMAT    0x008018u
-#define PVIDEO_BASE      0x008090u
-#define PVIDEO_LIMIT     0x008094u
+// Absolute offsets for overlay slot 0 and the shared control registers.
+#define PVIDEO_BUFFER   0x008700u
+#define PVIDEO_STOP     0x008704u
+#define PVIDEO_BASE     0x008900u
+#define PVIDEO_LIMIT    0x008908u
+#define PVIDEO_SIZE_IN  0x008928u
+#define PVIDEO_POINT_IN 0x008930u
+#define PVIDEO_FORMAT   0x008958u
 
 int main(void)
 {
     xt_begin("v1", "nv2a_pvideo");
-    xt_note("NV2A PVIDEO via 0xFD000000 MMIO (unmodeled on Cxbx: cache-backed)");
+    xt_note("NV2A PVIDEO via 0xFD000000 MMIO");
 
     // --- PMC_BOOT_0: fixed chip ID (aperture-live canary) --------------------
     // Same anchor as nv2a_pmc: if this passes, the guest -> access-violation
@@ -56,10 +40,6 @@ int main(void)
     xt_ev("PMC_BOOT_0 = 0x%08lX", (unsigned long)boot0);
     xt_check_u32("nv2a.pmc_boot0", 0x02A000A1u, boot0);
 
-    // --- PVIDEO: fresh reads return 0 (no engine model) ---------------------
-    // Each register is read once before any write. On Cxbx the MMIO default
-    // returns the cached value, which is 0 on first access. A target that
-    // models PVIDEO would report real register reset state here.
     uint32_t r_size = REG32(PVIDEO_SIZE_IN);
     uint32_t r_point = REG32(PVIDEO_POINT_IN);
     uint32_t r_fmt = REG32(PVIDEO_FORMAT);
@@ -95,6 +75,19 @@ int main(void)
     xt_check_u32("nv2a.pvideo_point_in.roundtrip", pattern[1], REG32(PVIDEO_POINT_IN));
     xt_check_u32("nv2a.pvideo_base.roundtrip", pattern[2], REG32(PVIDEO_BASE));
     xt_check_u32("nv2a.pvideo_limit.roundtrip", pattern[3], REG32(PVIDEO_LIMIT));
+
+    volatile uint32_t buffers = 0x11u;
+    volatile uint32_t keep = 0u;
+    volatile uint32_t stop = 1u;
+    REG32(PVIDEO_BUFFER) = buffers;
+    REG32(PVIDEO_STOP) = keep;
+    xt_check_u32("nv2a.pvideo_stop.keep", buffers, REG32(PVIDEO_BUFFER));
+    REG32(PVIDEO_STOP) = stop;
+    xt_check_u32("nv2a.pvideo_stop.release", 0u, REG32(PVIDEO_BUFFER));
+    xt_check_u32("nv2a.pvideo_stop.read_zero", 0u, REG32(PVIDEO_STOP));
+    REG32(PVIDEO_BUFFER) = stop;
+    xt_check_u32("nv2a.pvideo_buffer.reuse", 1u, REG32(PVIDEO_BUFFER));
+    REG32(PVIDEO_STOP) = stop;
 
     return xt_end();
 }

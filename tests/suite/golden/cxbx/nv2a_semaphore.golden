@@ -7,4 +7,8 @@ CHK nv2a.semaphore.get_eq_put PASS
 CHK nv2a.semaphore.repeat_release PASS
 CHK nv2a.semaphore.invalid_dma_safe PASS
 CHK nv2a.semaphore.limit_safe PASS
-#result nv2a_semaphore verdict=PASS checks=7 fail=0
+CHK nv2a.report.limit_safe PASS
+CHK nv2a.report.count PASS
+CHK nv2a.report.complete PASS
+CHK nv2a.report.after_untouched PASS
+#result nv2a_semaphore verdict=PASS checks=11 fail=0

@@ -1,0 +1,4 @@
+tags = ["nv2a"]
+
+[env]
+CXBX_NV2A_RASTER = "1"

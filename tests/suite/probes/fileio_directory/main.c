@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+#include "xtrace.h"
+#include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
+#include <string.h>
+
+#define ROOT "D:\\xtest_directory"
+static const char* names[] = { "a.dat", "b.dat", "c.dat", "skip.txt", "sub" };
+
+// Require every expected name exactly once, independent of host enumeration order.
+static unsigned scan(HANDLE dir, const char* pattern)
+{
+    ANSI_STRING mask;
+    RtlInitAnsiString(&mask, pattern);
+    unsigned seen = 0;
+    for(unsigned i = 0; i < 8; ++i)
+    {
+        IO_STATUS_BLOCK io;
+        struct
+        {
+            FILE_DIRECTORY_INFORMATION info;
+            char tail[256];
+        } row = { 0 };
+        NTSTATUS status = NtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, &row, sizeof(row),
+                                               FileDirectoryInformation, i ? NULL : &mask, i == 0);
+        if(status == STATUS_NO_MORE_FILES)
+            return seen;
+        if(!NT_SUCCESS(status) || row.info.FileNameLength > 255)
+            return 0;
+        unsigned bit = 0;
+        for(unsigned j = 0; j < 5; ++j)
+            if(strlen(names[j]) == row.info.FileNameLength &&
+               memcmp(names[j], row.info.FileName, row.info.FileNameLength) == 0)
+                bit = 1u << j;
+        if(!bit || (seen & bit))
+            return 0;
+        seen |= bit;
+    }
+    return 0;
+}
+
+static void enumerate(const char* pattern, unsigned expected, const char* check)
+{
+    ANSI_STRING path;
+    RtlInitAnsiString(&path, ROOT);
+    OBJECT_ATTRIBUTES attr;
+    InitializeObjectAttributes(&attr, &path, OBJ_CASE_INSENSITIVE, ObDosDevicesDirectory(), NULL);
+    HANDLE dir;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status = NtOpenFile(&dir, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attr, &io,
+                                 FILE_SHARE_READ, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    unsigned first = 0, restart = 0;
+    if(NT_SUCCESS(status))
+    {
+        first = scan(dir, pattern);
+        restart = scan(dir, pattern);
+        NtClose(dir);
+    }
+    xt_check(check, first == expected && restart == expected, "expected=%u first=%u restart=%u",
+             expected, first, restart);
+}
+
+int main(void)
+{
+    xt_begin("v1", "fileio_directory");
+    BOOL created = CreateDirectory(ROOT, NULL);
+    xt_check_bool("directory.create", 1, created);
+    if(!created)
+        return xt_end();
+
+    const char* files[] = { ROOT "\\a.dat", ROOT "\\b.dat", ROOT "\\c.dat", ROOT "\\skip.txt" };
+    BOOL ready = CreateDirectory(ROOT "\\sub", NULL);
+    for(unsigned i = 0; i < 4; ++i)
+    {
+        HANDLE h = CreateFile(files[i], GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        DWORD bytes = 0;
+        if(h == INVALID_HANDLE_VALUE || !WriteFile(h, "abc", 3, &bytes, NULL) || bytes != 3)
+            ready = FALSE;
+        if(h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+    }
+    xt_check_bool("directory.fixtures", 1, ready);
+    enumerate("*", 31, "directory.complete");
+    enumerate("*.dat", 7, "directory.filtered");
+
+    HANDLE src = CreateFile(files[0], GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE copy = NULL;
+    const ULONG same_access = 2; // DUPLICATE_SAME_ACCESS
+    BOOL duplicated = src != INVALID_HANDLE_VALUE && NT_SUCCESS(NtDuplicateObject(src, &copy, same_access));
+    xt_check_bool("duplicate.created", 1, duplicated);
+    char data[3] = { 0 };
+    DWORD n = 0;
+    if(src != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(src, data, 1, &n, NULL);
+        CloseHandle(src);
+    }
+    if(duplicated)
+    {
+        ReadFile(copy, data + 1, 2, &n, NULL);
+        CloseHandle(copy);
+    }
+    xt_check_bool("duplicate.shared_offset_after_close", 1, memcmp(data, "abc", 3) == 0);
+    for(unsigned i = 0; i < 4; ++i)
+        DeleteFile(files[i]);
+    RemoveDirectory(ROOT "\\sub");
+    xt_check_bool("directory.cleanup", 1, RemoveDirectory(ROOT));
+    return xt_end();
+}

@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe d3d_palette
+#result d3d_palette verdict=PASS checks=26 fail=0

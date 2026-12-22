@@ -3,8 +3,7 @@
 // nv2a_demo - end-to-end visible render. The other nv2a probes verify the
 // rasterizer by reading pixels back out of guest memory; this one draws THROUGH
 // the rasterizer into the *displayed* framebuffer (XVideoGetFB) and flips the
-// CRTC scanout to it, so a scanout-capturing target writes the result to
-// %TEMP%\cxbx_fbN.bmp -- an actual on-screen image, not just a memory check.
+// CRTC scanout to it so the presenter can be tested end to end.
 //
 // It clears to dark blue and draws a large Gouraud triangle (red/green/blue
 // corners) plus a smaller opaque quad, then presents. Requires the target's
@@ -43,7 +42,7 @@ int main(void)
 {
     xt_begin("v1", "nv2a_demo");
     xt_note("end-to-end visible render: rasterize into the displayed framebuffer");
-    xt_note("open %TEMP%\\cxbx_fb0.bmp to see the image (needs CXBX_NV2A_RASTER=1)");
+    xt_note("capture the final scanout after drawing (needs CXBX_NV2A_RASTER=1)");
 
     XVideoSetMode(FBW, FBH, 32, REFRESH_DEFAULT);
 
@@ -62,6 +61,8 @@ int main(void)
         return xt_end();
     }
 
+    // Let the presenter consume the boot scanout before publishing our frame.
+    Sleep(200);
     // Dark-blue background so the frame is clearly a rendered scene, not black.
     for(uint32_t y = 0; y < FBH; y++)
         for(uint32_t x = 0; x < FBW; x++)
@@ -127,14 +128,10 @@ int main(void)
             ;
     }
 
-    // Flip the CRTC scanout to the surface we drew into -> the capture path
-    // snapshots it to cxbx_fbN.bmp.
-    for(int i = 0; i < 4; i++)
-    {
-        pb_show_debug_screen();
-        while(pb_busy())
-            ;
-    }
+    // Re-select the displayed surface explicitly. pb_show_debug_screen can
+    // leave the initial black scanout selected without issuing a new flip.
+    *(volatile uint32_t*)0xFD600800u = (uint32_t)(uintptr_t)fb & 0x03FFFFFFu;
+    Sleep(200); // Let the host's asynchronous presenter consume the scanout.
 
 #define PX(x, y) (fb[(uint32_t)(y) * pitch_px + (uint32_t)(x)] | 0xFF000000u)
     uint32_t centroid = PX(320, 300); // inside the Gouraud triangle

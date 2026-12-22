@@ -17,6 +17,7 @@ CXBX_FS_SWAP = "1"
 name = "reference"
 hz = 1000.0
 db = [-17.0, -13.0]
+max_thd_percent = 3.0
 
 [[audio_tone]]
 name = "pitch_up"

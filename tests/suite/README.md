@@ -264,6 +264,9 @@ after locking the backbuffer.
 | `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, file attributes, cleanup and the remaining rename gap |
 | `kernel_cov` | kernel HLE           | time sources monotonic, `Rtl` string/memory ops            |
 | `kernel_trap`| kernel HLE (missing) | calling an unimplemented export is trapped, not crashed     |
+| `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll, winning index, signal consumption and preservation |
+| `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |
+| `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |
 | `kernel_thread` | kernel HLE (threading) | `KeGetCurrentThread`, event lifecycle (`KeInitializeEvent`/`Set`/`Reset`), non-blocking `KeWaitForSingleObject`, `KeDelayExecutionThread`; documents the `PsCreateSystemThread` spawn gap (spawned threads get no Xbox FS selector on Cxbx) |
 | `kernel_pci` | kernel HLE (PCI) | `HalReadWritePCISpace` reads the boot-time PCI configuration space: identity, BARs, interrupt lines and steering of the chipset's functions, absent functions as all ones, byte/word lanes, odd lengths, register wrap, read-only identity, refused NULL and zero-length buffers |
 | `kernel_settings` | kernel HLE (settings) | `ExQueryNonVolatileSetting` and `ExSaveNonVolatileSetting` as the retail kernel answers them: every user and factory record with its registry type and size, the default console (North America, NTSC-M, English), buffer-too-small and unknown-index statuses, zero fill, the whole user, factory and encrypted sections with their checksums, saves that read back |
@@ -271,7 +274,8 @@ after locking the backbuffer.
 | `nv2a_pmc`   | NV2A PMC / RAMIN     | `PMC_BOOT_0` chip ID, `PMC_ENABLE`, RAMIN write/readback (0xFD MMIO) |
 | `nv2a_intr`  | NV2A interrupts      | `INTR_EN` latch, `PMC_INTR_0` aggregation, write-1-to-clear |
 | `nv2a_pfifo` | NV2A PFIFO / PGRAPH  | DMA object + pushbuffer → pusher → PGRAPH method dispatch   |
-| `nv2a_pvideo`| NV2A PVIDEO (gap)    | documents the video-port overlay/capture gap: registers are cache-backed (round-trip) but not modeled (expectations flip when PVIDEO lands) |
+| `nv2a_pvideo` | NV2A PVIDEO | checks configuration readback, overlay stop and buffer reuse |
+| `nv2a_semaphore` | NV2A PGRAPH | checks semaphore writes, visibility report completion and DMA bounds |
 | `nv2a_multitexture` | NV2A shaders / textures | vertex-program oT0/oT1 outputs, two independent samplers, and a pixel-exact t0*t1 register combiner |
 | `xdk_smoke`  | XDK runtime (HLE)    | XDK-5849-built XBE boots via xapilib, file I/O, clean exit  |
 | `hle_resolve`| OOVPA/HLE database   | per-function: the HLE pass patched this real d3d8/dsound.lib function (expect=0 entries = documented signature debt) |
@@ -285,6 +289,7 @@ after locking the backbuffer.
 | `d3d_rendertarget` | XDK 4627 D3D8 surfaces | SetRenderTarget HLE interception, NULL-depth handling, and render/depth restoration |
 | `d3d_stencil_state` | XDK 4627 D3D8 state | StencilFail, variable-count constants, and immediate-mode HLE interception |
 | `d3d_tex_swizzle` | D3D8 HLE fidelity | checks Morton-order uploads, pitched subrectangles, P8 writes through physical aliases, tiled level readback and linear backbuffer descriptors |
+| `d3d_palette` | D3D8 HLE texture locks | Checks resource wait stack balance, writes through a linear lock across a swap, P8 index preservation and palette changes on a bound texture. |
 | `d3d_debug` | XDK debug D3D8 | `d3d8d` HLE resolution, debug-marker state/reset, and `D3D__SingleStepPusher` idle barrier |
 | `d3d_perf` | XDK instrumented D3D8 | `d3d8i` HLE resolution, API counters/reset, PIX event nesting, and push-buffer accounting |
 | `d3d_pushbuffer` | XDK D3D8 command stream | push-buffer record/offset/replay, kick/idle, fences, display field, and pixel readback |
@@ -293,7 +298,7 @@ after locking the backbuffer.
 | `ds_status`  | DSOUND HLE (buffer state) | GetStatus state machine (stopped → PLAYING+LOOPING → stopped → PLAYING-only), `Play(DSBPLAY_FROMSTART)` restarts from the beginning wherever the cursor was, Lock/Unlock write-readback, final release and buffer recreation |
 | `ds_stream`  | DSOUND HLE (stream packets) | XDK 4627 queue → pending → host playback completion/callback → flush → release lifecycle |
 | `ds_mixin_buffer` | DSOUND HLE (submix buffers) | buffers created with `DSBCAPS_MIXIN`/`FXIN`: creation, format-less descriptors, reference lifetime |
-| `ds_voice_properties` | DSOUND HLE (voice settings) | `GetVoiceProperties` reports the default mix bins, `SetMixBins`/`SetMixBinVolumes` results, the `SetFormat` reset and the pitch (of the format's rate as created, else as set); each pair at its mix-bin volume plus the voice volume less its headroom (600 for a 2D voice, none for a 3D one), unused pairs as unused |
+| `ds_voice_properties` | DSOUND HLE (voice settings) | Checks default, reassigned and unused mix bins, per-bin and voice volume, 2D and 3D headroom, and pitch. Verifies the effects of `SetFrequency`, `SetHeadroom` and `SetFormat` through `GetVoiceProperties`. |
 | `ds_3d_calculator` | DSOUND HLE (3D calculator) | checks source direction, distance curves, Doppler, change masks and buffer/stream voice properties |
 | `ds_tone`    | DSOUND HLE (audio output) | what reaches the speakers: `SetPitch` (octave up/down), mix-bin volume, left/right `SetMixBins`, `SetVolume`, silence with no mix bin, and the same on a stream -- checked from a loopback recording (`[[audio_tone]]`); a 2D voice's 6 dB of headroom in the level |
 | `ds_routing` | DSOUND HLE (output-buffer routing) | a voice routed into a `DSBCAPS_MIXIN` buffer with `SetOutputBuffer` is heard through it: its mix bins, `SetVolume` and `SetPitch` apply to the source, `SetMixBins` after routing adds to the input mix bin, `SetOutputBuffer(NULL)` keeps those, a buffer and a stream -- `GetVoiceProperties` and a loopback recording (`[[audio_tone]]`) |

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Kelvin back-end semaphore release and DMA-boundary probe.
+// Kelvin back-end semaphore and visibility report DMA writes.
 
 #include "nv2a_test.h"
 #include "xtest.h"
@@ -42,6 +42,20 @@ static void submit_release(volatile uint32_t* pb, uint32_t dma_handle,
     nv2a_kick(32u);
 }
 
+static void submit_report(volatile uint32_t* pb, uint32_t request)
+{
+    pb[0] = nv2a_packet(0x000u, 0u, 1u, 0);
+    pb[1] = KELVIN_HANDLE;
+    pb[2] = nv2a_packet(0x1A8u, 0u, 1u, 0);
+    pb[3] = DMA_HANDLE;
+    pb[4] = nv2a_packet(0x17C8u, 0u, 3u, 0);
+    pb[5] = 1u; // Clear the Z-pass count.
+    pb[6] = 0u; // Stop counting.
+    pb[7] = request;
+    nv2a_reset_pusher();
+    nv2a_kick(32u);
+}
+
 int main(void)
 {
     const uint32_t pb_physical = 0x0001E000u;
@@ -78,6 +92,15 @@ int main(void)
 
     submit_release(pb, DMA_HANDLE, 16u, 0xDEADBEEFu);
     xt_check_u32("nv2a.semaphore.limit_safe", 0xCCCCCCCCu, target[4]);
+
+    target[2] = 0xFFFFFFFFu;
+    target[3] = 0xFFFFFFFFu;
+    submit_report(pb, 0x01000004u);
+    xt_check_u32("nv2a.report.limit_safe", 0x87654321u, target[1]);
+    submit_report(pb, 0x01000000u);
+    xt_check_u32("nv2a.report.count", 0u, target[2]);
+    xt_check_u32("nv2a.report.complete", 0u, target[3]);
+    xt_check_u32("nv2a.report.after_untouched", 0xCCCCCCCCu, target[4]);
 
     MmFreeContiguousMemory((void*)target);
     return xt_end();

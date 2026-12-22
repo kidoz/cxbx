@@ -8,7 +8,7 @@
 // SetFormat resets to the defaults of the new format; and
 // GetVoiceProperties returns DS_OK with the active pairs and the pitch: the
 // pitch of the format's rate as created and after SetFormat, else the pitch
-// last set with SetPitch.
+// last set with SetPitch or SetFrequency.
 //
 // The defaults themselves come from the XDK: dsound.lib keeps one table per
 // channel count (front left and right for one or two channels), and a 3D
@@ -20,8 +20,7 @@
 // is 600" (IDirectSoundBuffer8::SetHeadroom): nothing set on a 2D voice, its
 // pairs are 6 dB down. Volumes are checked exactly: the hardware keeps them
 // in 1/64 dB steps and reports them back in hundredths of a decibel, and
-// every volume here is a whole step. SetHeadroom itself is not called: its
-// 5849 entry points are not hooked.
+// every volume here is a whole step.
 //
 // The structure is filled with a sentinel before every call, so a handler
 // that returns success without filling it cannot pass by luck.
@@ -216,6 +215,27 @@ void __cdecl main()
     // A voice starts at the pitch of its format's rate: XAudioCalculatePitch,
     // 4096 * log2(rate / 48000) rounded, is -4597 for 22050 Hz.
     xt_chk("voice.buffer_default_pitch", -4597, props.lPitch);
+
+    const int frequency = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetFrequency);
+    const int headroom = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetHeadroom);
+    xt_chk("voice.frequency_hle", 1, frequency);
+    xt_chk("voice.headroom_hle", 1, headroom);
+    if(!frequency || !headroom)
+    {
+        xt_end_and_exit();
+    }
+
+    // Both setters have the same wrapper bytes. Check independent effects
+    // and that frequency zero restores the format's original sample rate.
+    xt_chk("voice.frequency_hr", DS_OK, IDirectSoundBuffer_SetFrequency(pBuffer, 48000));
+    xt_chk("voice.headroom_hr", DS_OK, IDirectSoundBuffer_SetHeadroom(pBuffer, 0));
+    xt_chk("voice.adjusted_hr", DS_OK, get_buffer_properties(pBuffer, &props));
+    xt_chk("voice.adjusted_pitch", 0, props.lPitch);
+    check_pairs("voice.adjusted", &props, &defaults, 0);
+    xt_chk("voice.frequency_reset", DS_OK, IDirectSoundBuffer_SetFrequency(pBuffer, 0));
+    xt_chk("voice.headroom_reset", DS_OK, IDirectSoundBuffer_SetHeadroom(pBuffer, 600));
+    xt_chk("voice.reset_hr", DS_OK, get_buffer_properties(pBuffer, &props));
+    xt_chk("voice.reset_pitch", -4597, props.lPitch);
 
     // lPitch is the pitch last set. (One octave is 4096.)
     hr = IDirectSoundBuffer_SetPitch(pBuffer, 1024);
