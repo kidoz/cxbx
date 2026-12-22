@@ -51,15 +51,75 @@ serve a copy, the CPU copy is used and one diagnostic names the site.
 Textures flow the other way. The HLE resolves a bound texture to its level-0
 bytes and hands the identity of the host texture to the backend, which uploads
 and caches it. A texture whose level-0 surface is a registered render target
-is sampled from the rendered image itself, not from a copy.
+samples the rendered image directly. For fixed-function draws with a single
+coordinate set, the renderer treats coordinates above one as texel units
+when both axes clamp. The shader divides by the target dimensions. This
+heuristic can misread normalized coordinates that extend past the edge.
+The `d3d_render_to_texture` probe checks normalized sampling, wrapping and
+clamped texel coordinates.
+
+Registered 2D A8 textures keep one byte per texel for guest locks. On upload
+the renderer expands that byte to alpha and supplies white for RGB. The
+`d3d_registered_texture` probe checks half opacity and full transparency
+against a known background.
+
+The renderer pairs each color target with a depth and stencil image. It uses
+32-bit floating-point depth and 8-bit stencil when supported, with a 24-bit
+depth and 8-bit stencil fallback. Shadow samplers use a separate depth-only
+view. Clearing depth preserves stencil unless the guest requests both.
+
+Projected shadows illustrate why stencil matters. A game can mark the first
+triangle covering a pixel and reject later triangles with the same reference.
+Without that test, overlapping triangles repeatedly darken the floor.
+
+## Fixed-function texture stages
+
+Retail XDK 5233 and 5849 games can write texture and fog settings directly
+to memory. The emulator finds those arrays from two independent state
+setters and checks their spacing before using them. Immediate-mode draws
+also apply pending stage changes before submission.
+
+Each active stage reads the previous result, calculates RGB and alpha
+independently, then clamps the combined result. Multiply-add and linear
+interpolation use the third argument. A stage can select the texture factor,
+diffuse or specular color, a texture sample, or the previous result.
+The `d3d_registered_texture` probe checks these calculations with known
+pixels. `d3d_texture` checks a change between immediate draws.
+
+The fixed-function combiner accepts specular color as a stage input and
+supports DOT3. When specular lighting is enabled, it adds the highlight
+after texturing and before fog. Exponential fog factors stay in the
+range from zero to one.
+
+Set `CXBX_VK_DRAW_TRACE=1` to inspect the first eight non-indexed draws
+per frame. `VKDRAW|` records color and alpha operations for stages 0 and 1.
+For the first draw and draws of up to 32 vertices, `VKVTX|` shows up to
+three vertices using the active layout. Compare `st0` with the sampled
+image dimensions to distinguish texel coordinates from normalized ones.
+
+The CPU vertex shader path reads only streams consumed by the declaration.
+For consecutive vertices it starts at the requested first vertex and ends
+at the last declared attribute or skip. A registered range of at most
+64 KiB is copied with an access check for each draw. This avoids walking
+the rest of the guest allocation and keeps later guest edits visible.
+Larger ranges and indexed draws retain direct access after validation.
+The `d3d_vsh_translated` probe checks the first vertex offset and two
+different colors drawn from the same registered addresses.
 
 ## Present
 
 `Present` and `Swap` hand the frame to the presenter. With a valid renderer
 the backend's render target is the present source. YUY2 movie overlays are
 converted to BGRA on the CPU and composited by the backend at swap.
-Presentation is windowed: the fullscreen video setting is accepted and
-reported as ignored.
+The renderer can submit the last draw batch and the transfer to the
+swapchain together. The presenter fits the image to the physical client
+area, preserves the aspect ratio and clears unused borders to black.
+Resizing the window leaves the guest render target and readback dimensions
+unchanged. Presentation is windowed. The fullscreen setting is ignored.
+
+The [frame profiler](../reference/title-run.md#frame-performance) records
+host waits and submission counts. It uses GPU timestamps when the selected
+queue supports them. These measurements are opt-in.
 
 ## When there is no usable Vulkan device
 
@@ -95,10 +155,9 @@ commands. A driver without the entry points reports that labels are disabled.
 The backend accepts but does not model the following:
 
 - mip chains: only level 0 is uploaded;
-- stencil: depth is a 32-bit attachment without a stencil test, so Xbox D24S8
-  stencil effects do not render;
-- the per-state exports for fill mode, texture factor, Z bias, stencil
-  control, multisampling, normal normalization and vertex blending;
+- the fixed-function temporary result register and bump-map operations
+- the per-state exports for fill mode, Z bias, multisampling,
+  normal normalization and vertex blending;
 - fixed-function vertex processing: pre-transformed (`XYZRHW`) streams render
   from every draw call and unlit `XYZ` user-pointer draws are transformed on
   the CPU, while other fixed-function vertex-buffer draws, and any draw that
