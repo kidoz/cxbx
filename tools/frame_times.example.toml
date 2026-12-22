@@ -1,0 +1,59 @@
+# Run with tools/compatibility.py and trusted local copies under games/.
+# Use --swap-input for presentation-based replay or --record-input once
+# and --replay-input with that batch on both builds.
+# Compare with tools/compare_frame_times.py --frame-range 2700 3700.
+
+[[scenario]]
+name = "bloody-roar-extreme"
+title_id = "48550001"
+xbe = "games/bloody-roar-extreme/default.xbe"
+seconds = 100
+shots = 5
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 5 }
+checkpoints = ["timed input injection active"]
+# Training mode, Yugo against Shina. Select Asian Gate in the stage menu.
+# The opening movie advances at 30 Hz. Use --swap-input for this route.
+input = [
+    [0, 0],
+    [1000, 16], [1180, 0], [4000, 16], [4180, 0],
+    [7000, 16], [7180, 0], [10000, 16], [10180, 0],
+    [13500, 1], [13680, 0], [14400, 1], [14580, 0],
+    [15500, 0, 255], [15680, 0], [19100, 16], [19280, 0],
+    [21300, 0, 255], [21480, 0], [24000, 0, 255], [24180, 0],
+    [27800, 2], [27980, 0], [28700, 8], [28880, 0],
+    [30800, 1], [30980, 0], [32000, 0, 255], [32180, 0],
+    [38600, 8], [38780, 0], [39700, 0, 255], [39880, 0],
+    [42100, 0, 0, 0, 255], [42280, 0], [44500, 0, 0, 0, 0, 255], [44680, 0],
+    [47000, 0, 255], [47180, 0], [50100, 0, 0, 0, 255], [50280, 0],
+    [53400, 0, 0, 0, 0, 255], [53580, 0], [56200, 0, 255], [56380, 0],
+]
+
+[[scenario]]
+name = "capcom-fighting-evolution"
+title_id = "43430010"
+xbe = "games/capcom-fighting-evolution/default.xbe"
+seconds = 100
+shots = 5
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 5 }
+checkpoints = ["timed input injection active"]
+input = [
+    [0, 0], [12000, 16], [12400, 0], [16000, 16],
+    [16400, 0], [20000, 16], [20400, 0], [22000, 0, 255],
+    [22400, 0], [27000, 16], [27400, 0], [31000, 0, 255],
+    [31400, 0], [35000, 16], [35400, 0], [38000, 0, 255],
+    [38400, 0], [43000, 16], [43400, 0], [46000, 0, 255],
+    [46400, 0], [51000, 0, 255], [51400, 0], [54000, 0, 255],
+    [54400, 0], [57000, 0, 255], [57400, 0], [60000, 8, 0, 0, 0, 255],
+    [60600, 8], [62480, 8, 255], [63080, 8], [64960, 8, 0, 0, 255],
+    [65560, 8], [67440, 8, 0, 255], [68040, 8], [69920, 8, 0, 0, 0, 255],
+    [70520, 8], [72400, 8, 255], [73000, 8], [74880, 8, 0, 0, 255],
+    [75480, 8], [77360, 8, 0, 255], [77960, 8], [79840, 8, 0, 0, 0, 255],
+    [80440, 8], [82320, 8, 255], [82920, 8], [84800, 8, 0, 0, 255],
+    [85400, 8], [87280, 8, 0, 255], [87880, 8], [89760, 8, 0, 0, 0, 255],
+]

@@ -1,0 +1,43 @@
+# Run with tools/compatibility.py --swap-input. Use the same window size on both builds.
+# Compare raw copies at presentations 550 through 900. Check screenshots for scene changes.
+
+# Arcade selection and the opening dialogue before the duel.
+[[scenario]]
+name = "samurai-shodown-v"
+title_id = "534E0004"
+xbe = "games/samurai-shodown-v/default.xbe"
+seconds = 80
+shots = 14
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 12 }
+checkpoints = ["timed input injection active"]
+input = [
+    [0, 0], [1500, 16], [1800, 0], [4400, 16],
+    [4700, 0], [8500, 16], [8800, 0], [12000, 0, 255],
+    [12300, 0], [15500, 16], [15800, 0], [19000, 0, 255],
+    [19300, 0], [22500, 0, 255], [22800, 0], [26000, 0, 255],
+    [26300, 0], [30000, 0, 255], [30300, 0], [33500, 0, 255],
+    [33800, 0], [36500, 0, 255], [36800, 0],
+]
+
+# Opening movie, then Quick Race menus. Menu workloads vary between runs.
+[[scenario]]
+name = "whiteout"
+title_id = "4B4E0001"
+xbe = "games/whiteout/default.xbe"
+seconds = 80
+shots = 14
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 12 }
+checkpoints = ["timed input injection active"]
+input = [
+    [0, 0], [1500, 16], [1800, 0], [4400, 16],
+    [4700, 0], [8500, 16], [8800, 0], [15500, 16],
+    [15800, 0], [19000, 0, 255], [19300, 0], [22500, 0, 255],
+    [22800, 0], [26000, 0, 255], [26300, 0], [30000, 0, 255],
+    [30300, 0], [33500, 0, 255], [34600, 0],
+]
