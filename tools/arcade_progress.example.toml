@@ -1,0 +1,51 @@
+# Run with tools/compatibility.py --swap-input after setting the local XBE paths.
+# Inspect the screenshots for the expected scene. Input verification alone cannot prove it.
+
+# Arcade Mission, Marco, then move right on the beach in Mission 1.
+[[scenario]]
+name = "metal-slug-3"
+title_id = "534E0002"
+xbe = "games/metal-slug-3/default.xbe"
+seconds = 45
+shots = 16
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 10 }
+checkpoints = ["timed input injection active"]
+input = [
+    [0, 0], [850, 0, 255], [1080, 0], [1700, 0, 255],
+    [1930, 0], [2550, 0, 255], [2780, 0], [3400, 16],
+    [3630, 0], [4250, 0, 255], [4480, 0], [5100, 0, 255],
+    [5330, 0], [5950, 0, 255], [6180, 0], [6800, 16],
+    [7030, 0], [7650, 0, 255], [7880, 0], [8500, 0, 255],
+    [8730, 0], [9350, 0, 255], [9580, 0], [10200, 16],
+    [10430, 0], [11050, 0, 255], [11280, 0], [11900, 0, 255],
+    [12130, 0], [12750, 0, 255], [12980, 0], [13600, 0, 255],
+    [13830, 0], [14450, 0, 255], [14680, 0], [15300, 0, 255],
+    [15530, 0], [16150, 0, 255], [16380, 0], [17000, 0, 255],
+    [17230, 0], [17850, 0, 255], [18080, 0], [18700, 0, 255],
+    [18930, 0], [19550, 0, 255], [19780, 0], [20400, 0, 255],
+    [20630, 0], [21250, 0, 255], [21480, 0], [22100, 0, 255],
+    [22330, 0], [22950, 0, 255], [23180, 0], [26000, 8],
+    [28000, 8, 255], [28300, 8], [31000, 0],
+]
+
+# Team and order selection, then the first fight. The opposing team can vary.
+[[scenario]]
+name = "king-of-fighters-2002"
+title_id = "534E0006"
+xbe = "games/king-of-fighters-2002/default.xbe"
+seconds = 104
+shots = 18
+repeat = 2
+performance = true
+expect = "deadline"
+present = { max_gap_seconds = 12 }
+checkpoints = ["timed input injection active"]
+input = [
+    [0, 0], [4400, 16], [4700, 0], [8500, 16],
+    [8800, 0], [12000, 0, 255], [12300, 0], [15500, 16],
+    [15800, 0], [19000, 0, 255], [19300, 0], [22500, 0, 255],
+    [22800, 0], [26000, 0, 255], [26300, 0],
+]

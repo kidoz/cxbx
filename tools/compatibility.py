@@ -34,10 +34,51 @@ type Row = dict[str, Any]
 sequence = run_title.controller_sequence
 
 
-def scenarios(path: Path) -> list[Row]:
+def recorded_input(
+    run: Row, name: str, xbe: Path, timed: list[list[int]], seconds: float
+) -> list[list[int]]:
+    settings, log = run["settings"], run["log"]
+    if (
+        run["scenario"] != name
+        or run["provenance"]["xbe"] != run_title.digest(xbe)
+        or compare_runs.outcome(run) != "deadline"
+        or not settings.get("record_pad")
+        or settings["options"].get("CXBX_INPUT_STATE_SEQUENCE") != sequence(timed, seconds)
+        or log.get("pad_overflow")
+        or run.get("recording_error")
+    ):
+        raise ValueError(f"{name}: incompatible or incomplete input recording")
+    recorded: list[list[int]] = log.get("recorded_pad", [])
+    sequence(recorded, seconds, by_poll=True)
+    # A short press can fall between two reads even in a passing timed run.
+    expected: list[list[int]] = []
+    for frame in timed:
+        state = frame[1:] + [0] * (14 - len(frame))
+        if not expected or expected[-1] != state:
+            expected.append(state)
+    if [frame[1:] for frame in recorded] != expected:
+        raise ValueError(
+            f"{name}: captured {len(recorded)} transitions, expected {len(expected)}. "
+            "Check button durations and allow time for startup before the deadline"
+        )
+    return recorded
+
+
+def scenarios(
+    path: Path,
+    *,
+    record_input: bool = False,
+    replay_input: Path | None = None,
+    swap_input: bool = False,
+) -> list[Row]:
     data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     if set(data) != {"scenario"} or not isinstance(data["scenario"], list) or not data["scenario"]:
         raise ValueError("expected [[scenario]] entries")
+    recordings = {}
+    if replay_input:
+        recordings = baseline_paths(
+            [{"name": s["name"], "repeat": 1} for s in data["scenario"]], replay_input, None
+        )
     rows: list[Row] = []
     for s in data["scenario"]:
         if not isinstance(s, dict) or set(s) - {
@@ -125,9 +166,11 @@ def scenarios(path: Path) -> list[Row]:
             for k, v in env.items()
         ):
             raise ValueError("env must be a table of uppercase CXBX_ strings")
-        if {"CXBX_INPUT_STATE_SEQUENCE", "CXBX_INPUT_POLL_SEQUENCE"} & env.keys() or (
-            "input" in s and "poll_input" in s
-        ):
+        if {
+            "CXBX_INPUT_STATE_SEQUENCE",
+            "CXBX_INPUT_POLL_SEQUENCE",
+            "CXBX_INPUT_SWAP_SEQUENCE",
+        } & env.keys() or ("input" in s and "poll_input" in s):
             raise ValueError("provide exactly one input sequence using input or poll_input")
         if "trace" in s and (
             not isinstance(s["trace"], str)
@@ -142,9 +185,50 @@ def scenarios(path: Path) -> list[Row]:
             or "CXBX_TRACE_TRIGGER" in env
         ):
             raise ValueError("use a known trace_trigger without a manual trigger or output path")
+        if "input" in s and os.environ.get("CXBX_INPUT_POLL_SEQUENCE"):
+            raise ValueError("inherited CXBX_INPUT_POLL_SEQUENCE overrides timed input")
+        if os.environ.get("CXBX_INPUT_SWAP_SEQUENCE") and ("input" in s or "poll_input" in s):
+            raise ValueError("inherited CXBX_INPUT_SWAP_SEQUENCE conflicts with plan input")
+        if record_input or replay_input or swap_input:
+            if (
+                "input" not in s
+                or (not swap_input and not s.get("performance"))
+                or expect != "deadline"
+                or "timed input injection active" not in markers
+                or s.get("record_pad")
+            ):
+                raise ValueError(
+                    f"{name}: use timed input, a deadline and an injection checkpoint. "
+                    "Recording and poll replay require a performance plan"
+                )
+            if swap_input:
+                timed = s.pop("input")
+                sequence(timed, seconds)
+                swaps = [[(frame[0] * 60 + 500) // 1000, *frame[1:]] for frame in timed]
+                env["CXBX_INPUT_SWAP_SEQUENCE"] = sequence(swaps, seconds, by_poll=True)
+                markers = [
+                    "swap input injection active" if m == "timed input injection active" else m
+                    for m in markers
+                ]
+            elif replay_input:
+                source = recordings[name, 1].resolve()
+                if (
+                    not source.is_relative_to(replay_input.resolve().parent)
+                    or source.name != "summary.json"
+                ):
+                    raise ValueError(f"{name}: expected a summary inside the recording batch")
+                s["poll_input"] = recorded_input(
+                    compare_runs.load(source), name, xbe, s.pop("input"), seconds
+                )
+                markers = [
+                    "poll input injection active" if m == "timed input injection active" else m
+                    for m in markers
+                ]
+            else:
+                repeat = 1
+                s["record_pad"] = True
+                s["performance"] = False
         if "input" in s:
-            if os.environ.get("CXBX_INPUT_POLL_SEQUENCE"):
-                raise ValueError("inherited CXBX_INPUT_POLL_SEQUENCE overrides timed input")
             env["CXBX_INPUT_STATE_SEQUENCE"] = sequence(s["input"], seconds)
         if "poll_input" in s:
             env["CXBX_INPUT_POLL_SEQUENCE"] = sequence(s["poll_input"], seconds, by_poll=True)
@@ -232,7 +316,9 @@ def scenarios(path: Path) -> list[Row]:
                 "audio": "audio" in s,
                 "review_goal": s.get("review_goal"),
                 "checkpoints": markers,
-                "input": "input" in s or "poll_input" in s,
+                "input": "input" in s or "poll_input" in s or swap_input,
+                **({"swap_input": True} if swap_input else {}),
+                **({"timed_input": s["input"]} if record_input else {}),
                 "polls": [[index, frame[0]] for index, frame in enumerate(s.get("poll_input", []))],
                 "performance": s.get("performance", False),
                 "present": s.get("present"),
@@ -260,6 +346,10 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
     if stalled:
         return "fail"
     if row["input"] and not log["input_active"]:
+        return "inconclusive"
+    if row.get("swap_input") and (
+        not run["log"].get("input_swaps") or compare_runs.replay_issue(run)
+    ):
         return "inconclusive"
     if row.get("polls") and (
         row["polls"] != log.get("input_polls") or compare_runs.replay_issue(run)
@@ -455,6 +545,18 @@ def execute(
                     timing=compare_runs.timing(run),
                     status=assess(row, run, allow_solid=comparing),
                 )
+                if "timed_input" in row and attempt["status"] == "pass":
+                    try:
+                        recorded_input(
+                            run,
+                            row["name"],
+                            Path(row["argv"][0]),
+                            row["timed_input"],
+                            run["settings"]["seconds"],
+                        )
+                    except ValueError as exc:
+                        attempt["status"] = "inconclusive"
+                        attempt["replay_issue"] = str(exc)
                 if "visual_frames" in run:
                     attempt["visual_frames"] = [
                         r["path"]
@@ -512,10 +614,10 @@ def execute(
             label = attempt["status"]
             if attempt.get("comparison", {}).get("verdict") == "fixed":
                 label = "fixed"
-            print(
-                f"{row['name']} #{index + 1}: {label} "
-                f"{attempt.get('error', attempt.get('outcome', ''))}"
+            detail = (
+                attempt.get("error") or attempt.get("replay_issue") or attempt.get("outcome", "")
             )
+            print(f"{row['name']} #{index + 1}: {label} {detail}")
             batch: Row = {
                 "schema_version": 1,
                 "attempts": attempts,
@@ -545,6 +647,23 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=Path(__file__).parent / "run")
     ap.add_argument("--exe", type=Path)
     ap.add_argument("--dry-run", action="store_true")
+    controller = ap.add_mutually_exclusive_group()
+    controller.add_argument(
+        "--swap-input",
+        action="store_true",
+        help="schedule timed input by swapchain presentations at 60 Hz",
+    )
+    controller.add_argument(
+        "--record-input",
+        action="store_true",
+        help="record one unprofiled run per timed performance scenario",
+    )
+    controller.add_argument(
+        "--replay-input",
+        type=Path,
+        metavar="BATCH",
+        help="replay recorded controller reads from the recording batch.json",
+    )
     ap.add_argument("--diagnose", action="store_true", help="save diagnosis.json with each run")
     ap.add_argument(
         "--dashboard", action="store_true", help="diagnose and save an offline dashboard"
@@ -564,7 +683,12 @@ def main() -> int:
     ap.add_argument("--max-slowdown", type=float, metavar="PERCENT")
     args = ap.parse_args()
     try:
-        rows = scenarios(args.plan.resolve())
+        rows = scenarios(
+            args.plan.resolve(),
+            record_input=args.record_input,
+            replay_input=args.replay_input,
+            swap_input=args.swap_input,
+        )
         if args.report_against:
             if args.fix_target:
                 raise ValueError("use --fix-target only with --baseline")

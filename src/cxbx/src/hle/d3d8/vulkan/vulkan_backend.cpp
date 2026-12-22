@@ -1,6 +1,7 @@
 #include "vulkan_backend.h"
 
 #include "vulkan_renderer.h"
+#include "../../input/input_swap_clock.h"
 
 // The vendored DirectX SDK basetsd.h shadows the Windows SDK one and does
 // not define POINTER_64, which winnt.h requires (same workaround as the
@@ -119,6 +120,11 @@ void RecordPresentProgress()
 void CaptureVisualFrame(const void* pixels, unsigned int width,
                         unsigned int height, unsigned int pitch)
 {
+    // A movie can present through the overlay path without a D3D Swap.
+    // Share the visual capture index with controller replay on both paths.
+    static unsigned int frame = 0;
+    const unsigned int current = frame++;
+    HostInput::inputSwapClock.Publish(frame);
     RecordPresentProgress();
     static char selection[768] = {};
     static const DWORD length = GetEnvironmentVariableA(
@@ -128,8 +134,6 @@ void CaptureVisualFrame(const void* pixels, unsigned int width,
         return;
     }
     static const char* next = selection;
-    static unsigned int frame = 0;
-    const unsigned int current = frame++;
     const char* end = selection + length;
     if(next == end)
     {

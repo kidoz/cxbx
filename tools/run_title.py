@@ -506,6 +506,16 @@ def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str,
                 summary["guest_started"] = True
             if "timed input injection active" in line or "poll input injection active" in line:
                 summary["input_active"] = True
+            if origin := re.fullmatch(r"EmuXapi: swap input origin=(\d{1,10})", line.strip()):
+                summary["swap_origin"] = int(origin[1]) if "swap_origin" not in summary else -1
+            if event := re.match(
+                r"EmuXapi: swap input frame=(\d{1,3}) swap=(\d{1,10}) poll=(\d{1,10}) ", line
+            ):
+                swaps = summary.setdefault("input_swaps", [])
+                if len(swaps) <= 256:
+                    swaps.append(list(map(int, event.groups())))
+                    if prior := re.search(r" previous=(\d{1,10})\s*$", line):
+                        summary.setdefault("swap_previous", []).append(int(prior[1]))
             if event := re.search(r"EmuXapi: poll input frame=(\d+) poll=(\d+)", line):
                 if len(summary["input_polls"]) <= 256:
                     summary["input_polls"].append([int(event[1]), int(event[2])])
@@ -844,7 +854,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         env["CXBX_VISUAL_FRAMES"] = ",".join(map(str, args.visual_frame))
     if args.present:
         env["CXBX_PRESENT_STATS"] = "1"
-    if args.record_pad or env.get("CXBX_INPUT_POLL_SEQUENCE"):
+    verify_pad = bool(env.get("CXBX_INPUT_POLL_SEQUENCE") or env.get("CXBX_INPUT_SWAP_SEQUENCE"))
+    if args.record_pad or verify_pad:
         env["CXBX_RECORD_PAD"] = "1"
     if args.crc_range:
         env["CXBX_NV2A_CRC"] = "1"
@@ -894,6 +905,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "CXBX_INPUT_STATE",
             "CXBX_INPUT_STATE_SEQUENCE",
             "CXBX_INPUT_POLL_SEQUENCE",
+            "CXBX_INPUT_SWAP_SEQUENCE",
             "CXBX_INPUT_MASK_SEQUENCE",
             "CXBX_KERNEL_SKIP_INIT",
             "CXBX_HLE_TRACE",
@@ -1107,7 +1119,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             **({"visual_frames": args.visual_frame} if args.visual_frame else {}),
             **({"visual_tolerance": args.visual_tolerance} if args.visual_tolerance else {}),
             **({"record_pad": True} if args.record_pad else {}),
-            **({"verify_pad": True} if env.get("CXBX_INPUT_POLL_SEQUENCE") else {}),
+            **({"verify_pad": True} if verify_pad else {}),
             "options": options,
             "no_title_profile": args.no_title_profile,
             "dump_frames": args.dump_frames,

@@ -107,6 +107,9 @@ def input_mismatches(a: Report, b: Report) -> list[str]:
     ):
         if a.get(field) != b.get(field) or (field == "settings" and not a.get(field)):
             reasons.append(f"missing or different {field}")
+    if a.get("settings", {}).get("options", {}).get("CXBX_INPUT_SWAP_SEQUENCE"):
+        if a["log"].get("swap_origin") != b["log"].get("swap_origin"):
+            reasons.append("different first controller read presentation")
     return reasons
 
 
@@ -129,21 +132,66 @@ def has_crc_range(run: Report) -> bool:
 def replay_issue(run: Report) -> str | None:
     """Verify both the poll schedule and the pad values delivered to the guest."""
     settings = run.get("settings", {})
-    replay = settings.get("options", {}).get("CXBX_INPUT_POLL_SEQUENCE")
+    options = settings.get("options", {})
+    swaps = options.get("CXBX_INPUT_SWAP_SEQUENCE")
+    polls = options.get("CXBX_INPUT_POLL_SEQUENCE")
+    if swaps and polls:
+        return "ambiguous controller replay"
+    replay = swaps or polls
     if not replay:
         return "missing controller sequence" if settings.get("verify_pad") else None
     expected_polls = []
     transitions: list[list[int]] = []
+    log = run["log"]
+    events = log.get("input_swaps", [])
+    if swaps:
+        if not settings.get("verify_pad") or not isinstance(events, list):
+            return "incomplete swap replay"
+        if len(events) > len(replay.split(";")):
+            return "extra swap input events"
+        if "swap_origin" in log:
+            origin = log["swap_origin"]
+            if type(origin) is not int or not 0 <= origin <= 0xFFFFFFFF:
+                return "invalid swap origin"
+    previous = -1
     for index, item in enumerate(replay.split(";")):
         position, _, values = item.partition("@")
         poll = int(position)
-        expected_polls.append([index, poll])
+        if swaps:
+            expected = f"expected controller state {index} at swap {poll}"
+            if index >= len(events):
+                return f"incomplete swap replay, {expected}"
+            event = events[index]
+            if (
+                not isinstance(event, list)
+                or len(event) != 3
+                or any(type(v) is not int for v in event)
+            ):
+                return expected
+            if event[:2] != [index, poll]:
+                observed = f"observed state {event[0]} at swap {event[1]} on poll {event[2]}"
+                prior = log.get("swap_previous", [])
+                if (
+                    isinstance(prior, list)
+                    and len(prior) == len(events)
+                    and type(prior[index]) is int
+                ):
+                    if 0 <= prior[index] < poll < event[1]:
+                        observed += (
+                            f" (no reads at swaps {prior[index] + 1} through {event[1] - 1})"
+                        )
+                return f"{expected}, {observed}"
+            poll = event[2]
+            if poll <= previous or (index == 0 and poll != 0):
+                return "unordered swap replay"
+            previous = poll
+        else:
+            expected_polls.append([index, poll])
         state = [int(value, 0) for value in values.split(",")]
         state += [0] * (13 - len(state))
         if not transitions or transitions[-1][1:] != state:
             transitions.append([poll, *state])
-    log = run["log"]
-    if log.get("input_polls") != expected_polls:
+    if not swaps and log.get("input_polls") != expected_polls:
         return "incomplete controller replay"
     if settings.get("verify_pad") and (
         log.get("pad_overflow") or log.get("recorded_pad") != transitions

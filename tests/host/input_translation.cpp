@@ -1,4 +1,5 @@
 #include "host_input.h"
+#include "../../src/cxbx/src/hle/input/input_swap_clock.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -192,6 +193,18 @@ int main()
           HostInput::ParseInjectedGamepadState("0,12x", injected), false);
 
     HostInput::InjectedGamepadSequence sequence;
+    HostInput::InputSwapClock clock;
+    clock.Publish(80);
+    Check("first read defines swap zero", clock.Position(), 0u);
+    Check("extra polls do not advance input", clock.Position(), 0u);
+    clock.Publish(83);
+    Check("swaps without reads advance input", clock.Position(), 3u);
+    Check("first read stays anchored to the presentation", clock.Origin(), 80u);
+    HostInput::InputSwapClock wrapping;
+    wrapping.Publish(UINT32_MAX);
+    Check("last swap before wrap", wrapping.Position(), 0u);
+    wrapping.Publish(1);
+    Check("swap position survives wrap", wrapping.Position(), 2u);
     Check("parse injected sequence",
           sequence.Parse("100@0x0;200@0x10,255;250@0x0"), true);
     Check("injected sequence size", sequence.Size(), static_cast<std::size_t>(3));

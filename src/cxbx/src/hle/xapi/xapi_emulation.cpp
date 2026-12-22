@@ -47,6 +47,7 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "host_input.h"
+#include "../input/input_swap_clock.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -191,6 +192,7 @@ static bool EmuXInputInjectionConfigured()
     char buffer[2] = {};
     return GetEnvironmentVariableA("CXBX_INPUT_STATE", buffer, sizeof(buffer)) != 0 ||
            GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", buffer, sizeof(buffer)) != 0 ||
+           GetEnvironmentVariableA("CXBX_INPUT_SWAP_SEQUENCE", buffer, sizeof(buffer)) != 0 ||
            GetEnvironmentVariableA("CXBX_INPUT_STATE_SEQUENCE", buffer,
                                    sizeof(buffer)) != 0;
 }
@@ -1035,11 +1037,14 @@ DWORD WINAPI XTL::EmuXInputGetCapabilities(
 // Timed format (milliseconds relative to the first XInputGetState call):
 //   CXBX_INPUT_STATE_SEQUENCE="0@0x0;8000@0x10;8200@0x0"
 // CXBX_INPUT_POLL_SEQUENCE uses connected port-zero reads starting at zero.
+// CXBX_INPUT_SWAP_SEQUENCE counts successful swapchain presentations since the first read.
 static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
 {
     static std::mutex injectionMutex;
     const std::lock_guard lock(injectionMutex);
     static bool byPoll = false;
+    static bool bySwap = false;
+    static DWORD previousSwap = 0;
     static DWORD poll = 0;
     enum class InjectionMode
     {
@@ -1059,7 +1064,9 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     {
         char sequenceText[16384] = {};
         byPoll = GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", nullptr, 0) != 0;
-        const char* variable = byPoll ? "CXBX_INPUT_POLL_SEQUENCE" : "CXBX_INPUT_STATE_SEQUENCE";
+        bySwap = !byPoll && GetEnvironmentVariableA("CXBX_INPUT_SWAP_SEQUENCE", nullptr, 0) != 0;
+        const char* variable = byPoll ? "CXBX_INPUT_POLL_SEQUENCE" : bySwap ? "CXBX_INPUT_SWAP_SEQUENCE"
+                                                                            : "CXBX_INPUT_STATE_SEQUENCE";
         const DWORD sequenceLength = GetEnvironmentVariableA(variable, sequenceText, sizeof(sequenceText));
         if(sequenceLength != 0 && sequenceLength < sizeof(sequenceText))
         {
@@ -1068,7 +1075,9 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
                 mode = InjectionMode::Sequence;
                 sequenceStartTick = GetTickCount();
                 printf("EmuXapi: %s input injection active (%zu frames)\n",
-                       byPoll ? "poll" : "timed", sequence.Size());
+                       byPoll ? "poll" : bySwap ? "swap"
+                                                : "timed",
+                       sequence.Size());
             }
             else
             {
@@ -1105,17 +1114,32 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     std::size_t frame = 0;
     if(mode == InjectionMode::Sequence)
     {
-        const DWORD position = byPoll ? poll : GetTickCount() - sequenceStartTick;
-        if(byPoll && poll < MAXDWORD)
-            ++poll;
+        const DWORD position = byPoll ? poll : bySwap ? HostInput::inputSwapClock.Position()
+                                                      : GetTickCount() - sequenceStartTick;
         frame = sequence.FrameIndexAt(position);
         injectedState = sequence.StateAt(position);
         if(frame != lastFrame)
         {
-            printf("EmuXapi: %s input frame=%zu %s=%lu buttons=0x%04X\n",
-                   byPoll ? "poll" : "timed", frame, byPoll ? "poll" : "elapsed",
-                   position, injectedState.buttons);
+            if(bySwap)
+            {
+                if(poll == 0)
+                    printf("EmuXapi: swap input origin=%u\n", HostInput::inputSwapClock.Origin());
+                printf("EmuXapi: swap input frame=%zu swap=%lu poll=%lu buttons=0x%04X previous=%lu\n",
+                       frame, position, poll, injectedState.buttons, previousSwap);
+            }
+            else
+            {
+                printf("EmuXapi: %s input frame=%zu %s=%lu buttons=0x%04X\n",
+                       byPoll ? "poll" : "timed", frame, byPoll ? "poll" : "elapsed",
+                       position, injectedState.buttons);
+            }
             fflush(stdout);
+        }
+        if(bySwap)
+            previousSwap = position;
+        if((byPoll || bySwap) && poll < MAXDWORD)
+        {
+            ++poll;
         }
     }
     if(frame != lastFrame)
