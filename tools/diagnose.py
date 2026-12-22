@@ -15,11 +15,13 @@ from typing import Any
 
 import analyze_hang
 import compare_runs
+import draw_inspector
 import run_audit
 import run_title
 import trace_crashes
 import trace_report
 import xbe_coverage
+from draw_inspector import DRAW
 
 type Row = dict[str, Any]
 KERNEL = "src/cxbx/src/hle/kernel/kernel_emulation.cpp"
@@ -28,10 +30,6 @@ RUNTIME = "src/cxbx/src/hle/runtime/emulation_runtime.cpp"
 AUDIO = "src/cxbx/src/hle/audio/dsound_emulation.cpp"
 BAD = {"fatal", "launch failed", "launcher error"}
 UNKNOWN = {"unknown", "launch failed", "launcher error"}
-DRAW = re.compile(
-    r"DRAW\| frame=(\d{1,10}) draw=(\d{1,10}) (\w+) "
-    r"prim=(\d{1,10}) count=(\d{1,10})\b"
-)
 
 
 def draw_events(log: Path) -> Iterator[tuple[int, Row]]:
@@ -39,19 +37,18 @@ def draw_events(log: Path) -> Iterator[tuple[int, Row]]:
     with log.open(encoding="utf-8", errors="replace") as stream:
         for index, line in enumerate(stream, 1):
             if line.startswith("DRAW| ") and (m := DRAW.match(line)):
-                yield (
-                    index,
-                    dict(
-                        frame=int(m[1]), draw=int(m[2]), api=m[3], prim=int(m[4]), count=int(m[5])
-                    ),
-                )
+                yield index, draw_inspector.signature(draw_inspector.parse(line, m))
 
 
 def compare_draws(old: Path, new: Path) -> Row | None:
     # A timed cutoff can truncate the last frame. Only compare paired records.
     for (i, a), (j, b) in zip(draw_events(old), draw_events(new), strict=False):
-        if a != b:
-            return dict(baseline=dict(line=i, **a), candidate=dict(line=j, **b))
+        changed = sorted(k for k in a.keys() & b.keys() if a[k] != b[k])
+        if "stencil" in changed and min(len(a["stencil"]), len(b["stencil"])) == 1:
+            if a["stencil"][0] == b["stencil"][0]:
+                changed.remove("stencil")
+        if changed:
+            return dict(changed=changed, baseline=dict(line=i, **a), candidate=dict(line=j, **b))
     return None
 
 
@@ -62,6 +59,8 @@ def evidence(log: Path) -> Row:
     nvperf: Counter[str] = Counter()
     windows = 0
     shaders: dict[str, int] = {}
+    hints: Row = {}
+    submissions: Counter[str] = Counter()
     refused = None
     hle_draws = hle_frames = 0
     last_frame = None
@@ -75,6 +74,18 @@ def evidence(log: Path) -> Row:
         for index, line in enumerate(stream, 1):
             if line.startswith("DRAW| ") and (m := DRAW.match(line)):
                 hle_draws += 1
+                draw = draw_inspector.parse(line, m)
+                shader = draw.get("vs_hash")
+                if (
+                    shader
+                    and shader != "00000000"
+                    and (shader in submissions or len(submissions) < 256)
+                ):
+                    submissions[shader] += 1
+                for hint in draw_inspector.observations(draw):
+                    if hint not in hints:
+                        hints[hint] = dict(line=index, **draw, occurrences=0)
+                    hints[hint]["occurrences"] += 1
                 if last_frame != m[1]:
                     hle_frames += 1
                     last_frame = m[1]
@@ -149,6 +160,8 @@ def evidence(log: Path) -> Row:
         recent_unsupported=list(warnings),
         vertex_fallbacks=dict(fallback),
         first_refused_draw=refused,
+        draw_review=hints,
+        shader_submissions=dict(submissions.most_common(16)),
         hle_submissions=dict(draws=hle_draws, frames=hle_frames),
         shader_capture_lines=shaders,
         vertex_profile=dict(
@@ -323,6 +336,8 @@ def diagnose(
         visible_samples=sum(run_title.capture_is_visible(s, 32) for s in saved),
         vertex_fallbacks=detail.pop("vertex_fallbacks"),
         first_refused_draw=detail.pop("first_refused_draw"),
+        draw_review=detail.pop("draw_review"),
+        shader_submissions=detail.pop("shader_submissions"),
         hle_submissions=detail.pop("hle_submissions"),
         shader_capture_lines=detail.pop("shader_capture_lines"),
         vertex_profile=detail.pop("vertex_profile"),
@@ -479,6 +494,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("target", type=Path, help="saved run directory, summary.json or explicit .xbe")
     ap.add_argument("--baseline", type=Path, help="reference run directory")
+    ap.add_argument("--draw-frame", type=int, help="write the HLE draw inspector for one frame")
     ap.add_argument(
         "--image", type=Path, help="read-only XBE for offline guest call-site verification"
     )
@@ -510,6 +526,10 @@ def main() -> int:
     live.add_argument("--env", action="append", default=[])
     live.add_argument("--checkpoint", action="append", default=[])
     args = ap.parse_args()
+    if args.draw_frame is not None:
+        if not 0 <= args.draw_frame <= 0xFFFFFFFF:
+            ap.error("--draw-frame requires a nonnegative 32-bit frame number")
+        args.gpu = True
     if args.baseline_thread is not None and args.thread is None:
         ap.error("--baseline-thread requires --thread")
     if (
@@ -526,6 +546,8 @@ def main() -> int:
         report = diagnose(
             folder, run, args.target if live_run else args.image, watch_text=args.watch_text
         )
+        if args.draw_frame is not None:
+            report["gpu"]["draw_report"] = draw_inspector.write(folder, args.draw_frame).name
         if live_run:
             report["run_title_args"] = cmd
         if args.baseline:
@@ -555,6 +577,18 @@ def main() -> int:
                 print("Frame time (ms)", report["host_frame_ms"]["frame"])
             if report["gpu"]["hle_submissions"]["draws"]:
                 print("HLE draw submissions", report["gpu"]["hle_submissions"])
+            if html := report["gpu"].get("draw_report"):
+                print("Draw inspector", folder / html)
+            for hint, row in report["gpu"]["draw_review"].items():
+                print(
+                    "Review",
+                    hint,
+                    "first at",
+                    row["frame"],
+                    row["draw"],
+                    "count",
+                    row["occurrences"],
+                )
             if costs := report["profile"]["elapsed_us"]:
                 print("Longest total event durations (us)", list(costs.items())[:5])
             if argv := report["gpu"].get("replay_argv"):

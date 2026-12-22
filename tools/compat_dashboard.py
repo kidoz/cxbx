@@ -11,6 +11,20 @@ type Row = dict[str, Any]
 
 def details(run: Row, report: Row) -> Row:
     findings = []
+    gpu = report.get("gpu", {})
+    if "guest_started" in run.get("log", {}):
+        started = "observed" if run["log"]["guest_started"] else "unconfirmed"
+        findings.append(f"Guest start · {started}")
+    if saved := gpu.get("saved_shots"):
+        findings.append(f"Visible samples · {gpu['visible_samples']} / {saved}")
+    if draws := gpu.get("hle_submissions", {}).get("draws"):
+        findings.append(f"HLE · {draws:,} draws in {gpu['hle_submissions']['frames']} frames")
+    if failure := gpu.get("first_refused_draw"):
+        findings.append(
+            f"Refused draw · {failure['frame']} / {failure['draw']} · {failure['reason']}"
+        )
+    for hint, row in gpu.get("draw_review", {}).items():
+        findings.append(f"Review · {hint} · frame {row['frame']} draw {row['draw']}")
     if costs := report.get("profile", {}).get("frame_ms"):
         findings.append("Frame costs (ms) · " + ", ".join(f"{k} {v:.3f}" for k, v in costs.items()))
     for finding in report["findings"]:
@@ -39,6 +53,7 @@ def details(run: Row, report: Row) -> Row:
             f"{counts['audio_packet_queued']} queued"
         )
     return {
+        "draw_report": gpu.get("draw_report"),
         "findings": findings,
         "milestones": report["progress"]["milestones"],
         "missing": report["progress"]["first_missing"],
@@ -75,6 +90,8 @@ def render_row(folder: Path, attempt: Row) -> str:
         ):
             links.append(link(folder, run / name, name))
     info = attempt.get("diagnosis", {})
+    if report := info.get("draw_report"):
+        links.append(link(folder, run / report, "Inspect draws"))
     shot = info.get("shot")
     preview = link(folder, run / shot, "", thumbnail=True) if shot else ""
     for frame in attempt.get("visual_frames", []):

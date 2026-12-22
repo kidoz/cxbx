@@ -19,6 +19,7 @@ import audio_regression
 import compare_runs
 import compat_dashboard
 import diagnose
+import draw_inspector
 import present_progress
 import run_title
 import tool_config
@@ -430,6 +431,8 @@ def execute(
                         attempt["status"] = result["verdict"]
                 if analyze or dashboard:
                     report = diagnose.diagnose(paths[0].parent, run, Path(row["argv"][0]))
+                    if dashboard:
+                        draw_inspector.attach(paths[0].parent, report["gpu"])
                     paths[0].with_name("diagnosis.json").write_text(
                         json.dumps(report, indent=2) + "\n", encoding="utf-8"
                     )

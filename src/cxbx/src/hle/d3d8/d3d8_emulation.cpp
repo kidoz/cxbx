@@ -2264,12 +2264,17 @@ static void EmuD3DReportNoRenderer(const char* what)
     }
 }
 
-// A draw the render path refuses. Bounded like the other refusals (the first
-// five, then every 1024th), but every line carries the running total: a title
-// that drops thousands of draws per second must stay countable.
 static DWORD g_D3DDebugFrame = 0;
 static DWORD g_D3DDebugDrawIndex = 0;
 
+static bool EmuD3DDrawTraceEnabled()
+{
+    static const bool enabled = EmuD3DEnvironmentEnabled("CXBX_D3D_DRAW_TRACE");
+    return enabled;
+}
+
+// Limit output to the first five refusals and every 1024th after that.
+// Include the running total so that skipped records remain countable.
 static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
                                     DWORD fvf, DWORD primitiveType,
                                     DWORD count)
@@ -2278,7 +2283,7 @@ static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
     const LONG total = InterlockedIncrement(&s_Refused);
     if(total <= 5 || total % 1024 == 0)
     {
-        if(g_D3DDebugDrawIndex != 0)
+        if(EmuD3DDrawTraceEnabled() && g_D3DDebugDrawIndex != 0)
             printf("DRAWFAIL| frame=%lu draw=%lu api=%s reason=%s\n",
                    g_D3DDebugFrame, g_D3DDebugDrawIndex - 1, api, reason);
         EmuWarning("%s %s (fvf=0x%.08lX prim=%lu count=%lu; %ld refused so far)",
@@ -5824,7 +5829,6 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
 {
     static int s_SkipEnabled = -1;
     static DWORD s_SkipBegin = 0, s_SkipEnd = 0;
-    static int s_TraceEnabled = -1;
 
     // Xbox texture locks expose unified memory and do not require a matching
     // UnlockRect call. The device does, so commit every bound texture before
@@ -5844,15 +5848,10 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
                 ? 1
                 : 0;
     }
-    if(s_TraceEnabled < 0)
-    {
-        s_TraceEnabled = EmuD3DEnvironmentEnabled("CXBX_D3D_DRAW_TRACE") ? 1 : 0;
-    }
-
     const bool skipped =
         s_SkipEnabled == 1 && index >= s_SkipBegin && index < s_SkipEnd;
 
-    if(s_TraceEnabled == 1)
+    if(EmuD3DDrawTraceEnabled())
     {
         DWORD vertexShader = 0;
         if(g_pD3DDevice8 != 0)
@@ -5870,11 +5869,31 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
         if(g_pD3DDevice8 != 0)
         {
             boundTexture = EmuBoundHostTexture(0);
-            g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLOROP, &stage0ColorOp);
-            g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLORARG1, &stage0ColorArg1);
+            if(!cxbx::d3d8::HostBackendGetTextureStageState(0, XTL::D3DTSS_COLOROP, &stage0ColorOp))
+            {
+                g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLOROP, &stage0ColorOp);
+            }
+            if(!cxbx::d3d8::HostBackendGetTextureStageState(0, XTL::D3DTSS_COLORARG1, &stage0ColorArg1))
+            {
+                g_pD3DDevice8->GetTextureStageState(0, XTL::D3DTSS_COLORARG1, &stage0ColorArg1);
+            }
         }
+        const auto state = [](XTL::D3DRENDERSTATETYPE type)
+        {
+            DWORD value = 0;
+            if(!cxbx::d3d8::HostBackendGetRenderState(type, &value) && g_pD3DDevice8)
+            {
+                g_pD3DDevice8->GetRenderState(type, &value);
+            }
+            return value;
+        };
+        const auto* shader = XTL::VshShaderRegistry::Current();
+        DWORD blendColor = 0;
+        cxbx::d3d8::HostBackendGetRenderState(XTL::EMU_D3DRS_BLENDCOLOR, &blendColor);
         printf("DRAW| frame=%lu draw=%lu %s prim=%lu count=%lu vsh=0x%08lX "
-               "psh=0x%08lX tex0=0x%08lX guest0=0x%08lX yuv=%u op=%lu arg1=0x%lX%s\n",
+               "psh=0x%08lX tex0=0x%08lX guest0=0x%08lX yuv=%u op=%lu arg1=0x%lX "
+               "vs_hash=%08X blend=%lu/%lu/%lu/%lu z=%lu/%lu/%lu alpha=%lu/%lu/%lu "
+               "bc=%08lX cw=%lu cull=%lu stencil=%lu/%lu/%lu/%lu/%lu/%lu/%lu/%lu%s\n",
                static_cast<unsigned long>(g_D3DDebugFrame),
                static_cast<unsigned long>(index), what,
                static_cast<unsigned long>(pcPrimitiveType),
@@ -5886,6 +5905,16 @@ static bool EmuD3DDrawGate(const char* what, DWORD pcPrimitiveType,
                g_bStage0ConvertedYuv ? 1u : 0u,
                static_cast<unsigned long>(stage0ColorOp),
                static_cast<unsigned long>(stage0ColorArg1),
+               shader ? static_cast<unsigned int>(shader->hash) : 0u,
+               state(XTL::D3DRS_ALPHABLENDENABLE), state(XTL::D3DRS_SRCBLEND),
+               state(XTL::D3DRS_DESTBLEND), state(XTL::D3DRS_BLENDOP),
+               state(XTL::D3DRS_ZENABLE), state(XTL::D3DRS_ZWRITEENABLE), state(XTL::D3DRS_ZFUNC),
+               state(XTL::D3DRS_ALPHATESTENABLE), state(XTL::D3DRS_ALPHAFUNC), state(XTL::D3DRS_ALPHAREF),
+               blendColor, state(XTL::D3DRS_COLORWRITEENABLE), state(XTL::D3DRS_CULLMODE),
+               state(XTL::D3DRS_STENCILENABLE), state(XTL::D3DRS_STENCILFUNC),
+               state(XTL::D3DRS_STENCILREF), state(XTL::D3DRS_STENCILMASK),
+               state(XTL::D3DRS_STENCILWRITEMASK), state(XTL::D3DRS_STENCILFAIL),
+               state(XTL::D3DRS_STENCILZFAIL), state(XTL::D3DRS_STENCILPASS),
                skipped ? " SKIPPED" : "");
     }
 
@@ -17357,7 +17386,8 @@ static void EmuVshLogCpuDraw(const char* api, XTL::X_D3DPRIMITIVETYPE primitiveT
     {
         return;
     }
-    if(!rendered && g_D3DDebugDrawIndex && std::strcmp(reason, "invalid_primitive") != 0)
+    if(!rendered && EmuD3DDrawTraceEnabled() && g_D3DDebugDrawIndex &&
+       std::strcmp(reason, "invalid_primitive") != 0)
         printf("DRAWFAIL| frame=%lu draw=%lu api=%s reason=%s hash=%08X\n",
                g_D3DDebugFrame, g_D3DDebugDrawIndex - 1, api, reason, metadata->hash);
     printf("VSH| cpu_draw hash=%08X api=%s vertices=%u primitive=%lu result=%s reason=%s\n",
