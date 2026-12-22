@@ -1998,8 +1998,112 @@ SOOVPA<13> CDirectSoundStream_Set3DVoiceData_1_0_5849 =
 extern SOOVPA<13> CDirectSoundBuffer_SetNotificationPositions_1_0_5659;
 extern SOOVPA<14> IDirectSoundBuffer_SetNotificationPositions_1_0_5659;
 
+// ?SetHeadroom@CDirectSoundVoice@DirectSound@@QAGJK@Z (dsound.lib, 35 bytes)
+SOOVPA<12> CDirectSoundVoice_SetHeadroom_1_0_5849 =
+{
+    0, 12, XREF_DS5849_VOICE_SETHEADROOM, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x06, 0x10 },
+        { 0x09, 0x20 },
+        { 0x0C, 0x74 },
+        { 0x0F, 0x2B },
+        { 0x12, 0x48 },
+        { 0x15, 0x70 },
+        { 0x18, 0x4A },
+        { 0x1A, 0xE8 },
+        { 0x1F, 0x5E },
+        { 0x22, 0x00 }
+    }
+};
+
+// SetHeadroom shares both wrapper bodies with SetPitch except for the callee.
+SOOVPA<13> CDirectSoundBuffer_SetHeadroom_1_0_5849 =
+{
+    0, 13, XREF_DS5849_BUF_SETHEADROOM, 1,
+    {
+        { 0x32, XREF_DS5849_VOICE_SETHEADROOM },
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2A, 0x74 },
+        { 0x31, 0xE8 },
+        { 0x38, 0x8B },
+        { 0x41, 0xFF },
+        { 0x47, 0x8B },
+        { 0x4D, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetHeadroom@8 (dsound.lib 5849, 28 bytes;
+// call@0x15 -> XREF_DS5849_BUF_SETHEADROOM)
+SOOVPA<13> IDirectSoundBuffer8_SetHeadroom_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x15, XREF_DS5849_BUF_SETHEADROOM },
+        { 0x00, 0x8B },
+        { 0x02, 0x24 },
+        { 0x04, 0xFF },
+        { 0x07, 0x08 },
+        { 0x09, 0xC8 },
+        { 0x0C, 0xE4 },
+        { 0x0E, 0xD9 },
+        { 0x11, 0x23 },
+        { 0x13, 0x51 },
+        { 0x14, 0xE8 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// The 5558 frequency chain is identical in 5849 and defined later in the database.
+extern SOOVPA<12> CDirectSoundVoice_SetFrequency_1_0_5558;
+extern SOOVPA<13> CDirectSoundBuffer_SetFrequency_1_0_5558;
+extern SOOVPA<13> IDirectSoundBuffer_SetFrequency_1_0_5558;
+
 OOVPATable DSound_1_0_5849[] =
 {
+    {
+        (OOVPA*)&CDirectSoundVoice_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetHeadroom_1_0_5849, XTL::EmuIDirectSoundBuffer8_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetHeadroom"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFrequency_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetFrequency,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFrequency"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_5849,

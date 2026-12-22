@@ -1175,15 +1175,85 @@ SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849 =
     }
 };
 
-// _D3DDevice_SetTextureState_BorderColor@8 (d3d8.lib, 61 bytes)
-
 // _D3DDevice_SetTextureState_BumpEnv@12 (d3d8.lib, 99 bytes)
+SOOVPA<8> IDirect3DDevice8_SetTextureState_BumpEnv_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x0E, 0x8B },
+        { 0x1C, 0x01 },
+        { 0x2A, 0x04 },
+        { 0x38, 0x04 },
+        { 0x46, 0x04 },
+        { 0x54, 0xF0 },
+        { 0x62, 0x00 }
+    }
+};
+
+// _D3DDevice_SetTextureState_BorderColor@8 (d3d8.lib, 61 bytes)
+SOOVPA<8> IDirect3DDevice8_SetTextureState_BorderColor_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x08, 0x06 },
+        { 0x13, 0x8B },
+        { 0x19, 0xC1 },
+        { 0x22, 0x89 },
+        { 0x2A, 0x04 },
+        { 0x33, 0x89 },
+        { 0x3C, 0x00 }
+    }
+};
 
 // _D3DDevice_BeginVisibilityTest@0 (d3d8.lib, 43 bytes)
+SOOVPA<8> IDirect3DDevice8_BeginVisibilityTest_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x07, 0x8B },
+        { 0x0C, 0x72 },
+        { 0x13, 0xC7 },
+        { 0x18, 0x00 },
+        { 0x1E, 0x89 },
+        { 0x24, 0x83 },
+        { 0x2A, 0xC3 }
+    }
+};
 
 // _D3DDevice_EndVisibilityTest@4 (d3d8.lib, 90 bytes)
+SOOVPA<8> IDirect3DDevice8_EndVisibilityTest_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x0C, 0xF0 },
+        { 0x19, 0x00 },
+        { 0x26, 0x8B },
+        { 0x32, 0xC7 },
+        { 0x3F, 0x40 },
+        { 0x4C, 0x70 },
+        { 0x59, 0x00 }
+    }
+};
 
 // _D3DDevice_GetVisibilityTestResult@12 (d3d8.lib, 97 bytes)
+SOOVPA<8> IDirect3DDevice8_GetVisibilityTestResult_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x0D, 0xEA },
+        { 0x1B, 0x00 },
+        { 0x29, 0x75 },
+        { 0x34, 0xE8 },
+        { 0x44, 0x8B },
+        { 0x52, 0x8B },
+        { 0x60, 0x00 }
+    }
+};
 
 // _D3DDevice_DeletePixelShader@4 (d3d8.lib, 29 bytes)
 SOOVPA<8> IDirect3DDevice8_DeletePixelShader_1_0_5849 =
@@ -1241,8 +1311,195 @@ SOOVPA<8> D3D5849_Lock2DSurface =
     }
 };
 
+// _D3DDevice_SetTextureState_ColorKeyColor@8 (d3d8.lib, 57 bytes)
+SOOVPA<8> IDirect3DDevice8_SetTextureState_ColorKeyColor_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x08, 0x06 },
+        { 0x0E, 0xE8 },
+        { 0x18, 0x14 },
+        { 0x20, 0x8B },
+        { 0x28, 0xC0 },
+        { 0x30, 0x91 },
+        { 0x38, 0x00 }
+    }
+};
+
+// ?CommonSetDebugRegisters@D3D@@YIXXZ (d3d8.lib, 206 bytes)
+SOOVPA<12> D3D5849_CommonSetDebugRegisters =
+{
+    0, 12, XREF_D3D5849_COMMONSETDEBUGREGISTERS, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x12, 0x28 },
+        { 0x25, 0x89 },
+        { 0x37, 0x89 },
+        { 0x4A, 0x00 },
+        { 0x5D, 0x81 },
+        { 0x6E, 0xE8 },
+        { 0x82, 0x28 },
+        { 0x95, 0x48 },
+        { 0xA7, 0x8E },
+        { 0xBA, 0x89 },
+        { 0xCD, 0xC3 }
+    }
+};
+
+// _D3DDevice_SetRenderState_OcclusionCullEnable@4 (d3d8.lib, 98 bytes)
+SOOVPA<9> IDirect3DDevice8_SetRenderState_CullControl_1_0_5849 =
+{
+    0, 9, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x0B, 0xA3 },
+        { 0x17, 0xE8 },
+        { 0x24, 0x85 },
+        { 0x2E, 0x15 },
+        { 0x3D, 0x85 },
+        { 0x48, 0x1E },
+        { 0x54, 0x04 },
+        { 0x61, 0x00 }
+    }
+};
+
+// _D3DDevice_SetRenderState_RopZRead@4 (d3d8.lib, 17 bytes)
+SOOVPA<10> IDirect3DDevice8_SetRenderState_RopControl_1_0_5849 =
+{
+    0, 10, -1, 1,
+    {
+        { 0x0A, XREF_D3D5849_COMMONSETDEBUGREGISTERS },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x03, 0x04 },
+        { 0x04, 0xA3 },
+        { 0x09, 0xE8 },
+        { 0x0E, 0xC2 },
+        { 0x0F, 0x04 },
+        { 0x10, 0x00 }
+    }
+};
+
+// _D3DDevice_CreatePalette2@4 (d3d8.lib, 94 bytes)
+SOOVPA<8> D3DDevice_CreatePalette2_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x57 },
+        { 0x0D, 0x8B },
+        { 0x1A, 0x24 },
+        { 0x27, 0xB6 },
+        { 0x35, 0x80 },
+        { 0x42, 0x04 },
+        { 0x4F, 0xFF },
+        { 0x5D, 0x00 }
+    }
+};
+
+// _D3DDevice_SetPalette@8 (d3d8.lib, 141 bytes)
+SOOVPA<8> D3DDevice_SetPalette_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x14, 0x85 },
+        { 0x28, 0xC2 },
+        { 0x3A, 0xE8 },
+        { 0x50, 0x2B },
+        { 0x64, 0x06 },
+        { 0x78, 0x20 },
+        { 0x8C, 0x00 }
+    }
+};
+
+// _D3DPalette_Lock2@8 (d3d8.lib, 30 bytes)
+SOOVPA<8> D3DPalette_Lock2_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0xF6 },
+        { 0x04, 0xA0 },
+        { 0x08, 0x24 },
+        { 0x0C, 0x56 },
+        { 0x12, 0x8B },
+        { 0x14, 0x04 },
+        { 0x18, 0x00 },
+        { 0x1D, 0x00 }
+    }
+};
+
+// _D3DDevice_BeginPush@4 (d3d8.lib, 27 bytes)
+SOOVPA<11> IDirect3DDevice8_BeginPush_1_0_5849 =
+{
+    0, 11, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x01, 0x0D },
+        { 0x06, 0x6A },
+        { 0x07, 0x00 },
+        { 0x08, 0xE8 },
+        { 0x0D, 0x8B },
+        { 0x0E, 0x44 },
+        { 0x0F, 0x24 },
+        { 0x12, 0x89 },
+        { 0x14, 0x24 },
+        { 0x16, 0xE9 }
+    }
+};
+
+// _D3DDevice_EndPush@4 (d3d8.lib, 15 bytes)
+SOOVPA<11> IDirect3DDevice8_EndPush_1_0_5849 =
+{
+    0, 11, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x03, 0x04 },
+        { 0x04, 0x8B },
+        { 0x05, 0x0D },
+        { 0x0A, 0x89 },
+        { 0x0B, 0x01 },
+        { 0x0C, 0xC2 },
+        { 0x0D, 0x04 },
+        { 0x0E, 0x00 }
+    }
+};
+
 OOVPATable D3D8_1_0_5849[] =
 {
+    {
+        (OOVPA*)&IDirect3DDevice8_BeginPush_1_0_5849, XTL::EmuIDirect3DDevice8_BeginPush,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_BeginPush"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_EndPush_1_0_5849, XTL::EmuIDirect3DDevice8_EndPush,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_EndPush"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_CreatePalette2_1_0_5849, XTL::EmuIDirect3DDevice8_CreatePalette2,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_CreatePalette2"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DPalette_Lock2_1_0_5849, XTL::EmuIDirect3DPalette8_Lock2,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DPalette8_Lock2"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_SetPalette_1_0_5849, XTL::EmuIDirect3DDevice8_SetPalette,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetPalette"
+        #endif
+    },
     // D3DDevice::CreatePushBuffer2
     {
         (OOVPA*)&D3DDevice_CreatePushBuffer2_1_0_5849,
@@ -1309,9 +1566,9 @@ OOVPATable D3D8_1_0_5849[] =
     // D3DDevice::BlockOnFence (XRef chain: BlockOnTime -> BlockOnFence)
     {
         (OOVPA*)&BlockOnTime_1_0_5849,
-        XTL::EmuIDirect3DDevice8_BlockOnFence,
+        XTL::EmuD3D_BlockOnTime,
         #ifdef _DEBUG_TRACE
-        "BlockOnTime (XRef save)"
+        "EmuD3D_BlockOnTime"
         #endif
     },
     {
@@ -2048,6 +2305,73 @@ OOVPATable D3D8_1_0_5849[] =
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_CopyRects"
         #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_BumpEnv_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetTextureState_BumpEnv,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_BumpEnv"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_BorderColor_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetTextureState_BorderColor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_BorderColor"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_BeginVisibilityTest_1_0_5849,
+        XTL::EmuIDirect3DDevice8_BeginVisibilityTest,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_BeginVisibilityTest"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_EndVisibilityTest_1_0_5849,
+        XTL::EmuIDirect3DDevice8_EndVisibilityTest,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_EndVisibilityTest"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_GetVisibilityTestResult_1_0_5849,
+        XTL::EmuIDirect3DDevice8_GetVisibilityTestResult,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetVisibilityTestResult"
+        #endif
+    },
+    // The three ROP-Z setters share a short body. Require their common
+    // register writer to avoid intercepting unrelated store-and-call stubs.
+    {
+        (OOVPA*)&D3D5849_CommonSetDebugRegisters,
+        0,
+        #ifdef _DEBUG_TRACE
+        "D3D5849_CommonSetDebugRegisters (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_ColorKeyColor_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetTextureState_ColorKeyColor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_ColorKeyColor"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_CullControl_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetRenderState_CullControl,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_CullControl",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_RopControl_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetRenderState_CullControl,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_RopControl",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
     },
     // D3D::PixelJar::Lock2DSurface (cube LockRect thunk target)
     {

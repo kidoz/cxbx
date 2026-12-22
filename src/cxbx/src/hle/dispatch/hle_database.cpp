@@ -645,6 +645,9 @@ extern uint32 XRefDataBase[] = {
     -1, // XREF_DS5558_BUF_PAUSE
     -1, // XREF_DS5558_VOICE_SETFREQUENCY
     -1, // XREF_DS5558_BUF_SETFREQUENCY
+    -1, // XREF_D3D5849_COMMONSETDEBUGREGISTERS
+    -1, // XREF_DS5849_VOICE_SETHEADROOM
+    -1, // XREF_DS5849_BUF_SETHEADROOM
 };
 
 // ******************************************************************
