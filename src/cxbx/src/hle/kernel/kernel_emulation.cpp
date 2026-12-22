@@ -6057,10 +6057,18 @@ struct EmuKInterrupt
     ULONG Irql;
     BOOLEAN Connected;
     BOOLEAN ShareVector;
-    ULONG Mode;
+    UCHAR Mode;
+    UCHAR Padding;
     ULONG ServiceCount;
     ULONG DispatchCode[22];
 };
+
+// Xbox KINTERRUPT is caller-owned. A wider Mode shifts the dispatch buffer
+// and overwrites the next guest word when KeInitializeInterrupt clears it.
+static_assert(offsetof(EmuKInterrupt, Mode) == 0x12);
+static_assert(offsetof(EmuKInterrupt, ServiceCount) == 0x14);
+static_assert(offsetof(EmuKInterrupt, DispatchCode) == 0x18);
+static_assert(sizeof(EmuKInterrupt) == 0x70);
 
 static PVOID g_EmuInterruptList[16] = {};
 
@@ -6957,7 +6965,7 @@ extern "C" VOID NTAPI EmuKeInitializeInterrupt(PVOID InterruptObject, PVOID Serv
         Interrupt->Irql = Irql;
         Interrupt->Connected = FALSE;
         Interrupt->ShareVector = ShareVector;
-        Interrupt->Mode = InterruptMode;
+        Interrupt->Mode = static_cast<UCHAR>(InterruptMode);
         Interrupt->ServiceCount = 0;
         memset(Interrupt->DispatchCode, 0, sizeof(Interrupt->DispatchCode));
     }

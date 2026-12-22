@@ -14,6 +14,13 @@
 #include <xboxkrnl/xboxkrnl.h>
 #include <string.h>
 
+static BOOLEAN NTAPI interrupt_service(PKINTERRUPT interrupt, PVOID context)
+{
+    (void)interrupt;
+    (void)context;
+    return FALSE;
+}
+
 int main(void)
 {
     xt_begin("v1", "kernel_cov");
@@ -64,6 +71,20 @@ int main(void)
     xt_check_u32("rtl.comparemem_equal", 16u, (uint32_t)RtlCompareMemory(m1, m2, 16));
     m2[8] = 'x';
     xt_check_u32("rtl.comparemem_first8", 8u, (uint32_t)RtlCompareMemory(m1, m2, 16));
+
+    // A caller may place live data immediately after the interrupt object.
+    // Initialize without connecting it so no device interrupt can fire.
+    struct
+    {
+        KINTERRUPT interrupt;
+        volatile uint32_t guard;
+    } storage;
+    memset(&storage, 0xA5, sizeof(storage));
+    storage.guard = 0x12345678u;
+    KeInitializeInterrupt(&storage.interrupt, interrupt_service, NULL, 0x31, 1, Latched, FALSE);
+    xt_check_u32("ke.interrupt_mode", 1, storage.interrupt.Mode);
+    xt_check_u32("ke.interrupt_count", 0, storage.interrupt.ServiceCount);
+    xt_check_u32("ke.interrupt_guard", 0x12345678u, storage.guard);
 
     return xt_end();
 }

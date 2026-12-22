@@ -7,4 +7,7 @@ CHK rtl.equalstring_eq PASS
 CHK rtl.equalstring_ne PASS
 CHK rtl.comparemem_equal PASS
 CHK rtl.comparemem_first8 PASS
-#result kernel_cov verdict=PASS checks=7 fail=0
+CHK ke.interrupt_mode PASS
+CHK ke.interrupt_count PASS
+CHK ke.interrupt_guard PASS
+#result kernel_cov verdict=PASS checks=10 fail=0
