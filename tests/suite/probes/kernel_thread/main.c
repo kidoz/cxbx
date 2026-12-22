@@ -99,6 +99,21 @@ int main(void)
     xt_check_u32("ke.wait_zero_timeout", (uint32_t)STATUS_TIMEOUT,
                  (uint32_t)timeout_st);
 
+    // Reuse the same dispatcher objects after the first successful waits.
+    // A zero deadline keeps a lost signal from wedging the probe.
+    xt_check_u32("ke.sync_second_wait", (uint32_t)STATUS_TIMEOUT,
+                 (uint32_t)KeWaitForSingleObject(&ev2, Executive, KernelMode, FALSE, &zero_timeout));
+    KeSetEvent(&ev2, 0, FALSE);
+    xt_check_u32("ke.sync_rearmed", (uint32_t)STATUS_SUCCESS,
+                 (uint32_t)KeWaitForSingleObject(&ev2, Executive, KernelMode, FALSE, &zero_timeout));
+    xt_check_u32("ke.notification_second_wait", (uint32_t)STATUS_SUCCESS,
+                 (uint32_t)KeWaitForSingleObject(&notification, Executive, KernelMode, FALSE,
+                                                 &zero_timeout));
+    KeResetEvent(&notification);
+    xt_check_u32("ke.notification_reset", (uint32_t)STATUS_TIMEOUT,
+                 (uint32_t)KeWaitForSingleObject(&notification, Executive, KernelMode, FALSE,
+                                                 &zero_timeout));
+
     // --- KeDelayExecutionThread: short relative wait -> STATUS_SUCCESS ------
     // A negative Interval is relative; -100000 (100ns units) is ~10 ms.
     LARGE_INTEGER delay;

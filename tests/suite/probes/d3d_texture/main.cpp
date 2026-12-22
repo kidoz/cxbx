@@ -143,6 +143,17 @@ void __cdecl main()
             xt_chk_u32("d3d.im_px_right", COL_RIGHT & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 352, 128));
             xt_chk_u32("d3d.im_diffuse", 0x4080C0, read_pixel(lr.pBits, lr.Pitch, 480, 128));
+            // Both paths must agree across the texture split and leave the gap untouched.
+            xt_chk_u32("d3d.up_split_left", COL_LEFT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 127, 100));
+            xt_chk_u32("d3d.up_split_right", COL_RIGHT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 129, 100));
+            xt_chk_u32("d3d.im_split_left", COL_LEFT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 319, 100));
+            xt_chk_u32("d3d.im_split_right", COL_RIGHT & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 321, 100));
+            xt_chk_u32("d3d.between_quads", COL_CLEAR & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 224, 100));
             // untouched background
             xt_chk_u32("d3d.px_clear", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 480, 360));

@@ -167,6 +167,41 @@ void __cdecl main()
     xt_chk_u32("d3d.surface_desc_width", 8, surfaceDesc.Width);
     xt_chk_u32("d3d.surface_desc_height", 8, surfaceDesc.Height);
 
+    // A non-square chain reaches one row before the final level. Check
+    // that writing the smallest mip does not overwrite its larger siblings.
+    D3DTexture* chain = D3DDevice_CreateTexture2(
+        8, 4, 1, 4, 0, D3DFMT_A8R8G8B8, D3DRTYPE_TEXTURE);
+    xt_chk("swz.mip_create", 1, chain != NULL);
+    if(chain != NULL)
+    {
+        for(DWORD level = 0; level < 4; ++level)
+        {
+            D3DSurface* mip = D3DTexture_GetSurfaceLevel2(chain, level);
+            D3DSURFACE_DESC desc;
+            memset(&desc, 0, sizeof(desc));
+            if(mip != NULL)
+            {
+                D3DSurface_GetDesc(mip, &desc);
+            }
+            xt_chk("swz.mip_extent", 1,
+                   desc.Width == (8u >> level) && desc.Height == (level < 2 ? 4u >> level : 1u));
+            D3DLOCKED_RECT write = { 0 };
+            D3DTexture_LockRect(chain, level, &write, NULL, 0);
+            xt_chk("swz.mip_write", 1, write.pBits != NULL);
+            if(write.pBits != NULL)
+            {
+                *(DWORD*)write.pBits = 0xFF010200u + level;
+            }
+        }
+        for(DWORD level = 0; level < 4; ++level)
+        {
+            D3DLOCKED_RECT read = { 0 };
+            D3DTexture_LockRect(chain, level, &read, NULL, D3DLOCK_READONLY);
+            xt_chk_u32("swz.mip_independent", 0xFF010200u + level,
+                       read.pBits != NULL ? *(DWORD*)read.pBits : 0u);
+        }
+    }
+
     // A thumbnail conversion writes a tiled level, then reads the same
     // Morton data through the parent texture and through the level again.
     if(pSurface != NULL)

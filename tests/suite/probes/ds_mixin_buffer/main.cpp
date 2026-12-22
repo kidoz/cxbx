@@ -88,6 +88,22 @@ void __cdecl main()
     xt_chk("ds.output_reset_hr", 1,
            SUCCEEDED(IDirectSoundBuffer_SetOutputBuffer(pSource, NULL)));
 
+    // Rebind a stopped source, then verify the playback state across the route change.
+    xt_chk("ds.output_rebind", 1,
+           SUCCEEDED(IDirectSoundBuffer_SetOutputBuffer(pSource, pMix)));
+    xt_chk("ds.replay_loop", 1,
+           SUCCEEDED(IDirectSoundBuffer_Play(pSource, 0, 0, DSBPLAY_LOOPING)));
+    DWORD status = 0;
+    const DWORD playing = DSBSTATUS_PLAYING | DSBSTATUS_LOOPING;
+    xt_chk("ds.routed_loop_active", 1,
+           SUCCEEDED(IDirectSoundBuffer_GetStatus(pSource, &status)) &&
+               (status & playing) == playing);
+    xt_chk("ds.routed_stop", 1, SUCCEEDED(IDirectSoundBuffer_Stop(pSource)));
+    xt_chk("ds.unroute_again", 1,
+           SUCCEEDED(IDirectSoundBuffer_SetOutputBuffer(pSource, NULL)));
+    xt_chk("ds.unrouted_stopped", 1,
+           SUCCEEDED(IDirectSoundBuffer_GetStatus(pSource, &status)) && !(status & playing));
+
     xt_chk("ds.source_release_hr", 1,
            SUCCEEDED(IDirectSoundBuffer_Release(pSource)));
     xt_chk("ds.mixin_release_hr", 1,

@@ -200,6 +200,12 @@ int main(void)
 
     xt_check_bool("nv2a_vp.centroid_filled", 1, (centroid & 0x00FFFFFF) != 0);
     xt_check_bool("nv2a_vp.above_clear", 1, (above & 0x00FFFFFF) == 0);
+    // At y=240 the transformed triangle spans x=240..400. A scale or
+    // viewport offset regression can leave the centroid looking correct.
+    xt_check_bool("nv2a_vp.left_outside", 1, (PX(232, 240) & 0x00FFFFFF) == 0);
+    xt_check_bool("nv2a_vp.left_inside", 1, (PX(248, 240) & 0x00FFFFFF) != 0);
+    xt_check_bool("nv2a_vp.right_inside", 1, (PX(392, 240) & 0x00FFFFFF) != 0);
+    xt_check_bool("nv2a_vp.right_outside", 1, (PX(408, 240) & 0x00FFFFFF) == 0);
 
     int ra = (nearA >> 16) & 0xFF, ba = nearA & 0xFF;
     int gb = (nearB >> 8) & 0xFF, rb = (nearB >> 16) & 0xFF, bb2 = nearB & 0xFF;

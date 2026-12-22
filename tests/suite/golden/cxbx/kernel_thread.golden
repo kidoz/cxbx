@@ -11,8 +11,12 @@ CHK ke.wait_sync_consumed PASS
 CHK ke.wait_notification_success PASS
 CHK ke.wait_notification_retained PASS
 CHK ke.wait_zero_timeout PASS
+CHK ke.sync_second_wait PASS
+CHK ke.sync_rearmed PASS
+CHK ke.notification_second_wait PASS
+CHK ke.notification_reset PASS
 CHK ke.delay_success PASS
 CHK rtl.cs_recursive_try PASS
 CHK rtl.cs_still_held PASS
 CHK rtl.cs_released PASS
-#result kernel_thread verdict=PASS checks=15 fail=0
+#result kernel_thread verdict=PASS checks=19 fail=0

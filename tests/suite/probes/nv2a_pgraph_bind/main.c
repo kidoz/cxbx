@@ -89,6 +89,17 @@ int main(void)
     nv2a_reset_pusher();
     nv2a_kick(count * 4u);
     xt_check_u32("nv2a.bind.invalid_does_not_rebind", 0x33333333u, target[0]);
+
+    // Retarget the semaphore register to the adjacent word on the original
+    // subchannel after the rejected bind. The previous word must survive.
+    target[1] = 0xBBBBBBBBu;
+    count = 0u;
+    count = append_method(pb, count, 0u, 0x1D6Cu, 4u);
+    count = append_method(pb, count, 0u, 0x1D70u, 0x55555555u);
+    nv2a_reset_pusher();
+    nv2a_kick(count * 4u);
+    xt_check_u32("nv2a.bind.retarget_preserves_first", 0x33333333u, target[0]);
+    xt_check_u32("nv2a.bind.retarget_second", 0x55555555u, target[1]);
     xt_check_u32("nv2a.bind.get_eq_put", count * 4u,
                  NV2A_REG32(NV2A_PFIFO_CACHE1_DMA_GET));
 

@@ -94,8 +94,12 @@ void __cdecl main()
     xt_chk("xi.rumble_zero", 1,
            ret == ERROR_SUCCESS && feedback.Header.dwStatus == ERROR_SUCCESS);
 
-    XInputClose(hReconnectedPad);
+    // A delayed close from the old connection must leave the new handle usable.
     XInputClose(hPad);
+    xt_chk("xi.live_after_stale_close", 1,
+           hReconnectedPad != NULL &&
+               XInputGetState(hReconnectedPad, &state) == ERROR_SUCCESS);
+    XInputClose(hReconnectedPad);
     xt_chk("xi.close_survived", 1, 1);
 
     xt_end_and_exit();
