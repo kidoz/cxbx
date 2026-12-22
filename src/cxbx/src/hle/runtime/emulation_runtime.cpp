@@ -7015,6 +7015,7 @@ struct EmuNv2aGpuSurface
     ULONG Host;
     int Width;
     int Height;
+    ULONG Pitch;
 };
 static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
 static bool g_EmuNv2aGpuEnabled = false;
@@ -7032,9 +7033,9 @@ static void EmuNv2aFlushGpuSurface()
     unsigned W = 0, H = 0;
     if(cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
        W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
-       EmuNv2aPushHostSpan(S.Host, W * H * 4) == S.Host)
+       EmuNv2aPushHostSpan(S.Host, S.Pitch * H) == S.Host)
     {
-        cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), W * 4);
+        cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), S.Pitch);
     }
     S = {};
 }
@@ -7048,16 +7049,21 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
     const auto& Surface = g_EmuNv2aSurfaceState;
     const ULONG Host = Surface.colorOffset;
     auto& S = g_EmuNv2aGpuSurface;
-    if(Host && S.Host == Host && S.Width == Width && S.Height == Height)
+    const auto ColorFormat = Surface.format & 0xFu;
+    const auto AaMode = (Surface.format >> 12u) & 0xFu;
+    // AA1 stores two samples per pixel. Render at logical resolution and
+    // keep the guest row stride for the existing scanout resolve.
+    const bool Supported = (ColorFormat == 8 || ColorFormat == 4) &&
+                           Surface.colorPitch == static_cast<ULONG>(Width) * (AaMode == 1 ? 8u : 4u);
+    if(Supported && Host && S.Host == Host && S.Width == Width && S.Height == Height && S.Pitch == Surface.colorPitch)
     {
         return true;
     }
     EmuNv2aFlushGpuSurface();
     unsigned W = 0, H = 0;
     if(!Host || Width <= 0 || Height <= 0 || Width > 4096 || Height > 4096 ||
-       Surface.colorPitch != static_cast<ULONG>(Width * 4) ||
-       (Surface.format & 0xFu) != 8 ||
-       EmuNv2aPushHostSpan(Host, Width * Height * 4) != Host ||
+       !Supported ||
+       EmuNv2aPushHostSpan(Host, Surface.colorPitch * Height) != Host ||
        !cxbx::d3d8::HostBackendTargetSize(&W, &H) ||
        static_cast<unsigned>(Width * Height) > W * H * 2)
     {
@@ -7070,7 +7076,7 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
     {
         return false;
     }
-    S = { Host, Width, Height };
+    S = { Host, Width, Height, Surface.colorPitch };
     return true;
 }
 
@@ -11381,6 +11387,7 @@ static void EmuNv2aRasterizeDrawArrays(
     if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
     {
         EmuNv2aGpuDraw(Draw);
+        EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;
     }
     Triangles = EmuNv2aRasterizeFill(Draw);
