@@ -213,9 +213,18 @@ The shared Python builder preserves the probe's libraries, test ID and assets:
 uv run python tests/suite/probes/xdk_smoke/build.py --xdk <xdk-root>
 ```
 
-`--output-dir` selects an alternate artifact directory. The `d3d_makespace`
-probe defaults to the XDK 4627 C++ export; `--no-cpp-makespace` selects its C
-variant when using another compatible SDK.
+`--output-dir` selects an alternate artifact directory. Use `--xdk-tools`
+to select a separate installation for the compiler, linker and asset tools.
+Headers, libraries and sample media still come from `--xdk`. For example,
+these probes exercise 4627 entry points and can use 5849 host tools.
+
+```powershell
+uv run python tests/suite/probes/d3d_makespace/build.py --xdk <4627-root> --xdk-tools <5849-root>
+uv run python tests/suite/probes/d3d_rendertarget/build.py --xdk <4627-root> --xdk-tools <5849-root>
+```
+
+`d3d_makespace` defaults to the 4627 C++ export. The optional
+`--no-cpp-makespace` flag exercises the C variant on compatible SDKs.
 
 The build pipeline is:
 

@@ -32,3 +32,7 @@ ordinals_csv = "tools/kernelaudit/xboxkrnl_ordinals.csv"
 [xdkaudit]
 # Local Xbox XDK root containing xbox/lib and Samples/Xbox.
 xdk_root = "REPLACE_WITH_XDK_ROOT"
+
+[nestopiax]
+source = "REPLACE_WITH_NESTOPIAX_SOURCE"
+out = "tools/run/nestopiax-build"

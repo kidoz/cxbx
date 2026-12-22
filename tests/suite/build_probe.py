@@ -15,6 +15,7 @@ right environment from config and invokes it.
 """
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -62,6 +63,8 @@ def main(argv: list[str]) -> int:
     nxdk_posix = win_to_posix(nxdk)
     scoop_posix = win_to_posix(scoop)
     probe_posix = win_to_posix(probe_dir)
+    make = os.environ.get("CXBX_MSYS2_MAKE")
+    make_posix = win_to_posix(Path(make).resolve()) if make else "/usr/bin/make"
 
     # nxdk/bin plus the scoop clang/lld and g++ (host tools) directories.
     toolchain = ":".join(
@@ -74,12 +77,12 @@ def main(argv: list[str]) -> int:
     )
 
     script = (
-        'set -e; '
-        'export MSYSTEM=MINGW64; '
+        "set -e; "
+        "export MSYSTEM=MINGW64; "
         f'export NXDK_DIR="{nxdk_posix}"; '
         f'export PATH="$PATH:{toolchain}"; '
         f'cd "{probe_posix}"; '
-        f'exec /usr/bin/make NXDK_DIR="{nxdk_posix}" {" ".join(make_args)}'
+        f'exec {shlex.quote(make_posix)} NXDK_DIR="{nxdk_posix}" {shlex.join(make_args)}'
     )
 
     env = dict(os.environ, MSYSTEM="MINGW64")

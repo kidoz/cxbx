@@ -46,18 +46,27 @@ def c_array(path: Path, name: str) -> str:
     return "\n".join([*lines, "};", ""])
 
 
-def build(source: Path, output: Path, xdk: Path, spec: BuildSpec, cpp_makespace: bool) -> None:
-    vc = xdk / "xbox/bin/vc71"
+def build(
+    source: Path,
+    output: Path,
+    xdk: Path,
+    spec: BuildSpec,
+    cpp_makespace: bool,
+    *,
+    xdk_tools: Path | None = None,
+) -> None:
+    tools = (xdk_tools or xdk) / "xbox/bin"
+    vc = tools / "vc71"
     if not (vc / "CL.Exe").is_file():
-        vc = xdk / "xbox/bin/vc7"
-    for tool in (vc / "CL.Exe", vc / "Link.Exe", xdk / "xbox/bin/imagebld.exe"):
+        vc = tools / "vc7"
+    for tool in (vc / "CL.Exe", vc / "Link.Exe", tools / "imagebld.exe"):
         if not tool.is_file():
             raise FileNotFoundError(f"Missing XDK tool: {tool}")
     output.mkdir(parents=True, exist_ok=True)
     if spec.shader:
         run(
             [
-                str(xdk / "xbox/bin/xsasm.exe"),
+                str(tools / "xsasm.exe"),
                 "/nologo",
                 "/h",
                 "/hname",
@@ -79,7 +88,7 @@ def build(source: Path, output: Path, xdk: Path, spec: BuildSpec, cpp_makespace:
             encoding="ascii",
             newline="\n",
         )
-        run([str(xdk / "xbox/bin/xactbld.exe"), "/L", str(project), str(output)], output)
+        run([str(tools / "xactbld.exe"), "/L", str(project), str(output)], output)
         banks = "#pragma once\n\n" + c_array(output / "probe.xsb", "g_ProbeSoundBank")
         banks += "\n" + c_array(output / "probe.xwb", "g_ProbeWaveBank")
         (output / "probe_banks.h").write_text(banks, encoding="ascii", newline="\n")
@@ -126,7 +135,7 @@ def build(source: Path, output: Path, xdk: Path, spec: BuildSpec, cpp_makespace:
     )
     run(
         [
-            str(xdk / "xbox/bin/imagebld.exe"),
+            str(tools / "imagebld.exe"),
             "/NOLIBWARN",
             "/DONTMOUNTUD",
             "/STACK:0x10000",
@@ -152,6 +161,9 @@ def main(script: str, spec: BuildSpec) -> int:
     parser = argparse.ArgumentParser(description=f"Build {source.name} with an Xbox XDK toolchain.")
     parser.add_argument(
         "--xdk", type=Path, help="XDK root; otherwise CXBX_XDK_ROOT, CXBX_XDK, or xdkaudit.xdk_root"
+    )
+    parser.add_argument(
+        "--xdk-tools", type=Path, help="separate XDK root for host tools (defaults to --xdk)"
     )
     parser.add_argument("--output-dir", type=Path, default=source / "bin")
     if spec.makespace:
@@ -179,6 +191,7 @@ def main(script: str, spec: BuildSpec) -> int:
             xdk.expanduser().resolve(),
             spec,
             args.cpp_makespace if spec.makespace else False,
+            xdk_tools=args.xdk_tools.expanduser().resolve() if args.xdk_tools else None,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)

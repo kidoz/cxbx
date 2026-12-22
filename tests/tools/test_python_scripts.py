@@ -111,6 +111,25 @@ class ScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(wav.readframes(256), bytes(512))
 
+    def test_xdk_tools_preserve_target_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            host = root / "host"
+            target = root / "target"
+            for name in ("vc71/CL.Exe", "vc71/Link.Exe", "imagebld.exe"):
+                path = host / "xbox/bin" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            spec = xdk_build.BuildSpec("1", ("d3d8.lib",), makespace=True)
+            with patch.object(xdk_build, "run") as run:
+                xdk_build.build(root, root / "bin", target, spec, True, xdk_tools=host)
+            compile_cmd, link, image = [call.args[0] for call in run.call_args_list]
+            for command in (compile_cmd, link, image):
+                self.assertTrue(Path(command[0]).is_relative_to(host / "xbox/bin"))
+            self.assertIn(f"/I{target / 'xbox/include'}", compile_cmd)
+            self.assertIn("/DCXBX_MAKESPACE_CPP", compile_cmd)
+            self.assertIn(f"/LIBPATH:{target / 'xbox/lib'}", link)
+
     def test_xdk_compiler_failure_stops_before_link(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
