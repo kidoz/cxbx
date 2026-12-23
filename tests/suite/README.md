@@ -223,6 +223,11 @@ uv run python tests/suite/probes/d3d_makespace/build.py --xdk <4627-root> --xdk-
 uv run python tests/suite/probes/d3d_rendertarget/build.py --xdk <4627-root> --xdk-tools <5849-root>
 ```
 
+For a full gate, set `CXBX_XDK_ROOT` to the 5849 SDK and `CXBX_XDK_4627`
+to the 4627 SDK. The two recipes above then select the 4627 libraries and
+headers with the default host tools. Explicit `--xdk` and `--xdk-tools`
+arguments take precedence.
+
 `d3d_makespace` defaults to the 4627 C++ export. The optional
 `--no-cpp-makespace` flag exercises the C variant on compatible SDKs.
 

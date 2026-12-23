@@ -61,6 +61,15 @@ mix, which can include other applications. Only `run --keep-audio` saves it.
 4. Runs the full suite (`--all`, capability filter bypassed) against the target.
 5. Exits non-zero on any failed check, build, probe, or golden comparison.
 
+For a mixed XDK build, set `CXBX_XDK_ROOT` to the 5849 SDK and
+`CXBX_XDK_4627` to the 4627 SDK. If MSYS2 is installed without Make, run
+the following from the project root using Meson with Python 3.15.
+
+```powershell
+meson subprojects download msys2-make
+$env:CXBX_MSYS2_MAKE = (Resolve-Path 'subprojects/msys2-make/usr/bin/make.exe').Path
+```
+
 The gate needs the full local toolchain (meson/ninja + a C++ compiler for the
 emulator; MSYS2 make + clang + nxdk for the probe XBEs) with paths set in
 `tools/config.toml`, so the workflow targets a self-hosted Windows runner.

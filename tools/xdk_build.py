@@ -25,6 +25,7 @@ class BuildSpec:
     video: bool = False
     makespace: bool = False
     state_shader: bool = False
+    library_version: str = ""
 
 
 def run(command: list[str], directory: Path) -> None:
@@ -188,6 +189,14 @@ def main(script: str, spec: BuildSpec) -> int:
                 if value
                 else config_path_value(load_config(required=False), "xdkaudit", "xdk_root")
             )
+        # A mixed-version gate can select older headers and libraries while
+        # retaining the default SDK's compiler and image builder.
+        tools = args.xdk_tools
+        if args.xdk is None and spec.library_version:
+            override = os.environ.get(f"CXBX_XDK_{spec.library_version}")
+            if override:
+                tools = tools or xdk
+                xdk = Path(override)
         if xdk is None:
             raise ValueError("Pass --xdk or set CXBX_XDK_ROOT to the required Xbox XDK root.")
         build(
@@ -196,7 +205,7 @@ def main(script: str, spec: BuildSpec) -> int:
             xdk.expanduser().resolve(),
             spec,
             args.cpp_makespace if spec.makespace else False,
-            xdk_tools=args.xdk_tools.expanduser().resolve() if args.xdk_tools else None,
+            xdk_tools=tools.expanduser().resolve() if tools else None,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)

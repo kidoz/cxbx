@@ -130,6 +130,21 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("/DCXBX_MAKESPACE_CPP", compile_cmd)
             self.assertIn(f"/LIBPATH:{target / 'xbox/lib'}", link)
 
+    def test_mixed_xdk_gate_respects_explicit_sdk(self) -> None:
+        spec = xdk_build.BuildSpec("1", (), library_version="4627")
+        with (
+            patch.dict(os.environ, CXBX_XDK_ROOT="host sdk", CXBX_XDK_4627="older sdk"),
+            patch.object(xdk_build, "build") as build,
+            patch.object(sys, "argv", ["build.py"]),
+        ):
+            self.assertEqual(xdk_build.main(__file__, spec), 0)
+            self.assertEqual(build.call_args.args[2], Path("older sdk").resolve())
+            self.assertEqual(build.call_args.kwargs["xdk_tools"], Path("host sdk").resolve())
+            sys.argv.extend(["--xdk", "explicit"])
+            self.assertEqual(xdk_build.main(__file__, spec), 0)
+            self.assertEqual(build.call_args.args[2], Path("explicit").resolve())
+            self.assertIsNone(build.call_args.kwargs["xdk_tools"])
+
     def test_xdk_compiler_failure_stops_before_link(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

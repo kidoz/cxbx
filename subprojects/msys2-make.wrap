@@ -1,0 +1,7 @@
+[wrap-file]
+directory = msys2-make
+source_url = https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst
+source_filename = make-4.4.1-3-x86_64.pkg.tar.zst
+source_hash = af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d
+lead_directory_missing = true
+patch_directory = msys2-make

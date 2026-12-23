@@ -10,6 +10,7 @@ SPEC = BuildSpec(
     test_id="0xFFFF000B",
     libraries=("xapilib.lib", "d3d8.lib", "xboxkrnl.lib"),
     image_map=False,
+    library_version="4627",
 )
 
 if __name__ == "__main__":
