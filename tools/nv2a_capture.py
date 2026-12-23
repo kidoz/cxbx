@@ -10,6 +10,7 @@ import struct
 import sys
 import zlib
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 MAGIC = b"CXNVCAP\0"
@@ -77,7 +78,7 @@ PGRAPH_REGISTER_COUNT = 0x2000 // 4
 PGRAPH_VERTEX_ATTRIBUTE_COUNT = 16
 PGRAPH_VERTEX_PROGRAM_WORDS = 136 * 4
 PGRAPH_TRANSFORM_CONSTANT_WORDS = 192 * 4
-PGRAPH_ELEMENT_INDEX_CAPACITY = 4096
+PGRAPH_ELEMENT_INDEX_CAPACITY = 16384
 PGRAPH_INLINE_WORD_CAPACITY = 65536
 
 VP_FIELDS = {
@@ -118,8 +119,8 @@ VP_FIELDS = {
     "final": (3, 0, 1),
 }
 
-VP_SUPPORTED_MAC_OPS = frozenset((0, 1, 2, 3, 4, 5, 7, 13))
-VP_SUPPORTED_ILU_OPS = frozenset((0, 1, 2, 3))
+VP_SUPPORTED_MAC_OPS = frozenset((0, 1, 2, 3, 4, 5, 7, 10, 13))
+VP_SUPPORTED_ILU_OPS = frozenset((0, 1, 2, 3, 4))
 VP_OUTPUT_ADDRESSES = frozenset((0, 3, 4, 5, 6, 9, 10, 11, 12))
 
 
@@ -147,12 +148,44 @@ class CaptureError(RuntimeError):
     """Raised when a capture is corrupt or cannot be replayed exactly."""
 
 
+def f32(value: float) -> float:
+    """Round a scalar at a software rasterizer float assignment."""
+    return float(struct.unpack("<f", struct.pack("<f", value))[0])
+
+
+def project_uv(
+    weights: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    c: tuple[float, float, float],
+) -> tuple[float, float]:
+    # Keep the producer's operation order. Premultiplying the barycentric
+    # weights by 1/w before u or v can move a filtered channel by one.
+    la, lb, lc = weights
+    iw = f32(f32(f32(la * a[2]) + f32(lb * b[2])) + f32(lc * c[2]))
+    inv = f32(1.0 / iw) if abs(iw) > 1e-9 else 0.0
+
+    def component(i: int) -> float:
+        x = f32(f32(la * a[i]) * a[2])
+        y = f32(f32(lb * b[i]) * b[2])
+        z = f32(f32(lc * c[i]) * c[2])
+        return f32(f32(f32(x + y) + z) * inv)
+
+    return component(0), component(1)
+
+
 @dataclass(frozen=True)
 class ComparisonEvent:
     category: str
     record_index: int
     signature: tuple[object, ...]
     details: dict[str, object]
+
+
+@dataclass(frozen=True)
+class ImmediateVertex:
+    formats: tuple[int, ...]
+    words: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -170,6 +203,7 @@ class PgraphCheckpoint:
     surface: dict[str, int]
     pipeline: dict[str, int]
     indices: tuple[int, ...] = ()
+    immediate: tuple[ImmediateVertex, ...] = ()
 
 
 @dataclass
@@ -192,6 +226,7 @@ class PgraphReplayState:
     element_indices: list[int] = field(default_factory=list)
     inline_words: list[int] = field(default_factory=list)
     immediate_words: list[int] = field(default_factory=list)
+    vertex_formats: list[tuple[int, ...]] = field(default_factory=list)
     begin_op: int = 0
     immediate_vertices: int = 0
     inline_overflow: bool = False
@@ -202,11 +237,13 @@ class PgraphReplayState:
     vp_execution_mode: int = 0
     constant_write_word: int = 0
     checkpoint_count: int = 0
+    color_mask: int = 0x01010101
 
     def reset_batch(self) -> None:
         self.element_indices.clear()
         self.inline_words.clear()
         self.immediate_words.clear()
+        self.vertex_formats.clear()
         self.immediate_vertices = 0
         self.inline_overflow = False
         self.immediate_overflow = False
@@ -277,6 +314,13 @@ class PgraphReplayState:
             "vp_start": self.vp_start,
             "vp_instruction_count": self.vp_instruction_count,
         }
+        immediate: tuple[ImmediateVertex, ...] = ()
+        if kind == "immediate_batch" and not self.immediate_overflow:
+            stride = PGRAPH_VERTEX_ATTRIBUTE_COUNT * 4
+            immediate = tuple(
+                ImmediateVertex(formats, tuple(self.immediate_words[i * stride : (i + 1) * stride]))
+                for i, formats in enumerate(self.vertex_formats)
+            )
         result = PgraphCheckpoint(
             sequence=self.checkpoint_count,
             record_index=record_index,
@@ -291,6 +335,7 @@ class PgraphReplayState:
             surface=surface,
             pipeline=pipeline,
             indices=indices,
+            immediate=immediate,
         )
         self.checkpoint_count += 1
         return result
@@ -319,7 +364,9 @@ class PgraphReplayState:
         method &= 0x1FFC
         self.registers[method // 4] = data
 
-        if method == NV097_SET_TRANSFORM_EXECUTION_MODE:
+        if method == 0x0358:
+            self.color_mask = data
+        elif method == NV097_SET_TRANSFORM_EXECUTION_MODE:
             self.vp_execution_mode = data & 3
         elif method == NV097_SET_TRANSFORM_PROGRAM_LOAD:
             self.vp_write_word = data * 4
@@ -341,9 +388,13 @@ class PgraphReplayState:
         elif 0x0680 <= method < 0x0680 + 16 * 4:
             self.composite_matrix[(method - 0x0680) // 4] = data
         elif 0x0A20 <= method < 0x0A20 + 4 * 4:
-            self.viewport_offset[(method - 0x0A20) // 4] = data
+            component = (method - 0x0A20) // 4
+            self.viewport_offset[component] = data
+            self.transform_constants[0x3B * 4 + component] = data
         elif 0x0AF0 <= method < 0x0AF0 + 4 * 4:
-            self.viewport_scale[(method - 0x0AF0) // 4] = data
+            component = (method - 0x0AF0) // 4
+            self.viewport_scale[component] = data
+            self.transform_constants[0x3A * 4 + component] = data
         elif method == NV097_ARRAY_ELEMENT16:
             for index in (data & 0xFFFF, data >> 16):
                 if len(self.element_indices) < PGRAPH_ELEMENT_INDEX_CAPACITY:
@@ -376,15 +427,24 @@ class PgraphReplayState:
             component = (method - NV097_SET_VERTEX4F) // 4
             self.immediate_attributes[component] = data
             self.immediate_formats[0] = 0x42
-            if component == 3:
-                if (
-                    len(self.immediate_words) + PGRAPH_VERTEX_ATTRIBUTE_COUNT * 4
-                    <= PGRAPH_INLINE_WORD_CAPACITY
-                ):
-                    self.immediate_words.extend(self.immediate_attributes)
-                    self.immediate_vertices += 1
-                else:
-                    self.immediate_overflow = True
+
+        # All four position setters can close an immediate vertex. Keep
+        # the batch visible even when the pixel backend cannot render it.
+        if method in (
+            NV097_SET_VERTEX_DATA2F_M + 4,
+            NV097_SET_VERTEX_DATA4UB,
+            NV097_SET_VERTEX_DATA4F_M + 12,
+            NV097_SET_VERTEX4F + 12,
+        ):
+            if (
+                len(self.immediate_words) + PGRAPH_VERTEX_ATTRIBUTE_COUNT * 4
+                <= PGRAPH_INLINE_WORD_CAPACITY
+            ):
+                self.immediate_words.extend(self.immediate_attributes)
+                self.vertex_formats.append(tuple(self.immediate_formats))
+                self.immediate_vertices += 1
+            else:
+                self.immediate_overflow = True
 
         if method == NV097_CLEAR_SURFACE:
             return self.checkpoint(record_index, method_index, frame, "clear", method, data, 0)
@@ -462,8 +522,10 @@ class CapturedPixelMemory:
     observation_pages: dict[int, list[int]] = field(default_factory=dict)
     regions: dict[int, PixelMemoryRegion] = field(default_factory=dict)
     observation_conflicts: int = 0
+    vertex_pages: dict[int, tuple[bytearray, bytearray]] = field(default_factory=dict)
 
     def observe(self, address: int, data: bytes) -> None:
+        self.vertex_pages.clear()
         observation_index = len(self.observations)
         self.observations.append((address, data))
         if data:
@@ -505,14 +567,44 @@ class CapturedPixelMemory:
 
     def read_observed(self, address: int, size: int) -> bytes | None:
         """Read the newest captured bytes without treating guest input as replay output."""
+        # Indexed meshes repeatedly fetch short attributes from the same pages.
+        # Merge both address views in recording order once per page, keeping
+        # missing bytes unknown. Cross-page reads use the general path below.
+        offset = address & 4095
+        if 0 < size <= 16 and offset + size <= 4096:
+            base = address - offset
+            if base not in self.vertex_pages:
+                page = bytearray(4096)
+                mask = bytearray(4096)
+                bases = {base, 0x80000000 | (base & 0x03FFFFFF)}
+                indices = {
+                    i for start in bases for i in self.observation_pages.get(start >> 12, ())
+                }
+                for i in sorted(indices):
+                    source, data = self.observations[i]
+                    for start in bases:
+                        left = max(source, start)
+                        right = min(source + len(data), start + 4096)
+                        if left < right:
+                            page[left - start : right - start] = data[
+                                left - source : right - source
+                            ]
+                            mask[left - start : right - start] = bytes([1]) * (right - left)
+                if len(self.vertex_pages) >= 64:
+                    self.vertex_pages.clear()
+                self.vertex_pages[base] = page, mask
+            page, mask = self.vertex_pages[base]
+            return (
+                bytes(page[offset : offset + size]) if all(mask[offset : offset + size]) else None
+            )
         result = bytearray(size)
         known = bytearray(size)
         aliases = (address, 0x80000000 | (address & 0x03FFFFFF))
         candidates: set[int] = set()
         for candidate in aliases:
             if size:
-                for page in range(candidate >> 12, ((candidate + size - 1) >> 12) + 1):
-                    candidates.update(self.observation_pages.get(page, ()))
+                for page_index in range(candidate >> 12, ((candidate + size - 1) >> 12) + 1):
+                    candidates.update(self.observation_pages.get(page_index, ()))
         for observation_index in sorted(candidates, reverse=True):
             observed_address, observed_data = self.observations[observation_index]
             for candidate in aliases:
@@ -620,6 +712,7 @@ class OfflineVertex:
     texture_u: float = 0.0
     texture_v: float = 0.0
     texture_inverse_w: float = 1.0
+    second_uv: tuple[float, float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -634,6 +727,40 @@ class OfflineSampler:
     swizzled: bool
     address: int
     bilinear: bool
+    block_bytes: int = 0
+
+
+@lru_cache(maxsize=256)
+def decode_dxt_block(block: bytes) -> tuple[int, ...]:
+    """Decode a DXT1 or DXT3 block in row order, including punch-through alpha."""
+    if len(block) not in (8, 16):
+        raise ValueError("expected an 8-byte DXT1 or 16-byte DXT3 block")
+    first, second, indices = struct.unpack_from("<HHI", block, len(block) - 8)
+
+    def expand(word: int) -> int:
+        red = (word >> 11) * 255 // 31
+        green = ((word >> 5) & 63) * 255 // 63
+        blue = (word & 31) * 255 // 31
+        return 0xFF000000 | red << 16 | green << 8 | blue
+
+    a, b = expand(first), expand(second)
+
+    def mix(x: int, y: int) -> int:
+        return sum(
+            ((x * ((a >> shift) & 255) + y * ((b >> shift) & 255)) // (x + y)) << shift
+            for shift in (0, 8, 16, 24)
+        )
+
+    explicit = len(block) == 16
+    palette = (a, b, mix(2, 1), mix(1, 2)) if explicit or first > second else (a, b, mix(1, 1), 0)
+    pixels = []
+    for i in range(16):
+        pixel = palette[(indices >> (2 * i)) & 3]
+        if explicit:
+            alpha = ((block[i // 2] >> ((i & 1) * 4)) & 15) * 17
+            pixel = (pixel & 0xFFFFFF) | alpha << 24
+        pixels.append(pixel)
+    return tuple(pixels)
 
 
 @dataclass
@@ -710,7 +837,7 @@ class OfflinePixelReplay:
         used: set[str] = set()
         if mac in (1, 13):
             used.add("a")
-        elif mac in (2, 5, 7):
+        elif mac in (2, 5, 7, 10):
             used.update(("a", "b"))
         elif mac == 3:
             used.update(("a", "c"))
@@ -761,25 +888,42 @@ class OfflinePixelReplay:
             value_type = vertex_format & 0xF
             count = (vertex_format >> 4) & 0xF
             stride = (vertex_format >> 8) & 0xFF
+            if attribute != 0 and count == 0 and value_type == 2:
+                continue
             if stride == 0 or not (
-                (value_type == 2 and count in (1, 2, 3, 4)) or (value_type == 0 and count == 4)
+                (value_type == 2 and count in (1, 2, 3, 4))
+                or (value_type == 0 and count == 4)
+                or (value_type == 6 and count == 1)
             ):
                 return "vertex_program_input_format"
         return None
 
     def read_vertex_program_inputs(
-        self, state: PgraphReplayState, index: int
+        self, state: PgraphReplayState, index: int, immediate: ImmediateVertex | None = None
     ) -> list[list[float]] | None:
         attributes = self.vertex_program_attributes(state)
         if attributes is None:
             return None
         inputs = [[0.0, 0.0, 0.0, 1.0] for _ in range(PGRAPH_VERTEX_ATTRIBUTE_COUNT)]
         for attribute in attributes:
+            if immediate is not None:
+                if immediate.formats[attribute] not in (0x22, 0x42):
+                    return None
+                count = immediate.formats[attribute] >> 4
+                start = attribute * 4
+                inputs[attribute][:count] = [
+                    struct.unpack("<f", struct.pack("<I", word))[0]
+                    for word in immediate.words[start : start + count]
+                ]
+                continue
             vertex_format = state.registers[
                 (NV097_SET_VERTEX_DATA_ARRAY_FORMAT + attribute * 4) // 4
             ]
             value_type = vertex_format & 0xF
             count = (vertex_format >> 4) & 0xF
+            if count == 0 and value_type == 2:
+                # Disabled array slots keep the default (0,0,0,1).
+                continue
             size = count * 4 if value_type == 2 else 4
             raw = self.memory.read_observed(self.vertex_address(state, attribute, index), size)
             if raw is None:
@@ -787,6 +931,13 @@ class OfflinePixelReplay:
             if value_type == 2:
                 values = struct.unpack(f"<{count}f", raw)
                 inputs[attribute][:count] = values
+            elif value_type == 6:
+                packed = int.from_bytes(raw, "little")
+                for component, width in enumerate((11, 11, 10)):
+                    sign = 1 << (width - 1)
+                    value = ((packed & (2 * sign - 1)) ^ sign) - sign
+                    inputs[attribute][component] = max(-1.0, value / (sign - 1))
+                    packed >>= width
             else:
                 packed = struct.unpack("<I", raw)[0]
                 inputs[attribute] = [
@@ -807,9 +958,6 @@ class OfflinePixelReplay:
         texcoords = [[0.0, 0.0, 0.0, 0.0] for _ in range(4)]
         fog = [0.0, 0.0, 0.0, 0.0]
         point_size = [0.0, 0.0, 0.0, 0.0]
-        constants = [
-            struct.unpack("<f", struct.pack("<I", word))[0] for word in state.transform_constants
-        ]
         address_register = 0
 
         def read_source(instruction: list[int], source_name: str) -> list[float] | None:
@@ -823,7 +971,8 @@ class OfflinePixelReplay:
                 if cls.vp_field(instruction, "relative"):
                     constant += address_register
                 constant = max(0, min(191, constant))
-                value = constants[constant * 4 : constant * 4 + 4]
+                words = state.transform_constants[constant * 4 : constant * 4 + 4]
+                value = list(struct.unpack("<4f", struct.pack("<4I", *words)))
             else:
                 return None
             result = [value[component] for component in swizzle]
@@ -874,6 +1023,8 @@ class OfflinePixelReplay:
             elif mac == 7:
                 value = sum(a[i] * b[i] for i in range(4))
                 mac_result = [value] * 4
+            elif mac == 10:
+                mac_result = [max(a[i], b[i]) for i in range(4)]
             elif mac != 0:
                 return None
 
@@ -903,10 +1054,14 @@ class OfflinePixelReplay:
                             value = -minimum
                     reciprocal = 1.0 / value if value != 0.0 else 0.0
                     ilu_result = [reciprocal] * 4
+                elif ilu == 4:
+                    magnitude = abs(c[0])
+                    ilu_result = [1.0 / math.sqrt(magnitude) if magnitude else 0.0] * 4
                 else:
                     return None
                 ilu_mask = cls.vp_field(instruction, "ilu_mask")
-                ilu_register = 1 if mac and mac_mask else output_register
+                # Paired ILU writes R1 even when MAC only writes oPos.
+                ilu_register = 1 if mac else output_register
                 if ilu_mask:
                     write_masked(registers[ilu_register], ilu_result, ilu_mask)
                 if output_mask and output_mux == 1:
@@ -919,9 +1074,13 @@ class OfflinePixelReplay:
         return None
 
     def read_program_vertex(
-        self, state: PgraphReplayState, index: int, read_texture: bool
+        self,
+        state: PgraphReplayState,
+        index: int,
+        read_texture: bool,
+        immediate: ImmediateVertex | None = None,
     ) -> OfflineVertex | None:
-        inputs = self.read_vertex_program_inputs(state, index)
+        inputs = self.read_vertex_program_inputs(state, index, immediate)
         if inputs is None:
             return None
         result = self.execute_vertex_program(state, inputs)
@@ -942,6 +1101,12 @@ class OfflinePixelReplay:
             texture_u /= texture_q
             texture_v /= texture_q
             texture_inverse_w = texture_q * inverse_w
+        second_uv = None
+        if read_texture and state.registers[NV097_SET_SHADER_STAGE_PROGRAM // 4] == 0x21:
+            u, v, _, q = texcoords[1]
+            if not all(math.isfinite(value) for value in (u, v, q)):
+                return None
+            second_uv = (u / q, v / q, q * inverse_w) if abs(q) > 1.0e-6 else (u, v, inverse_w)
         return OfflineVertex(
             position[0],
             position[1],
@@ -951,6 +1116,7 @@ class OfflinePixelReplay:
             texture_u,
             texture_v,
             texture_inverse_w,
+            second_uv,
         )
 
     def read_vertex(
@@ -978,7 +1144,7 @@ class OfflinePixelReplay:
         color = 0xFFFFFFFF
         diffuse_format = state.registers[(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 3 * 4) // 4]
         diffuse_stride = (diffuse_format >> 8) & 0xFF
-        if diffuse_stride:
+        if diffuse_stride and (diffuse_format & 0xF0):
             diffuse_type = diffuse_format & 0xF
             diffuse_count = (diffuse_format >> 4) & 0xF
             diffuse_size = 16 if diffuse_type == 2 else 4
@@ -1021,18 +1187,19 @@ class OfflinePixelReplay:
             struct.unpack("<f", struct.pack("<I", word))[0] for word in state.composite_matrix
         ]
         x, y, z, w = position
-        transformed = (
-            x * matrix[0] + y * matrix[1] + z * matrix[2] + w * matrix[3],
-            x * matrix[4] + y * matrix[5] + z * matrix[6] + w * matrix[7],
-            x * matrix[8] + y * matrix[9] + z * matrix[10] + w * matrix[11],
-            x * matrix[12] + y * matrix[13] + z * matrix[14] + w * matrix[15],
-        )
+
+        def transform(row: int) -> float:
+            xy = f32(f32(x * matrix[row]) + f32(y * matrix[row + 1]))
+            xyz = f32(xy + f32(z * matrix[row + 2]))
+            return f32(xyz + f32(w * matrix[row + 3]))
+
+        transformed = tuple(transform(row) for row in range(0, 16, 4))
         if not all(math.isfinite(value) for value in transformed) or abs(transformed[3]) <= 1.0e-5:
             return None
         viewport = [
             struct.unpack("<f", struct.pack("<I", word))[0] for word in state.viewport_offset
         ]
-        inverse_w = 1.0 / transformed[3]
+        inverse_w = f32(1.0 / transformed[3])
         texture_mode = state.registers[NV097_SET_SHADER_STAGE_PROGRAM // 4] & 0x1F
         texture_inverse_w = inverse_w
         if read_texture and texture_mode == 1 and abs(texture_q) > 1.0e-6:
@@ -1040,9 +1207,9 @@ class OfflinePixelReplay:
             texture_v /= texture_q
             texture_inverse_w = texture_q * inverse_w
         return OfflineVertex(
-            transformed[0] * inverse_w + viewport[0],
-            transformed[1] * inverse_w + viewport[1],
-            transformed[2] * inverse_w,
+            f32(f32(transformed[0] * inverse_w) + viewport[0]),
+            f32(f32(transformed[1] * inverse_w) + viewport[1]),
+            f32(transformed[2] * inverse_w),
             transformed[3],
             color,
             texture_u,
@@ -1065,6 +1232,8 @@ class OfflinePixelReplay:
             0x06: (4, 0, True),
             0x07: (4, 0, True),
             0x0B: (1, 5, True),
+            0x0C: (0, 0, True),
+            0x0E: (0, 0, True),
             0x12: (4, 0, False),
             0x1A: (4, 0, False),
             0x1C: (4, 0, False),
@@ -1096,10 +1265,14 @@ class OfflinePixelReplay:
         return result
 
     def build_sampler(
-        self, state: PgraphReplayState, checkpoint: PgraphCheckpoint
+        self, state: PgraphReplayState, checkpoint: PgraphCheckpoint, stage: int = 0
     ) -> tuple[OfflineSampler | None, str | None]:
-        prefix = checkpoint.kind
-        texture_format = state.registers[NV097_SET_TEXTURE_FORMAT // 4]
+        prefix = checkpoint.kind if stage == 0 else f"{checkpoint.kind}_stage{stage}"
+
+        def texture_register(method: int) -> int:
+            return state.registers[(method + stage * 0x40) // 4]
+
+        texture_format = texture_register(NV097_SET_TEXTURE_FORMAT)
         color_format = (texture_format >> 8) & 0xFF
         format_info = self.texture_format_info(color_format)
         if format_info is None:
@@ -1107,7 +1280,7 @@ class OfflinePixelReplay:
         bytes_per_pixel, kind, swizzled = format_info
         size_u = (texture_format >> 20) & 0xF
         size_v = (texture_format >> 24) & 0xF
-        image_rect = state.registers[NV097_SET_TEXTURE_IMAGE_RECT // 4]
+        image_rect = texture_register(NV097_SET_TEXTURE_IMAGE_RECT)
         if swizzled or image_rect == 0:
             width = 1 << size_u
             height = 1 << size_v
@@ -1118,23 +1291,36 @@ class OfflinePixelReplay:
             return None, f"{prefix}_texture_dimensions"
         pitch = width * bytes_per_pixel
         if not swizzled:
-            pitch = (state.registers[NV097_SET_TEXTURE_CONTROL1 // 4] >> 16) & 0xFFFF
+            pitch = (texture_register(NV097_SET_TEXTURE_CONTROL1) >> 16) & 0xFFFF
             pitch = max(pitch, width * bytes_per_pixel)
         source_size = width * height * bytes_per_pixel if swizzled else pitch * height
+        block_bytes = {0x0C: 8, 0x0E: 16}.get(color_format, 0)
+        if block_bytes:
+            pitch = ((width + 3) // 4) * block_bytes
+            source_size = pitch * ((height + 3) // 4)
         context_method = NV097_SET_CONTEXT_DMA_B if texture_format & 3 else NV097_SET_CONTEXT_DMA_A
         texture_base = resolve_dma_base(
             state.registers[context_method // 4], self.ramin, self.objects
         )
-        texture_address = (
-            texture_base + state.registers[NV097_SET_TEXTURE_OFFSET // 4]
-        ) & 0xFFFFFFFF
-        source = self.memory.read_observed(texture_address, source_size)
+        texture_address = (texture_base + texture_register(NV097_SET_TEXTURE_OFFSET)) & 0xFFFFFFFF
+        # A previous draw may have written this texture. Never substitute a
+        # captured read of the target for missing replay output.
+        source: bytes | None
+        rendered = self.memory.find(texture_address, source_size)
+        if rendered is not None:
+            start = texture_address - rendered.address
+            end = start + source_size
+            if not all(rendered.known[start:end]):
+                return None, f"{prefix}_texture_input"
+            source = bytes(rendered.data[start:end])
+        else:
+            source = self.memory.read_observed(texture_address, source_size)
         if source is None:
             return None, f"{prefix}_texture_input"
 
         palette = [0] * 256
         if kind == 5:
-            palette_state = state.registers[NV097_SET_TEXTURE_PALETTE // 4]
+            palette_state = texture_register(NV097_SET_TEXTURE_PALETTE)
             palette_context = (
                 NV097_SET_CONTEXT_DMA_B if palette_state & 1 else NV097_SET_CONTEXT_DMA_A
             )
@@ -1171,10 +1357,11 @@ class OfflinePixelReplay:
                 height=height,
                 pitch=pitch,
                 bytes_per_pixel=bytes_per_pixel,
+                block_bytes=block_bytes,
                 kind=kind,
                 swizzled=swizzled,
-                address=state.registers[NV097_SET_TEXTURE_ADDRESS // 4],
-                bilinear=((state.registers[NV097_SET_TEXTURE_FILTER // 4] >> 24) & 0xF) == 2,
+                address=texture_register(NV097_SET_TEXTURE_ADDRESS),
+                bilinear=((texture_register(NV097_SET_TEXTURE_FILTER) >> 24) & 0xF) == 2,
             ),
             None,
         )
@@ -1204,6 +1391,10 @@ class OfflinePixelReplay:
     def fetch_texel(self, sampler: OfflineSampler, x: int, y: int) -> int:
         x = max(0, min(sampler.width - 1, x))
         y = max(0, min(sampler.height - 1, y))
+        if sampler.block_bytes:
+            start = (y // 4) * sampler.pitch + (x // 4) * sampler.block_bytes
+            block = sampler.source[start : start + sampler.block_bytes]
+            return decode_dxt_block(block)[(y % 4) * 4 + x % 4]
         if sampler.swizzled:
             texel_index = self.swizzle_texel_index(
                 x,
@@ -1251,14 +1442,24 @@ class OfflinePixelReplay:
         output = 0
         for shift in range(0, 32, 8):
             channels = [float((color >> shift) & 0xFF) for color in colors]
-            top = channels[0] + (channels[1] - channels[0]) * weight_x
-            bottom = channels[2] + (channels[3] - channels[2]) * weight_x
-            value = top + (bottom - top) * weight_y
+            top = f32(channels[0] + f32((channels[1] - channels[0]) * weight_x))
+            bottom = f32(channels[2] + f32((channels[3] - channels[2]) * weight_x))
+            value = f32(top + f32(f32(bottom - top) * weight_y))
             output |= (int(value + 0.5) & 0xFF) << shift
         return output
 
     @staticmethod
     def combine_texture(state: PgraphReplayState, diffuse: int, texture: int) -> int:
+        if (state.registers[0x1E60 // 4] & 0xFF) == 1:
+            alpha_input = state.registers[0x0260 // 4]
+            factor = state.registers[0x0A60 // 4]
+            if alpha_input == 0x18110000:
+                alpha = (texture >> 24) * (factor >> 24) // 255
+                return (factor & 0xFFFFFF) | alpha << 24
+            if alpha_input == 0x11200000:
+                return (texture & 0xFFFFFF) | (factor & 0xFF000000)
+            if alpha_input == 0x14200000:
+                return (texture & 0xFFFFFF) | (diffuse & 0xFF000000)
         texture_only = (
             (state.registers[0x1E60 // 4] & 0xFF) == 1
             and state.registers[0x0AC0 // 4] == 0x08200000
@@ -1328,20 +1529,70 @@ class OfflinePixelReplay:
                 return False
         return True
 
+    @staticmethod
+    def dual_texture_mode(state: PgraphReplayState) -> str | None:
+        # Fixed-function draws share one stream. Programs can write
+        # independent projective coordinates to oT0 and oT1.
+        regs = state.registers
+        if regs[0x1E70 // 4] != 0x21:
+            return None
+        if state.vp_execution_mode == 2:
+            if not state.vp_instruction_count:
+                return None
+        else:
+            for base in (NV097_SET_VERTEX_DATA_ARRAY_OFFSET, NV097_SET_VERTEX_DATA_ARRAY_FORMAT):
+                if regs[base // 4 + 9] != regs[base // 4 + 10]:
+                    return None
+        control = regs[0x1E60 // 4]
+        if control not in (1, 3):
+            return None
+        stages = tuple(
+            (
+                regs[0xAC0 // 4 + i],
+                regs[0x260 // 4 + i],
+                regs[0x1E40 // 4 + i],
+                regs[0xAA0 // 4 + i],
+            )
+            for i in range(control)
+        )
+        if stages == ((0x08090000, 0x18190000, 0xC00, 0xC00),):
+            return "product"
+        # The software capture producer's generic path runs stage zero
+        # only. Match that behavior solely for this known pass-through
+        # sequence. Both samplers still participate in alpha kill.
+        if state.vp_execution_mode != 2 and stages == (
+            (0x08200000, 0x18200000, 0xC00, 0xC00),
+            (0x0C202009, 0x1C190000, 0xC00, 0xC00),
+            (0x0C200000, 0x1C110000, 0xC00, 0xC00),
+        ):
+            return "software_stage0"
+        return None
+
     def draw_unsupported_reason(
         self, state: PgraphReplayState, checkpoint: PgraphCheckpoint
     ) -> str | None:
         prefix = checkpoint.kind
-        if checkpoint.kind not in ("draw_arrays", "indexed_batch"):
+        if checkpoint.kind not in ("draw_arrays", "indexed_batch", "immediate_batch"):
             return checkpoint.kind
-        if state.vp_execution_mode == 2 and state.vp_instruction_count:
+        if checkpoint.kind == "immediate_batch":
+            if len(checkpoint.immediate) != checkpoint.count:
+                return f"{prefix}_overflow"
+            if state.vp_execution_mode != 2 or self.vertex_program_attributes(state) is None:
+                return f"{prefix}_vertex_program_shape"
+        elif state.vp_execution_mode == 2 and state.vp_instruction_count:
             vertex_program_reason = self.vertex_program_unsupported_reason(state)
             if vertex_program_reason is not None:
                 return f"{prefix}_{vertex_program_reason}"
         if state.registers[0x0300 // 4]:
             return f"{prefix}_alpha_test"
-        if state.registers[0x0304 // 4]:
+        if state.registers[0x0304 // 4] and (
+            state.registers[0x0344 // 4] != 0x0302
+            or state.registers[0x0348 // 4] != 0x0303
+            or state.registers[0x0350 // 4] != 0x8006
+        ):
             return f"{prefix}_blend"
+        if state.color_mask & 0x01010101 != 0x01010101:
+            return f"{prefix}_color_mask"
         if state.registers[0x032C // 4]:
             return f"{prefix}_stencil"
         active_texture_stages = []
@@ -1354,9 +1605,10 @@ class OfflinePixelReplay:
             ) & 0x1F
             if texture_format and texture_control & 0x40000000 and texture_mode:
                 active_texture_stages.append(stage)
-        if any(stage != 0 for stage in active_texture_stages):
+        dual = active_texture_stages == [0, 1] and self.dual_texture_mode(state) is not None
+        if not dual and any(stage != 0 for stage in active_texture_stages):
             return f"{prefix}_multitexture"
-        texture_active = active_texture_stages == [0]
+        texture_active = bool(active_texture_stages)
         if texture_active:
             texture_mode = state.registers[NV097_SET_SHADER_STAGE_PROGRAM // 4] & 0x1F
             if texture_mode != 1:
@@ -1365,6 +1617,31 @@ class OfflinePixelReplay:
             if self.texture_format_info(color_format) is None:
                 return f"{prefix}_texture_format"
         combiner_control = state.registers[0x1E60 // 4]
+        # The XDK can swap operands or route a single color through AB.
+        # Only accept matching RGB and alpha sources for each supported case.
+        inputs = state.registers[0x0AC0 // 4], state.registers[0x0260 // 4]
+        simple_ab = (
+            (combiner_control & 0xFF) == 1
+            and state.registers[0x1E40 // 4] == 0x00000C00
+            and state.registers[0x0AA0 // 4] == 0x00000C00
+            and (
+                inputs == (0x04200000, 0x14200000)
+                or (
+                    texture_active
+                    and inputs
+                    in (
+                        (0x04080000, 0x14180000),
+                        (0x01200000, 0x18110000),
+                        (0x08200000, 0x11200000),
+                        (0x08200000, 0x14200000),
+                    )
+                )
+                or (
+                    not texture_active
+                    and inputs in ((0x01200000, 0x14110000), (0x04200000, 0x14110000))
+                )
+            )
+        )
         diffuse_combiner = (
             (combiner_control & 0xFF) == 1
             and state.registers[0x0AC0 // 4] == 0x00002004
@@ -1398,6 +1675,8 @@ class OfflinePixelReplay:
         final_passthrough = final_cw0 == 0x0000000C and ((final_cw1 >> 8) & 0xFF) == 0x1C
         known_combiner = (
             not combiner_control
+            or dual
+            or simple_ab
             or (
                 texture_active
                 and (texture_combiner or modulate_combiner or factor_modulate_combiner)
@@ -1453,6 +1732,21 @@ class OfflinePixelReplay:
                 )
 
         color_offset = y * color_pitch + x * 4
+        if state.registers[0x0304 // 4]:
+            alpha = color >> 24
+            if alpha == 0:
+                return
+            if alpha < 255:
+                # The result depends on each corresponding destination
+                # channel. Never promote an unknown destination to known.
+                for channel in range(4):
+                    offset = color_offset + channel
+                    source = (color >> (channel * 8)) & 255
+                    destination = color_region.data[offset]
+                    color_region.data[offset] = (
+                        source * alpha + destination * (255 - alpha) + 127
+                    ) // 255
+                return
         struct.pack_into("<I", color_region.data, color_offset, color)
         color_region.known[color_offset : color_offset + 4] = b"\x01\x01\x01\x01"
 
@@ -1469,11 +1763,17 @@ class OfflinePixelReplay:
         height: int,
         zeta_format: int,
         sampler: OfflineSampler | None,
+        second_sampler: OfflineSampler | None = None,
     ) -> None:
         a, b, c = (vertices[index] for index in triangle)
         if min(a.w, b.w, c.w) <= 1.0e-5:
             return
-        area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        # Native edge differences are computed in float before the
+        # rasterizer promotes them to double for row accumulation.
+        ab_x, ab_y = f32(b.x - a.x), f32(b.y - a.y)
+        bc_x, bc_y = f32(c.x - b.x), f32(c.y - b.y)
+        ca_x, ca_y = f32(a.x - c.x), f32(a.y - c.y)
+        area = f32(f32(ab_y * ca_x) - f32(ab_x * ca_y))
         if -1.0e-3 < area < 1.0e-3:
             return
         low_x = min(a.x, b.x, c.x)
@@ -1486,24 +1786,28 @@ class OfflinePixelReplay:
         low_y = max(0.0, low_y)
         high_x = min(float(width - 1), high_x)
         high_y = min(float(height - 1), high_y)
-        inverse_area = 1.0 / area
+        inverse_area = f32(1.0 / area)
+        uv_a = a.texture_u, a.texture_v, a.texture_inverse_w
+        uv_b = b.texture_u, b.texture_v, b.texture_inverse_w
+        uv_c = c.texture_u, c.texture_v, c.texture_inverse_w
         channels = [
             ((vertex.color >> shift) & 0xFF) for vertex in (a, b, c) for shift in (24, 16, 8, 0)
         ]
         uniform = a.color == b.color == c.color
+        factor_alpha = (
+            state.registers[0x1E60 // 4] != 0 and state.registers[0x0260 // 4] == 0x14110000
+        )
+        factor = state.registers[0x0A60 // 4]
+        factor_rgb = state.registers[0x0AC0 // 4] == 0x01200000
+        diffuse_only = state.registers[0x1E60 // 4] and state.registers[0x0AC0 // 4] == 0x04200000
+        dual_mode = self.dual_texture_mode(state) if second_sampler is not None else None
         for y in range(int(low_y), int(high_y) + 1):
             for x in range(int(low_x), int(high_x) + 1):
                 pixel_x = x + 0.5
                 pixel_y = y + 0.5
-                weight_a = (
-                    (c.x - b.x) * (pixel_y - b.y) - (c.y - b.y) * (pixel_x - b.x)
-                ) * inverse_area
-                weight_b = (
-                    (a.x - c.x) * (pixel_y - c.y) - (a.y - c.y) * (pixel_x - c.x)
-                ) * inverse_area
-                weight_c = (
-                    (b.x - a.x) * (pixel_y - a.y) - (b.y - a.y) * (pixel_x - a.x)
-                ) * inverse_area
+                weight_a = (bc_x * (pixel_y - b.y) - bc_y * (pixel_x - b.x)) * inverse_area
+                weight_b = (ca_x * (pixel_y - c.y) - ca_y * (pixel_x - c.x)) * inverse_area
+                weight_c = (ab_x * (pixel_y - a.y) - ab_y * (pixel_x - a.x)) * inverse_area
                 if weight_a < -1.0e-4 or weight_b < -1.0e-4 or weight_c < -1.0e-4:
                     continue
                 if uniform:
@@ -1518,28 +1822,31 @@ class OfflinePixelReplay:
                         )
                         output.append(max(0, min(255, int(value + 0.5))))
                     color = (output[0] << 24) | (output[1] << 16) | (output[2] << 8) | output[3]
-                if sampler is not None:
-                    interpolation_weight = (
-                        weight_a * a.texture_inverse_w
-                        + weight_b * b.texture_inverse_w
-                        + weight_c * c.texture_inverse_w
-                    )
-                    inverse_weight = (
-                        1.0 / interpolation_weight if abs(interpolation_weight) > 1.0e-9 else 0.0
-                    )
-                    texture_u = (
-                        weight_a * a.texture_u * a.texture_inverse_w
-                        + weight_b * b.texture_u * b.texture_inverse_w
-                        + weight_c * c.texture_u * c.texture_inverse_w
-                    ) * inverse_weight
-                    texture_v = (
-                        weight_a * a.texture_v * a.texture_inverse_w
-                        + weight_b * b.texture_v * b.texture_inverse_w
-                        + weight_c * c.texture_v * c.texture_inverse_w
-                    ) * inverse_weight
-                    color = self.combine_texture(
-                        state, color, self.sample_texture(sampler, texture_u, texture_v)
-                    )
+                if factor_alpha:
+                    alpha = (color >> 24) * (factor >> 24) // 255
+                    color = (alpha << 24) | ((factor if factor_rgb else color) & 0xFFFFFF)
+                if sampler is not None and not diffuse_only:
+                    weights = f32(weight_a), f32(weight_b), f32(weight_c)
+                    texture_u, texture_v = project_uv(weights, uv_a, uv_b, uv_c)
+                    texture = self.sample_texture(sampler, texture_u, texture_v)
+                    if state.registers[0x1B0C // 4] & 4 and texture >> 24 == 0:
+                        continue
+                    if second_sampler is not None:
+                        u1, v1 = texture_u, texture_v
+                        if a.second_uv and b.second_uv and c.second_uv:
+                            u1, v1 = project_uv(weights, a.second_uv, b.second_uv, c.second_uv)
+                        second = self.sample_texture(second_sampler, u1, v1)
+                        if state.registers[0x1B4C // 4] & 4 and second >> 24 == 0:
+                            continue
+                        color = texture
+                        if dual_mode == "product":
+                            color = sum(
+                                ((((texture >> shift) & 255) * ((second >> shift) & 255)) // 255)
+                                << shift
+                                for shift in range(0, 32, 8)
+                            )
+                    else:
+                        color = self.combine_texture(state, color, texture)
                 z = weight_a * a.z + weight_b * b.z + weight_c * c.z
                 self.write_fragment(
                     state,
@@ -1565,12 +1872,22 @@ class OfflinePixelReplay:
             and state.registers[NV097_SET_SHADER_STAGE_PROGRAM // 4] & 0x1F
         )
         sampler = None
+        second_sampler = None
         if texture_active:
             sampler, reason = self.build_sampler(state, checkpoint)
             if reason is not None:
                 self.note_unsupported(reason)
                 return
             assert sampler is not None
+            if (
+                state.registers[0x1B44 // 4]
+                and state.registers[0x1B4C // 4] & 0x40000000
+                and state.registers[NV097_SET_SHADER_STAGE_PROGRAM // 4] & 0x3E0
+            ):
+                second_sampler, reason = self.build_sampler(state, checkpoint, 1)
+                if reason is not None:
+                    self.note_unsupported(reason)
+                    return
         source_indices = (
             checkpoint.indices
             if checkpoint.kind == "indexed_batch"
@@ -1579,11 +1896,19 @@ class OfflinePixelReplay:
             )
         )
         vertices: list[OfflineVertex] = []
+        transformed: dict[int, OfflineVertex] = {}
         for index in source_indices:
-            vertex = self.read_vertex(state, index, texture_active)
+            vertex = transformed.get(index)
+            if checkpoint.immediate:
+                vertex = self.read_program_vertex(
+                    state, index, texture_active, checkpoint.immediate[index]
+                )
+            elif vertex is None:
+                vertex = self.read_vertex(state, index, texture_active)
             if vertex is None:
                 self.note_unsupported(f"{checkpoint.kind}_vertex_input")
                 return
+            transformed[index] = vertex
             vertices.append(vertex)
 
         color_pitch, width, height = self.surface_geometry(state)
@@ -1625,6 +1950,7 @@ class OfflinePixelReplay:
                 height,
                 zeta_format,
                 sampler,
+                second_sampler,
             )
         if (state.registers[NV097_SET_SURFACE_FORMAT // 4] >> 12) & 0xF:
             self.aa_surface = AaColorSurface(
@@ -2143,6 +2469,7 @@ def replay_pixels(path: Path) -> dict[str, object]:
     input_memory_bytes = 0
     method_index = 0
     pending_draw: PgraphCheckpoint | None = None
+    initial_binding: tuple[int, int] | None = None
 
     with path.open("rb") as stream:
         stream.seek(HEADER.size)
@@ -2153,6 +2480,14 @@ def replay_pixels(path: Path) -> dict[str, object]:
             if pending_draw is not None and record_type != MEMORY:
                 backend.execute_draw(state, pending_draw)
                 pending_draw = None
+            # Only a complete zero observation immediately following the
+            # first-frame binding can establish an untouched color surface.
+            if initial_binding is not None:
+                if record_type == MEMORY and record_index not in excluded_memory:
+                    address, size, _crc = unpack_fields(payload, 3, "memory")
+                    if (address, size) == initial_binding and not any(payload[12:]):
+                        backend.memory.ensure(address, size)
+                initial_binding = None
             if record_type == RAMIN:
                 size, _crc = unpack_fields(payload, 2, "RAMIN")
                 backend.ramin = payload[8 : 8 + size]
@@ -2173,13 +2508,18 @@ def replay_pixels(path: Path) -> dict[str, object]:
                     method_index,
                     backend.objects,
                 )
+                if frame == 0 and method == NV097_SET_SURFACE_CLIP_VERTICAL:
+                    pitch, _, height = backend.surface_geometry(state)
+                    color_address = backend.surface_address(state, True)
+                    if color_address and pitch * height <= 16 * 1024 * 1024:
+                        initial_binding = color_address, pitch * height
                 method_index += 1
                 if checkpoint is not None:
                     if checkpoint.kind == "clear":
                         backend.execute_clear(state, frame, checkpoint.data)
                     elif checkpoint.kind == "present":
                         backend.execute_present(state, frame)
-                    elif checkpoint.kind in ("draw_arrays", "indexed_batch"):
+                    elif checkpoint.kind in ("draw_arrays", "indexed_batch", "immediate_batch"):
                         pending_draw = checkpoint
                     else:
                         backend.note_unsupported(checkpoint.kind)

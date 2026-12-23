@@ -91,27 +91,51 @@ an invalid capture.
 
 Pixel replay reconstructs sparse surfaces from ordered captured-memory
 observations and resolves color, zeta, and vertex DMA objects through RAMIN. It
-executes color/depth/stencil clear masks; fixed-function `DRAW_ARRAYS` and
-indexed batches with float positions plus optional packed or float diffuse
-color; triangle, strip, fan, quad, quad-strip, and polygon assembly; Gouraud
-color interpolation; Z16/Z24 depth tests and writes; and multisampled color
-resolve into the presented scanout surface.
+executes masked clears, fixed-function and programmable `DRAW_ARRAYS` and
+indexed draws, and programmable immediate batches with float2 or float4 inputs.
+It assembles triangles, strips, fans, quads, quad strips and polygons. It
+supports Gouraud interpolation, Z16/Z24 depth tests and writes, and multisample
+resolve. Additive blending with `SRC_ALPHA` and `ONE_MINUS_SRC_ALPHA` preserves
+unknown destination channels whenever they contribute to the result.
 
-The bounded texture path supports one active stage in 2D-projective mode. It
+The vertex interpreter accepts a subset of NV2A programs, including dot
+products, multiply-add, maximum and reciprocal square root. It decodes signed
+11/11/10-bit CMP normals, mirrors viewport writes into transform constants
+58 and 59, and routes the scalar result of a paired instruction to R1.
+
+The texture path supports stage 0 in 2D-projective mode. It
 replays the rasterizer's uncompressed 8-, 16-, and 32-bit formats, including
-swizzled P8 surfaces and their captured palettes; point and bilinear
-magnification; wrap, mirror, and clamp addressing; and texture-only, diffuse
-modulate, or factor-RGB/diffuse-alpha register combiners with a passthrough
-final combiner. Texture coordinates use the captured projective Q and
+swizzled P8 surfaces and their captured palettes, plus level zero of DXT1
+and DXT3 textures. It supports point and bilinear magnification, wrap, mirror
+and clamp addressing, and selected texture, diffuse and factor combinations
+with a passthrough final combiner. A texture backed by a replayed surface
+requires known source bytes. Texture coordinates use the captured projective Q and
 perspective-correct interpolation. Direct-host texture, palette, and vertex
 reads are recorded under their NV2A-visible physical-mirror addresses so replay
 does not depend on process-specific host pointers.
+
+The texture product supports independent projective outputs from a vertex
+program and shared coordinate arrays on fixed-function draws. Both stages
+use their own texture format, addressing, filtering and alpha kill. Edge
+differences and texture interpolation follow the software rasterizer's
+single-precision rounding order.
+
+The fixed-function path also recognizes a three-stage sequence in the dashboard.
+For that sequence the software rasterizer uses the first combiner stage for
+color and alpha. Replay mirrors that limitation. This check covers the
+software producer's behavior and cannot establish hardware accuracy.
 
 Draw execution is deferred until the memory records caused by the submission
 have been consumed. Indexed checkpoints retain the submitted indices, and
 physical-memory mirror addresses are normalized when fetching captured vertex
 bytes. Scanout-source reads are explicitly excluded from replay inputs, so the
 expected framebuffer cannot make an unimplemented pixel path pass accidentally.
+
+On frame 0, the runtime checks up to eight distinct color allocations when
+the vertical clip is set. Only fully mapped, entirely zero-filled ranges up to
+16 MiB produce an initial `Memory` observation. Replay can use this evidence
+before the first flip when the address and complete surface size agree.
+An untouched surface without initial evidence remains unknown.
 
 Every scanout reports known-byte coverage plus actual and expected CRC32 values.
 The command reports `PASS` and exits `0` only when every output byte was produced
@@ -120,7 +144,7 @@ not conflict with replay-owned bytes, and the capture contains no unsupported
 draw checkpoints. A valid but incomplete replay reports `PARTIAL` and exits `1`;
 corrupt input exits `2`.
 
-## Version 1 binary format
+## Binary format
 
 All integers are unsigned little-endian values. The 32-byte header is:
 
@@ -133,22 +157,20 @@ All integers are unsigned little-endian values. The 32-byte header is:
 | Target frame | 4 bytes |
 | Declared byte limit | 8 bytes |
 
-Each record begins with a 32-bit type and 32-bit payload size. Version 1 record
-types are `PushRun`, `PushWord`, `Method`, `Memory`, `Scanout`, `Finish`, and
-`Ramin`. Variable byte payloads carry their own size and CRC32. Readers must
+Each record begins with a 32-bit type and 32-bit payload size. The writer emits
+version 2 and the reader accepts versions 1 and 2. Record types include
+`PushRun`, `PushWord`, `Method`, `Memory`, `Scanout`, `Finish`, `Ramin` and
+`PgraphState`. Variable byte payloads carry their own size and CRC32. Readers must
 skip unknown record types by payload size so later versions can add evidence
 without invalidating version 1 parsers.
 
 ## Current boundary
 
-The host tool independently replays PFIFO, pixel-relevant PGRAPH state, DMA
-surface resolution, clears, fixed-function vertex-array draws, bounded stage-0
-texture sampling and register combining, triangle rasterization, depth,
-draw-surface writes, and multisample presents. Vertex programs, multitexture and
-non-projective texture modes, scaled or otherwise unrecognized register
-combiners, non-passthrough final combiners, alpha/stencil tests during draws,
-blending, and inline/immediate vertex layouts remain explicit unsupported
-checkpoints. The bundle contains the ordered memory observations and expected
-scanouts needed for those extractions. Checkpoint CRCs isolate command/state
-divergence; known-byte coverage prevents partial pixel replay from being
-mistaken for a complete rendering result.
+Unsupported checkpoints include other multitexture draws, non-projective texture
+modes, unrecognized vertex instructions or register combiners, non-passthrough
+final combiners, alpha or stencil tests during draws, partial color masks,
+other blend modes, inline arrays and unsupported immediate formats.
+
+Inspect each scanout separately. A later frame can match byte for byte while
+the initial display surface still has unknown contents. A matching CRC alone
+cannot establish the result when bytes are unknown or a draw was skipped.

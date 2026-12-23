@@ -1746,6 +1746,7 @@ extern "C" bool EmuNv2aSetRenderState(ULONG Method, ULONG Data)
 
 static void EmuNv2aDumpSourceTexture(ULONG Stage);
 static void EmuNv2aDumpScanout(ULONG PhysicalAddress);
+static void EmuNv2aCaptureInitialColor();
 static void EmuNv2aRasterizeDrawArrays(
     const cxbx::nv2a::PgraphVertexFetchPlan& VertexFetchPlan,
     const cxbx::nv2a::PgraphTransformState& TransformState,
@@ -2152,6 +2153,11 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                         g_EmuNv2aSurfaceState,
                         static_cast<std::uint32_t>(Method),
                         static_cast<std::uint32_t>(Data));
+                if(Method == cxbx::nv2a::PgraphSurfaceMethod::SetSurfaceClipVertical &&
+                   g_EmuNv2aDebugFrame == 0 && EmuNv2aCaptureForFrame(0))
+                {
+                    EmuNv2aCaptureInitialColor();
+                }
                 if(SurfaceStep.kind ==
                    cxbx::nv2a::PgraphSurfaceStepKind::ClearSurface)
                 {
@@ -3478,7 +3484,7 @@ extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
 // the guest hands the NV2A real host pointers (pushbuffer PUT, texture offsets),
 // so the payload is directly addressable -- but a bad pointer must not crash the
 // emulator, hence the guard.
-static bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size)
+static bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size, bool RecordInput = true)
 {
     if(Address == 0 || Dst == NULL || Size == 0)
         return false;
@@ -3523,7 +3529,10 @@ static bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size)
         memcpy(Dst, (const void*)Address, Readable);
         if(Readable < Size)
             memset((BYTE*)Dst + Readable, 0, Size - Readable);
-        EmuNv2aCaptureMemory(Address, Dst, Size);
+        if(RecordInput)
+        {
+            EmuNv2aCaptureMemory(Address, Dst, Size);
+        }
         return true;
     }
     __except(EXCEPTION_EXECUTE_HANDLER)
@@ -5414,12 +5423,17 @@ static void EmuNv2aWriteDrawStateFile(
     fclose(f);
 }
 
+static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
+                                  int PitchB, int Width, int Height);
+
 // Called after a rasterized draw/clear wrote the color surface; dumps the
 // surface (plus the state sidecar) when the operation falls inside the
 // CXBX_NV2A_DUMP_DRAWS range.
 static void EmuNv2aDrawPost(
     const char* What, ULONG BeginOp, ULONG Count, ULONG SurfaceHost,
-    int PitchB, int Width, int Height)
+    int PitchB, int Width, int Height,
+    const cxbx::d3d8::RawRasterVertex* GpuVertices = nullptr,
+    const EmuNv2aSampler* Sampler = nullptr)
 {
     static int s_DumpEnabled = -1;
     static ULONG s_DumpBegin = 0, s_DumpEnd = 0;
@@ -5459,7 +5473,7 @@ static void EmuNv2aDrawPost(
     {
         return;
     }
-    if(SurfaceHost == 0 || Width <= 0 || Height <= 0 || PitchB <= 0)
+    if((!GpuVertices && !SurfaceHost) || Width <= 0 || Height <= 0 || PitchB <= 0)
     {
         return;
     }
@@ -5480,6 +5494,54 @@ static void EmuNv2aDrawPost(
     char BmpPath[MAX_PATH * 2];
     EmuNv2aDebugDumpPath(BmpPath, sizeof(BmpPath), FileName);
 
+    if(GpuVertices)
+    {
+        unsigned TargetWidth = 0, TargetHeight = 0;
+        if(!cxbx::d3d8::HostBackendCurrentTargetSize(&TargetWidth, &TargetHeight) ||
+           TargetWidth != static_cast<unsigned>(Width) ||
+           TargetHeight < static_cast<unsigned>(Height))
+        {
+            return;
+        }
+        std::vector<ULONG> Pixels(static_cast<size_t>(TargetWidth) * TargetHeight);
+        if(!cxbx::d3d8::HostBackendReadFrame(Pixels.data(), TargetWidth * 4))
+        {
+            return;
+        }
+        EmuNv2aDumpDrawBitmap(BmpPath, reinterpret_cast<ULONG>(Pixels.data()), Width * 4, Width, Height);
+        // Keep the sampled image separate from the destination. A single
+        // textured triangle can then be checked without replaying prior frames.
+        if(BeginOp == 5 && Count == 3 && Sampler && Sampler->Pixels &&
+           !Sampler->Swizzled && Sampler->Kind == 0 &&
+           Sampler->Width <= 4096 && Sampler->Height <= 4096)
+        {
+            _snprintf(FileName, sizeof(FileName), "f%05lu_d%04lu_source.bmp",
+                      g_EmuNv2aDebugFrame, Index);
+            EmuNv2aDebugDumpPath(BmpPath, sizeof(BmpPath), FileName);
+            const int SourceWidth = static_cast<int>(Sampler->Width);
+            EmuNv2aDumpDrawBitmap(BmpPath, reinterpret_cast<ULONG>(Sampler->Pixels),
+                                  SourceWidth * 4, SourceWidth, static_cast<int>(Sampler->Height));
+            FILE* State = nullptr;
+            if(fopen_s(&State, StatePath, "a") == 0)
+            {
+                for(ULONG i = 0; i < Count; ++i)
+                {
+                    const auto& V = GpuVertices[i];
+                    fprintf(State, "raster_vertex[%lu] x=%.9g y=%.9g rhw=%.9g u=%.9g v=%.9g color=0x%08lX\n",
+                            i, V.X + 0.5f, V.Y + 0.5f, V.Rhw, V.Tex[0][0], V.Tex[0][1],
+                            static_cast<ULONG>(V.Color));
+                }
+                fclose(State);
+            }
+        }
+        return;
+    }
+    EmuNv2aDumpDrawBitmap(BmpPath, SurfaceHost, PitchB, Width, Height);
+}
+
+static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
+                                  int PitchB, int Width, int Height)
+{
     FILE* f = fopen(BmpPath, "wb");
     if(f == NULL)
     {
@@ -5519,8 +5581,9 @@ static void EmuNv2aDrawPost(
     bool Ok = true;
     for(int Y = 0; Y < Height && Ok; Y++)
     {
+        // Diagnostic readback is output and must never seed pixel replay.
         Ok = EmuTryReadHost(SurfaceHost + (ULONG)Y * (ULONG)PitchB, Row,
-                            (ULONG)Width * 4);
+                            (ULONG)Width * 4, false);
         if(Ok)
         {
             for(int X = 0; X < Width; X++)
@@ -5797,6 +5860,45 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
                            ? EmuContiguousHostFromPhysical(Surface.colorOffset)
                            : Surface.colorOffset;
     return g_EmuPresentation.Bind(Surface, Host, Width, Height);
+}
+
+// A flip can expose an untouched allocation before the first display draw.
+// Check the initial binding independently of the later scanout read. Only
+// publish verified zero storage, never arbitrary previous framebuffer data.
+static void EmuNv2aCaptureInitialColor()
+{
+    const auto& Surface = g_EmuNv2aSurfaceState;
+    constexpr ULONG MaxBytes = 16u * 1024u * 1024u;
+    if(!Surface.colorOffset || !Surface.colorPitch || !Surface.clipHeight ||
+       Surface.clipHeight > MaxBytes / Surface.colorPitch)
+    {
+        return;
+    }
+    const ULONG Base = EmuNv2aResolveDmaBase(Surface.contextDmaColor);
+    const ULONG Address = Base + Surface.colorOffset;
+    const ULONG Size = Surface.colorPitch * Surface.clipHeight;
+    static std::array<ULONG, 8> Seen{};
+    static size_t Count = 0;
+    if(Address < Base || Count == Seen.size() ||
+       std::find(Seen.begin(), Seen.end(), Address) != Seen.end())
+    {
+        return;
+    }
+    Seen[Count++] = Address;
+    const ULONG Host = EmuNv2aPushHostSpan(Address, Size);
+    if(!Host)
+    {
+        return;
+    }
+    std::vector<BYTE> Initial(Size);
+    SIZE_T Read = 0;
+    if(ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(Host),
+                         Initial.data(), Size, &Read) &&
+       Read == Size && std::all_of(Initial.begin(), Initial.end(), [](BYTE Value)
+                                   { return Value == 0; }))
+    {
+        EmuNv2aCaptureMemory(Address, Initial.data(), Size);
+    }
 }
 
 static void EmuNv2aPresentColorSurface()
@@ -9470,6 +9572,8 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
     HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Vertices.data(),
                       sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
                       offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+    EmuNv2aDrawPost("gpu", Draw.BeginOp, Draw.Count, 0, T.Width * 4,
+                    T.Width, T.Height, Vertices.data(), T.Sampler[0]);
 }
 
 static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)

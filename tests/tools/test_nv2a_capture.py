@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import nv2a_capture  # noqa: E402
+from nv2a.resolve import replay_resolve  # noqa: E402
 
 
 def record(record_type: int, payload: bytes) -> bytes:
@@ -184,9 +185,12 @@ def build_pgraph_capture(path: Path, blend_enable: int = 0) -> None:
 
 
 def build_pixel_capture(
-    path: Path, execute_clear: bool = True, include_scanout_read: bool = False
+    path: Path,
+    execute_clear: bool = True,
+    include_scanout_read: bool = False,
+    initial: bytes | None = None,
 ) -> None:
-    pixel = 0xFF112233
+    pixel = 0xFF112233 if initial is None else 0xFF000000
     pixels = struct.pack("<4I", *([pixel] * 4))
     crc = zlib.crc32(pixels) & 0xFFFFFFFF
     methods = [
@@ -206,6 +210,7 @@ def build_pixel_capture(
             (0x0208, 0),
             (0x020C, 8),
             (0x0210, 0x00002000),
+            (0x0204, 2 << 16),
             (0x0130, 0),
         )
     )
@@ -239,6 +244,13 @@ def build_pixel_capture(
         records.append(record(nv2a_capture.PUSH_WORD, struct.pack("<3I", 0, address, data)))
         records.append(record(nv2a_capture.METHOD, struct.pack("<4I", 0, 0, method, data)))
         address += 4
+        if initial is not None and method == 0x0204 and address == base + (len(methods) - 1) * 8:
+            records.append(
+                record(
+                    nv2a_capture.MEMORY,
+                    struct.pack("<III", 0x2000, len(initial), zlib.crc32(initial)) + initial,
+                )
+            )
     if include_scanout_read:
         raw_pixels = struct.pack("<4I", *([0x00112233] * 4))
         records.append(
@@ -290,6 +302,8 @@ def build_draw_capture(
     depth: bool = False,
     depth_format: int = 1,
     include_vertex_memory: bool = True,
+    blend: bool = False,
+    factor: int | None = None,
 ) -> None:
     depth_bytes = 4 if depth_format == 2 else 2
     methods: list[tuple[int, int, bytes | None]] = [
@@ -308,6 +322,24 @@ def build_draw_capture(
         (0x172C, 0x400C, None),
         (0x176C, (16 << 8) | (4 << 4), None),
     ]
+    if blend:
+        methods.extend(
+            [
+                (0x0304, 1, None),
+                (0x0344, 0x302, None),
+                (0x0348, 0x303, None),
+                (0x0350, 0x8006, None),
+                (0x0358, 0x01010101, None),
+                (0x1E60, 1, None),
+                (0x0AC0, 0x04200000 if factor is None else 0x01200000, None),
+                (0x0260, 0x14200000 if factor is None else 0x14110000, None),
+                (0x0A60, factor or 0, None),
+                (0x1E40, 0xC00, None),
+                (0x0AA0, 0xC00, None),
+                (0x0288, 0xC, None),
+                (0x028C, 0x1C80, None),
+            ]
+        )
     if depth:
         methods[5:5] = [
             (0x0214, 0x3000, None),
@@ -329,6 +361,9 @@ def build_draw_capture(
         append_draw(0xFFFF0000, 100.0)
         append_draw(0xFF00FF00, 200.0)
         expected = triangle_pixels(0xFFFF0000)
+    elif blend:
+        append_draw(0x8000FF00, 0.0)
+        expected = triangle_pixels(0xFF008000 if factor is None else 0xFF400000)
     else:
         append_draw(0xFF00FF00, 0.0)
         expected = triangle_pixels(0xFF00FF00)
@@ -515,6 +550,177 @@ def build_texture_capture(path: Path, *, paletted: bool, bilinear: bool) -> None
 
 
 class Nv2aCaptureTests(unittest.TestCase):
+    def test_initial_binding_needs_a_full_independent_zero_observation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "initial.nv2acap"
+            for data, expected in ((bytes(16), True), (bytes(15), False), (bytes([1]) * 16, False)):
+                with self.subTest(data=data):
+                    build_pixel_capture(path, execute_clear=False, initial=data)
+                    result = nv2a_capture.replay_pixels(path)
+                    self.assertEqual(result["match"], expected)
+                    self.assertEqual(result["scanouts"][0]["complete"], expected)
+
+    def test_dual_texture_product_reads_two_stages_and_checks_shared_coordinates(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        for reg, value in (
+            (0x200, 2 << 16),
+            (0x204, 2 << 16),
+            (0x20C, 8),
+            (0x210, 0x2000),
+            (0x1720, 0x4000),
+            (0x1760, 0x1432),
+            (0x1744, 0x400C),
+            (0x1784, 0x1422),
+            (0x1748, 0x400C),
+            (0x1788, 0x1422),
+            (0x1B00, 0x5000),
+            (0x1B04, 0x1220),
+            (0x1B0C, 0x40000000),
+            (0x1B40, 0x6000),
+            (0x1B44, 0x1220),
+            (0x1B4C, 0x40000000),
+            (0x1E70, 0x21),
+            (0x1E60, 1),
+            (0xAC0, 0x08090000),
+            (0x260, 0x18190000),
+            (0x1E40, 0xC00),
+            (0xAA0, 0xC00),
+        ):
+            state.registers[reg // 4] = value
+        backend.memory.observe(
+            0x4000,
+            b"".join(struct.pack("<5f", x, y, 0, 0, 0) for x, y in ((0, 0), (4, 0), (0, 4))),
+        )
+        backend.memory.observe(0x5000, bytes.fromhex("ff8040ff"))
+        state.apply_method(0, 0, 0x17FC, 5, 0, 0, {})
+        checkpoint = state.apply_method(0, 0, 0x1810, 0x02000000, 0, 0, {})
+        assert checkpoint is not None
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.unsupported, {"draw_arrays_stage1_texture_input": 1})
+        backend.memory.observe(0x6000, bytes.fromhex("80ff00ff"))
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("808000ff") * 4)
+        # The software rasterizer samples stage 1 for alpha kill even when
+        # its generic combiner returns the stage 0 color.
+        state.registers[0x1E60 // 4] = 3
+        state.registers[0xAC0 // 4 : 0xAC0 // 4 + 3] = [0x08200000, 0x0C202009, 0x0C200000]
+        state.registers[0x260 // 4 : 0x260 // 4 + 3] = [0x18200000, 0x1C190000, 0x1C110000]
+        for base in (0x1E40, 0xAA0):
+            state.registers[base // 4 : base // 4 + 3] = [0xC00] * 3
+        backend.memory.observe(0x6000, bytes(4))
+        state.registers[0x1B4C // 4] |= 4
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("808000ff") * 4)
+        state.registers[0x1B4C // 4] &= ~4
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("ff8040ff") * 4)
+        self.assertEqual(backend.draws_executed, 3)
+        state.registers[0xAC4 // 4] ^= 1
+        self.assertEqual(
+            backend.draw_unsupported_reason(state, checkpoint), "draw_arrays_multitexture"
+        )
+        state.registers[0xAC4 // 4] ^= 1
+        state.registers[0x1748 // 4] += 4
+        self.assertEqual(
+            backend.draw_unsupported_reason(state, checkpoint), "draw_arrays_multitexture"
+        )
+
+    def test_multitexture_program_uses_independent_projective_coordinates(self) -> None:
+        # Match the cyan and yellow sample pair in the nv2a_multitexture probe.
+        state = nv2a_capture.PgraphReplayState()
+        state.vp_execution_mode = 2
+        state.vp_instruction_count = 3
+        for pc, slot in enumerate((0, 9, 10)):
+            state.vertex_program[pc * 4 : pc * 4 + 4] = encode_vp_instruction(
+                1,
+                {"a": (2, 0, (0, 1, 2, 3), False)},
+                vertex=slot,
+                output_address=slot,
+                output_mask=15,
+                final=slot == 10,
+            )
+        for reg, value in (
+            (0x0200, 2 << 16),
+            (0x0204, 2 << 16),
+            (0x020C, 8),
+            (0x0210, 0x2000),
+            (0x1720, 0x4000),
+            (0x1760, 0x2432),
+            (0x1744, 0x400C),
+            (0x1784, 0x2422),
+            (0x1748, 0x4014),
+            (0x1788, 0x2442),
+            (0x1E70, 0x21),
+            (0x1E60, 1),
+            (0xAC0, 0x08090000),
+            (0x260, 0x18190000),
+            (0x1E40, 0xC00),
+            (0xAA0, 0xC00),
+        ):
+            state.registers[reg // 4] = value
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        for stage, colors in enumerate(((0xFF00FFFF, 0xFFFF0000), (0xFFFF00FF, 0xFFFFFF00))):
+            address = 0x5000 + stage * 0x1000
+            for reg, value in (
+                (0x1B00, address),
+                (0x1B04, 0x1220),
+                (0x1B0C, 0x4003FFC0),
+                (0x1B14, 0x02022000),
+                (0x1B1C, 0x20002),
+            ):
+                state.registers[(reg + stage * 0x40) // 4] = value
+            backend.memory.observe(address, struct.pack("<4I", *colors, 0xFFFFFFFF, 0xFF000000))
+        backend.memory.observe(
+            0x4000,
+            b"".join(
+                struct.pack("<9f", x, y, 0, 0.25, 0.25, 1.5, 0.5, 0, 2)
+                for x, y in ((0, 0), (2, 0), (2, 2), (0, 2))
+            ),
+        )
+        state.apply_method(0, 0, 0x17FC, 8, 0, 0, {})
+        checkpoint = state.apply_method(0, 0, 0x1810, 0x03000000, 0, 0, {})
+        assert checkpoint is not None
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.unsupported, {})
+        self.assertEqual(backend.memory.regions[0x2000].data, struct.pack("<I", 0xFF00FF00) * 4)
+
+    def test_resolve_uses_source_before_comparing_the_reference(self) -> None:
+        def bitmap(pixel: int) -> bytes:
+            header = bytearray(54)
+            struct.pack_into("<2sI4xIIiiHH", header, 0, b"BM", 58, 54, 40, 1, -1, 1, 32)
+            return bytes(header) + struct.pack("<I", pixel)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "draw.txt"
+            path.write_text(
+                """frame=7 count=3 begin_op=5
+surface clip_w=1 clip_h=1 clip_x=0 clip_y=0 pitch_color=4
+alpha test=0
+depth test=0
+stencil test=0
+blend enable=0
+combiner control=1 shader_stage_program=1 final_cw0=12 final_cw1=0x1C80
+combiner[0] rgb_icw=0x08200000 rgb_ocw=0xC00 alpha_icw=0x14200000 alpha_ocw=0xC00
+texture[0] control0=0x40000000 image_rect=0x10001 address=0x303 filter=0
+raster_vertex[0] x=0 y=0 rhw=1 u=0 v=0 color=0xFFFFFFFF
+raster_vertex[1] x=2 y=0 rhw=1 u=1 v=0 color=0xFFFFFFFF
+raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
+""",
+                encoding="utf-8",
+            )
+            source = path.with_name("draw_source.bmp")
+            source.write_bytes(bitmap(0xFF010203))
+            path.with_suffix(".bmp").write_bytes(bitmap(0xFF010203))
+            self.assertTrue(replay_resolve(path)["match"])
+            path.with_suffix(".bmp").write_bytes(bitmap(0xFF010204))
+            result = replay_resolve(path)
+            self.assertFalse(result["match"])
+            self.assertEqual(result["different_pixels"], 1)
+            source.write_bytes(b"BM")
+            with self.assertRaises(ValueError):
+                replay_resolve(path)
+
     def test_pixel_memory_applies_each_observation_once(self) -> None:
         memory = nv2a_capture.CapturedPixelMemory()
         memory.observe(0x1000, b"\x11\x22\x33\x44")
@@ -562,6 +768,85 @@ class Nv2aCaptureTests(unittest.TestCase):
         self.assertEqual(result["input_memory_records"], 0)
         self.assertFalse(result["scanouts"][0]["complete"])
         self.assertFalse(result["scanouts"][0]["match"])
+
+    def test_dxt_color_indices_and_explicit_alpha(self) -> None:
+        # Select each of the four palette entries in the first row.
+        block = struct.pack("<HHI", 0x001F, 0xF800, 0xE4)
+        self.assertEqual(
+            nv2a_capture.decode_dxt_block(block)[:4], (0xFF0000FF, 0xFFFF0000, 0xFF7F007F, 0)
+        )
+        dxt3 = bytes([0x50, 0xFA]) + bytes(6) + block
+        self.assertEqual(
+            nv2a_capture.decode_dxt_block(dxt3)[:4],
+            (0x000000FF, 0x55FF0000, 0xAA5500AA, 0xFFAA0055),
+        )
+        with self.assertRaises(ValueError):
+            nv2a_capture.decode_dxt_block(block[:-1])
+
+    def test_dxt_sampler_uses_linear_blocks_and_rejects_missing_bytes(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        state.registers[0x1B00 // 4] = 0x5000
+        state.registers[0x1B04 // 4] = (3 << 24) | (3 << 20) | (0x0C << 8) | 0x20
+        checkpoint = state.apply_method(0, 0, 0x1810, 0x02000000, 0, 0, {})
+        assert checkpoint is not None
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        data = b"".join(struct.pack("<HHI", c, 0, 0) for c in (0xF800, 0x7E0, 0x1F, 0xFFFF))
+        backend.memory.observe(0x5000, data[:-1])
+        self.assertEqual(backend.build_sampler(state, checkpoint)[1], "draw_arrays_texture_input")
+        backend.memory.observe(0x501F, data[-1:])
+        sampler, reason = backend.build_sampler(state, checkpoint)
+        self.assertIsNone(reason)
+        assert sampler is not None
+        self.assertEqual(
+            [backend.fetch_texel(sampler, x, y) for y in (3, 4) for x in (3, 4)],
+            [0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF],
+        )
+
+    def test_unsupported_blend_equation_and_write_mask_stay_partial(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        checkpoint = state.apply_method(0, 0, 0x1810, 0x02000000, 0, 0, {})
+        assert checkpoint is not None
+        for reg, value in ((0x0304, 1), (0x0344, 0x302), (0x0348, 0x303), (0x0350, 0x800A)):
+            state.apply_method(0, 0, reg, value, 0, 0, {})
+        backend.execute_draw(state, checkpoint)
+        state.apply_method(0, 0, 0x0350, 0x8006, 0, 0, {})
+        state.apply_method(0, 0, 0x0358, 0x00010101, 0, 0, {})
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.draws_executed, 0)
+        self.assertEqual(backend.unsupported, {"draw_arrays_blend": 1, "draw_arrays_color_mask": 1})
+
+    def test_blended_diffuse_and_constant_tint_over_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "blend.nv2acap"
+            for indexed in (True, False):
+                for factor in (None, 0x80FF0000):
+                    with self.subTest(indexed=indexed, factor=factor):
+                        build_draw_capture(path, indexed=indexed, blend=True, factor=factor)
+                        result = nv2a_capture.replay_pixels(path)
+                        self.assertEqual(result["status"], "pass")
+                        self.assertEqual(result["draws_executed"], 1)
+
+    def test_blend_preserves_unknown_channels_until_opaque(self) -> None:
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        state = nv2a_capture.PgraphReplayState()
+        state.registers[0x0304 // 4] = 1
+        region = backend.memory.ensure(0x1000, 4)
+        region.known[0] = 1
+        for color in (0x00FFFFFF, 0x80FFFFFF, 0xFFFFFFFF):
+            backend.write_fragment(state, region, None, 4, 0, 0, 0, 0.0, color, 0)
+            self.assertEqual(region.data[0], color >> 24)
+            self.assertEqual(list(region.known), [1] * 4 if color == 0xFFFFFFFF else [1, 0, 0, 0])
+
+    def test_vertex_page_cache_tracks_alias_writes_and_boundaries(self) -> None:
+        memory = nv2a_capture.CapturedPixelMemory()
+        memory.observe(0x80001FFE, b"abcd")
+        self.assertEqual(memory.read_observed(0x1FFE, 2), b"ab")
+        memory.observe(0x1FFF, b"XY")
+        self.assertEqual(memory.read_observed(0x1FFE, 2), b"aX")
+        self.assertEqual(memory.read_observed(0x1FFE, 4), b"aXYd")
+        self.assertEqual(memory.read_observed(0x2000, 2), b"Yd")
+        self.assertIsNone(memory.read_observed(0x2000, 3))
 
     def test_replays_fixed_function_draw_arrays_pixels(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -687,6 +972,44 @@ class Nv2aCaptureTests(unittest.TestCase):
         clipped_vertex = backend.read_vertex(state, 0)
         assert clipped_vertex is not None
         self.assertEqual(clipped_vertex.w, -1.0)
+
+    def test_vertex_program_cmp_max_and_rsq(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        state.registers[0x172C // 4] = 0x4000
+        state.registers[0x176C // 4] = 0x416
+        normal = 0x3FF | (0x600 << 11) | (0x200 << 22)
+        backend.memory.observe(0x80004000, struct.pack("<I", normal))
+        source = (2, 0, (0, 1, 2, 3), False)
+        program = [
+            *encode_vp_instruction(
+                10,
+                {"a": source, "b": (1, 0, (0, 1, 2, 3), False)},
+                vertex=3,
+                output_address=3,
+                output_mask=15,
+            ),
+            *encode_vp_instruction(
+                0,
+                {"c": (2, 0, (1, 1, 1, 1), False)},
+                ilu=4,
+                vertex=3,
+                output_address=9,
+                output_mux=1,
+                output_mask=15,
+                final=True,
+            ),
+        ]
+        state.vertex_program[:8] = program
+        state.vp_instruction_count = 2
+        self.assertIsNone(backend.vertex_program_unsupported_reason(state))
+        inputs = backend.read_vertex_program_inputs(state, 0)
+        assert inputs is not None
+        self.assertEqual(inputs[3], [1.0, -512 / 1023, -1.0, 1.0])
+        result = backend.execute_vertex_program(state, inputs)
+        assert result is not None
+        self.assertEqual(result[1][0], [1.0, 0.0, 0.0, 1.0])
+        self.assertAlmostEqual(result[2][0][0], (1023 / 512) ** 0.5)
 
     def test_executes_bounded_vertex_program_with_viewport_pair(self) -> None:
         vector = (0, 1, 2, 3)
@@ -858,6 +1181,7 @@ class Nv2aCaptureTests(unittest.TestCase):
         self.assertEqual(nv2a_capture.PgraphReplayState().registers[0x0354 // 4], 0x0201)
 
     def test_pgraph_state_matches_live_batch_capacities(self) -> None:
+        self.assertEqual(nv2a_capture.PGRAPH_ELEMENT_INDEX_CAPACITY, 16384)
         state = nv2a_capture.PgraphReplayState()
         state.inline_words = [0] * nv2a_capture.PGRAPH_INLINE_WORD_CAPACITY
         state.apply_method(0, 0, 0x1818, 0xDEADBEEF, 0, 0, {})
@@ -867,6 +1191,101 @@ class Nv2aCaptureTests(unittest.TestCase):
         state.element_indices = [0] * nv2a_capture.PGRAPH_ELEMENT_INDEX_CAPACITY
         state.apply_method(0, 0, 0x1808, 7, 1, 1, {})
         self.assertEqual(len(state.element_indices), nv2a_capture.PGRAPH_ELEMENT_INDEX_CAPACITY)
+
+    def test_viewport_constants_and_paired_reciprocal_with_output_only_mac(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        for base, values in ((0x0AF0, (640.0, -480.0)), (0x0A20, (640.5, 480.5))):
+            for component, value in enumerate(values):
+                word = struct.unpack("<I", struct.pack("<f", value))[0]
+                state.apply_method(0, 0, base + 4 * component, word, 0, 0, {})
+        position = (1, 12, (0, 1, 2, 3), False)
+        constant = (3, 0, (0, 1, 2, 3), False)
+        state.vertex_program[:8] = [
+            *encode_vp_instruction(
+                2,
+                {"a": position, "b": constant, "c": (1, 12, (3, 3, 3, 3), False)},
+                constant=58,
+                ilu=3,
+                ilu_mask=8,
+                output_register=7,
+                output_mask=14,
+            ),
+            *encode_vp_instruction(
+                4,
+                {"a": position, "b": (1, 1, (0, 0, 0, 0), False), "c": constant},
+                constant=59,
+                output_mask=14,
+                final=True,
+            ),
+        ]
+        state.vp_instruction_count = 2
+        result = nv2a_capture.OfflinePixelReplay.execute_vertex_program(
+            state, [[1.0, 1.0, 0.0, 2.0]]
+        )
+        assert result is not None
+        self.assertEqual(result[0], [960.5, 240.5, 0.0, 2.0])
+
+    def test_immediate_program_samples_replayed_target_and_rejects_unknown_bytes(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        state.vp_execution_mode = 2
+        state.vp_instruction_count = 2
+        source = {"a": (2, 0, (0, 1, 2, 3), False)}
+        state.vertex_program[:8] = [
+            *encode_vp_instruction(1, source, output_mask=15),
+            *encode_vp_instruction(
+                1, source, vertex=9, output_address=9, output_mask=15, final=True
+            ),
+        ]
+        for reg, value in (
+            (0x0200, 2 << 16),
+            (0x0204, 2 << 16),
+            (0x020C, 8),
+            (0x0210, 0x3000),
+            (0x1B00, 0x5000),
+            (0x1B04, 0x11E29),
+            (0x1B0C, 0x40000000),
+            (0x1B1C, 0x10001),
+            (0x1E70, 1),
+            (0x1E60, 1),
+            (0x0AC0, 0x08200000),
+            (0x0260, 0x14200000),
+            (0x1E40, 0xC00),
+            (0x0AA0, 0xC00),
+        ):
+            state.registers[reg // 4] = value
+        backend.memory.observe(0x80005000, bytes.fromhex("11223344"))
+        rendered = backend.memory.ensure(0x5000, 4)
+        rendered.data[:] = bytes.fromhex("aabbccdd")
+        rendered.known[:] = bytes([1, 1, 0, 1])
+        state.apply_method(0, 0, 0x17FC, 5, 0, 0, {})
+        for x, y in ((0, 0), (4, 0), (0, 4)):
+            for reg, value in ((0x18C8, 0.5), (0x18CC, 0.5), (0x1880, x), (0x1884, y)):
+                word = struct.unpack("<I", struct.pack("<f", value))[0]
+                state.apply_method(0, 0, reg, word, 0, 0, {})
+        checkpoint = state.apply_method(0, 0, 0x17FC, 0, 0, 0, {})
+        assert checkpoint is not None
+        self.assertEqual(
+            backend.build_sampler(state, checkpoint)[1], "immediate_batch_texture_input"
+        )
+        rendered.known[2] = 1
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.unsupported, {})
+        self.assertEqual(backend.draws_executed, 1)
+        self.assertEqual(backend.memory.regions[0x3000].data, bytes.fromhex("aabbccff") * 4)
+
+    def test_position_setters_close_immediate_vertices(self) -> None:
+        state = nv2a_capture.PgraphReplayState()
+        state.apply_method(0, 0, 0x17FC, 5, 0, 0, {})
+        for method in (0x1884, 0x1940, 0x1A0C, 0x1518 + 12):
+            state.apply_method(0, 0, method, 0, 0, 0, {})
+        checkpoint = state.apply_method(0, 0, 0x17FC, 0, 0, 0, {})
+        assert checkpoint is not None
+        self.assertEqual((checkpoint.kind, checkpoint.count), ("immediate_batch", 4))
+        self.assertEqual([v.formats[0] for v in checkpoint.immediate], [0x22, 0x40, 0x42, 0x42])
+        backend = nv2a_capture.OfflinePixelReplay(b"", {}, {})
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.unsupported, {"immediate_batch_vertex_program_shape": 1})
 
     def test_discovers_ramin_object_class(self) -> None:
         ramin = bytearray(0x200)
