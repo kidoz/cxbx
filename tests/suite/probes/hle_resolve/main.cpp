@@ -210,6 +210,9 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSound_SetPosition, 1),
     XF(IDirectSound_SetVelocity, 1),
     XF(IDirectSound_DownloadEffectsImage, 1),
+    XF(IDirectSound_SetEffectData, 1),
+    XF(IDirectSound_CommitEffectData, 1),
+    XF(IDirectSound_SynchPlayback, 1),
     XF(IDirectSound_CommitDeferredSettings, 1),
     // Buffer methods (hooked via chained XRef signatures).
     XF(IDirectSoundBuffer_SetBufferData, 1),
@@ -252,6 +255,7 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSoundStream_SetMixBinVolumes, 1),
     XF(IDirectSoundStream_GetVoiceProperties, 1),
     XF(IDirectSoundStream_SetPitch, 1),
+    XF(IDirectSoundStream_SetHeadroom, 1),
     XF(IDirectSoundStream_SetVolume, 1),
     // The standalone 3D calculator (undocumented exports) and the entry points
     // that apply its results. Un-hooked, that library code calls through a

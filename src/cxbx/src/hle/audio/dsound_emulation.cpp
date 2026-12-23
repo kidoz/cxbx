@@ -2621,6 +2621,24 @@ HRESULT WINAPI XTL::EmuIDirectSound8_DownloadEffectsImage(
     return S_OK;
 }
 
+HRESULT WINAPI XTL::EmuIDirectSound8_CommitEffectData(LPDIRECTSOUND8 device)
+{
+    // No deferred DSP writes until DownloadEffectsImage supports effects.
+    return device != nullptr ? DS_OK : DSERR_INVALIDPARAM;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSound8_SetEffectData(
+    LPDIRECTSOUND8 device, DWORD, DWORD offset, LPCVOID data, DWORD size, DWORD apply)
+{
+    // DownloadEffectsImage does not instantiate a guest DSP. Accept parameter
+    // writes without running native DSP code on the host DirectSound object.
+    if(device == nullptr || (size != 0 && data == nullptr) || size > MAXDWORD - offset || apply > 1)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    return DS_OK;
+}
+
 // ******************************************************************
 // * func: EmuIDirectSoundStream_SetHeadroom
 // ******************************************************************

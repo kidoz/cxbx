@@ -422,6 +422,11 @@ HRESULT WINAPI EmuIDirectSound8_DownloadEffectsImage(
     PVOID* ppImageDesc // TODO: Use this param
 );
 
+HRESULT WINAPI EmuIDirectSound8_CommitEffectData(LPDIRECTSOUND8 device);
+
+HRESULT WINAPI EmuIDirectSound8_SetEffectData(
+    LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPCVOID data, DWORD size, DWORD apply);
+
 // ******************************************************************
 // * func: EmuIDirectSoundStream_SetHeadroom
 // ******************************************************************

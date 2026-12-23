@@ -2066,6 +2066,148 @@ extern SOOVPA<12> CDirectSoundVoice_SetFrequency_1_0_5558;
 extern SOOVPA<13> CDirectSoundBuffer_SetFrequency_1_0_5558;
 extern SOOVPA<13> IDirectSoundBuffer_SetFrequency_1_0_5558;
 
+// CDirectSoundStream::SetHeadroom shares SetPitch's wrapper shape. The
+// voice callee distinguishes it from the other two-argument setters.
+SOOVPA<13> CDirectSoundStream_SetHeadroom_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5849_VOICE_SETHEADROOM },
+        { 0x00, 0x56 },
+        { 0x01, 0xE8 },
+        { 0x0F, 0xF0 },
+        { 0x10, 0x74 },
+        { 0x12, 0x85 },
+        { 0x16, 0x68 },
+        { 0x29, 0x44 },
+        { 0x2E, 0x74 },
+        { 0x33, 0x04 },
+        { 0x35, 0xE8 },
+        { 0x4F, 0xC2 },
+        { 0x50, 0x08 }
+    }
+};
+
+// SynchPlayback and CommitEffectData have identical public wrappers in
+// 5849. Resolve both by their callees, regardless of link order.
+SOOVPA<12> CMcpxAPU_SynchPlayback_1_0_5849 =
+{
+    0, 12, XREF_DS5849_APU_SYNCHPLAYBACK, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0xF0 },
+        { 0x2E, 0xF8 },
+        { 0x45, 0x88 },
+        { 0x5C, 0x01 },
+        { 0x73, 0x00 },
+        { 0x8B, 0x80 },
+        { 0xA2, 0xFC },
+        { 0xB9, 0x83 },
+        { 0xD0, 0x82 },
+        { 0xE7, 0xC7 },
+        { 0xFF, 0x00 }
+    }
+};
+
+// XRef chain level: saved to XREF_DS5849_SYNCHPLAYBACK, discriminated by callee.
+SOOVPA<13> CDirectSound_SynchPlayback_1_0_5849 =
+{
+    0, 13, XREF_DS5849_SYNCHPLAYBACK, 1,
+    {
+        { 0x31, XREF_DS5849_APU_SYNCHPLAYBACK },
+        { 0x00, 0x56 },
+        { 0x06, 0x83 },
+        { 0x0D, 0x0F },
+        { 0x14, 0x74 },
+        { 0x1B, 0xFF },
+        { 0x22, 0x05 },
+        { 0x29, 0x44 },
+        { 0x30, 0xE8 },
+        { 0x37, 0x8B },
+        { 0x40, 0xFF },
+        { 0x46, 0x8B },
+        { 0x4C, 0x00 }
+    }
+};
+
+// _IDirectSound_SynchPlayback@4 (dsound.lib, 24 bytes; call@0x11 -> XREF_DS5849_SYNCHPLAYBACK)
+SOOVPA<13> IDirectSound_SynchPlaybackXRef_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x11, XREF_DS5849_SYNCHPLAYBACK },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x04, 0x8B },
+        { 0x06, 0x83 },
+        { 0x08, 0xF8 },
+        { 0x0A, 0xD9 },
+        { 0x0C, 0xC9 },
+        { 0x0E, 0xC8 },
+        { 0x10, 0xE8 },
+        { 0x15, 0xC2 },
+        { 0x17, 0x00 }
+    }
+};
+
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> CDirectSound_CommitEffectData_1_0_5849 =
+{
+    0, 12, XREF_DS5849_COMMITEFFECTDATA, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x07, 0x3D },
+        { 0x0E, 0xB6 },
+        { 0x15, 0x0B },
+        { 0x1C, 0x15 },
+        { 0x23, 0x40 },
+        { 0x2B, 0x08 },
+        { 0x32, 0x6A },
+        { 0x3B, 0x85 },
+        { 0x3F, 0x68 },
+        { 0x45, 0x15 },
+        { 0x4F, 0x00 }
+    }
+};
+
+// _IDirectSound_CommitEffectData@4 (dsound.lib, 24 bytes; call@0x11 -> XREF_DS5849_COMMITEFFECTDATA)
+SOOVPA<13> IDirectSound_CommitEffectData_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x11, XREF_DS5849_COMMITEFFECTDATA },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x04, 0x8B },
+        { 0x06, 0x83 },
+        { 0x08, 0xF8 },
+        { 0x0A, 0xD9 },
+        { 0x0C, 0xC9 },
+        { 0x0E, 0xC8 },
+        { 0x10, 0xE8 },
+        { 0x15, 0xC2 },
+        { 0x17, 0x00 }
+    }
+};
+
+// _IDirectSound_SetEffectData@24
+SOOVPA<8> IDirectSound_SetEffectData_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x05, 0x1C },
+        { 0x0B, 0x18 },
+        { 0x11, 0x83 },
+        { 0x17, 0xF7 },
+        { 0x1D, 0xC9 },
+        { 0x21, 0xE8 },
+        { 0x29, 0x00 }
+    }
+};
+
 OOVPATable DSound_1_0_5849[] =
 {
     {
@@ -2128,12 +2270,36 @@ OOVPATable DSound_1_0_5849[] =
         "EmuIDirectSoundBuffer8_Release"
         #endif
     },
-    // IDirectSound8::SynchPlayback
     {
-        (OOVPA*)&IDirectSound_SynchPlayback_1_0_5849,
+        (OOVPA*)&CMcpxAPU_SynchPlayback_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxAPU::SynchPlayback (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSound_SynchPlayback_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSound::SynchPlayback (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound_SynchPlaybackXRef_1_0_5849,
         XTL::EmuIDirectSound8_SynchPlayback,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSound8_SynchPlayback"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSound_CommitEffectData_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSound::CommitEffectData (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound_CommitEffectData_1_0_5849,
+        XTL::EmuIDirectSound8_CommitEffectData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_CommitEffectData"
         #endif
     },
     // CDirectSoundVoice::SetOutputBuffer (XREF save)
@@ -2888,6 +3054,20 @@ OOVPATable DSound_1_0_5849[] =
         XTL::EmuDirectSoundUseFullHRTF,
         #ifdef _DEBUG_TRACE
         "EmuDirectSoundUseFullHRTF"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound_SetEffectData_1_0_5849,
+        XTL::EmuIDirectSound8_SetEffectData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_SetEffectData"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetHeadroom_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetHeadroom"
         #endif
     },
 };
