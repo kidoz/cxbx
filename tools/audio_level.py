@@ -202,7 +202,13 @@ def _guid(text: str) -> GUID:
 
 def _check(hr: int, what: str) -> None:
     if hr < 0:
-        raise AudioCaptureError(f"{what} failed: HRESULT 0x{hr & 0xFFFFFFFF:08X}")
+        code = hr & 0xFFFFFFFF
+        detail = (
+            " (RPC_S_DUPLICATE_ENDPOINT, Windows reported a duplicate endpoint)"
+            if code == 0x800706CC
+            else ""
+        )
+        raise AudioCaptureError(f"{what} failed: HRESULT 0x{code:08X}{detail}")
 
 
 # typeshed only describes the from-address form of WINFUNCTYPE; this is its

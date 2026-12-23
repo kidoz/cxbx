@@ -44,6 +44,22 @@ def wav_format(data: bytes) -> tuple[int, int, int, int]:
     return tag, channels, rate, bits
 
 
+class CaptureErrorTests(unittest.TestCase):
+    def test_duplicate_endpoint_keeps_the_failing_operation_and_hresult(self) -> None:
+        with self.assertRaisesRegex(
+            audio_level.AudioCaptureError,
+            "Activate failed: HRESULT 0x800706CC .*RPC_S_DUPLICATE_ENDPOINT",
+        ):
+            audio_level._check(0x800706CC - (1 << 32), "Activate")
+
+    def test_other_errors_and_success(self) -> None:
+        with self.assertRaisesRegex(
+            audio_level.AudioCaptureError, "^Open failed: HRESULT 0x80004005$"
+        ):
+            audio_level._check(0x80004005 - (1 << 32), "Open")
+        audio_level._check(1, "Open")
+
+
 class FormatTests(unittest.TestCase):
     def test_pcm16_waveformatex(self) -> None:
         blob = struct.pack("<HHIIHHH", 1, 2, 48000, 48000 * 4, 4, 16, 0)
