@@ -34,6 +34,26 @@ if not build_host_asan
   test('host-input-translation', host_input_test)
 endif
 
+# The stale-record walk of the vectored exception handler's SEH chain
+# repair.
+host_seh_chain_policy_test = executable(
+  'host_seh_chain_policy_test',
+  'seh_chain_policy.cpp',
+  include_directories : cxbx_krnl_inc,
+  install : false,
+)
+
+if build_host_asan
+  test('host-seh-chain-policy', host_seh_chain_policy_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-seh-chain-policy', host_seh_chain_policy_test)
+  host_image_alias_test = executable('host_image_alias_test',
+    'image_alias.cpp', '../../src/cxbx/src/hle/kernel/image_alias.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+    install : false)
+  test('host-image-alias', host_image_alias_test)
+endif
+
 host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
   include_directories : [cxbx_public_inc, include_directories('../../src/cxbx/src/hle/runtime')],
   install : false)
@@ -726,17 +746,6 @@ host_system_memory_arena_test = executable(
 )
 
 test('host-system-memory-arena', host_system_memory_arena_test)
-
-# The stale-record walk of the vectored exception handler's SEH chain
-# repair.
-host_seh_chain_policy_test = executable(
-  'host_seh_chain_policy_test',
-  'seh_chain_policy.cpp',
-  include_directories : cxbx_krnl_inc,
-  install : false,
-)
-
-test('host-seh-chain-policy', host_seh_chain_policy_test)
 
 if not build_host_asan
   host_fs_content_swap_policy_test = executable(

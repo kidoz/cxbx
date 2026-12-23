@@ -54,6 +54,7 @@ namespace xboxkrnl
 #include "core/nvnet.h"
 #include "contiguous_alias.h"
 #include "runtime_options.h"
+#include "runtime_log.h"
 #include "usb_ohci.h"
 #include "nv2a_presentation.h"
 #include "core/vertex_shader_translator.h"
@@ -92,8 +93,6 @@ namespace XTL
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
-#include <io.h>
 #include <limits>
 #include <tlhelp32.h>
 #include <vector>
@@ -166,71 +165,6 @@ static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader);
 static void EmuInstallFakeKernelImage();
 static void EmuXRefFailure();
 static int ExitException(LPEXCEPTION_POINTERS e);
-static void EmuConfigureLogFile();
-
-static bool EmuGetLogFile(char* szLogFile, DWORD dwLogFileSize)
-{
-    DWORD dwLogFile = GetEnvironmentVariable("CXBX_LOG_FILE", szLogFile, dwLogFileSize);
-
-    return dwLogFile != 0 && dwLogFile < dwLogFileSize;
-}
-
-static void EmuRedirectStdStream(DWORD StdHandle, int FileDescriptor, FILE* Stream, const char* Path, DWORD CreationDisposition)
-{
-    HANDLE hFile = CreateFile(Path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CreationDisposition, FILE_ATTRIBUTE_NORMAL, NULL);
-
-    if(hFile == INVALID_HANDLE_VALUE)
-    {
-        return;
-    }
-
-    if(CreationDisposition == OPEN_ALWAYS)
-    {
-        SetFilePointer(hFile, 0, NULL, FILE_END);
-    }
-
-    int NewDescriptor = _open_osfhandle((intptr_t)hFile, _O_TEXT);
-
-    if(NewDescriptor < 0)
-    {
-        CloseHandle(hFile);
-        return;
-    }
-
-    if(_dup2(NewDescriptor, FileDescriptor) == 0)
-    {
-        SetStdHandle(StdHandle, (HANDLE)_get_osfhandle(FileDescriptor));
-        if(getenv("CXBX_LOG_UNBUFFERED") != NULL)
-        {
-            setvbuf(Stream, NULL, _IONBF, 0);
-        }
-        else
-        {
-            setvbuf(Stream, NULL, _IOFBF, 64 * 1024);
-        }
-    }
-
-    if(NewDescriptor != FileDescriptor)
-    {
-        _close(NewDescriptor);
-    }
-}
-
-static void EmuConfigureLogFile()
-{
-    char szLogFile[260];
-
-    if(EmuGetLogFile(szLogFile, sizeof(szLogFile)))
-    {
-        EmuRedirectStdStream(STD_OUTPUT_HANDLE, 1, stdout, szLogFile, OPEN_ALWAYS);
-        EmuRedirectStdStream(STD_ERROR_HANDLE, 2, stderr, szLogFile, OPEN_ALWAYS);
-        return;
-    }
-
-    EmuRedirectStdStream(STD_OUTPUT_HANDLE, 1, stdout, "NUL", OPEN_EXISTING);
-    EmuRedirectStdStream(STD_ERROR_HANDLE, 2, stderr, "NUL", OPEN_EXISTING);
-}
-
 static bool EmuTryEmulateRdmsr(LPEXCEPTION_POINTERS e)
 {
     if(e->ExceptionRecord->ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)

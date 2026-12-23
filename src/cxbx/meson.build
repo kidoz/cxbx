@@ -417,6 +417,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/device_interrupt.cpp',
   'src/hle/kernel/system_memory_reservation.cpp',
   'src/hle/kernel/kernel_emulation.cpp',
+  'src/hle/kernel/image_alias.cpp',
   include_directories : [
     cxbx_win32_inc,
     cxbx_krnl_inc,
@@ -700,6 +701,7 @@ cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
   'src/hle/runtime/runtime_options.cpp',
+  'src/hle/runtime/runtime_log.cpp',
   'src/hle/runtime/usb_ohci.cpp',
   include_directories : openxdk_inc,
   dependencies : [

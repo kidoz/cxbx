@@ -80,6 +80,7 @@ namespace NtDll
 #include "core/usb_options.h"
 #include "device_interrupt.h"
 #include "system_memory_reservation.h"
+#include "image_alias.h"
 #include "shared_runtime_state.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -9803,73 +9804,6 @@ extern "C" VOID NTAPI EmuMmUnmapIoSpace(
 }
 
 // ******************************************************************
-// ******************************************************************
-// * XBE-image virtual-memory aliasing.
-// *
-// * On real hardware the running XBE occupies plain committed RAM, so a title
-// * may NtFreeVirtualMemory its own image and re-NtAllocateVirtualMemory the
-// * same range. The EvolutionX dashboard does exactly that: it inflates its
-// * packed image into a MEM_TOP_DOWN buffer, relocates a 0x12F-byte stub high,
-// * frees the image at 0x10000, re-reserves base..SizeOfImage (of the LARGER
-// * unpacked image), copies itself back and jumps to the unpacked entry --
-// * any allocation failure is answered with HalReturnToFirmware(4).
-// *
-// * Under this HLE the image is the loaded PE module itself (the XBE is
-// * converted to default.exe with ImageBase == dwBaseAddr), so the host
-// * refuses to release or re-reserve those pages and such titles fatal out
-// * before running. Emulate logical success piecewise across the request:
-// *   - MEM_FREE pieces are genuinely allocated at their fixed address;
-// *   - module/image-backed pieces already exist -- make them writable (the
-// *     title is about to overwrite them with its own copy) and report them
-// *     as allocated. Contents are preserved, matching the in-place
-// *     self-reload these loaders perform;
-// *   - already-committed private pieces are aliased the same way, loudly,
-// *     since on hardware that address space would have belonged to the
-// *     title anyway.
-// ******************************************************************
-static bool EmuTouchesXbeImage(ULONG Base, ULONG Size)
-{
-    if(g_pXbeHeader == NULL || g_pXbeHeader->dwSizeofImage == 0)
-        return false;
-
-    ULONG ImageBase = g_pXbeHeader->dwBaseAddr;
-    ULONG ImageEnd = ImageBase + g_pXbeHeader->dwSizeofImage;
-
-    // The generated module deliberately spans past the XBE image (its final
-    // section is padded across the low guest window so host artifacts cannot
-    // squat there); requests over that padding are the guest exercising
-    // address space it owns on hardware, so alias them too. Snapshot the
-    // extent from VirtualQuery, not the PE header -- a self-relocating title
-    // overwrites the header at the image base with its own.
-    // (The XBE converts to a PE whose ImageBase == dwBaseAddr, so the module
-    // extent is walked from the XBE base itself -- GetModuleHandle(NULL) is
-    // unusable here because PEB.ImageBaseAddress is redirected to a header
-    // copy once the guest may overwrite the real one.)
-    {
-        static ULONG s_ModuleEnd = 0;
-        if(s_ModuleEnd == 0)
-        {
-            MEMORY_BASIC_INFORMATION Info;
-            ULONG Cursor = ImageBase;
-            while(VirtualQuery((PVOID)Cursor, &Info, sizeof(Info)) != 0 &&
-                  Info.State != MEM_FREE && Info.Type == MEM_IMAGE &&
-                  (ULONG)Info.AllocationBase == ImageBase)
-                Cursor = (ULONG)Info.BaseAddress + Info.RegionSize;
-            s_ModuleEnd = Cursor;
-        }
-        if(s_ModuleEnd > ImageEnd)
-            ImageEnd = s_ModuleEnd;
-    }
-
-    if(Base >= ImageEnd || Base + Size < Base)
-        return false;
-
-    // Size 0 means "the whole allocation" for NtFreeVirtualMemory; otherwise
-    // require genuine overlap with the image.
-    return Size == 0 ? Base >= ImageBase : Base + Size > ImageBase;
-}
-
-// ******************************************************************
 // * Host PE-header repair.
 // *
 // * Host thread creation parses the running exe's PE header (MZ stub,
@@ -9908,91 +9842,6 @@ static void EmuRepairHostPeHeader(void)
     fflush(stdout);
 }
 
-static NTSTATUS EmuAliasXbeImageAllocation(ULONG Base, ULONG Size,
-                                           DWORD AllocationType, DWORD Protect)
-{
-    ULONG End = Base + Size;
-
-    for(ULONG Cursor = Base; Cursor < End;)
-    {
-        MEMORY_BASIC_INFORMATION Info;
-        if(VirtualQuery((PVOID)Cursor, &Info, sizeof(Info)) == 0)
-            return (NTSTATUS)0xC0000018L; // STATUS_CONFLICTING_ADDRESSES
-
-        ULONG RegionEnd = (ULONG)Info.BaseAddress + Info.RegionSize;
-        ULONG PieceEnd = RegionEnd < End ? RegionEnd : End;
-
-        if(Info.State == MEM_FREE)
-        {
-            PVOID PieceBase = (PVOID)Cursor;
-            ULONG PieceSize = PieceEnd - Cursor;
-            // MEM_TOP_DOWN is meaningless with a fixed base; a fresh piece
-            // must be reserved even when the guest only asked to commit.
-            NTSTATUS PieceStatus = NtDll::NtAllocateVirtualMemory(
-                GetCurrentProcess(), &PieceBase, 0, &PieceSize,
-                (AllocationType & ~MEM_TOP_DOWN) | MEM_RESERVE, Protect);
-            if(PieceStatus < 0)
-            {
-                printf("EmuKrnl (0x%X): XBE-image alias: free piece 0x%.08X+0x%X "
-                       "failed with 0x%.08X.\n",
-                       GetCurrentThreadId(), Cursor, PieceEnd - Cursor, PieceStatus);
-                fflush(stdout);
-                return PieceStatus;
-            }
-        }
-        else if(Info.State == MEM_RESERVE)
-        {
-            // Reserved-but-uncommitted pages (e.g. the unused reserve of a
-            // thread stack inside the requested range) accept a fixed-base
-            // commit with no granularity constraint.
-            PVOID PieceBase = (PVOID)Cursor;
-            ULONG PieceSize = PieceEnd - Cursor;
-            NTSTATUS PieceStatus = NtDll::NtAllocateVirtualMemory(
-                GetCurrentProcess(), &PieceBase, 0, &PieceSize,
-                MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-            if(PieceStatus < 0)
-            {
-                printf("EmuKrnl (0x%X): XBE-image alias: reserved piece 0x%.08X+0x%X "
-                       "failed to commit with 0x%.08X.\n",
-                       GetCurrentThreadId(), Cursor, PieceEnd - Cursor, PieceStatus);
-                fflush(stdout);
-                return PieceStatus;
-            }
-        }
-        else
-        {
-            DWORD OldProtect;
-            if(!VirtualProtect((PVOID)Cursor, PieceEnd - Cursor,
-                               PAGE_EXECUTE_READWRITE, &OldProtect))
-            {
-                char MappedName[MAX_PATH] = "";
-                if(Info.Type == MEM_MAPPED)
-                    GetMappedFileNameA(GetCurrentProcess(), (PVOID)Cursor,
-                                       MappedName, sizeof(MappedName));
-                printf("EmuKrnl (0x%X): XBE-image alias: could not unprotect "
-                       "piece 0x%.08X+0x%X (type=0x%X state=0x%X protect=0x%X \"%s\").\n",
-                       GetCurrentThreadId(), Cursor, PieceEnd - Cursor,
-                       (unsigned)Info.Type, (unsigned)Info.State,
-                       (unsigned)Info.Protect, MappedName);
-                fflush(stdout);
-                return (NTSTATUS)0xC0000018L; // STATUS_CONFLICTING_ADDRESSES
-            }
-            if(Info.Type != MEM_IMAGE)
-            {
-                printf("EmuKrnl (0x%X): XBE-image alias: WARNING handing "
-                       "non-image piece 0x%.08X+0x%X (type=0x%X) to the guest.\n",
-                       GetCurrentThreadId(), Cursor, PieceEnd - Cursor,
-                       (unsigned)Info.Type);
-                fflush(stdout);
-            }
-        }
-
-        Cursor = PieceEnd;
-    }
-
-    return STATUS_SUCCESS;
-}
-
 // ******************************************************************
 // * 0x00B8 - NtAllocateVirtualMemory
 // ******************************************************************
@@ -10027,17 +9876,14 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
 
     NTSTATUS ret = NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
-    // Module-backed XBE image pages cannot be re-reserved or re-committed on
-    // the host; satisfy overlapping requests piecewise instead (see the
-    // XBE-image aliasing note above EmuTouchesXbeImage).
-    if(ret < 0 && BaseAddress != NULL && AllocationSize != NULL &&
-       *AllocationSize != 0 &&
-       EmuTouchesXbeImage((ULONG)*BaseAddress, *AllocationSize))
+    // A null requested address means the host chooses a location. Only
+    // fixed requests inside the converted image may use the reload path.
+    if(ret < 0 && RequestedSize && g_pXbeHeader &&
+       cxbx::kernel::IsImageAlias(g_pXbeHeader->dwBaseAddr, RequestedBase, RequestedSize))
     {
-        ULONG Base = (ULONG)*BaseAddress & ~0xFFF;
-        ULONG Size = (((ULONG)*BaseAddress + *AllocationSize + 0xFFF) & ~0xFFF) - Base;
-
-        NTSTATUS alias = EmuAliasXbeImageAllocation(Base, Size, AllocationType, Protect);
+        const ULONG Base = RequestedBase & ~0xFFFu;
+        const ULONG Size = ((RequestedBase + RequestedSize + 0xFFFu) & ~0xFFFu) - Base;
+        const NTSTATUS alias = cxbx::kernel::AliasImageAllocation(g_pXbeHeader->dwBaseAddr, Base, Size, AllocationType, Protect);
 
         printf("EmuKrnl (0x%X): NtAllocateVirtualMemory aliased XBE image range "
                "0x%.08X+0x%X (type=0x%X, host status 0x%.08X) -> 0x%.08X.\n",
@@ -11195,10 +11041,10 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
 
     // Module-backed XBE image pages cannot be released on the host; report a
     // logical free so self-relocating loaders proceed (see the XBE-image
-    // aliasing note above EmuIsXbeImageRange). The pages stay mapped, which
+    // image_alias.cpp). The pages stay mapped, which
     // the paired NtAllocateVirtualMemory alias then hands back.
     if(ret < 0 && BaseAddress != NULL && FreeSize != NULL &&
-       EmuTouchesXbeImage((ULONG)*BaseAddress, *FreeSize))
+       g_pXbeHeader && cxbx::kernel::IsImageAlias(g_pXbeHeader->dwBaseAddr, (ULONG)*BaseAddress, *FreeSize))
     {
         printf("EmuKrnl (0x%X): NtFreeVirtualMemory aliased XBE image range "
                "0x%.08X+0x%X (type=0x%X, host status 0x%.08X) -> success.\n",
