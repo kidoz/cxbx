@@ -29,6 +29,28 @@ Temporary launches use separate directories. Save data and per-title caches
 outlive the child. Saving a disc's XBE separately switches its data directory
 to the new location. See [launcher behavior](../reference/launcher.md).
 
+## Isolation options
+
+The job object controls the guest lifetime. The launcher and guest both
+process title data. When separation from the host is required, place the
+whole launcher and its inputs in a disposable virtual machine. Keep input
+media read-only, save to a private writable directory inside the VM, and
+disable networking, clipboard sharing and writable host shares. Export only
+reviewed results. Check graphics, input and sound inside that environment
+before using it for compatibility measurements.
+
+[Windows Sandbox](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/)
+is a candidate for short sessions. Its [configuration settings](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
+need explicit changes for networking and clipboard redirection. A dedicated VM
+is a better fit for persistent saves or a repeatable driver configuration.
+Neither environment was validated for CXBX here.
+
+A future [AppContainer](https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation)
+launcher would need explicit access to title files, private storage and the
+launch mapping. Test startup, rendering, audio, input, failure cleanup and
+access denial outside the selected directories before offering that mode.
+It would still leave launcher-side document parsing outside the guest boundary.
+
 ## Verification
 
 A successful game launch establishes compatibility only for the path tested.
