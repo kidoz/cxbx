@@ -28,6 +28,7 @@ class Presentation
     Presentation(MapSpan map, BlockBase block) : map_(map), block_(block) {}
     bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height);
     void Flush();
+    void FlushBeforeOverwrite(Address destination, Address bytes);
     void WaitForFlip();
     void MarkDraw(unsigned colorMask)
     {

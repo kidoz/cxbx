@@ -19,6 +19,19 @@ ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint
     return { width, (std::min)(height ? height : 480u, 2048u), pitch };
 }
 
+// A validated AA resolve replaces the entire scanout range in guest RAM.
+// The GPU image remains live. Only its redundant copy to RAM can be skipped.
+void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
+{
+    if(target_.Host == destination && target_.Pitch &&
+       static_cast<unsigned>(target_.Height) <= bytes / target_.Pitch)
+    {
+        target_ = {};
+        return;
+    }
+    Flush();
+}
+
 // Native push buffers can alternate between the display and smaller
 // render targets. Complete the old color image in guest memory before
 // resolving texture inputs for the next surface or presenting a flip.

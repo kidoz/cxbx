@@ -1738,7 +1738,7 @@ static void EmuNv2aClearSurface(ULONG Flags);
 static void EmuNv2aPresentColorSurface();
 static void EmuNv2aTrackAaColorSurface(ULONG Host, ULONG Pitch,
                                        ULONG Width, ULONG Height);
-static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress);
+static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress);
 static void EmuNv2aInvalidateSampler(ULONG Stage);
 static void EmuNv2aInvalidateFrameSamplers();
 static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size);
@@ -5800,8 +5800,10 @@ static void EmuNv2aPresentColorSurface()
     g_EmuNv2aScanoutAddress = EmuContiguousBlockBase(Address, &blockSize) != 0
                                   ? Address
                                   : Address & 0x0FFFFFFF;
-    g_EmuPresentation.Flush();
-    EmuNv2aResolveAaColorSurface(g_EmuNv2aScanoutAddress);
+    if(!EmuNv2aResolveAaColorSurface(g_EmuNv2aScanoutAddress))
+    {
+        g_EmuPresentation.Flush();
+    }
     EmuNv2aDumpScanout(g_EmuNv2aScanoutAddress);
 
     // Frame boundary for the draw-debug aids: next frame, draw indices restart.
@@ -5855,13 +5857,13 @@ static void EmuNv2aTrackAaColorSurface(ULONG Host, ULONG Pitch,
     g_EmuNv2aAaColorSurface.Valid = true;
 }
 
-static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
+static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
 {
     const EmuNv2aAaColorSurface& Source = g_EmuNv2aAaColorSurface;
     if(!Source.Valid || Source.Frame != g_EmuNv2aDebugFrame ||
        Source.Address == DestinationAddress)
     {
-        return;
+        return false;
     }
 
     const ULONG DestinationHost = EmuNv2aHostPointer(DestinationAddress);
@@ -5875,7 +5877,7 @@ static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
     if(DestinationHost == 0 || Source.Width == 0 || DestinationWidth == 0 ||
        Height == 0)
     {
-        return;
+        return false;
     }
 
     ULONG SourceBlockSize = 0;
@@ -5893,7 +5895,19 @@ static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
        DestinationEnd > static_cast<ULONGLONG>(DestinationBlock) +
                             DestinationBlockSize)
     {
-        return;
+        return false;
+    }
+
+    // Finish the AA source before reading it. A pending scanout copy
+    // can be omitted only when the clear below overwrites it completely
+    // and the source cannot alias any of the replaced bytes.
+    if(SourceEnd <= DestinationHost || DestinationEnd <= Source.Host)
+    {
+        g_EmuPresentation.FlushBeforeOverwrite(DestinationHost, DestinationPitch * 480);
+    }
+    else
+    {
+        g_EmuPresentation.Flush();
     }
 
     BYTE* Destination = reinterpret_cast<BYTE*>(
@@ -5917,6 +5931,7 @@ static void EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
         fflush(stdout);
         ++ResolveLogCount;
     }
+    return true;
 }
 
 // Read the Phase 0 raster gate once. CXBX_NV2A_RASTER=1 turns on the pixel path;

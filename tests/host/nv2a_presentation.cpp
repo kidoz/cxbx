@@ -121,5 +121,29 @@ int main()
     presenter.Flush();
     if(readbacks != 2)
         return 8;
+    // A full scanout overwrite makes the prior guest copy redundant.
+    // A partial overwrite or a different surface must still flush it.
+    if(!presenter.Bind(surface, base, 320, 240))
+    {
+        return 9;
+    }
+    presenter.MarkDraw(15);
+    presenter.FlushBeforeOverwrite(base, 1280 * 240);
+    if(readbacks != 2 || presenter.Host() || !presenter.Bind(surface, base, 320, 240))
+    {
+        return 10;
+    }
+    presenter.MarkDraw(15);
+    presenter.FlushBeforeOverwrite(base, 1280 * 240 - 1);
+    if(readbacks != 3 || !presenter.Bind(surface, base, 320, 240))
+    {
+        return 11;
+    }
+    presenter.MarkDraw(15);
+    presenter.FlushBeforeOverwrite(base + 4, bytes);
+    if(readbacks != 4 || presenter.Host())
+    {
+        return 12;
+    }
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }
