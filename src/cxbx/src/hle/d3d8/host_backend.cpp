@@ -487,14 +487,15 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
                             unsigned int texCoordOffset,
                             const void* indexData, unsigned int indexCount,
                             int vertexOffset, unsigned int texCoordSets,
-                            unsigned int fogOffset)
+                            unsigned int fogOffset,
+                            unsigned int specularOffset)
 {
     if(HostBackendRenders())
     {
         vulkan::RendererDrawIndexed(primitiveType, primitiveCount, vertexData,
                                     vertexCount, stride, diffuseOffset,
                                     texCoordOffset, indexData, indexCount,
-                                    vertexOffset, texCoordSets, fogOffset);
+                                    vertexOffset, texCoordSets, fogOffset, specularOffset);
     }
 }
 

@@ -3873,7 +3873,8 @@ bool RendererDrawIndexed(unsigned int primitiveType,
                          unsigned int diffuseOffset,
                          unsigned int texCoordOffset, const void* indexData,
                          unsigned int indexCount, int vertexOffset,
-                         unsigned int texCoordSets, unsigned int fogOffset)
+                         unsigned int texCoordSets, unsigned int fogOffset,
+                         unsigned int specularOffset)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.draw };
@@ -3915,7 +3916,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     // RecordDrawState may itself submit on vertex/constant-ring exhaustion.
     VkDeviceSize offset = 0;
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
-                        texCoordSets, fogOffset, kNoSpecular, kNoSprite, vertexData,
+                        texCoordSets, fogOffset, specularOffset, kNoSprite, vertexData,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
                         &offset))
     {

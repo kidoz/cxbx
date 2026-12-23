@@ -132,6 +132,30 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "index") == 0)
     {
+        // The raw indexed path must deliver the lighting program's oD1.
+        auto lit = Quad(72, 8, Red);
+        std::array<std::uint32_t, 60> shader{};
+        shader[53] = 1;
+        shader[8] = 5;
+        shader[9] = 0x1500;
+        vk::RendererSetPixelShader(shader.data());
+        std::array<cxbx::d3d8::RawRasterVertex, 6> raw{};
+        for(unsigned i = 0; i < lit.size(); ++i)
+        {
+            raw[i].X = lit[i].x;
+            raw[i].Y = lit[i].y;
+            raw[i].Rhw = 1;
+            raw[i].Color = Red;
+            raw[i].Secondary = 0x80123456;
+        }
+        using Raw = cxbx::d3d8::RawRasterVertex;
+        const std::uint16_t order[] = { 0, 1, 2, 1, 4, 2 };
+        if(!vk::RendererDrawIndexed(4, 2, raw.data(), raw.size(), sizeof(Raw),
+                                    offsetof(Raw, Color), offsetof(Raw, Tex), order, 6, 0,
+                                    4, offsetof(Raw, Fog), offsetof(Raw, Secondary)) ||
+           !Pixel(80, 16, 0x80123456, true))
+            return false;
+        vk::RendererSetPixelShader(nullptr);
         const auto quad = Quad(40, 8, Green);
         std::vector<std::uint16_t> indices;
         for(unsigned int i = 0; i < 22000; ++i)

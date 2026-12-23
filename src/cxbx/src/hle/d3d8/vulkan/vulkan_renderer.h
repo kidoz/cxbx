@@ -97,7 +97,8 @@ bool RendererDrawIndexed(unsigned int primitiveType, unsigned int primitiveCount
                          unsigned int stride, unsigned int diffuseOffset,
                          unsigned int texCoordOffset, const void* indexData,
                          unsigned int indexCount, int vertexOffset,
-                         unsigned int texCoordSets, unsigned int fogOffset);
+                         unsigned int texCoordSets, unsigned int fogOffset,
+                         unsigned int specularOffset = 0xFFFFFFFFu);
 
 // Target dimensions for callers that stage readback shadows.
 unsigned int RendererTargetWidth();

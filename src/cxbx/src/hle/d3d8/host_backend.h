@@ -107,7 +107,8 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
                             unsigned int texCoordOffset,
                             const void* indexData, unsigned int indexCount,
                             int vertexOffset, unsigned int texCoordSets,
-                            unsigned int fogOffset);
+                            unsigned int fogOffset,
+                            unsigned int specularOffset = 0xFFFFFFFFu);
 
 // Render target dimensions; false when the render path is not active.
 bool HostBackendTargetSize(unsigned int* width, unsigned int* height);
