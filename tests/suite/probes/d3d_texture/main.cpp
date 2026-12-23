@@ -121,6 +121,30 @@ void __cdecl main()
     D3DDevice_SetVertexData4f(D3DVSDE_VERTEX, 544.0f, 192.0f, 0.0f, 1.0f);
     D3DDevice_End();
 
+    // Keep the original mapping and binding. NestopiaX writes its next
+    // frame through this pointer, then draws with coordinates in texels.
+    if(tlr.pBits != NULL)
+    {
+        for(int y = 0; y < 8; y++)
+        {
+            DWORD* row = (DWORD*)((BYTE*)tlr.pBits + y * tlr.Pitch);
+            for(int x = 0; x < 8; x++)
+            {
+                row[x] = (x < 4) ? 0xFF00FF00 : 0xFFFF0000;
+            }
+        }
+        VERTEX updated[6];
+        for(int i = 0; i < 6; i++)
+        {
+            updated[i] = tris[i];
+            updated[i].y += 160.0f;
+            updated[i].u *= 8.0f;
+            updated[i].v *= 8.0f;
+        }
+        D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+        D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, updated, sizeof(VERTEX));
+    }
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -143,6 +167,8 @@ void __cdecl main()
             xt_chk_u32("d3d.im_px_right", COL_RIGHT & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 352, 128));
             xt_chk_u32("d3d.im_diffuse", 0x4080C0, read_pixel(lr.pBits, lr.Pitch, 480, 128));
+            xt_chk_u32("d3d.mapped_left", 0x00FF00, read_pixel(lr.pBits, lr.Pitch, 96, 288));
+            xt_chk_u32("d3d.mapped_right", 0xFF0000, read_pixel(lr.pBits, lr.Pitch, 160, 288));
             // Both paths must agree across the texture split and leave the gap untouched.
             xt_chk_u32("d3d.up_split_left", COL_LEFT & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 127, 100));

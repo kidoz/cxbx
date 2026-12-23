@@ -741,6 +741,41 @@ bool Run(const char* scenario, HWND window)
             return false;
         }
 
+        // A linear RGB565 image uses texel units under both wrap and clamp.
+        // At u=1.5 the second texel is sampled. A normalized repeat instead
+        // lands on the third texel, even if the cached pixels are identical.
+        std::array<std::uint16_t, 5> strip = { red565, 0x07E0, blue565, red565, red565 };
+        const auto sampleStrip = [&](bool linear, std::uint32_t expected)
+        {
+            auto quad = Quad(72, 8, 0xFFFFFFFFu);
+            for(auto& vertex : quad)
+            {
+                vertex.u = 1.5f;
+                vertex.v = 0.5f;
+            }
+            return vk::RendererSetTexture(0, &packedKey, strip.data(), sizeof(strip), 5, 1, 23,
+                                          nullptr, nullptr, linear) &&
+                   vk::RendererDrawUP(4, 2, quad.data(), sizeof(Vertex), offsetof(Vertex, color),
+                                      offsetof(Vertex, u), 0, NoAttribute) &&
+                   Pixel(80, 16, expected);
+        };
+        vk::RendererSetSamplerState(0, 0, 1);
+        if(!sampleStrip(true, Green) || !sampleStrip(false, Blue))
+        {
+            return false;
+        }
+        vk::RendererSetSamplerState(0, 0, 3);
+        if(!sampleStrip(true, Green))
+        {
+            return false;
+        }
+        strip[1] = blue565;
+        if(!sampleStrip(true, Blue))
+        {
+            return false;
+        }
+        vk::RendererSetSamplerState(0, 0, 1);
+
         // Reupload and resize a texture while earlier draws still reference
         // its previous contents. Each draw must retain its own sampled color.
         int textureKey = 0;

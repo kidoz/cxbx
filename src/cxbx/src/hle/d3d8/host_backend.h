@@ -124,7 +124,8 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            unsigned int width, unsigned int height,
                            unsigned int hostFormat,
                            const unsigned long* palette = nullptr,
-                           const unsigned long* offsets = nullptr);
+                           const unsigned long* offsets = nullptr,
+                           bool linearLayout = false);
 
 // d3d8 texture-stage state, one component at a time (types documented in
 // the renderer contract; mirrors the HLE deferred texture-state loop).

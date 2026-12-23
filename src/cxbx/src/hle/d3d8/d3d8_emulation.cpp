@@ -6828,6 +6828,7 @@ struct EmuLinearTextureRefresh
     DWORD dwHeight;
     DWORD dwBPP;
     bool alphaLuminance;
+    bool writableMapping = false;
 };
 
 static std::vector<EmuLinearTextureRefresh> g_EmuLinearTextureRefreshes;
@@ -6873,14 +6874,12 @@ static void EmuDiscardLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture)
     }
 }
 
-// The tracking entry of a registered linear texture whose guest block is
-// readable, else nullptr. (Device-created linear textures are tracked with a
-// null block, for texel-space coordinate normalization only.)
-// Created textures have layout metadata but no guest-backed refresh span.
-static const EmuLinearTextureRefresh* EmuLinearTextureLayout(
+// Device-created linear textures have no guest block. Their level-zero
+// mapping points directly into the host texture's CPU storage.
+static EmuLinearTextureRefresh* EmuLinearTextureLayout(
     XTL::IDirect3DBaseTexture8* pHostTexture)
 {
-    for(const auto& entry : g_EmuLinearTextureRefreshes)
+    for(auto& entry : g_EmuLinearTextureRefreshes)
     {
         if(entry.pHostTexture == pHostTexture)
             return &entry;
@@ -9270,11 +9269,29 @@ static XTL::IDirect3DBaseTexture8* EmuBoundHostTexture(DWORD stage)
                                             : nullptr;
 }
 
+static void EmuVulkanStageTextureUpload(DWORD Stage,
+                                        XTL::IDirect3DBaseTexture8* pBaseTexture8,
+                                        void* pGuestKey);
+
 static void EmuFlushBoundHostTextureLocks()
 {
     for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
     {
-        EmuFlushHostTextureLocks(g_EmuBoundHostTextures[stage]);
+        auto* texture = g_EmuBoundHostTextures[stage];
+        if(texture == nullptr)
+        {
+            continue;
+        }
+        EmuFlushHostTextureLocks(texture);
+
+        // A guest can bind once and keep writing through a level-zero
+        // mapping across draws. Let the backend compare the live pixels
+        // with its snapshot before sampling the device-created texture.
+        const auto* linear = EmuLinearTextureLayout(texture);
+        if(linear && !linear->pGuestData && linear->writableMapping)
+        {
+            EmuVulkanStageTextureUpload(stage, texture, g_EmuBoundGuestTextures[stage]);
+        }
     }
 }
 
@@ -9943,6 +9960,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     }
     XTL::D3DLOCKED_RECT locked = {};
 
+    const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
     // Keep byte texels intact for locks. P8 colors depend on the palette
     // bound to this stage, so expand the indices only at upload time.
     const auto upload = [&](const void* pixels, UINT pitch, UINT width, UINT height, UINT format)
@@ -9964,13 +9982,12 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 std::array<unsigned long, 256> colors{};
                 std::copy_n(g_EmuPalettes[Stage].begin(), colors.size(), colors.begin());
                 cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
-                                                  format, colors.data());
+                                                  format, colors.data(), nullptr, linear != nullptr);
                 return;
             }
             std::vector<DWORD> expanded;
             {
                 EmuDrawTimer expandTimer(g_FrameProfile.costs.expand);
-                const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
                 expanded.resize(count);
                 for(UINT row = 0; row < height; ++row)
                 {
@@ -9984,10 +10001,12 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 }
             }
             cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
-                                              width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8);
+                                              width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8,
+                                              nullptr, nullptr, linear != nullptr);
             return;
         }
-        cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height, format);
+        cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
+                                          format, nullptr, nullptr, linear != nullptr);
     };
 
     // A captured container serves the bind without touching the device
@@ -13469,6 +13488,15 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                     fflush(stdout);
                 }
 
+                if(SUCCEEDED(hRet) && pLink && pLink->dwLevel == 0 &&
+                   (NewFlags & D3DLOCK_READONLY) == 0)
+                {
+                    if(auto* linear = EmuLinearTextureLayout(pLink->pHostTexture))
+                    {
+                        linear->writableMapping = true;
+                    }
+                }
+
                 // A writable full lock of a swizzled texture level receives the
                 // title's Morton-order texels; mark it for unswizzling exactly
                 // like the texture-lock path.
@@ -13703,8 +13731,12 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     // Created linear textures already have stable CPU storage. A title can
     // keep writing through a lock across presents. Re-seeding a second copy
     // from the device on the next lock would erase those writes.
-    const auto* linear = EmuLinearTextureLayout(pTexture8);
+    auto* linear = EmuLinearTextureLayout(pTexture8);
     const bool createdLinear = linear != nullptr && linear->pGuestData == nullptr;
+    if(SUCCEEDED(hRet) && Level == 0 && !readOnly && createdLinear)
+    {
+        linear->writableMapping = true;
+    }
     if(SUCCEEDED(hRet) && Level == 0 && pRect == NULL &&
        !readOnly && !createdLinear &&
        !EmuD3DEnvironmentEnabled("CXBX_NO_TEXTURE_CONTAINER") &&

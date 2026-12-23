@@ -93,6 +93,7 @@ struct RendererTexture
     unsigned int depth = 1;
     bool cube = false;
     bool volume = false;
+    bool linearLayout = false;
     void* key = nullptr;
     unsigned long long lastUse = 0;
     bool uploaded = false;
@@ -3185,12 +3186,12 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
     }
 }
 
-// Linear render targets can be sampled in texels by pretransformed quads.
-// Require clamping on both axes to preserve normalized texture repeats.
+// Linear textures use texel coordinates even with wrapping enabled.
+// For render targets without layout metadata retain the clamp heuristic.
 // The single fixed-function UV set is broadcast to all active stages.
-static unsigned int RenderTargetTexelMask(const void* data, VkDeviceSize bytes,
-                                         unsigned int stride, unsigned int texCoordOffset,
-                                         unsigned int texCoordSets)
+static unsigned int TexelCoordinateMask(const void* data, VkDeviceSize bytes,
+                                        unsigned int stride, unsigned int texCoordOffset,
+                                        unsigned int texCoordSets)
 {
     if(texCoordSets != 0 || texCoordOffset > stride - 8)
     {
@@ -3203,8 +3204,10 @@ static unsigned int RenderTargetTexelMask(const void* data, VkDeviceSize bytes,
         {
             return mode == 3 || mode == 5; // CLAMP or Xbox CLAMPTOEDGE
         };
-        if(g_R.stageOverrideView[stage] != VK_NULL_HANDLE &&
-           clamps(g_R.stageAddressU[stage]) && clamps(g_R.stageAddressV[stage]))
+        const auto* texture = g_R.stageTexture[stage];
+        if((texture && texture->linearLayout) ||
+           (g_R.stageOverrideView[stage] != VK_NULL_HANDLE &&
+            clamps(g_R.stageAddressU[stage]) && clamps(g_R.stageAddressV[stage])))
         {
             mask |= 1u << stage;
         }
@@ -3710,7 +3713,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     stageConstants[18] = g_R.alphaRef;
     // extra.w packs the stage texture modes: bits 0..3 cube sampling,
     // bits 4..7 shadow-map sampling, bits 8..10 the D3DRS_SHADOWFUNC
-    // comparison, bits 11..14 volume sampling and 15..18 render-target texels.
+    // comparison, bits 11..14 volume sampling and 15..18 texel coordinates.
     unsigned int shadowMask = 0;
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
@@ -3722,7 +3725,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     stageConstants[19] = g_R.stageCubeMask | (shadowMask << 4u) |
                          ((g_R.shadowFunc & 7u) << 8u) |
                          ((g_R.stageVolumeMask & 0xFu) << 11u) |
-                         (RenderTargetTexelMask(data, bytes, stride, texCoordOffset, texCoordSets) << 15u);
+                         (TexelCoordinateMask(data, bytes, stride, texCoordOffset, texCoordSets) << 15u);
     // The vertex range [0,100] overlaps these bytes, so the call's
     // stageFlags must include the vertex stage as well.
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
@@ -3970,7 +3973,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int pitch, unsigned int width,
                         unsigned int height, unsigned int hostFormat,
                         const unsigned long* palette,
-                        const unsigned long* offsets)
+                        const unsigned long* offsets, bool linearLayout)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.texture };
@@ -4031,6 +4034,11 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                             !entry->cube && !entry->volume && entry->width == width &&
                             entry->height == height && entry->hostFormat == hostFormat &&
                             entry->source.size() == snapshotBytes;
+    // The guest layout can change even on a cache hit with identical bytes.
+    if(comparable)
+    {
+        entry->linearLayout = linearLayout;
+    }
     // A rebind before the next draw supersedes the pending contents.
     // The source snapshot still describes the image used by prior draws.
     if(entry != nullptr && g_R.pendingTexture == entry)
@@ -4322,6 +4330,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         entry->source.clear();
     }
     entry->uploaded = true;
+    entry->linearLayout = linearLayout;
     entry->lastUse = ++g_R.textureUseCounter;
     g_R.stageTexture[stage] = entry;
     g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
