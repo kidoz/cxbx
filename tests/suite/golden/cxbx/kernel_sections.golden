@@ -1,0 +1,30 @@
+#suite xbox-conformance v1
+#probe kernel_sections
+CHK xe.dedicated_section PASS
+CHK xe.preloaded PASS
+CHK xe.original PASS
+CHK xe.load PASS
+CHK xe.load.count PASS
+CHK xe.load.head PASS
+CHK xe.load.tail PASS
+CHK xe.unload PASS
+CHK xe.unload.count PASS
+CHK xe.retained PASS
+CHK xe.final PASS
+CHK xe.final.count PASS
+CHK xe.final.head PASS
+CHK xe.final.tail PASS
+CHK xe.underflow PASS
+CHK xe.reload PASS
+CHK xe.reload.count PASS
+CHK xe.reload.head PASS
+CHK xe.reload.tail PASS
+CHK xe.restored PASS
+CHK sse.allocated PASS
+CHK sse.movss PASS
+CHK sse.neighbor PASS
+CHK movs.copied PASS
+CHK movs.source PASS
+CHK movs.target PASS
+CHK movs.count PASS
+#result kernel_sections verdict=PASS checks=27 fail=0

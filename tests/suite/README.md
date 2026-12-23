@@ -293,6 +293,7 @@ after locking the backbuffer.
 | `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll on dispatcher objects and NT handles, winning index, signal consumption and preservation |
 | `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |
 | `kernel_hal` | kernel HLE (HAL) | Interrupt vectors and IRQL, stack balance on secure tray eject, SMC tray, AV pack and scratch byte, EEPROM reads and missing-device status |
+| `kernel_sections` | Kernel HLE (Xe) | Section references, shared page counts, unload and reload data, MOVSS and MOVS through the physical alias |
 | `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |
 | `kernel_thread` | kernel HLE (threading) | `KeGetCurrentThread`, event lifecycle (`KeInitializeEvent`/`Set`/`Reset`), non-blocking `KeWaitForSingleObject`, `KeDelayExecutionThread`; documents the `PsCreateSystemThread` spawn gap (spawned threads get no Xbox FS selector on Cxbx) |
 | `kernel_pci` | kernel HLE (PCI) | `HalReadWritePCISpace` reads the boot-time PCI configuration space: identity, BARs, interrupt lines and steering of the chipset's functions, absent functions as all ones, byte/word lanes, odd lengths, register wrap, read-only identity, refused NULL and zero-length buffers |

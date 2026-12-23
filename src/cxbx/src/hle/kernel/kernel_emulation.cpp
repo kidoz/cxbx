@@ -75,6 +75,7 @@ namespace NtDll
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
 #include "file_handles.h"
+#include "xbe_sections.h"
 #include "display_interrupt.h"
 #include "../runtime/contiguous_alias.h"
 #include "../runtime/runtime_options.h"
@@ -12556,24 +12557,22 @@ extern "C" NTSTATUS NTAPI EmuXeLoadSection(PVOID Section)
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("EmuKrnl (0x%lX): XeLoadSection section=%p compatibility no-op.\n",
-           GetCurrentThreadId(), Section);
+    const bool loaded = EmuChangeSectionReference(Section, true);
 
     EmuSwapFS(); // Xbox FS
 
-    return (Section != NULL) ? STATUS_SUCCESS : EmuStatusInvalidParameter;
+    return loaded ? STATUS_SUCCESS : EmuStatusInvalidParameter;
 }
 
 extern "C" NTSTATUS NTAPI EmuXeUnloadSection(PVOID Section)
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("EmuKrnl (0x%lX): XeUnloadSection section=%p compatibility no-op.\n",
-           GetCurrentThreadId(), Section);
+    const bool unloaded = EmuChangeSectionReference(Section, false);
 
     EmuSwapFS(); // Xbox FS
 
-    return (Section != NULL) ? STATUS_SUCCESS : EmuStatusInvalidParameter;
+    return unloaded ? STATUS_SUCCESS : EmuStatusInvalidParameter;
 }
 
 // ******************************************************************

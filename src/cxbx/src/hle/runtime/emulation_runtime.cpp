@@ -61,6 +61,7 @@ namespace xboxkrnl
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
 #include "hw/console_settings.h"
+#include "../kernel/xbe_sections.h"
 #include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
 #include "hw/nv2a_pfifo.h"
@@ -10775,20 +10776,28 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
             return true;
         }
 
-        if(AccessType == 1 && Instruction[0] == 0xF3 &&
-           (Instruction[1] == 0xA5 || Instruction[1] == 0xA4) &&
-           FaultAddress == e->ContextRecord->Edi)
+        const bool repeat = Instruction[0] == 0xF3;
+        const auto opcode = Instruction[repeat ? 1 : 0];
+        if((opcode == 0xA5 || opcode == 0xA4) &&
+           ((AccessType == 1 && FaultAddress == e->ContextRecord->Edi) ||
+            (AccessType == 0 && FaultIsPhysicalMap && FaultAddress == e->ContextRecord->Esi)))
         {
-            ULONG Count = e->ContextRecord->Ecx;
-            ULONG Size = Instruction[1] == 0xA5 ? 4 : 1;
+            ULONG Count = repeat ? e->ContextRecord->Ecx : 1;
+            ULONG Size = opcode == 0xA5 ? 4 : 1;
             ULONG SourceAddress = e->ContextRecord->Esi;
             bool DirectionDown = (e->ContextRecord->EFlags & 0x400) != 0;
 
-            if(!EmuCopyToPhysicalMapRepeated(FaultAddress, SourceAddress, Count, Size, DirectionDown))
+            const ULONG destination = e->ContextRecord->Edi;
+            if(!EmuCopyToPhysicalMapRepeated(destination, SourceAddress, Count, Size, DirectionDown))
+            {
                 return false;
+            }
 
             ULONG TotalSize = Count * Size;
-            e->ContextRecord->Ecx = 0;
+            if(repeat)
+            {
+                e->ContextRecord->Ecx = 0;
+            }
             if(DirectionDown)
             {
                 e->ContextRecord->Edi -= TotalSize;
@@ -10799,15 +10808,34 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 e->ContextRecord->Edi += TotalSize;
                 e->ContextRecord->Esi += TotalSize;
             }
-            e->ContextRecord->Eip += 2;
+            e->ContextRecord->Eip += repeat ? 2 : 1;
 
             if(LogAccess)
             {
-                printf("Emu (0x%lX): Emulated physical rep movs%c 0x%.08lX <- 0x%.08lX count 0x%.08lX.\n",
-                       GetCurrentThreadId(), Size == 4 ? 'd' : 'b', FaultAddress, SourceAddress, Count);
+                printf("Emu (0x%lX): Emulated physical %smovs%c 0x%.08lX <- 0x%.08lX count 0x%.08lX.\n",
+                       GetCurrentThreadId(), repeat ? "rep " : "", Size == 4 ? 'd' : 'b',
+                       destination, SourceAddress, Count);
                 fflush(stdout);
             }
 
+            return true;
+        }
+
+        // MOVSS m32, xmm. Only the low lane is stored, even at a page edge.
+        if(AccessType == 1 && Instruction[0] == 0xF3 &&
+           Instruction[1] == 0x0F && Instruction[2] == 0x11)
+        {
+            ULONG Address = 0;
+            ULONG OperandLength = 0;
+            BYTE Value[16];
+            if(!EmuDecodeModRmAddress(e->ContextRecord, Instruction + 2, &Address, &OperandLength) ||
+               Address != FaultAddress || !(FaultIsPhysicalMap || FaultIsBackedAlias) ||
+               !EmuReadContextXmmRegister(e->ContextRecord, (Instruction[3] >> 3) & 7, Value) ||
+               !EmuWritePhysicalMapBytes(Address, Value, sizeof(float)))
+            {
+                return false;
+            }
+            e->ContextRecord->Eip += 2 + OperandLength;
             return true;
         }
 
@@ -15739,12 +15767,13 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         Xbe::Header* MemXbeHeader = (Xbe::Header*)0x00010000;
         const uint32 HeaderBase = pXbeHeader->dwBaseAddr;
         const uint32 SectionOffset = pXbeHeader->dwSectionHeadersAddr - HeaderBase;
-        const uint32 SectionBytes = pXbeHeader->dwSections * sizeof(Xbe::SectionHeader);
         DWORD old_protection = 0;
 
         if(HeaderBase != 0x00010000 || SectionOffset > dwXbeHeaderSize ||
-           SectionBytes > dwXbeHeaderSize - SectionOffset)
+           pXbeHeader->dwSections > (dwXbeHeaderSize - SectionOffset) / sizeof(Xbe::SectionHeader))
+        {
             EmuCleanup("Invalid XBE section metadata");
+        }
 
         uint08* HeaderShadow = (uint08*)VirtualAlloc(NULL, dwXbeHeaderSize,
                                                      MEM_RESERVE | MEM_COMMIT,
@@ -15772,6 +15801,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             }
         }
 
+        if(!EmuInitializeXbeSections(*pXbeHeader, HeaderShadow, dwXbeHeaderSize, ShadowSections))
+        {
+            EmuCleanup("Invalid XBE section storage");
+        }
         MemXbeHeader->dwSizeofHeaders = pXbeHeader->dwSizeofHeaders;
         MemXbeHeader->dwCertificateAddr = pXbeHeader->dwCertificateAddr;
         MemXbeHeader->dwSections = pXbeHeader->dwSections;
