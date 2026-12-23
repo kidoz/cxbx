@@ -25,11 +25,42 @@ inline constexpr std::uint8_t HidDevice[] = {
     18, 1, 0x10, 1, 0, 0, 0, 8, 0xFF, 0xFF, 1, 0, 0, 1, 0, 0, 0, 1
 };
 
+// Both configurations advertise IN endpoint 1. Only XID has OUT endpoint 2.
+[[nodiscard]] constexpr bool GamepadEndpoint(bool hid, unsigned endpoint, unsigned direction)
+{
+    return (direction == 2 && endpoint == 1) || (!hid && direction == 1 && endpoint == 2);
+}
+
+using HidReport = std::array<std::uint8_t, 6>;
+
+// HID 1.11 section 7.2.4. One idle unit spans four USB frames.
+// An unchanged report stays pending indefinitely when the rate is zero.
+struct HidIdle
+{
+    std::uint8_t rate{};
+    HidReport last{};
+    std::uint16_t frame{};
+    bool sent{};
+
+    [[nodiscard]] constexpr bool Due(const HidReport& report, std::uint16_t now) const
+    {
+        const auto elapsed = static_cast<std::uint16_t>(now - frame);
+        return !sent || report != last || (rate && elapsed >= 4u * rate);
+    }
+
+    constexpr void Delivered(const HidReport& report, std::uint16_t now)
+    {
+        last = report;
+        frame = now;
+        sent = true;
+    }
+};
+
 // XID has eight pressure-sensitive buttons. Apply the standard Xbox
 // analog button threshold before packing them into the second byte.
-[[nodiscard]] constexpr std::array<std::uint8_t, 6> HidInput(std::span<const std::uint8_t, 20> xid)
+[[nodiscard]] constexpr HidReport HidInput(std::span<const std::uint8_t, 20> xid)
 {
-    std::array<std::uint8_t, 6> result{ xid[2] };
+    HidReport result{ xid[2] };
     for(unsigned i = 0; i < 8; ++i)
         if(xid[4 + i] > 30)
             result[1] |= static_cast<std::uint8_t>(1u << i);

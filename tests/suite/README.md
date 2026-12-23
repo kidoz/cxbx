@@ -117,10 +117,10 @@ that lacks a GPU model. Bypass with `--all`, or force one with `--probe <name>`
 ## USB input
 
 The `usb0` probe checks OHCI registers. The `usb_hid` probe uses the nxdk
-driver to enumerate a virtual gamepad, read its HID descriptor, and check
-the same injected buttons on control and interrupt transfers. Enable
-`usbhid` in the local capability list to include it in filtered runs.
-The full gate includes it automatically.
+driver to enumerate a virtual gamepad, read its HID descriptor, set and
+read the idle rate, and check the same injected buttons on control and
+interrupt transfers. Enable `usbhid` in the local capability list to include
+it in filtered runs. The full gate includes it automatically.
 
 The probe enables `CXBX_USB_HID=1` for one virtual HID device and the shared
 RAM views required for DMA address conversion, plus `CXBX_USB_IRQ=1` for
@@ -284,7 +284,7 @@ after locking the backbuffer.
 | `fileio`     | FATX / file system   | create/write/reopen/size/read/seek/delete on `D:`          |
 | `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, file attributes, cleanup and the remaining rename gap |
 | `kernel_cov` | kernel HLE           | monotonic clocks, debugger image notifications, `Rtl` strings and memory, interrupt layout |
-| `usb_hid` | USB OHCI | HID enumeration, report descriptor and gamepad input over control and interrupt transfers |
+| `usb_hid` | USB OHCI | HID enumeration, idle rate, report descriptor and gamepad input over control and interrupt transfers |
 | `kernel_trap` | kernel HLE | performance counter frequency and forward progress |
 | `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll, winning index, signal consumption and preservation |
 | `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |

@@ -91,9 +91,8 @@ static void EmuUsb0RunTransferEngine(bool tick = false);
 // pending and the next delivery repeats it forever. EvolutionX enables RHSC
 // only (0x40, it is waiting for a controller to be plugged in) and spun ~2600
 // times per run against an unconditional start-of-frame.
-extern "C" bool EmuUsb0InterruptPending()
+static bool EmuUsb0InterruptPending()
 {
-    const std::lock_guard lock(controllerMutex);
     if((g_EmuUsb0IntEnable & EmuUsbIntMIE) == 0)
         return false;
 
@@ -181,7 +180,7 @@ static void EmuUsb0AdvancePortResets(void)
 // thread just before it invokes the connected level-1 ISR). The frame counter
 // advances regardless -- it is a free-running counter on hardware, readable
 // whether or not SOF interrupts are enabled.
-extern "C" void EmuUsb0SignalInterrupt()
+void EmuUsb0SignalInterrupt(void (*service)())
 {
     // This tick is the one host-FS context the transfer engine reliably runs
     // from, so it is where the stub gamepad's input reports are refreshed
@@ -193,7 +192,7 @@ extern "C" void EmuUsb0SignalInterrupt()
         EmuXidRefreshInputReports((ULONG)ConnectedPorts);
     }
 
-    const std::lock_guard lock(controllerMutex);
+    std::unique_lock lock(controllerMutex);
     g_EmuUsb0FmNumber = (g_EmuUsb0FmNumber + 1) & 0xFFFF;
 
     if((g_EmuUsb0IntEnable & EmuUsbIntStatusSF) != 0)
@@ -203,6 +202,15 @@ extern "C" void EmuUsb0SignalInterrupt()
     EmuUsb0AdvancePortResets();
     EmuUsb0UpdateRhscSource();
     EmuUsb0RunTransferEngine(true);
+    if(!EmuUsb0InterruptPending())
+        return;
+
+    // On the single Xbox CPU the HID driver cannot start another transfer
+    // while its ISR is reclaiming TDs with master interrupts masked. Keep
+    // foreground MMIO out of that interval. The ISR re-enters on this thread.
+    if(!cxbx::usb::HidEnabled())
+        lock.unlock();
+    service();
 }
 bool EmuUsb0IsMmioAddress(ULONG Address)
 {
@@ -371,6 +379,7 @@ struct EmuUsb0StubDeviceState
 {
     UCHAR Address;
     UCHAR Configuration;
+    cxbx::usb::HidIdle idle;
 };
 static EmuUsb0StubDeviceState g_EmuUsb0StubDevices[EmuUsbPortCount];
 
@@ -505,8 +514,21 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
             EmuUsb0SlotSetResponse(Slot, cxbx::usb::HidConfiguration + 18, 9, LengthW);
             return true;
         }
+        const bool gamepadInterface = Slot->Setup[4] == 0 && Slot->Setup[5] == 0;
         if(RequestType == 0x21 && Request == 10) // SET_IDLE
+        {
+            if(!gamepadInterface || (ValueW & 0xFF) != 0 || LengthW != 0)
+                return false;
+            Device->idle.rate = static_cast<UCHAR>(ValueW >> 8);
             return true;
+        }
+        if(RequestType == 0xA1 && Request == 2) // GET_IDLE
+        {
+            if(!gamepadInterface || ValueW != 0 || LengthW != 1)
+                return false;
+            EmuUsb0SlotSetResponse(Slot, &Device->idle.rate, 1, LengthW);
+            return true;
+        }
         if(RequestType == 0xC1)
             return false;
     }
@@ -538,6 +560,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
     if(RequestType == 0x00 && Request == 9) // SET_CONFIGURATION
     {
         Device->Configuration = (UCHAR)(ValueW & 0xFF);
+        Device->idle = {};
         return true;
     }
 
@@ -722,10 +745,26 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
         (Cbp != 0 && BufferEnd >= Cbp) ? BufferEnd - Cbp + 1 : 0;
     const bool Quiet = !EmuUsb0TdTraceEnabled();
 
+    const bool hid = cxbx::usb::HidEnabled();
+    if(!cxbx::usb::GamepadEndpoint(hid, (EdControl >> 7) & 0xF, Direction))
+    {
+        EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
+        return;
+    }
+
     if(Direction == 2) // interrupt IN: deliver a gamepad report
     {
         UCHAR Report[EmuXidInputReportSize] = { 0 };
         const ULONG length = ReadGamepad(static_cast<ULONG>(Device - g_EmuUsb0StubDevices), Report);
+
+        const auto frame = static_cast<std::uint16_t>(g_EmuUsb0FmNumber);
+        cxbx::usb::HidReport input{};
+        if(hid)
+        {
+            std::memcpy(input.data(), Report, input.size());
+            if(!Device->idle.Due(input, frame))
+                return;
+        }
 
         const ULONG Copy =
             BufferLength < length ? BufferLength : length;
@@ -734,6 +773,9 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
             EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
             return;
         }
+
+        if(hid && Copy == length)
+            Device->idle.Delivered(input, frame);
 
         if(!Quiet)
         {
@@ -750,15 +792,8 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
         return;
     }
 
-    if(Direction == 1) // interrupt OUT (rumble): accept, discard the data
-    {
-        EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], 0, EmuUsbTdCcNoError, false,
-                        Quiet);
-        return;
-    }
-
-    // A SETUP-encoded TD on a non-control endpoint is not a valid schedule.
-    EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
+    // Validated XID interrupt OUT (rumble). Accept and discard the data.
+    EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], 0, EmuUsbTdCcNoError, false, Quiet);
 }
 
 // Service every ready TD queued on one endpoint descriptor.
@@ -1211,8 +1246,7 @@ static void EmuUsb0WritePortStatus(ULONG PortIndex, ULONG Value)
         Status = (Status | EmuUsbPortPRS) & ~EmuUsbPortPES;
         g_EmuUsb0PortResetTicks[PortIndex] = 2;
         // A bus reset returns the attached device to its default state.
-        g_EmuUsb0StubDevices[PortIndex].Address = 0;
-        g_EmuUsb0StubDevices[PortIndex].Configuration = 0;
+        g_EmuUsb0StubDevices[PortIndex] = {};
     }
     if(Value & (1u << 8)) // SetPortPower
         Status |= EmuUsbPortPPS;

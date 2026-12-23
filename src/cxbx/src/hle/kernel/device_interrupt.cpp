@@ -18,6 +18,22 @@ struct Device
 
 // Only the kernel owns the guest interrupt slots. Re-read the slot after
 // host work so a disconnect during a poll does not leave a cached ISR.
+void Service(ULONG level)
+{
+    auto* interrupt = EmuDeviceInterrupt(level);
+    if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
+        return;
+    EmuSwapFS();
+    __try
+    {
+        interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext);
+    }
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    EmuSwapFS();
+}
+
 DWORD WINAPI Deliver(void* context)
 {
     const auto level = static_cast<Device*>(context)->level;
@@ -31,22 +47,13 @@ DWORD WINAPI Deliver(void* context)
         {
             if(!EmuDeviceInterrupt(level))
                 continue;
-            EmuUsb0SignalInterrupt();
-            if(!EmuUsb0InterruptPending())
-                continue;
+            EmuUsb0SignalInterrupt([]
+                                   { Service(EmuUsbInterruptLevel); });
         }
-        auto* interrupt = EmuDeviceInterrupt(level);
-        if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
-            continue;
-        EmuSwapFS();
-        __try
+        else
         {
-            interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext);
+            Service(level);
         }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-        EmuSwapFS();
     }
 }
 } // namespace

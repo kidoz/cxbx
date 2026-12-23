@@ -70,6 +70,9 @@ int main(void)
         static uint8_t data[64];
         int length = usbh_hid_get_report_descriptor(hid, data, sizeof(data));
         xt_check_bool("usb_hid.descriptor", 1, length >= 6 && length <= 64 && data[3] == 5 && data[length - 1] == 0xC0);
+        uint8_t rate = 0;
+        xt_check_bool("usb_hid.set_idle", 1, usbh_hid_set_idle(hid, 0, 7) == 0);
+        xt_check_bool("usb_hid.get_idle", 1, usbh_hid_get_idle(hid, 0, &rate) == 0 && rate == 7);
         length = usbh_hid_get_report(hid, RT_INPUT, 0, data, 6);
         xt_check_bool("usb_hid.buttons", 1, length == 6 && data[0] == 4 && data[1] == 1);
         int result = usbh_hid_start_int_read(hid, 0x81, on_input);

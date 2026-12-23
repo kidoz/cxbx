@@ -3,6 +3,8 @@
 CHK usb_hid.core_init PASS
 CHK usb_hid.device_enumerated PASS
 CHK usb_hid.descriptor PASS
+CHK usb_hid.set_idle PASS
+CHK usb_hid.get_idle PASS
 CHK usb_hid.buttons PASS
 CHK usb_hid.interrupt PASS
-#result usb_hid verdict=PASS checks=5 fail=0
+#result usb_hid verdict=PASS checks=7 fail=0
