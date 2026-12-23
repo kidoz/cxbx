@@ -35,6 +35,11 @@ int main(void)
     xt_ev("PMC_BOOT_0 = 0x%08lX", (unsigned long)boot0);
     xt_check_u32("nv2a.pmc_boot0", 0x02A000A1u, boot0);
 
+    // BIOS 5838 init table, 64 MiB with the upper 64 MiB unpopulated.
+    xt_check_u32("nv2a.pfb.cfg0", 0x03070003u, REG32(0x100200));
+    xt_check_u32("nv2a.pfb.cfg1", 0x11448000u, REG32(0x100204));
+    xt_check_u32("nv2a.straps", 0x80000000u, REG32(0x101000));
+
     // --- PMC_ENABLE: FIFO + graphics engines enabled by default --------------
     uint32_t enable = REG32(PMC_ENABLE);
     xt_ev("PMC_ENABLE = 0x%08lX", (unsigned long)enable);

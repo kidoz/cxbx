@@ -60,6 +60,8 @@ namespace xboxkrnl
 #include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
+#include "hw/console_settings.h"
+#include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
 #include "hw/nv2a_pfifo.h"
 #include "hw/nv2a_pgraph_combiner_state.h"
@@ -716,6 +718,26 @@ static ULONG EmuNv2aCachedRegister(ULONG Offset, ULONG DefaultValue)
 static void EmuNv2aStoreRegister(ULONG Offset, ULONG Value)
 {
     EmuStoreMmioRegister(EmuNv2aRegisterAddress(Offset), Value);
+}
+
+static void EmuNv2aInitializeBootRegisters()
+{
+    // Sample the EEPROM once before guest execution. Subsequent SMBus writes
+    // do not re-run the boot table or overwrite guest-programmed registers.
+    const auto& store = cxbx::settings::ConsoleStore();
+    const auto readByte = [&store](std::uint8_t offset)
+    {
+        return static_cast<std::uint8_t>(store.ReadEeprom(offset, false));
+    };
+    const auto boot = cxbx::nv2a::DecodeBootRegisters(
+        EmuNv2aCachedRegister(NV_PSTRAPS, 0), readByte(0xC0), readByte(0xC1),
+        readByte(0xC2), readByte(0xC3));
+    EmuNv2aStoreRegister(NV_PSTRAPS, boot.straps);
+    EmuNv2aStoreRegister(0x0010B8, boot.reg10B8);
+    EmuNv2aStoreRegister(0x00122C, boot.reg122C);
+    EmuNv2aStoreRegister(0x001214, boot.reg1214);
+    EmuNv2aStoreRegister(NV_PFB_CFG0, boot.pfbCfg0);
+    EmuNv2aStoreRegister(NV_PFB_CFG1, boot.pfbCfg1);
 }
 
 static ULONG EmuApuOffset(ULONG Address)
@@ -15136,6 +15158,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // it directly (EvolutionX hashes it to name the running BIOS on screen).
     // Nothing backed it here, so that read faulted the host.
     EmuFlashInit();
+    EmuNv2aInitializeBootRegisters();
 
     // Thread-EIP watchdog (opt-in via CXBX_FENCE_DUMP=<interval seconds>):
     // periodic snapshots of every thread's EIP so a stalled title's thread

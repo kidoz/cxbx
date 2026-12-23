@@ -1,3 +1,4 @@
+#include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
 
 #include <cstdio>
@@ -33,6 +34,25 @@ void WriteRamhtEntry(cxbx::nv2a::DeviceState& state,
 
 int main() noexcept
 {
+    // Distinct EEPROM bytes expose swapped offsets and replication errors.
+    constexpr auto boot = cxbx::nv2a::DecodeBootRegisters(0xFFFFFFFFu, 0x56, 0x34, 0x12, 0xFF);
+    if(!ExpectEqual(boot.straps, 0xE1F3FFFFu, "unrecognized C3 preserves masked straps") ||
+       !ExpectEqual(boot.reg10B8, 0x12120000u, "C2 upper lanes") ||
+       !ExpectEqual(boot.reg122C, 0x34343434u, "C1 broadcast") ||
+       !ExpectEqual(boot.reg1214, 0x56565656u, "C0 broadcast"))
+    {
+        return 1;
+    }
+    for(unsigned value = 0; value < 256; ++value)
+    {
+        const auto registers = cxbx::nv2a::DecodeBootRegisters(0, 0, 0, 0, static_cast<std::uint8_t>(value));
+        const unsigned selector = value == 2 ? 1 : value == 64 ? 2 : value == 66 ? 3 : 0;
+        if(!ExpectEqual(registers.straps, 0x80000000u | (selector << 18), "C3 strap selector"))
+        {
+            return 1;
+        }
+    }
+
     static cxbx::nv2a::DeviceState state;
 
     if(state.RaminByteSize() != cxbx::nv2a::DeviceState::RaminSize ||

@@ -706,6 +706,7 @@ cxbx_hle_runtime = static_library(
   'src/hle/runtime/usb_ohci.cpp',
   include_directories : openxdk_inc,
   dependencies : [
+    cxbx_console_settings_dep,
     cxbx_core_dep,
     cxbx_host_input_win32_dep,
     cxbx_nv2a_capture_dep,

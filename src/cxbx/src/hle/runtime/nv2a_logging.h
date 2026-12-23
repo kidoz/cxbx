@@ -87,6 +87,7 @@
 #define NV_PGRAPH_FIFO                 0x400720u
 #define NV_PGRAPH_CTX_CONTROL          0x400144u
 #define NV_PFB_CFG0                    0x100200u
+#define NV_PFB_CFG1                    0x100204u
 #define NV_PTIMER_TIME_0               0x009400u
 #define NV_PCRTC_INTR_0                0x600100u
 #define NV_PCRTC_START                 0x600800u
@@ -193,6 +194,8 @@ static inline const char* nv2a_reg_name(uint32_t off)
         { NV_PGRAPH_FIFO, "PGRAPH_FIFO" },
         { NV_PGRAPH_CTX_CONTROL, "PGRAPH_CTX_CONTROL" },
         { NV_PFB_CFG0, "PFB_CFG0" },
+        { NV_PFB_CFG1, "PFB_CFG1" },
+        { NV_PSTRAPS, "PSTRAPS" },
         { NV_PTIMER_TIME_0, "PTIMER_TIME_0" },
         { NV_PCRTC_INTR_0, "PCRTC_INTR_0" },
         { NV_PCRTC_START, "PCRTC_START" },
