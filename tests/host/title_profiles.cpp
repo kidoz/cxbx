@@ -1,3 +1,5 @@
+#include "contiguous_alias.h"
+#include "runtime_options.h"
 #include "core/title_profiles.h"
 
 using cxbx::titles::Profile;
@@ -18,4 +20,15 @@ int main()
     static_assert(snk.snk && !snk.nativeD3D && snkD3D.snk && snkD3D.nativeD3D && !snkD3D.nativeGpu);
     static_assert(Resolve(0, true) == Profile{});
     static_assert(Resolve(0x4541005Bu, false) == Profile{});
+    using namespace cxbx::runtime::alias;
+    static_assert(!ContainsPhysical(0x03FFFFFF) && ContainsPhysical(0x04000000));
+    static_assert(ContainsPhysical(0x07FFFFFF) && !ContainsPhysical(0x08000000));
+    static_assert(!ContainsHost(0x83FFFFFF) && ContainsHost(0x84000000));
+    static_assert(ContainsHost(0x87FFFFFF) && !ContainsHost(0x88000000));
+    static_assert(!ContainsHost(PhysicalBegin) && !ContainsPhysical(HostBegin));
+    using cxbx::runtime::ResolveOptions;
+    static_assert(ResolveOptions(0x4541005Bu, true, 0).gpu);
+    static_assert(!ResolveOptions(0x4541005Bu, true, '0').gpu);
+    static_assert(!ResolveOptions(0x4541005Bu, false, 0).gpu);
+    static_assert(ResolveOptions(0, false, '1').gpu);
 }

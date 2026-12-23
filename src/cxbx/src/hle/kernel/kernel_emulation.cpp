@@ -75,6 +75,8 @@ namespace NtDll
 #include "pci_config_transfer.h"
 #include "file_handles.h"
 #include "display_interrupt.h"
+#include "../runtime/contiguous_alias.h"
+#include "../runtime/runtime_options.h"
 #include "core/usb_options.h"
 #include "device_interrupt.h"
 #include "system_memory_reservation.h"
@@ -3753,14 +3755,12 @@ static ULONG g_EmuNextContiguousPhysicalAddress = 0x02000000;
 // Some native D3D clients reconstruct a CPU pointer from the low 28
 // bits of a resource. Back overflow allocations in the identity window
 // itself so bulk writes (including MMX video conversion) need no traps.
-extern "C" bool g_EmuUseContiguousAlias;
-bool g_EmuUseContiguousAlias = false;
-static constexpr ULONG EmuPhysicalAliasBase = 0x80000000;
-static constexpr ULONG EmuAliasBegin = 0x84000000;
-static constexpr ULONG EmuAliasEnd = 0x88000000;
+static constexpr ULONG EmuPhysicalAliasBase = cxbx::runtime::alias::MapBase;
+static constexpr ULONG EmuAliasBegin = cxbx::runtime::alias::HostBegin;
+static constexpr ULONG EmuAliasEnd = cxbx::runtime::alias::HostEnd;
 static bool EmuIsContiguousAlias(ULONG Address)
 {
-    return g_EmuUseContiguousAlias && Address >= EmuAliasBegin && Address < EmuAliasEnd;
+    return cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsHost(Address);
 }
 
 static std::mutex g_EmuContiguousAllocationMutex;
@@ -4107,7 +4107,7 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
 {
     const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
     void* Address = EmuAllocateContiguousLow(Size, Alignment);
-    if(Address == nullptr && g_EmuUseContiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
+    if(Address == nullptr && cxbx::runtime::Current().profile.contiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
        Alignment <= EmuAliasEnd - EmuAliasBegin)
     {
         const ULONG Step = std::max<ULONG>(Alignment, 0x10000);
@@ -4328,8 +4328,7 @@ extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
 
 extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
 {
-    if(g_EmuUseContiguousAlias && PhysicalAddress >= EmuAliasBegin - EmuPhysicalAliasBase &&
-       PhysicalAddress < EmuAliasEnd - EmuPhysicalAliasBase)
+    if(cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsPhysical(PhysicalAddress))
     {
         const ULONG Host = PhysicalAddress + EmuPhysicalAliasBase;
         return EmuContiguousBlockBase(Host, nullptr) != 0 ? Host : 0;
@@ -7476,7 +7475,6 @@ typedef struct _PCSTProxyParam
 // ******************************************************************
 #pragma warning(push)
 #pragma warning(disable : 4731) // disable ebp modification warning
-extern "C" bool g_EmuSoulCaliburProfile;
 
 static void EmuDiscardThreadApcs();
 
@@ -7492,7 +7490,7 @@ static DWORD WINAPI PCSTProxy(
 
     delete iPCSTProxyParam;
 
-    if(g_EmuSoulCaliburProfile)
+    if(cxbx::runtime::Current().profile.soulCalibur)
     {
         // The movie decoder and loader exchange state assuming a single
         // Xbox CPU. Serialize guest threads only, leaving host workers free.

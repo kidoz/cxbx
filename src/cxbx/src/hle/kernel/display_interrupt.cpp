@@ -1,6 +1,7 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "display_interrupt.h"
+#include "../runtime/runtime_options.h"
 
 #include <cstdio>
 #include <mutex>
@@ -21,15 +22,13 @@ extern "C" void EmuNv2aEnableGpuInterrupts();
 extern "C" int EmuNv2aVblankEnabled();
 
 static bool g_EmuVblankThreadStarted = false;
-extern "C" bool g_EmuNativeVblank;
-bool g_EmuNativeVblank = false;
 
 bool EmuNativeVblankEnabled()
 {
     char value[8] = {};
     return GetEnvironmentVariableA("CXBX_ENABLE_VBLANK", value, sizeof(value)) != 0
                ? value[0] != '0'
-               : g_EmuNativeVblank;
+               : cxbx::runtime::Current().profile.nativeVblank;
 }
 
 extern "C" void EmuD3DVerticalBlankTick();

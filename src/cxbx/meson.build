@@ -699,6 +699,7 @@ cxbx_hle_d3d8_dep = declare_dependency(
 cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
+  'src/hle/runtime/runtime_options.cpp',
   'src/hle/runtime/usb_ohci.cpp',
   include_directories : openxdk_inc,
   dependencies : [

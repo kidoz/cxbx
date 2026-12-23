@@ -52,7 +52,8 @@ namespace xboxkrnl
 #include "core/nv2a_capture.h"
 #include "core/nv2a_raster.h"
 #include "core/nvnet.h"
-#include "core/title_profiles.h"
+#include "contiguous_alias.h"
+#include "runtime_options.h"
 #include "usb_ohci.h"
 #include "nv2a_presentation.h"
 #include "core/vertex_shader_translator.h"
@@ -153,8 +154,6 @@ extern "C" void EmuAciStartDmaThread();                       // kernel_emulatio
 extern "C" void EmuApuStartVoiceThread(bool EnableByDefault); // kernel_emulation.cpp: APU voice-event delivery thread
 extern "C" void EmuStartTimerDpcThread();                     // kernel_emulation.cpp: due-time KeSetTimer DPC dispatch
 extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alignment);
-extern "C" bool g_EmuUseContiguousAlias;
-extern "C" bool g_EmuNativeVblank;
 extern "C" ULONG g_EmuDsoundApuContextTable;
 static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe::Header* pXbeHeader);
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count);
@@ -2694,7 +2693,7 @@ static void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
     }
 }
 
-static const ULONG EmuPhysicalMapBase = 0x80000000;
+static const ULONG EmuPhysicalMapBase = cxbx::runtime::alias::MapBase;
 static const ULONG EmuPhysicalMapEnd = 0x8FFFFFFF;
 static const ULONG EmuPhysicalRamMirrorSize = 0x04000000;
 static const ULONG EmuPhysicalRamMirrorMask = EmuPhysicalRamMirrorSize - 1;
@@ -2990,7 +2989,7 @@ static bool EmuNv2aPhysicalPushSpanMapped(ULONG Address, ULONG Size)
 
 static bool EmuNv2aInAliasWindow(ULONG Address)
 {
-    return g_EmuUseContiguousAlias && Address >= 0x04000000 && Address < 0x08000000;
+    return cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsPhysical(Address);
 }
 
 static ULONG EmuNv2aPushHostSpan(ULONG GuestAddress, ULONG Size)
@@ -5828,14 +5827,10 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
 }
 
 static cxbx::nv2a::Presentation g_EmuPresentation(EmuNv2aPushHostSpan, EmuContiguousBlockBase);
-static bool g_EmuNv2aGpuEnabled = false;
-extern "C" bool g_EmuSoulCaliburProfile;
-bool g_EmuSoulCaliburProfile = false;
-static bool g_EmuViewportScaleBakedIn = false;
 
 static bool EmuNv2aGpuTarget(int Width, int Height)
 {
-    if(!g_EmuNv2aGpuEnabled || EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
+    if(!cxbx::runtime::Current().gpu || EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
     {
         return false;
     }
@@ -5853,7 +5848,7 @@ static void EmuNv2aPresentColorSurface()
         return;
     }
 
-    if(g_EmuNativeVblank)
+    if(cxbx::runtime::Current().profile.nativeVblank)
     {
         g_EmuPresentation.WaitForFlip();
     }
@@ -6795,7 +6790,7 @@ EmuNv2aBuildFixedFunctionRasterVertex(
     const cxbx::nv2a::PgraphTransformState& TransformState)
 {
     const cxbx::nv2a::PgraphFixedFunctionTransformInput
-        TransformInput{ Input.position, g_EmuViewportScaleBakedIn };
+        TransformInput{ Input.position, cxbx::runtime::Current().profile.bakedViewport };
     const cxbx::nv2a::PgraphFixedFunctionTransformResult Transform =
         cxbx::nv2a::TransformPgraphFixedFunctionPosition(
             TransformState, TransformInput);
@@ -9932,7 +9927,7 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         const auto* Sampler = Target.Sampler[Stage];
         if(Sampler != nullptr && (Sampler->Kind == 6 ||
-                                  ((GpuTarget || g_EmuSoulCaliburProfile) && !Sampler->Swizzled)))
+                                  ((GpuTarget || cxbx::runtime::Current().profile.soulCalibur) && !Sampler->Swizzled)))
         {
             for(ULONG Index = 0; Index < Count; ++Index)
             {
@@ -11922,7 +11917,7 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
     {
         BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
 
-        if(g_EmuSoulCaliburProfile && AccessType == 1 && EmuTryApuVoiceBurst(e->ContextRecord, FaultAddress))
+        if(cxbx::runtime::Current().profile.soulCalibur && AccessType == 1 && EmuTryApuVoiceBurst(e->ContextRecord, FaultAddress))
         {
             return true;
         }
@@ -15382,22 +15377,14 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             memcpy(&titleId, reinterpret_cast<const BYTE*>(pXbeHeader) + certificateOffset + offsetof(Xbe::Certificate, dwTitleId),
                    sizeof(titleId));
         }
-        const bool profilesEnabled = GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
-        const auto profile = cxbx::titles::Resolve(titleId, profilesEnabled);
+        const auto& profile = cxbx::runtime::Configure(titleId).profile;
         const bool snkProfile = profile.snk;
         const bool nativeD3D = profile.nativeD3D;
         soulCalibur = profile.soulCalibur;
-        g_EmuSoulCaliburProfile = soulCalibur;
-        g_EmuNativeVblank = profile.nativeVblank;
-        g_EmuViewportScaleBakedIn = profile.bakedViewport;
-        g_EmuUseContiguousAlias = profile.contiguousAlias;
         if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
         {
             SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
         }
-        char gpu[8] = {};
-        g_EmuNv2aGpuEnabled =
-            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : profile.nativeGpu;
         const char* skip = getenv("CXBX_HLE_SKIP");
         if((snkProfile || nativeD3D) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
         {

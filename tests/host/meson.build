@@ -34,6 +34,15 @@ if not build_host_asan
   test('host-input-translation', host_input_test)
 endif
 
+host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
+  include_directories : [cxbx_public_inc, include_directories('../../src/cxbx/src/hle/runtime')],
+  install : false)
+if build_host_asan
+  test('host-title-profiles', host_title_profiles_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-title-profiles', host_title_profiles_test)
+endif
+
 host_usb_gamepad = executable('host_usb_gamepad', 'usb_gamepad.cpp',
   include_directories : cxbx_public_inc, install : false)
 if build_host_asan
@@ -717,10 +726,6 @@ host_system_memory_arena_test = executable(
 )
 
 test('host-system-memory-arena', host_system_memory_arena_test)
-
-host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
-  include_directories : cxbx_public_inc, install : false)
-test('host-title-profiles', host_title_profiles_test)
 
 # The stale-record walk of the vectored exception handler's SEH chain
 # repair.
