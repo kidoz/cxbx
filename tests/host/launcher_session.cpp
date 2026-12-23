@@ -372,7 +372,8 @@ static void check_guest_job()
         require(((basic.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) != 0) == restricted &&
                     (!restricted || basic.ActiveProcessLimit == 1),
                 "job process limit");
-        const DWORD expected = JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
+        const DWORD expected = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                               JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
                                JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
                                JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_DESKTOP;
         require(ui.UIRestrictionsClass == (restricted ? expected : 0), "job UI limits");
