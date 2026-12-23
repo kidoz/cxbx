@@ -289,6 +289,79 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(report.attrib["failures"], "1")
             self.assertIsNotNone(report.find("testcase/failure"))
 
+    def test_endpoint_cleanup_before_com_shutdown(self) -> None:
+        events: list[str] = []
+
+        def created(*args: object) -> int:
+            ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_void_p))[0] = 123
+            return 0
+
+        com = SimpleNamespace(
+            CoInitializeEx=lambda mode, flags: 0,
+            CoCreateInstance=created,
+            CoUninitialize=lambda: events.append("shutdown"),
+        )
+
+        def release(obj: ctypes.c_void_p) -> None:
+            if obj.value:
+                events.append(f"release {obj.value}")
+
+        with (
+            patch.object(audio_level, "_com_library", return_value=com),
+            patch.object(audio_level, "_method", return_value=lambda *args: -1),
+            patch.object(audio_level, "_release", side_effect=release),
+            self.assertRaisesRegex(audio_level.AudioCaptureError, "GetDefaultAudioEndpoint"),
+        ):
+            audio_level.LoopbackCapture()
+        self.assertEqual(events, ["release 123", "shutdown"])
+
+    def test_isolated_endpoint_converts_worker_exit_to_probe_error(self) -> None:
+        for header, code, body in [
+            (b"", 3, b""),
+            (b"ready\n", 4, b""),
+            (b"ready\n", 0, b"2 48000 h\n\x01"),
+        ]:
+            with (
+                self.subTest(header=header, code=code),
+                patch.object(audio_level.subprocess, "Popen") as start,
+            ):
+                worker = start.return_value
+                worker.stdout = io.BytesIO(header)
+                worker.returncode = code
+                worker.communicate.return_value = (body, b"")
+                recorder = audio_level.IsolatedRecorder()
+                with self.assertRaises(audio_level.AudioCaptureError):
+                    recorder.start()
+                    recorder.stop()
+                worker.communicate.assert_called_once()
+
+    def test_isolated_endpoint_stops_stalled_worker(self) -> None:
+        with patch.object(audio_level.subprocess, "Popen") as start:
+            proc = start.return_value
+            proc.stdout = io.BytesIO(b"ready\n")
+            proc.communicate.side_effect = [subprocess.TimeoutExpired("capture", 7), (b"", b"")]
+            recorder = audio_level.IsolatedRecorder()
+            recorder.start()
+            with self.assertRaisesRegex(audio_level.AudioCaptureError, "timed out"):
+                recorder.stop()
+            proc.kill.assert_called_once()
+            self.assertEqual(proc.communicate.call_count, 2)
+            self.assertIsNone(recorder.process)
+
+    def test_isolated_endpoint_pcm_round_trip(self) -> None:
+        with patch.object(audio_level.subprocess, "Popen") as start:
+            worker = start.return_value
+            worker.stdout = io.BytesIO(b"ready\r\n")
+            worker.returncode = 0
+            samples = b"\n\x00\r\x00"
+            worker.communicate.return_value = (b"2 48000 h\r\n" + samples, b"")
+            recorder = audio_level.IsolatedRecorder()
+            recorder.start()
+            recording = recorder.stop()
+            self.assertEqual(recording.pcm, samples)
+            self.assertEqual(recording.frames, 1)
+            self.assertEqual(recording.format, audio_level.AudioFormat(2, 48000, "h"))
+
     def test_audio_tone_tables_are_checked_against_the_recording(self) -> None:
         run = lambda name, timeout, env: xtest.RunResult(Path("t"), Path("l"), 0, False)  # noqa: E731
         adapter = SimpleNamespace(run=run)

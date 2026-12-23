@@ -39,9 +39,9 @@ if str(TOOLS_DIR) not in sys.path:
 
 from audio_level import (  # noqa: E402
     AudioCaptureError,
-    Recorder,
     parse_tone_expectations,
 )
+from audio_level import IsolatedRecorder as Recorder  # noqa: E402
 from audio_level import check_tones as check_audio_tones  # noqa: E402
 from audio_level import failed as audio_failed  # noqa: E402
 from launch_temp import launch_directory  # noqa: E402

@@ -324,17 +324,18 @@ class LoopbackCapture:
                 ),
                 "IAudioClient::GetService(IAudioCaptureClient)",
             )
-        except BaseException:
-            _release(client)
-            if self._com is not None:
-                self._com.CoUninitialize()
-                self._com = None
-            raise
+            self._client = client
+            self._capture = capture
         finally:
+            # Release every interface on the owning thread before unwinding
+            # its COM apartment, including failures during endpoint activation.
+            if self._client is None:
+                _release(capture)
+                _release(client)
             _release(device)
             _release(enumerator)
-        self._client = client
-        self._capture = capture
+            if self._client is None:
+                self.close()
 
     def poll(self) -> bytes:
         """Everything played since the last poll, as interleaved PCM."""
@@ -1045,8 +1046,97 @@ def failed(lines: Sequence[str]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# command line
+# Endpoint capture helper for the conformance suite
 # ---------------------------------------------------------------------------
+def _capture_worker() -> int:
+    """Keep the live endpoint and its COM apartment in the helper process."""
+    recorder = Recorder()
+    try:
+        recorder.start()
+        print("ready", flush=True)
+        sys.stdin.buffer.read(1)
+        recording = recorder.stop()
+    except AudioCaptureError as error:
+        print(error, file=sys.stderr)
+        return 2
+    fmt = recording.format
+    print(fmt.channels, fmt.sample_rate, fmt.sample_format, flush=True)
+    sys.stdout.buffer.write(recording.pcm)
+    return 0
+
+
+class IsolatedRecorder:
+    """Keep endpoint failures out of the suite process. Send PCM only over pipes."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def start(self) -> None:
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "--capture-worker"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as error:
+            raise AudioCaptureError(str(error)) from error
+        self.process = proc
+        assert proc.stdout is not None
+        ready: list[bytes] = []
+
+        def read_ready() -> None:
+            assert proc.stdout is not None
+            ready.append(proc.stdout.readline(32).strip())
+
+        reader = threading.Thread(target=read_ready, daemon=True)
+        reader.start()
+        reader.join(OPEN_TIMEOUT_SECONDS + 3)
+        if reader.is_alive():
+            proc.kill()
+            reader.join()
+            proc.communicate()
+            self.process = None
+            raise AudioCaptureError("endpoint capture helper did not initialize")
+        if ready != [b"ready"]:
+            self._finish(2.0)
+            raise AudioCaptureError("missing endpoint capture handshake")
+
+    def _finish(self, timeout: float) -> bytes:
+        proc = self.process
+        if proc is None:
+            raise AudioCaptureError("endpoint capture has not started")
+        self.process = None
+        try:
+            data, error = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.communicate()
+            raise AudioCaptureError("endpoint capture helper timed out") from exc
+        if proc.returncode:
+            detail = error.decode(errors="replace").strip()
+            raise AudioCaptureError(detail or f"endpoint capture helper exited {proc.returncode}")
+        return data
+
+    def stop(self) -> Recording:
+        header, separator, pcm = self._finish(7.0).partition(b"\n")
+        try:
+            channels, rate, code = header.decode("ascii").split()
+            fmt = AudioFormat(int(channels), int(rate), code)
+            if (
+                not separator
+                or fmt.channels <= 0
+                or fmt.sample_rate <= 0
+                or code not in ("h", "i", "f")
+                or len(pcm) % fmt.block_align
+            ):
+                raise ValueError
+        except ValueError as exc:
+            raise AudioCaptureError("invalid endpoint capture data") from exc
+        return Recording(fmt, pcm)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Measure what plays on the default audio endpoint (WASAPI loopback)."
@@ -1097,4 +1187,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--capture-worker"]:
+        sys.exit(_capture_worker())
     sys.exit(main())

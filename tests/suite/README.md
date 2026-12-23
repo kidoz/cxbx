@@ -151,7 +151,10 @@ rel_db = -20.0                 # ...in dB (rel_tol, default 1.5)
 balance_db = [-120.0, -20.0]   # optional: right minus left in dB (balance_tol, default 1.5)
 ```
 
-The runner records the default render endpoint's loopback (WASAPI) around the
+The runner uses a separate helper process for WASAPI loopback. A failed
+helper fails that probe's audio checks and the suite continues. The helper
+allows up to 10 seconds for the endpoint to open before the guest starts.
+The runner records the default render endpoint around the
 emulator run, splits the recording on silence and matches the sounds to the
 tables in order: an extra or missing sound fails, as does a sound that is not
 its tone (reported like image goldens, and in the JUnit output). Only `xtest run --keep-audio`

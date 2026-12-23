@@ -52,6 +52,9 @@ Each attempt gets a separate temporary directory. On timeout, the runner
 stops its own launcher. Closing the launcher closes the guest job. Legacy
 `kill_names` settings are ignored. Tone checks use the entire audio endpoint
 mix, which can include other applications. Only `run --keep-audio` saves it.
+A separate helper owns endpoint capture. It sends PCM through a pipe and
+exits after each recording. If activation fails or the helper terminates
+early, the audio check fails and the guest verdict is still reported.
 
 ## CI — the `gate` command
 
