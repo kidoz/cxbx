@@ -3467,10 +3467,10 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             g_R.vertexCursor = 0;
         }
     }
-    // On the dashboard's 2x2 target consecutive combiner programs can
-    // intermittently lose blended layers on NVIDIA. End the instance so
-    // BarrierAfterTargetWrite orders the next load without a queue wait.
-    if(g_R.renderingActive && g_R.rtCurrent >= 0 && g_R.useCombiner && g_R.combinerDirty)
+    // Consecutive draws on the dashboard's 2x2 target can lose blended
+    // layers on NVIDIA even when the combiner stays unchanged. End the
+    // instance so BarrierAfterTargetWrite orders the next attachment load.
+    if(g_R.renderingActive && g_R.rtCurrent >= 0 && g_R.useCombiner)
     {
         const auto& target = g_R.rtTargets[g_R.rtCurrent];
         if(target.width == 2 * g_R.width && target.height == 2 * g_R.height)

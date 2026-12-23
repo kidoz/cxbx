@@ -208,10 +208,13 @@ bool Run(const char* scenario, HWND window)
         }
         vk::RendererSetPixelShaderConstant(7, blue);
         if(!Draw(8, 8, 0xFFFFFFFFu) ||
+           // Repeated translucent draws share identical combiner state.
+           !Draw(40, 8, 0x80FFFFFFu) || !Draw(40, 8, 0x80FFFFFFu) ||
            vk::RendererReadTarget(read.data(), Width * 8 - 1) ||
            !vk::RendererReadTarget(read.data(), Width * 8) ||
            read[(Height + 16) * Width * 2 + Width + 16] != Red ||
-           read[16 * Width * 2 + 16] != Blue || read.back() != Green)
+           read[16 * Width * 2 + 16] != Blue || read.back() != Green ||
+           (read[16 * Width * 2 + 48] & 0xFFFFFF) != 0x003FC0)
         {
             return false;
         }
