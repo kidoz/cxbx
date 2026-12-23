@@ -10964,12 +10964,11 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
 
     EmuSwapFS(); // Win2k/XP FS
 
-    DWORD Milliseconds = INFINITE;
-    if(Timeout != NULL && Timeout->QuadPart == 0)
-        Milliseconds = 0;
-
-    DWORD Wait = WaitForMultipleObjectsEx(Count, Handles, WaitType != 0, Milliseconds, Alertable);
-    NTSTATUS Status = (Wait >= WAIT_OBJECT_0 && Wait < WAIT_OBJECT_0 + Count) ? (NTSTATUS)(Wait - WAIT_OBJECT_0) : STATUS_UNSUCCESSFUL;
+    // Both kernels use WaitAll = 0 and WaitAny = 1. Preserve NT timeout
+    // units, the signaled index, and timeout/abandoned/APC statuses.
+    const NTSTATUS Status = NtDll::NtWaitForMultipleObjects(
+        Count, Handles, WaitType, Alertable && g_EmuUserApcDepth == 0,
+        reinterpret_cast<NtDll::PLARGE_INTEGER>(Timeout));
 
     EmuSwapFS(); // Xbox FS
 

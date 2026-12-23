@@ -27,5 +27,26 @@ int main(void)
     xt_check_u32("all.ready", 0, (uint32_t)poll(objects, WaitAll));
     xt_check_u32("all.first", 0, (uint32_t)a.Header.SignalState);
     xt_check_u32("all.second", 0, (uint32_t)b.Header.SignalState);
+
+    // XAPI audio worker shutdown waits on an array of handles via ordinal 235.
+    HANDLE events[2] = { NULL, NULL };
+    LARGE_INTEGER zero = { 0 };
+    xt_check_u32("nt.first", 0, NtCreateEvent(&events[0], NULL, SynchronizationEvent, FALSE));
+    xt_check_u32("nt.second", 0, NtCreateEvent(&events[1], NULL, SynchronizationEvent, TRUE));
+    if(events[0] && events[1])
+    {
+        xt_check_u32("nt.all.timeout", 0x102, NtWaitForMultipleObjectsEx(
+            2, events, WaitAll, KernelMode, FALSE, &zero));
+        xt_check_u32("nt.any.second", 1, NtWaitForMultipleObjectsEx(
+            2, events, WaitAny, KernelMode, FALSE, &zero));
+        xt_check_u32("nt.any.timeout", 0x102, NtWaitForMultipleObjectsEx(
+            2, events, WaitAny, KernelMode, FALSE, &zero));
+        NtSetEvent(events[0], NULL);
+        NtSetEvent(events[1], NULL);
+        xt_check_u32("nt.all.ready", 0, NtWaitForMultipleObjectsEx(
+            2, events, WaitAll, KernelMode, FALSE, &zero));
+        NtClose(events[0]);
+        NtClose(events[1]);
+    }
     return xt_end();
 }

@@ -290,7 +290,7 @@ after locking the backbuffer.
 | `kernel_cov` | kernel HLE           | monotonic clocks, debugger image notifications, `Rtl` strings and memory, interrupt layout |
 | `usb_hid` | USB OHCI | HID enumeration, idle rate, report descriptor and gamepad input over control and interrupt transfers |
 | `kernel_trap` | kernel HLE | performance counter frequency and forward progress |
-| `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll, winning index, signal consumption and preservation |
+| `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll on dispatcher objects and NT handles, winning index, signal consumption and preservation |
 | `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |
 | `kernel_hal` | kernel HLE (HAL) | Interrupt vectors and IRQL, stack balance on secure tray eject, SMC tray, AV pack and scratch byte, EEPROM reads and missing-device status |
 | `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |

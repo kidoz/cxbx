@@ -8,4 +8,10 @@ CHK all.preserved PASS
 CHK all.ready PASS
 CHK all.first PASS
 CHK all.second PASS
-#result kernel_wait_multiple verdict=PASS checks=8 fail=0
+CHK nt.first PASS
+CHK nt.second PASS
+CHK nt.all.timeout PASS
+CHK nt.any.second PASS
+CHK nt.any.timeout PASS
+CHK nt.all.ready PASS
+#result kernel_wait_multiple verdict=PASS checks=14 fail=0
