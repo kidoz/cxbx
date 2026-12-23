@@ -61,6 +61,14 @@ median, 95th and 99th percentiles and counts intervals of at most 16.667 ms
 as a 60 Hz reference. This includes menus and loading. A title can target a
 lower rate.
 
+For a live guest, `summary.json` also includes a `process_profile` snapshot
+taken just before cleanup. `user_ms` and `kernel_ms` count cumulative CPU
+time across guest threads, including startup. `working_set_bytes` and
+`peak_working_set_bytes` measure current and peak resident memory.
+`private_bytes` measures private committed memory. Compare runs with the
+same duration and inputs. A failed query records `error` in the snapshot.
+Rebuilding the frame chart from the log cannot recreate process counters.
+
 The chart preserves the longest interval in each group of frames. Hover
 over a bar to locate the corresponding log line. The report compares the
 fastest and slowest tenths. `transform` measures CPU vertex processing

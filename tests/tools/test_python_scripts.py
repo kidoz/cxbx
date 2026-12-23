@@ -37,11 +37,22 @@ import run_vulkan_validation  # noqa: E402
 import audio_level  # noqa: E402
 import capture_window  # noqa: E402
 import launch_temp  # noqa: E402
+import process_profile  # noqa: E402
 import xdk_build  # noqa: E402
 import xtest  # noqa: E402
 
 
 class ScriptTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows process counters")
+    def test_guest_process_snapshot(self) -> None:
+        stats = process_profile.snapshot(os.getpid())
+        self.assertGreaterEqual(stats["peak_working_set_bytes"], stats["working_set_bytes"])
+        self.assertGreater(stats["working_set_bytes"], 0)
+        self.assertGreater(stats["private_bytes"], 0)
+        self.assertGreaterEqual(stats["user_ms"] + stats["kernel_ms"], 0)
+        with self.assertRaises(OSError):
+            process_profile.snapshot(0)
+
     def test_diff_ranges_exclude_deletions_and_headers(self) -> None:
         self.assertEqual(
             clang_tidy_diff.changed_ranges(

@@ -78,6 +78,25 @@ applies. Keep diagnostic overrides and scene setup identical.
   requires at least three windows per attempt on the same host. Paths without
   these records yield an inconclusive timing result.
 
+## Compare startup costs
+
+Use the same trusted XBE, input sequence, graphics options and deadline on
+both builds. Keep each executable beside its own runtime. Run this command
+twice per build, changing the executable and output directory for the second
+build. Let each run finish before starting another workload.
+
+```powershell
+uv run python tools/run_title.py path/to/default.xbe --exe build-min/src/cxbx/cxbx.exe --isolated-data --frame-profile --seconds 16 --shots 1 --out runs/after
+```
+
+Open each run's `summary.json`. Check the outcome, screenshot and number
+of frame intervals first. Compare `frame_profile.median_ms` and
+`frame_profile.p95_ms` across similar scenes. Use the sum of
+`process_profile.user_ms` and `process_profile.kernel_ms` for total guest
+CPU time and `process_profile.peak_working_set_bytes` for peak resident
+memory. A run with zero `gpu_samples` has no GPU timing measurement.
+Keep early exits separate from full-length runs.
+
 ## Protect a gameplay scene
 
 The [fighting game plan](../../tools/fighting_games.example.toml) exercises

@@ -39,6 +39,7 @@ import audio_regression
 import frame_profile
 import nv2a_capture
 import present_progress
+import process_profile
 import tool_config
 import trace_analysis
 import trace_crashes
@@ -1115,6 +1116,12 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                     break
 
         alive = time.monotonic() - started
+        counters: dict[str, int | float] | dict[str, str] | None = None
+        if env.get("CXBX_VK_PROFILE") == "1" and guest and p.poll() is None:
+            try:
+                counters = process_profile.snapshot(guest)
+            except OSError as exc:
+                counters = {"error": str(exc)}
         end_tick = present_progress.tick_ms() if args.present else None
         missed_deadline = args.sample_timeout and not stopped_on_visible and p.poll() is None
         if missed_deadline and not threads:
@@ -1254,6 +1261,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         summary["stall"] = stall
     if threads:
         summary["thread_sample"] = threads
+    if counters is not None:
+        summary["process_profile"] = counters
     if missed_deadline:
         summary["missed_deadline"] = True
     if env.get("CXBX_VK_PROFILE") == "1":
