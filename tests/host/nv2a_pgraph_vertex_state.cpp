@@ -1048,8 +1048,8 @@ int main() noexcept
     }
 
     cxbx::nv2a::PgraphVertexAttributeFetch packedFetch{};
-    packedFetch.type = 6;
-    packedFetch.componentCount = 1;
+    packedFetch.type = 0;
+    packedFetch.componentCount = 4;
     const auto typedPackedValue =
         cxbx::nv2a::DecodePgraphVertexAttribute(
             packedFetch, attributeBytes);
@@ -1058,6 +1058,18 @@ int main() noexcept
        !ExpectNear(typedPackedValue.components[3],
                    128.0f / 255.0f,
                    "typed packed attribute alpha"))
+    {
+        return 1;
+    }
+
+    packedFetch.type = 6;
+    packedFetch.componentCount = 1;
+    WriteAttributeWord(attributeBytes, 0, 0x3FFu | (0x600u << 11) | (0x200u << 22));
+    const auto normal = cxbx::nv2a::DecodePgraphVertexAttribute(packedFetch, attributeBytes);
+    if(!ExpectNear(normal.components[0], 1.0f, "CMP positive endpoint") ||
+       !ExpectNear(normal.components[1], -512.0f / 1023.0f, "CMP signed Y") ||
+       !ExpectNear(normal.components[2], -1.0f, "CMP negative endpoint") ||
+       !ExpectNear(normal.components[3], 1.0f, "CMP implicit W"))
     {
         return 1;
     }

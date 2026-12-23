@@ -20,6 +20,7 @@
 // ******************************************************************
 
 #include "core/vertex_shader_translator.h"
+#include "hw/nv2a_pgraph_vertex_state.h"
 
 using DWORD = std::uint32_t;
 
@@ -3080,24 +3081,6 @@ float VshNormalizeShort(std::int16_t value)
     return static_cast<float>(value) / 32767.0f;
 }
 
-std::int32_t VshSignExtend(DWORD value, unsigned int bitCount)
-{
-    const DWORD signBit = 1u << (bitCount - 1);
-    const DWORD mask = (1u << bitCount) - 1u;
-    value &= mask;
-    return static_cast<std::int32_t>((value ^ signBit) - signBit);
-}
-
-float VshNormalizePacked(std::int32_t value, unsigned int bitCount)
-{
-    const std::int32_t minimum = -(1 << (bitCount - 1));
-    if(value == minimum)
-    {
-        return -1.0f;
-    }
-    return static_cast<float>(value) / static_cast<float>((1 << (bitCount - 1)) - 1);
-}
-
 void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float output[4])
 {
     if(type == 0x40 || type == 0x04)
@@ -3144,9 +3127,8 @@ void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float outp
     {
         DWORD packed = 0;
         std::memcpy(&packed, source, sizeof(packed));
-        output[0] = VshNormalizePacked(VshSignExtend(packed, 11), 11);
-        output[1] = VshNormalizePacked(VshSignExtend(packed >> 11, 11), 11);
-        output[2] = VshNormalizePacked(VshSignExtend(packed >> 22, 10), 10);
+        const auto normal = cxbx::nv2a::DecodePackedNormal(packed);
+        std::copy_n(normal.begin(), 3, output);
         return;
     }
 

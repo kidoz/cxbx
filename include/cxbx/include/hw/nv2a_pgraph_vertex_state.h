@@ -139,6 +139,21 @@ inline constexpr PgraphVertexComponents PgraphDefaultVertexComponents = {
     1.0f,
 };
 
+// NV097 CMP (declaration type 0x16) stores three signed normalized
+// components in one word. Both negative endpoints decode to -1.
+[[nodiscard]] constexpr PgraphVertexComponents DecodePackedNormal(std::uint32_t word) noexcept
+{
+    const auto decode = [](std::uint32_t bits, unsigned width)
+    {
+        const auto sign = 1u << (width - 1);
+        const auto value = static_cast<std::int32_t>(((bits & (2 * sign - 1)) ^ sign) - sign);
+        return value == -static_cast<std::int32_t>(sign)
+                   ? -1.0f
+                   : static_cast<float>(value) / static_cast<float>(sign - 1);
+    };
+    return { decode(word, 11), decode(word >> 11, 11), decode(word >> 22, 10), 1.0f };
+}
+
 struct PgraphVertexAttributeValue
 {
     PgraphVertexComponents components = PgraphDefaultVertexComponents;

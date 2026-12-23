@@ -444,6 +444,10 @@ PgraphVertexAttributeValue DecodePgraphVertexAttribute(
         return DecodePgraphFloatVertexAttribute(
             bytes, fetch.componentCount);
     }
+    if(fetch.type == 6u && fetch.componentCount == 1u)
+    {
+        return { DecodePackedNormal(ReadVertexAttributeWord(bytes, 0)) };
+    }
     return DecodePgraphPackedColorVertexAttribute(bytes);
 }
 
