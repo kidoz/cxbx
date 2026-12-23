@@ -23,6 +23,14 @@ void __cdecl main()
     if(FAILED(hr) || pDS == NULL)
         xt_end_and_exit();
 
+    const int listenerHook = xt_is_hle_patched((const void*)IDirectSound_SetAllParameters);
+    xt_chk("ds.listener_hook", 1, listenerHook);
+    if(listenerHook)
+    {
+        hr = IDirectSound_SetAllParameters(pDS, &DirectSoundDefault3DListener, DS3D_DEFERRED);
+        xt_chk("ds.listener_deferred", DS_OK, hr);
+    }
+
     // 22050 Hz 16-bit mono PCM, a 440 Hz-ish square wave.
     WAVEFORMATEX wfx;
     ZeroMemory(&wfx, sizeof(wfx));
@@ -45,6 +53,19 @@ void __cdecl main()
     xt_chk("ds.buffer_ok", 1, SUCCEEDED(hr) && pBuf != NULL);
     if(FAILED(hr) || pBuf == NULL)
         xt_end_and_exit();
+
+    const int spatialHooks = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetConeAngles) &&
+                             xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMinDistance) &&
+                             xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMaxDistance) &&
+                             xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPosition);
+    xt_chk("ds.spatial_hooks", 1, spatialHooks);
+    if(spatialHooks)
+    {
+        xt_chk("ds.cone", DS_OK, IDirectSoundBuffer_SetConeAngles(pBuf, 360, 360, DS3D_DEFERRED));
+        xt_chk("ds.min_distance", DS_OK, IDirectSoundBuffer_SetMinDistance(pBuf, 1, DS3D_DEFERRED));
+        xt_chk("ds.max_distance", DS_OK, IDirectSoundBuffer_SetMaxDistance(pBuf, 100, DS3D_DEFERRED));
+        xt_chk("ds.position", DS_OK, IDirectSoundBuffer_SetPosition(pBuf, 1, 2, 3, DS3D_DEFERRED));
+    }
 
     for(int i = 0; i < (int)(BUF_BYTES / 2); i++)
         g_pcm[i] = ((i / 25) & 1) ? 6000 : -6000;

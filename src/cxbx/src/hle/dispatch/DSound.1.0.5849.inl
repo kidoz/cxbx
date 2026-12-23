@@ -2208,6 +2208,44 @@ SOOVPA<8> IDirectSound_SetEffectData_1_0_5849 =
     }
 };
 
+// The listener wrapper still has the 3936 interface adjustment and ret 12.
+// Identify it by its call to the 5849 CDirectSound implementation.
+SOOVPA<12> CDirectSound_SetAllParameters_1_0_5849 =
+{
+    0, 12, XREF_DSSETALLPARAMETERSA, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x14, 0x74 },
+        { 0x29, 0x00 },
+        { 0x3E, 0x79 },
+        { 0x52, 0x8B },
+        { 0x67, 0x89 },
+        { 0x7C, 0x8B },
+        { 0x91, 0x8B },
+        { 0xA5, 0x08 },
+        { 0xBA, 0x70 },
+        { 0xD0, 0x85 },
+        { 0xE4, 0x00 }
+    }
+};
+
+// The vector setters share the same ABI and deferred stereo handling.
+// Require the buffer interface adjustment (-0x1C) to exclude the listener.
+SOOVPA<12> IDirectSoundBuffer_Deferred3dVector_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x55 }, { 0x07, 0x45 }, { 0x0E, 0x0C }, { 0x16, 0x45 },
+        { 0x18, 0x83 }, { 0x19, 0xC0 }, { 0x1A, 0xE4 }, { 0x1D, 0xD9 },
+        { 0x25, 0xC9 }, { 0x2C, 0xE8 }, { 0x32, 0xC2 }, { 0x33, 0x14 }
+    }
+};
+
+// The buffer Pause chain is shared with 5558, included later in the database.
+extern SOOVPA<12> CMcpxBuffer_Pause_1_0_5558;
+extern SOOVPA<13> CDirectSoundBuffer_Pause_1_0_5558;
+extern SOOVPA<13> IDirectSoundBuffer_Pause_1_0_5558;
+
 OOVPATable DSound_1_0_5849[] =
 {
     {
@@ -3068,6 +3106,67 @@ OOVPATable DSound_1_0_5849[] =
         XTL::EmuIDirectSoundStream_SetHeadroom,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundStream_SetHeadroom"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSound_SetAllParameters_1_0_5849,
+        0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSound::SetAllParameters (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound8_SetAllParameters_1_0_3936,
+        XTL::EmuIDirectSound8_SetAllParameters,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_SetAllParameters"
+        #endif
+    },
+    {
+        (OOVPA*)&CSetConeAngles_1_0_4627, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetConeAngles (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetConeAngles_1_0_4627,
+        XTL::EmuIDirectSoundBuffer8_SetConeAngles,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetConeAngles"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Deferred3dFloat_1_0_4627,
+        XTL::EmuCDirectSoundBuffer_SetDeferred3dParam,
+        #ifdef _DEBUG_TRACE
+        "EmuCDirectSoundBuffer_SetDeferred3dParam",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Deferred3dVector_1_0_5849,
+        XTL::EmuCDirectSoundBuffer_SetDeferred3dVector,
+        #ifdef _DEBUG_TRACE
+        "EmuCDirectSoundBuffer_SetDeferred3dVector",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
+    },
+    {
+        (OOVPA*)&CMcpxBuffer_Pause_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxBuffer::Pause (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_Pause_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::Pause (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Pause_1_0_5558, XTL::EmuIDirectSoundBuffer8_Pause,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Pause"
         #endif
     },
 };
