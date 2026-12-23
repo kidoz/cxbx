@@ -3727,37 +3727,45 @@ int RunTests()
               NearlyEqual(rasterFusedViewportPairOutputs.position[3], 1.0f),
           "raw raster execution preserves fused c58/c59 viewport pair");
     {
-        // Start after a skipped instruction in raw program memory. The four
+        // Start after a skipped instruction in raw program memory. All
         // lanes must keep their own inputs and execute the viewport pair.
         auto program = rasterViewportPairProgram;
         program.insert(program.begin() + 1, 4, 0u);
         program[4] = 1u;
         const auto words = std::span(program).subspan(1);
-        std::array<float, 64> banks[4];
-        const float* lanes[4];
-        XTL::VshDiagnostics::VertexShaderOutput grouped[4]{};
-        for(unsigned lane = 0; lane < 4; ++lane)
+        const auto checkRawGroup = [&]<unsigned Width>()
         {
-            banks[lane] = differentialInputs;
-            banks[lane][0] += static_cast<float>(lane);
-            lanes[lane] = banks[lane].data();
-        }
-        Check(XTL::VshDiagnostics::ExecuteRasterVertexGroup(words, 1, rasterViewportConstants.data(), lanes, grouped),
-              "raw group accepts a nonzero program start");
-        for(unsigned lane = 0; lane < 4; ++lane)
-        {
-            ShaderOutputs scalar{};
-            Check(EmuVshExecuteProgramRaster(words.data(), 5, 1, rasterViewportConstants.data(), lanes[lane],
-                                             scalar.position.data(), scalar.colors.data(), scalar.texCoords.data()),
-                  "raw scalar reference executes");
-            Check(std::equal(scalar.position.begin(), scalar.position.end(), grouped[lane].position) &&
-                      std::equal(scalar.colors.begin(), scalar.colors.end(), grouped[lane].colors) &&
-                      std::equal(scalar.texCoords.begin(), scalar.texCoords.end(), grouped[lane].texCoords),
-                  "raw group matches scalar raster outputs");
-        }
-        Check(!XTL::VshDiagnostics::ExecuteRasterVertexGroup(words, 5, rasterViewportConstants.data(), lanes, grouped) &&
-                  !XTL::VshDiagnostics::ExecuteRasterVertexGroup(words.first(19), 1, rasterViewportConstants.data(), lanes, grouped),
-              "raw group rejects out-of-range start and partial instruction");
+            std::array<float, 64> banks[Width];
+            const float* lanes[Width];
+            XTL::VshDiagnostics::VertexShaderOutput grouped[Width]{};
+            for(unsigned lane = 0; lane < Width; ++lane)
+            {
+                banks[lane] = differentialInputs;
+                banks[lane][0] += static_cast<float>(lane);
+                lanes[lane] = banks[lane].data();
+            }
+            Check(XTL::VshDiagnostics::ExecuteRasterVertexGroup(words, 1, rasterViewportConstants.data(), lanes, grouped),
+                  "raw group accepts a nonzero program start");
+            for(unsigned lane = 0; lane < Width; ++lane)
+            {
+                ShaderOutputs scalar{};
+                Check(EmuVshExecuteProgramRaster(words.data(), 5, 1, rasterViewportConstants.data(), lanes[lane],
+                                                 scalar.position.data(), scalar.colors.data(), scalar.texCoords.data()),
+                      "raw scalar reference executes");
+                Check(std::equal(scalar.position.begin(), scalar.position.end(), grouped[lane].position) &&
+                          std::equal(scalar.colors.begin(), scalar.colors.end(), grouped[lane].colors) &&
+                          std::equal(scalar.texCoords.begin(), scalar.texCoords.end(), grouped[lane].texCoords),
+                      "raw group matches scalar raster outputs");
+            }
+            Check(!XTL::VshDiagnostics::ExecuteRasterVertexGroup(words, 5, rasterViewportConstants.data(), lanes, grouped) &&
+                      !XTL::VshDiagnostics::ExecuteRasterVertexGroup(words.first(19), 1, rasterViewportConstants.data(), lanes, grouped),
+                  "raw group rejects out-of-range start and partial instruction");
+            lanes[Width - 1] = nullptr;
+            Check(!XTL::VshDiagnostics::ExecuteRasterVertexGroup(words, 1, rasterViewportConstants.data(), lanes, grouped),
+                  "raw group rejects a missing input lane");
+        };
+        checkRawGroup.operator()<4>();
+        checkRawGroup.operator()<8>();
     }
     ShaderOutputs cpuFusedViewportPairOutputs{};
     Check(XTL::VshDiagnostics::ExecuteXboxVertexShader(

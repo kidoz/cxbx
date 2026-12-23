@@ -10230,19 +10230,21 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                          TransformState.programStart < TransformState.programInstructionCount &&
                          !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame) &&
                          !(Ctx->Inline && ImmediateVertexTraceEnabled == 1);
-    cxbx::nv2a::PgraphVertexProgramInput Inputs[4];
-    ULONG Destinations[4];
+    const unsigned GroupSize = Grouped && Ctx->End - Ctx->Begin >= 8 &&
+                                       XTL::VshDiagnostics::WideVertexGroupsEnabled()
+                                   ? 8u
+                                   : 4u;
+    cxbx::nv2a::PgraphVertexProgramInput Inputs[8];
+    ULONG Destinations[8];
     unsigned Pending = 0;
-    // Pad the last group with a valid lane. Publish only real vertices to
-    // the index cache, and only after their outputs have been committed.
-    const auto FlushGroup = [&]()
+    const auto RunGroup = [&]<unsigned Width>()
     {
-        const float* Lanes[4];
-        for(unsigned Lane = 0; Lane < 4; ++Lane)
+        const float* Lanes[Width];
+        for(unsigned Lane = 0; Lane < Width; ++Lane)
         {
             Lanes[Lane] = Inputs[Lane < Pending ? Lane : 0].data();
         }
-        XTL::VshDiagnostics::VertexShaderOutput Outputs[4];
+        XTL::VshDiagnostics::VertexShaderOutput Outputs[Width];
         const auto Program = std::span(TransformState.program).first(TransformState.programInstructionCount * 4u);
         const bool Ran = XTL::VshDiagnostics::ExecuteRasterVertexGroup(
             Program, TransformState.programStart, TransformState.constants.data(), Lanes, Outputs);
@@ -10258,6 +10260,17 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             }
             const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->AnySamplerReady);
             EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode));
+        }
+    };
+    const auto FlushGroup = [&]()
+    {
+        if(Pending > 4)
+        {
+            RunGroup.operator()<8>();
+        }
+        else
+        {
+            RunGroup.operator()<4>();
         }
         Cache.commit(EmuNv2aCopyRasterVertex);
         Pending = 0;
@@ -10288,7 +10301,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             {
                 Inputs[Pending] = Input;
                 Destinations[Pending++] = i;
-                if(Pending == 4)
+                if(Pending == GroupSize)
                 {
                     FlushGroup();
                 }

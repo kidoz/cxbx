@@ -4304,12 +4304,18 @@ static inline VSH_INLINE bool VshRunGroup(XTL::VshDiagnostics::ShaderWordView xb
 #endif
 #undef VSH_INLINE
 
+static bool VshValidRasterGroup(XTL::VshDiagnostics::ShaderWordView instructions, unsigned start,
+                                const float* constants, std::span<const float* const> inputs)
+{
+    return constants && instructions.size() % 4 == 0 && instructions.size() / 4 <= VSH_MAX_XBOX_INSTRUCTIONS &&
+           start < instructions.size() / 4 && std::find(inputs.begin(), inputs.end(), nullptr) == inputs.end();
+}
+
 bool XTL::VshDiagnostics::ExecuteRasterVertexGroup(ShaderWordView instructions, unsigned start,
                                                    const float* constants, const float* const (&inputs)[4],
                                                    VertexShaderOutput (&outputs)[4])
 {
-    if(!constants || instructions.size() % 4 != 0 || instructions.size() / 4 > VSH_MAX_XBOX_INSTRUCTIONS ||
-       start >= instructions.size() / 4 || std::find(std::begin(inputs), std::end(inputs), nullptr) != std::end(inputs))
+    if(!VshValidRasterGroup(instructions, start, constants, inputs))
     {
         return false;
     }
@@ -4364,6 +4370,16 @@ __attribute__((target("avx"))) static bool VshRunWide(XTL::VshDiagnostics::Shade
     using Wide = float __attribute__((ext_vector_type(8)));
     return VshRunGroup<Wide>(program, constants, inputs, outputs);
 }
+
+__attribute__((target("avx"))) static bool VshRunRasterWide(XTL::VshDiagnostics::ShaderWordView instructions,
+                                                            unsigned start, const float* constants,
+                                                            const float* const* inputs,
+                                                            XTL::VshDiagnostics::VertexShaderOutput* outputs)
+{
+    using Wide = float __attribute__((ext_vector_type(8)));
+    return VshRunLanes<Wide>(instructions.data(), static_cast<int>(instructions.size() / 4),
+                             static_cast<int>(start), false, 0xFFFFu, constants, inputs, outputs);
+}
 #endif
 
 bool XTL::VshDiagnostics::WideVertexGroupsEnabled()
@@ -4381,6 +4397,34 @@ bool XTL::VshDiagnostics::WideVertexGroupsEnabled()
 #else
     return false;
 #endif
+}
+
+bool XTL::VshDiagnostics::ExecuteRasterVertexGroup(ShaderWordView instructions, unsigned start,
+                                                   const float* constants, const float* const (&inputs)[8],
+                                                   VertexShaderOutput (&outputs)[8])
+{
+    if(!VshValidRasterGroup(instructions, start, constants, inputs))
+    {
+        return false;
+    }
+#ifdef CXBX_VSH_AVX
+    if(WideVertexGroupsEnabled())
+    {
+        return VshRunRasterWide(instructions, start, constants, inputs, outputs);
+    }
+#endif
+    for(unsigned base : { 0u, 4u })
+    {
+        const float* group[4]{};
+        std::copy_n(inputs + base, 4, group);
+        VertexShaderOutput results[4];
+        if(!ExecuteRasterVertexGroup(instructions, start, constants, group, results))
+        {
+            return false;
+        }
+        std::copy_n(results, 4, outputs + base);
+    }
+    return true;
 }
 
 bool XTL::VshDiagnostics::ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,
