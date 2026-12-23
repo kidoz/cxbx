@@ -238,6 +238,34 @@ void applyFog(inout vec4 shade)
 
 void main()
 {
+    // Single-stage materials that write both r0 portions and pass r0
+    // through the final combiner need at most one ordinary 2D sample.
+    if(pc.extra.x != 0u && (comb.meta.x & 15u) == 1u &&
+       comb.meta.y == 12u && comb.meta.z == 0x1C80u &&
+       all(equal(comb.stageA[0].zw, uvec2(0xC00u))))
+    {
+        uint rgb = comb.stageA[0].x;
+        uint alpha = comb.stageA[0].y;
+        bool primary = rgb == 0x04200000u && alpha == 0x14200000u;
+        bool resolve = rgb == 0x08200000u && alpha == 0x14200000u;
+        bool modulate = rgb == 0x04080000u && alpha == 0x14180000u;
+        if(primary || ((resolve || modulate) && (pc.extra.w & (1u | 16u | 2048u)) == 0u))
+        {
+            vec4 result = clamp(color, 0.0, 1.0);
+            if(!primary)
+            {
+                float q = texCoord[0].w;
+                vec2 uv = texCoord[0].xy / (abs(q) < 1.0e-6 ? 1.0 : q);
+                if((pc.extra.w & 32768u) != 0u)
+                    uv /= vec2(textureSize(textures[0], 0));
+                vec4 texel = texture(textures[0], uv);
+                result = resolve ? vec4(texel.rgb, result.a) : result * texel;
+            }
+            applyFog(result);
+            writeColor(result);
+            return;
+        }
+    }
     // Stage i samples its own coordinate set with the D3D projective
     // divide (st / q, q in the set's w). Legacy single-vec2 layouts leave
     // the unused sets at (0,0,0,1), a neutral q of one. Cube stages

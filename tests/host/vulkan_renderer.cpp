@@ -358,6 +358,47 @@ bool Run(const char* scenario, HWND window)
     if(std::strcmp(scenario, "combiner_logic") == 0)
     {
         std::array<std::uint32_t, 60> shader = {};
+        // Dashboard materials, including the independent texture alpha
+        // masks and the final constant alpha of the three-stage draw.
+        std::uint32_t base = 0x80402010, mask = 0x80104020;
+        if(!vk::RendererSetTexture(0, &base, &base, 4, 1, 1, 21) ||
+           !vk::RendererSetTexture(1, &mask, &mask, 4, 1, 1, 21))
+            return false;
+        shader[53] = 1;
+        shader[54] = 1;
+        shader[8] = 12;
+        shader[9] = 0x1C80;
+        shader[45] = shader[26] = 0xC00;
+        shader[34] = 0x04200000;
+        shader[0] = 0x14200000;
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(8, 80, 0x40ABCDEF) || !Pixel(16, 88, 0x40ABCDEF, true))
+            return false;
+        shader[34] = 0x08200000;
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(8, 80, 0x40ABCDEF) || !Pixel(16, 88, 0x40402010, true))
+            return false;
+        shader[34] = 0x04080000;
+        shader[0] = 0x14180000;
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(8, 80, 0x8080FF00) || !Pixel(16, 88, 0x40202000, true, 1))
+            return false;
+        shader[53] = 3;
+        shader[54] = 0x21;
+        shader[10] = 0x80000000;
+        shader[34] = 0x08200000;
+        shader[35] = 0x0C202009;
+        shader[36] = 0x0C200000;
+        shader[0] = 0x18200000;
+        shader[1] = 0x1C190000;
+        shader[2] = 0x1C110000;
+        shader[46] = shader[47] = shader[27] = shader[28] = 0xC00;
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(8, 80, Red) || !Pixel(16, 88, 0x20506030, true, 1))
+            return false;
+        vk::RendererSetTexture(0, nullptr, nullptr, 0, 0, 0, 0);
+        vk::RendererSetTexture(1, nullptr, nullptr, 0, 0, 0, 0);
+        shader = {};
         // Final RGB takes D, final alpha takes G, independently of count flags.
         shader[53] = 1;
         shader[8] = 4;
