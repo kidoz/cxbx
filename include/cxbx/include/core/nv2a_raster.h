@@ -5,9 +5,56 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <vector>
 
 namespace cxbx::nv2a
 {
+// Preserve submission order while transforming each referenced vertex once.
+// Tag the high half of each slot with the draw generation to avoid clearing
+// the whole table or following a second pointer for every element.
+struct CompactIndices
+{
+    std::vector<std::uint32_t> vertices;
+    std::vector<std::uint16_t> elements;
+
+    bool Build(std::span<const std::uint32_t> indices)
+    {
+        vertices.clear();
+        elements.clear();
+        if(indices.size() > slots.size())
+        {
+            return false;
+        }
+        generation += 0x10000u;
+        if(!generation)
+        {
+            slots.fill(0);
+            generation = 0x10000u;
+        }
+        elements.resize(indices.size());
+        vertices.reserve(indices.size());
+        size_t next = 0;
+        for(auto index : indices)
+        {
+            if(index >= slots.size())
+            {
+                return false;
+            }
+            auto& slot = slots[index];
+            if(slot < generation)
+            {
+                slot = generation | static_cast<std::uint32_t>(vertices.size());
+                vertices.push_back(index);
+            }
+            elements[next++] = static_cast<std::uint16_t>(slot);
+        }
+        return vertices.size() >= 3 && vertices.size() < indices.size();
+    }
+
+  private:
+    std::uint32_t generation{};
+    std::array<std::uint32_t, 65536> slots{};
+};
 
 constexpr std::uint16_t PackRgb565(std::uint32_t argb)
 {

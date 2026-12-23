@@ -8976,11 +8976,79 @@ static ULONG EmuNv2aQuadWorkerCountActiveGet()
     return Workers;
 }
 
-// Vertex-transform work: per-vertex independent, so a draw's [Begin, End)
-// range splits contiguously across the pool with unchanged output. Each chunk
-// carries its own attribute staging scratch: the fetch path stages attribute
-// bytes through it per vertex, and a shared scratch would cross-contaminate
-// parallel workers.
+// Resolve complete, dense program input arrays once per indexed draw. If
+// even one attribute crosses an allocation use the guarded scalar fetches.
+struct EmuNv2aProgramArrays
+{
+    struct Array
+    {
+        const BYTE* data;
+        ULONG attribute, bytes;
+    };
+    Array arrays[cxbx::nv2a::PgraphVertexAttributeCount]{};
+    ULONG count = 0;
+
+    bool Prepare(const cxbx::nv2a::PgraphVertexFetchPlan& plan, ULONG base, ULONG last)
+    {
+        using namespace cxbx::nv2a;
+        for(ULONG i = 0; i < plan.attributes.size(); ++i)
+        {
+            const auto& fetch = plan.attributes[i];
+            if(!fetch.stride || !fetch.componentCount)
+                continue;
+            const auto request = BuildPgraphVertexAttributeFetchRequest(
+                fetch, last, PgraphVertexAttributeReadPurpose::VertexProgram);
+            const auto& read = request.accessPlan.readPlan;
+            const auto mask = read.componentMask;
+            const ULONG bytes = std::popcount(mask) * 4;
+            if(request.source != PgraphVertexFetchSource::VertexArray || !request.fetchOffset.valid ||
+               !mask || (mask & (mask + 1)) || read.initialByte || bytes > PgraphVertexAttributeBytes{}.size() ||
+               ULONGLONG(base) + request.fetchOffset.relativeByteOffset + bytes > MAXDWORD)
+                return false;
+            const auto host = EmuNv2aPushHostSpan(base + fetch.offset, last * fetch.stride + bytes);
+            if(!host)
+                return false;
+            arrays[count++] = { reinterpret_cast<const BYTE*>(host), i, bytes };
+        }
+        return true;
+    }
+
+    void Load(const cxbx::nv2a::PgraphVertexFetchPlan& plan, ULONG index,
+              cxbx::nv2a::PgraphVertexProgramInput& input) const
+    {
+        for(ULONG i = 0; i < count; ++i)
+        {
+            const auto& array = arrays[i];
+            const auto& fetch = plan.attributes[array.attribute];
+            const auto* source = array.data + index * fetch.stride;
+            float* dst = input.data() + array.attribute * 4;
+            if(fetch.type == 2 && array.bytes == fetch.componentCount * 4 && array.bytes <= 16)
+            {
+                memcpy(dst, source, array.bytes);
+            }
+            else
+            {
+                cxbx::nv2a::PgraphVertexAttributeBytes bytes{};
+                memcpy(bytes.data(), source, array.bytes);
+                const auto decoded = cxbx::nv2a::DecodePgraphVertexAttribute(fetch, bytes);
+                memcpy(dst, decoded.components.data(), sizeof(decoded.components));
+            }
+        }
+    }
+};
+
+// The host vertex shader adds a half pixel and reconstructs W.
+static void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a::PgraphVertexComponents& Position, ULONG DepthFormat)
+{
+    const auto& [X, Y, Z, W] = Position;
+    V.X = X - 0.5f;
+    V.Y = Y - 0.5f;
+    V.Z = std::clamp(Z / (DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
+    V.Rhw = 1.0f / W;
+    V.Fog = cxbx::nv2a::PlanarFogFactor(g_EmuNv2aRenderState, W);
+}
+
+// Each worker owns a disjoint range and independent fetch scratch storage.
 struct EmuNv2aTransformChunk
 {
     EmuNv2aVertexAttributeMemoryContext AttributeMemory;
@@ -8991,6 +9059,10 @@ struct EmuNv2aTransformChunk
     const EmuNv2aTextureModes* TextureMode;
     const char* DrawKind;
     const std::uint32_t* Indices;
+    const EmuNv2aProgramArrays* ProgramArrays;
+    cxbx::d3d8::RawRasterVertex* GpuVertices;
+    ULONG DepthFormat;
+    bool Unique;
     ULONG Start;
     ULONG Begin;
     ULONG End;
@@ -9051,7 +9123,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
 
     // Repeated indices in a draw reference the same inputs and constants.
     // Scope validity to this worker's range so later draws see guest writes.
-    const bool Reuse = Ctx->Indices && !Ctx->Inline &&
+    const bool Reuse = Ctx->Indices && !Ctx->Unique && !Ctx->Inline &&
                        !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
     cxbx::nv2a::RasterVertexCache Cache;
     const int InstructionCount = static_cast<int>(TransformState.programInstructionCount);
@@ -9066,6 +9138,16 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                                    ? 8u
                                    : 4u;
     cxbx::nv2a::PgraphVertexProgramInput Inputs[8];
+    if(Grouped && Ctx->ProgramArrays)
+    {
+        // Every enabled attribute is overwritten in every lane.
+        for(auto& input : Inputs)
+        {
+            input.fill(0);
+            for(unsigned i = 3; i < input.size(); i += 4)
+                input[i] = 1.0f;
+        }
+    }
     ULONG Destinations[8];
     unsigned Pending = 0;
     const auto RunGroup = [&]<unsigned Width>()
@@ -9090,7 +9172,23 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                                            Output.position, Output.colors, Output.texCoords);
             }
             const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->AnySamplerReady);
-            EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode));
+            const auto Projection = EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode);
+            if(Ctx->GpuVertices)
+            {
+                auto& V = Ctx->GpuVertices[To];
+                EmuNv2aPackPosition(V, Vertex.Position, Ctx->DepthFormat);
+                V.Color = Vertex.DiffuseColor;
+                V.Secondary = Vertex.SecondaryColor;
+                for(unsigned i = 0; i < 4; ++i)
+                {
+                    V.Tex[i][0] = Projection.Stages[i].u;
+                    V.Tex[i][1] = Projection.Stages[i].v;
+                    V.Tex[i][2] = 0;
+                    V.Tex[i][3] = 1;
+                }
+            }
+            else
+                EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, Projection);
         }
     };
     const auto FlushGroup = [&]()
@@ -9110,6 +9208,14 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
         ULONG Index = Ctx->Indices == nullptr ? Ctx->Start + i : Ctx->Indices[i];
+        if(Grouped && Ctx->ProgramArrays)
+        {
+            Ctx->ProgramArrays->Load(VertexFetchPlan, Index, Inputs[Pending]);
+            Destinations[Pending++] = i;
+            if(Pending == GroupSize)
+                FlushGroup();
+            continue;
+        }
         if(Reuse && Cache.reuse({ Ctx->Indices, Ctx->End }, i, Pending ? Destinations[0] : i,
                                 EmuNv2aCopyRasterVertex, FlushGroup))
         {
@@ -9464,22 +9570,24 @@ static ULONG EmuNv2aGpuBlend(ULONG F)
     return F >= 0x300 && F <= 0x308 ? F - 0x300 + 3 : 2;
 }
 
-static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
+static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, ULONG Submitted,
+                                 std::span<const cxbx::d3d8::RawRasterVertex> Vertices,
+                                 std::span<const std::uint16_t> Elements)
 {
     using namespace cxbx::d3d8;
-    const auto& T = Draw.Target;
+    using Vertex = RawRasterVertex;
+    const auto* Data = Vertices.data();
+    const ULONG Count = Vertices.size();
+    const bool Quads = BeginOp == 8 || BeginOp == 9;
+    namespace trace = cxbx::nv2a::trace;
+    trace::Draw StateDraw{};
+    const void* TextureData[4]{};
     HostBackendSetViewport(0, 0, T.Width, T.Height);
-    HostBackendSetDepthState(0, T.Depth && T.DepthTest);
-    HostBackendSetDepthState(1, T.DepthWrite);
-    HostBackendSetDepthState(2, (T.DepthFunc & 7) + 1);
-    HostBackendSetRasterState(15, T.AlphaTest);
-    HostBackendSetRasterState(24, T.AlphaRef);
-    HostBackendSetRasterState(25, (T.AlphaFunc & 7) + 1);
-    HostBackendSetRasterState(27, T.BlendEnable);
-    HostBackendSetRasterState(19, EmuNv2aGpuBlend(T.BlendSFactor));
-    HostBackendSetRasterState(20, EmuNv2aGpuBlend(T.BlendDFactor));
-    HostBackendSetRasterState(22, 1);
-    HostBackendSetRasterState(72, g_EmuNv2aRenderState.blendColor);
+    StateDraw.depth[0] = T.Depth && T.DepthTest;
+    StateDraw.depth[1] = T.DepthWrite;
+    StateDraw.depth[2] = (T.DepthFunc & 7u) + 1u;
+    for(unsigned i = 0; i < std::size(StateDraw.depth); ++i)
+        HostBackendSetDepthState(i, StateDraw.depth[i]);
     unsigned BlendOp = 1;
     switch(T.BlendEquation)
     {
@@ -9488,13 +9596,26 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
         case 0x8007: BlendOp = 4; break;
         case 0x8008: BlendOp = 5; break;
     }
-    HostBackendSetRasterState(168, g_EmuNv2aRenderState.colorWriteMask);
-    HostBackendSetRasterState(171, BlendOp);
-    HostBackendSetFogColor(g_EmuNv2aRenderState.fogColor);
+    // Values follow trace::RasterStates in both the live and offline renderer.
+    auto& Raster = StateDraw.raster;
+    Raster[0] = T.AlphaTest;
+    Raster[1] = T.AlphaRef;
+    Raster[2] = (T.AlphaFunc & 7u) + 1u;
+    Raster[3] = T.BlendEnable;
+    Raster[4] = EmuNv2aGpuBlend(T.BlendSFactor);
+    Raster[5] = EmuNv2aGpuBlend(T.BlendDFactor);
+    Raster[6] = 1;
+    Raster[7] = g_EmuNv2aRenderState.blendColor;
+    Raster[8] = g_EmuNv2aRenderState.colorWriteMask;
+    Raster[9] = BlendOp;
+    for(unsigned i = 0; i < std::size(Raster); ++i)
+        HostBackendSetRasterState(trace::RasterStates[i], Raster[i]);
+    StateDraw.fog = g_EmuNv2aRenderState.fogColor;
+    HostBackendSetFogColor(StateDraw.fog);
     // Repack the live PGRAPH register banks in Xbox pixel shader
     // definition order for the backend's register-combiner interpreter.
     const auto& State = g_EmuNv2aCombinerState;
-    std::uint32_t Def[60] = {};
+    auto& Def = StateDraw.shader;
     for(int i = 0; i < 8; ++i)
     {
         const auto& Stage = State.stages[i];
@@ -9534,6 +9655,13 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
             Pitch = S->SourcePitch;
             Data = S->Source;
         }
+        if(trace::Active())
+        {
+            StateDraw.textures[Stage] = { g_EmuNv2aTextureState.stages[Stage].offset,
+                                          unsigned(S->Width), unsigned(S->Height), Format,
+                                          S->Address, S->Bilinear ? 2u : 1u };
+            TextureData[Stage] = Data;
+        }
         HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
                               S->Kind == 5 ? S->Palette : nullptr,
                               S->Kind == 5 ? S->Pixels : nullptr);
@@ -9542,9 +9670,36 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
         HostBackendSetSamplerState(Stage, 2, S->Bilinear ? 2 : 1);
         HostBackendSetSamplerState(Stage, 3, S->Bilinear ? 2 : 1);
     }
-    // The host vertex shader adds a half pixel and reconstructs W.
-    // Kelvin has already transformed these positions into screen space.
-    using Vertex = RawRasterVertex;
+    const ULONG Type = Quads || BeginOp == 5 ? 4 : (BeginOp == 6 ? 5 : 6);
+    if(trace::Active())
+    {
+        StateDraw.type = Type;
+        StateDraw.count = Count;
+        StateDraw.indices = Elements.size();
+        trace::RecordDraw({ g_EmuNv2aSurfaceState.colorOffset, unsigned(T.Width), unsigned(T.Height) },
+                          StateDraw, TextureData, Data, Elements);
+    }
+    if(!Elements.empty())
+    {
+        HostBackendDrawIndexed(Type, Elements.size() / 3, Data, Count,
+                               sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex),
+                               Elements.data(), Elements.size(), 0, 4,
+                               offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+    }
+    else
+    {
+        HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Data,
+                          sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
+                          offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+    }
+    EmuNv2aDrawPost("gpu", BeginOp, Submitted, 0, T.Width * 4,
+                    T.Width, T.Height, Data, T.Sampler[0]);
+}
+
+static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw, std::span<const std::uint16_t> Elements)
+{
+    using Vertex = cxbx::d3d8::RawRasterVertex;
+    const auto& T = Draw.Target;
     static std::vector<Vertex> Vertices;
     const bool Quads = Draw.BeginOp == 8 || Draw.BeginOp == 9;
     const ULONG Step = Draw.BeginOp == 8 ? 4 : 2;
@@ -9563,12 +9718,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
         constexpr ULONG Strip[6] = { 0, 1, 3, 0, 3, 2 };
         const ULONG Src = Quads ? (i / 6) * Step + (Step == 4 ? Quad[i % 6] : Strip[i % 6]) : i;
         auto& V = Vertices[i];
-        V.X = Draw.VX[Src] - 0.5f;
-        V.Y = Draw.VY[Src] - 0.5f;
-        V.Z = std::clamp(Draw.VZ[Src] / (T.DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
-        V.Rhw = 1.0f / Draw.VW[Src];
-        // Perspective draws use clip W as an estimate of eye-space depth.
-        V.Fog = cxbx::nv2a::PlanarFogFactor(g_EmuNv2aRenderState, Draw.VW[Src]);
+        EmuNv2aPackPosition(V, { Draw.VX[Src], Draw.VY[Src], Draw.VZ[Src], Draw.VW[Src] }, T.DepthFormat);
         V.Color = Draw.VC[Src];
         V.Secondary = T.SecondaryColor ? T.SecondaryColor[Src] : 0;
         for(int Stage = 0; Stage < 4; ++Stage)
@@ -9579,13 +9729,8 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
             V.Tex[Stage][3] = 1;
         }
     }
-    const ULONG Type = Quads || Draw.BeginOp == 5 ? 4 : Draw.BeginOp == 6 ? 5
-                                                                          : 6;
-    HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Vertices.data(),
-                      sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
-                      offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
-    EmuNv2aDrawPost("gpu", Draw.BeginOp, Draw.Count, 0, T.Width * 4,
-                    T.Width, T.Height, Vertices.data(), T.Sampler[0]);
+    EmuNv2aSubmitGpuDraw(T, Draw.BeginOp, Elements.empty() ? Draw.Count : Elements.size(),
+                         { Vertices.data(), Count }, Elements);
 }
 
 static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)
@@ -9910,8 +10055,17 @@ static void EmuNv2aRasterizeDrawArrays(
 
     // RasterVertices lives at file scope: the parallel transform workers and
     // this function must commit into and read from the same storage.
+    static cxbx::nv2a::CompactIndices Mesh;
+    std::span<const std::uint16_t> Elements;
+    if(GpuTarget && BeginOp == 5 && Indices && !Inline && Count >= 12 &&
+       Count % 3 == 0 && VertexTraceEnabled == 0 && Mesh.Build({ Indices, Count }))
+    {
+        Elements = Mesh.elements;
+        Indices = Mesh.vertices.data();
+        Count = Mesh.vertices.size();
+    }
     RasterVertices.EnsureSize(Count);
-    if(Target.CombinerMode == EmuNv2aCombinerSpecularModulate ||
+    if(GpuTarget || Target.CombinerMode == EmuNv2aCombinerSpecularModulate ||
        Target.CombinerMode == EmuNv2aCombinerMaskedModulate)
     {
         Target.SecondaryColor = RasterVertices.SecondaryColor.data();
@@ -9942,6 +10096,16 @@ static void EmuNv2aRasterizeDrawArrays(
                                  : 0;
     }
 
+    EmuNv2aProgramArrays Arrays;
+    const bool Dense = !Elements.empty() && VpActive &&
+                       Arrays.Prepare(VertexFetchPlan, VertexBase, *std::max_element(Indices, Indices + Count));
+    // Untextured indexed programs need no display-pass classification or
+    // coordinate normalization. Let grouped workers write the upload directly.
+    static std::vector<cxbx::d3d8::RawRasterVertex> Prepared;
+    const bool Direct = Dense && !AnySamplerReady && Count >= 128 &&
+                        TransformState.programStart < TransformState.programInstructionCount;
+    if(Direct && Prepared.size() < Count)
+        Prepared.resize(Count);
     // Transform [0, Count): small draws inline; large draws split contiguously
     // across the worker pool (per-vertex independent, output unchanged).
     if(Count >= 512 && !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
@@ -9971,6 +10135,10 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.TextureMode = &TextureMode;
             Chunk.DrawKind = DrawKind;
             Chunk.Indices = Indices;
+            Chunk.Unique = !Elements.empty();
+            Chunk.ProgramArrays = Dense ? &Arrays : nullptr;
+            Chunk.GpuVertices = Direct ? Prepared.data() : nullptr;
+            Chunk.DepthFormat = Target.DepthFormat;
             Chunk.Start = Start;
             Chunk.Begin = Begin;
             Chunk.End = ChunkEnd;
@@ -10001,6 +10169,10 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.TextureMode = &TextureMode;
         Serial.DrawKind = DrawKind;
         Serial.Indices = Indices;
+        Serial.Unique = !Elements.empty();
+        Serial.ProgramArrays = Dense ? &Arrays : nullptr;
+        Serial.GpuVertices = Direct ? Prepared.data() : nullptr;
+        Serial.DepthFormat = Target.DepthFormat;
         Serial.Start = Start;
         Serial.Begin = 0;
         Serial.End = Count;
@@ -10008,6 +10180,14 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.Inline = Inline;
         Serial.AnySamplerReady = AnySamplerReady;
         EmuNv2aTransformVertexRange(&Serial);
+    }
+
+    if(Direct)
+    {
+        g_EmuPresentation.MarkDraw(g_EmuNv2aRenderState.colorWriteMask);
+        EmuNv2aSubmitGpuDraw(Target, BeginOp, Elements.size(), { Prepared.data(), Count }, Elements);
+        EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
+        return;
     }
 
     // Linear textures use texel coordinates. Normalize before
@@ -10277,7 +10457,7 @@ static void EmuNv2aRasterizeDrawArrays(
     if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
     {
         g_EmuPresentation.MarkDraw(g_EmuNv2aRenderState.colorWriteMask);
-        EmuNv2aGpuDraw(Draw);
+        EmuNv2aGpuDraw(Draw, Elements);
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;
     }

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdio>
+#include <exception>
 #include <limits>
 
 namespace
@@ -62,7 +63,31 @@ bool CheckVertexReuse()
 } // namespace
 
 int main()
+try
 {
+    static cxbx::nv2a::CompactIndices mesh;
+    for(unsigned draw = 0; draw < 65537; ++draw)
+    {
+        if(!mesh.Build(std::array{ 1u, 2u, 0u, 2u, 0u, 3u }) ||
+           mesh.vertices.size() != 4 || mesh.elements[4] != 2)
+            return 1;
+    }
+    for(auto triangle : { std::array{ 65535u, 3u, 2u, 3u, 2u, 1u },
+                          std::array{ 1u, 2u, 3u, 3u, 2u, 1u } })
+    {
+        if(mesh.Build(std::array{ 3u, 65536u, 4u }) || !mesh.Build(triangle) ||
+           mesh.elements.size() != triangle.size())
+        {
+            return 1;
+        }
+        for(size_t i = 0; i < triangle.size(); ++i)
+        {
+            if(mesh.vertices.at(mesh.elements[i]) != triangle[i])
+            {
+                return 1;
+            }
+        }
+    }
     if(!CheckVertexReuse())
     {
         std::fprintf(stderr, "indexed vertex reuse lost a pending or committed result\n");
@@ -449,4 +474,9 @@ int main()
     }
 
     return 0;
+}
+catch(const std::exception& error)
+{
+    std::fprintf(stderr, "%s\n", error.what());
+    return 1;
 }
