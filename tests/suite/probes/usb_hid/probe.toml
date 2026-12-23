@@ -1,9 +1,7 @@
-# Requires USB HID enumeration over raw OHCI: a modeled root-hub device plus
-# OHCI endpoint/transfer-descriptor execution. This Cxbx has the OHCI register
-# model + a synthesized SOF interrupt but no device/transfer engine, so the
-# capability is absent and the probe is skipped here; it documents the
-# requirement and passes on a target that enumerates a USB HID device.
+# Enumerate the virtual HID gamepad over the raw nxdk OHCI stack.
 tags = ["usbhid"]
 
 [env]
 CXBX_USB_IRQ = "1"
+CXBX_USB_HID = "1"
+CXBX_INPUT_STATE = "0x0004,255,0,0,0,0,0,0,0"

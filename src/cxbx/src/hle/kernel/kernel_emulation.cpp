@@ -75,6 +75,8 @@ namespace NtDll
 #include "pci_config_transfer.h"
 #include "file_handles.h"
 #include "display_interrupt.h"
+#include "core/usb_options.h"
+#include "device_interrupt.h"
 #include "system_memory_reservation.h"
 #include "shared_runtime_state.h"
 
@@ -5855,6 +5857,13 @@ extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistrat
 
 static PVOID g_EmuInterruptList[16] = {};
 
+EmuKInterrupt* EmuDeviceInterrupt(ULONG level)
+{
+    if(level >= std::size(g_EmuInterruptList))
+        return nullptr;
+    return static_cast<EmuKInterrupt*>(InterlockedCompareExchangePointer(&g_EmuInterruptList[level], nullptr, nullptr));
+}
+
 EmuKInterrupt* EmuDisplayInterrupt()
 {
     return static_cast<EmuKInterrupt*>(g_EmuInterruptList[EmuDisplayInterruptLevel]);
@@ -6440,127 +6449,6 @@ static void EmuStartAudioInterruptThread()
     }
 }
 
-// The USB host-controller interrupt (bus level 1). An nxdk title connects an
-// OHCI ISR and then busy-waits on a memory flag its ISR/DPC updates once per
-// frame (start-of-frame). This HLE has no real controller ticking the frame
-// counter, so synthesize it: raise a SOF source and fire the connected level-1
-// ISR on a timer, letting the title's USB frame processing advance.
-static const ULONG EmuUsbInterruptLevel = 1;
-static volatile LONG g_EmuUsbThreadStarted = 0;
-
-extern "C" void EmuUsb0SignalInterrupt();  // emulation_runtime.cpp: raise HcInterruptStatus SOF
-extern "C" bool EmuUsb0InterruptPending(); // emulation_runtime.cpp: (status & enable & MIE) != 0
-
-static DWORD WINAPI EmuUsbInterruptThread(LPVOID)
-{
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    printf("EmuKrnl (0x%lX): USB-interrupt thread started.\n", GetCurrentThreadId());
-    fflush(stdout);
-
-    for(;;)
-    {
-        Sleep(8); // ~125 Hz, roughly an OHCI frame cadence
-
-        EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuUsbInterruptLevel];
-        if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-            continue;
-
-        EmuUsb0SignalInterrupt(); // advance the frame counter; SOF only if unmasked
-
-        // Only enter the ISR when the controller would actually assert its
-        // line. Calling it for a masked source makes the driver take its
-        // "not my interrupt" exit without acknowledging, and the next tick
-        // repeats it -- a livelock that starves the title's own threads.
-        if(!EmuUsb0InterruptPending())
-            continue;
-
-        EmuSwapFS(); // Xbox FS
-        __try
-        {
-            Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-        EmuSwapFS(); // Win2k/XP FS
-    }
-
-    return 0;
-}
-
-// The NIC interrupt (bus level 4). XDK titles connect an NVNET ISR whose
-// stack processes transmit/receive completions; a blocking Winsock operation
-// parks in KeWaitForSingleObject on the overlapped event until that
-// processing completes it. This HLE's NVNET model answers MMIO but never
-// raises the interrupt, so Samurai Shodown V's network-init worker blocked
-// forever and the main thread (waiting on the worker) never reached its
-// scene/XACT loop. Synthesize the interrupt like the USB/vblank/audio ones:
-// fire the connected level-4 ISR on a timer, opt-in via CXBX_NVNET_IRQ=1.
-static const ULONG EmuNvnetInterruptLevel = 4;
-static volatile LONG g_EmuNvnetThreadStarted = 0;
-
-static DWORD WINAPI EmuNvnetIrqThread(LPVOID)
-{
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    printf("EmuKrnl (0x%lX): NVNET-interrupt thread started.\n", GetCurrentThreadId());
-    fflush(stdout);
-
-    for(;;)
-    {
-        Sleep(16); // a modest cadence: enough for completions, gentle on the ISR
-
-        EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuNvnetInterruptLevel];
-        if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-            continue;
-
-        EmuSwapFS(); // Xbox FS
-        __try
-        {
-            Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-        EmuSwapFS(); // Win2k/XP FS
-    }
-
-    return 0;
-}
-
-static void EmuStartNvnetIrqThread()
-{
-    // Opt-in (CXBX_NVNET_IRQ=1): an async ISR can destabilize a title whose
-    // driver expects real NIC state, so keep it off by default.
-    char enabled[8] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_NVNET_IRQ", enabled, sizeof(enabled)) == 0)
-        return;
-
-    if(InterlockedExchange(&g_EmuNvnetThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting NVNET-interrupt delivery thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuNvnetIrqThread, NULL, 0, NULL);
-    }
-}
-
-static void EmuStartUsbInterruptThread()
-{
-    // Opt-in (CXBX_USB_IRQ=1): firing an ISR asynchronously can destabilize a
-    // title, so keep it off by default and leave the probes untouched.
-    char enabled[8] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_USB_IRQ", enabled, sizeof(enabled)) == 0)
-        return;
-
-    if(InterlockedExchange(&g_EmuUsbThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting USB-interrupt delivery thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuUsbInterruptThread, NULL, 0, NULL);
-    }
-}
-
 extern "C" volatile LONG g_EmuPhysTraceArmed;
 
 extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
@@ -6584,7 +6472,7 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
            (g_EmuInterruptList[Level] == NULL || g_EmuInterruptList[Level] == Interrupt))
         {
             Interrupt->Connected = TRUE;
-            g_EmuInterruptList[Level] = Interrupt;
+            InterlockedExchangePointer(&g_EmuInterruptList[Level], Interrupt);
             Connected = TRUE;
         }
     }
@@ -6597,16 +6485,14 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
         EmuStartVblankThread();
     }
 
-    if(Connected && Level == EmuNvnetInterruptLevel)
-        EmuStartNvnetIrqThread();
+    if(Connected)
+        EmuStartDeviceInterrupt(Level);
 
     if(Connected && (Level == EmuAudioInterruptLevels[0] || Level == EmuAudioInterruptLevels[1]))
         EmuStartAudioInterruptThread();
 
     if(Connected && Level == EmuUsbInterruptLevel)
     {
-        EmuStartUsbInterruptThread();
-
         // Arm the physical-access EIP trace for the USB-init window (opt-in):
         // the current KOF2002 wild-jump lands on the stack right after the
         // title enables OHCI interrupts, and the access trail names the last
@@ -6641,8 +6527,7 @@ extern "C" BOOLEAN NTAPI EmuKeDisconnectInterrupt(PVOID InterruptObject)
         if(Interrupt->Connected)
         {
             Interrupt->Connected = FALSE;
-            if(g_EmuInterruptList[Interrupt->BusInterruptLevel] == Interrupt)
-                g_EmuInterruptList[Interrupt->BusInterruptLevel] = NULL;
+            InterlockedCompareExchangePointer(&g_EmuInterruptList[Interrupt->BusInterruptLevel], nullptr, Interrupt);
             WasConnected = TRUE;
         }
     }
@@ -9212,6 +9097,17 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     if(AllocationSize != 0)
     {
         pRet = EmuAllocateContiguous(AllocationSize, Alignment);
+        // nxdk converts a DMA address back to its direct-mapped Xbox address
+        // before comparing endpoint pointers. Return the same view to its
+        // noncached pool or a revisited ED can be linked to itself.
+        if(pRet && (ProtectionType & PAGE_NOCACHE) && cxbx::usb::HidEnabled())
+        {
+            const auto base = reinterpret_cast<ULONG>(pRet);
+            if(g_EmuXboxRamBase && base >= g_EmuXboxRamBase && base < g_EmuXboxRamLimit)
+            {
+                pRet = reinterpret_cast<PVOID>(base | 0x80000000u);
+            }
+        }
     }
 
     // Large contiguous blocks are display/render surfaces (D3D8 front/back

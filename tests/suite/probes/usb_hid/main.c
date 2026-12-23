@@ -6,11 +6,7 @@
 // side hub poll that resets a connected port and runs the enumeration control
 // transfers -- watching for a HID device to appear on the root hub.
 //
-// A target that models a USB device on the root hub plus OHCI transfer
-// execution enumerates one and usbh_hid_get_device_list() returns it; a target
-// without that (this Cxbx has OHCI register semantics + a synthesized SOF
-// interrupt, but no device/transfer engine) enumerates nothing, so the check
-// records the gap. Tagged "usbhid" so targets lacking it skip it.
+// Register the HID class after core initialization clears the driver table.
 
 #include "xtest.h"
 #include <windows.h>
@@ -19,6 +15,14 @@
 #include <usbh_hid.h>
 
 static volatile int g_connects = 0;
+static volatile int g_input;
+
+static void on_input(struct usbhid_dev* device, uint16_t endpoint, int status, uint8_t* data, uint32_t length)
+{
+    (void)device;
+    (void)endpoint;
+    g_input = status == 0 && length == 6 && data[0] == 4 && data[1] == 1 ? 1 : -1;
+}
 
 static void on_connect(struct udev_t* udev, int param)
 {
@@ -42,7 +46,7 @@ int main(void)
     // queues the DPC running the frame/done-queue processing).
     usbh_core_init();
     usbh_install_conn_callback((CONN_FUNC*)on_connect, (CONN_FUNC*)on_disconnect);
-    usbh_ohci_irq_init();
+    usbh_hid_init();
     xt_check_bool("usb_hid.core_init", 1, 1); // reaching here = the stack initialized
 
     // Pump the hub poll (~2 s worth). This is where a connected port is reset
@@ -61,6 +65,20 @@ int main(void)
           polls, g_connects, (unsigned long)(uintptr_t)hid);
     xt_check_bool("usb_hid.device_enumerated", 1, hid != NULL);
 
+    if(hid)
+    {
+        static uint8_t data[64];
+        int length = usbh_hid_get_report_descriptor(hid, data, sizeof(data));
+        xt_check_bool("usb_hid.descriptor", 1, length >= 6 && length <= 64 && data[3] == 5 && data[length - 1] == 0xC0);
+        length = usbh_hid_get_report(hid, RT_INPUT, 0, data, 6);
+        xt_check_bool("usb_hid.buttons", 1, length == 6 && data[0] == 4 && data[1] == 1);
+        int result = usbh_hid_start_int_read(hid, 0x81, on_input);
+        for(int i = 0; result == 0 && !g_input && i < 250; ++i)
+            Sleep(4);
+        xt_check_bool("usb_hid.interrupt", 1, g_input == 1);
+        if(result == 0)
+            usbh_hid_stop_int_read(hid, 0x81);
+    }
     usbh_core_deinit();
     return xt_end();
 }

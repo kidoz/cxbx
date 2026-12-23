@@ -34,6 +34,15 @@ if not build_host_asan
   test('host-input-translation', host_input_test)
 endif
 
+host_usb_gamepad = executable('host_usb_gamepad', 'usb_gamepad.cpp',
+  include_directories : cxbx_public_inc, install : false)
+if build_host_asan
+  test('host-usb-gamepad', host_usb_gamepad,
+    env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-usb-gamepad', host_usb_gamepad)
+endif
+
 host_presentation_test = executable('host_presentation_test', 'nv2a_presentation.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
   dependencies : cxbx_nv2a_presentation_dep, install : false)

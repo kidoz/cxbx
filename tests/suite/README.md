@@ -114,6 +114,19 @@ line. When running the full set, a probe whose tags aren't all covered is
 that lacks a GPU model. Bypass with `--all`, or force one with `--probe <name>`
 (explicitly named probes always run). Untagged probes run everywhere.
 
+## USB input
+
+The `usb0` probe checks OHCI registers. The `usb_hid` probe uses the nxdk
+driver to enumerate a virtual gamepad, read its HID descriptor, and check
+the same injected buttons on control and interrupt transfers. Enable
+`usbhid` in the local capability list to include it in filtered runs.
+The full gate includes it automatically.
+
+The probe enables `CXBX_USB_HID=1` for one virtual HID device and the shared
+RAM views required for DMA address conversion, plus `CXBX_USB_IRQ=1` for
+frame delivery. The separate `CXBX_USB_CONNECT` option still selects XID
+devices when HID mode is off. There is no physical USB passthrough.
+
 ## Audio expectations
 
 Guest checks cannot see pitch, mix-bin volumes or pan: those exist only in

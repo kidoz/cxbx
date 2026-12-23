@@ -1,6 +1,7 @@
 #include "guest_process.h"
 #include "core/system_memory_arena.h"
 #include "core/title_profiles.h"
+#include "core/usb_options.h"
 #include "shared_runtime_state.h"
 
 #ifndef POINTER_64
@@ -308,7 +309,8 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
     const auto profile = cxbx::titles::Resolve(title_id, !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0));
-    if(profile.sharedRam)
+    const bool sharedRam = profile.sharedRam || cxbx::usb::HidEnabled();
+    if(sharedRam)
     {
         map_ram_views(pi.hProcess, reserveBase, reserveSize);
     }
@@ -336,7 +338,7 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
         for(unsigned f = 0; f < sizeof(kFences) / sizeof(kFences[0]); f++)
         {
             ULONG Done = 0;
-            if(profile.sharedRam && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
+            if(sharedRam && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
             {
                 const ULONG end = reserveBase + reserveSize;
                 if(!VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base), reserveBase, MEM_RESERVE,

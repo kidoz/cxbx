@@ -414,6 +414,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/file_emulation.cpp',
   'src/hle/kernel/file_handles.cpp',
   'src/hle/kernel/display_interrupt.cpp',
+  'src/hle/kernel/device_interrupt.cpp',
   'src/hle/kernel/system_memory_reservation.cpp',
   'src/hle/kernel/kernel_emulation.cpp',
   include_directories : [
@@ -698,6 +699,7 @@ cxbx_hle_d3d8_dep = declare_dependency(
 cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
+  'src/hle/runtime/usb_ohci.cpp',
   include_directories : openxdk_inc,
   dependencies : [
     cxbx_core_dep,
