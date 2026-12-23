@@ -16707,29 +16707,21 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                    sizeof(titleId));
         }
         const bool profilesEnabled = GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0) == 0;
-        const bool snkProfile = profilesEnabled && (titleId == 0x534E0004u || titleId == 0x534E0006u);
-        // Underground submits commands through native CDevice::KickOff. The
-        // device, deferred state and command stream must all belong to the guest.
-        const bool underground = profilesEnabled && titleId == 0x45410047u;
-        soulCalibur = profilesEnabled && titleId == 0x4E4D0003u;
+        const auto profile = cxbx::titles::Resolve(titleId, profilesEnabled);
+        const bool snkProfile = profile.snk;
+        const bool nativeD3D = profile.nativeD3D;
+        soulCalibur = profile.soulCalibur;
         g_EmuSoulCaliburProfile = soulCalibur;
-        const bool whiteOut = profilesEnabled && titleId == cxbx::titles::WhiteOut;
-        // Burnout 3 allocates its push buffer after the low RAM window fills.
-        // Native D3D submits the low 28 bits of that allocation to PFIFO.
-        const bool burnout3 = profilesEnabled && titleId == cxbx::titles::Burnout3;
-        // Native XMV schedules frames against the display ISR's field count.
-        g_EmuNativeVblank = burnout3;
-        g_EmuViewportScaleBakedIn = soulCalibur || whiteOut || burnout3;
-        g_EmuUseContiguousAlias = soulCalibur || whiteOut || burnout3;
+        g_EmuNativeVblank = profile.nativeVblank;
+        g_EmuViewportScaleBakedIn = profile.bakedViewport;
+        g_EmuUseContiguousAlias = profile.contiguousAlias;
         if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
         {
             SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
         }
-        const bool nativeGpu = underground || soulCalibur || whiteOut || burnout3;
-        const bool nativeD3D = (snkProfile && titleId == 0x534E0006u) || nativeGpu;
         char gpu[8] = {};
         g_EmuNv2aGpuEnabled =
-            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : nativeGpu;
+            GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu)) ? gpu[0] == '1' : profile.nativeGpu;
         const char* skip = getenv("CXBX_HLE_SKIP");
         if((snkProfile || nativeD3D) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
         {
@@ -16887,7 +16879,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                     }
 
                     EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
-                                       Entry, pXbeHeader, whiteOut);
+                                       Entry, pXbeHeader, profile.whiteOut);
                 }
 
                 if(skipped_by_env)

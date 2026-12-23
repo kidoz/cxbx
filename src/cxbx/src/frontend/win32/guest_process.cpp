@@ -307,9 +307,8 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     }
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
-    const bool shared_ram = (title_id == cxbx::titles::WhiteOut || title_id == cxbx::titles::Burnout3) &&
-                            !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0);
-    if(shared_ram)
+    const auto profile = cxbx::titles::Resolve(title_id, !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0));
+    if(profile.sharedRam)
     {
         map_ram_views(pi.hProcess, reserveBase, reserveSize);
     }
@@ -337,7 +336,7 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
         for(unsigned f = 0; f < sizeof(kFences) / sizeof(kFences[0]); f++)
         {
             ULONG Done = 0;
-            if(shared_ram && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
+            if(profile.sharedRam && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
             {
                 const ULONG end = reserveBase + reserveSize;
                 if(!VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base), reserveBase, MEM_RESERVE,

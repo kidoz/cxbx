@@ -699,6 +699,10 @@ host_system_memory_arena_test = executable(
 
 test('host-system-memory-arena', host_system_memory_arena_test)
 
+host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
+  include_directories : cxbx_public_inc, install : false)
+test('host-title-profiles', host_title_profiles_test)
+
 # The stale-record walk of the vectored exception handler's SEH chain
 # repair.
 host_seh_chain_policy_test = executable(
