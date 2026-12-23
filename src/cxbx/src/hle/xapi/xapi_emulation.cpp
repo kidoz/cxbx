@@ -336,6 +336,13 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
     return snapshot;
 }
 
+XTL::PXPP_DEVICE_TYPE XTL::EmuGamepadDeviceType = nullptr;
+
+static bool EmuIsGamepadType(XTL::PXPP_DEVICE_TYPE type)
+{
+    return !XTL::EmuGamepadDeviceType || XTL::EmuGamepadDeviceType == type;
+}
+
 static void EmuXInputRefreshDeviceType(
     XTL::PXPP_DEVICE_TYPE deviceType,
     const EmuInputConnectionSnapshot& snapshot)
@@ -817,7 +824,7 @@ DWORD WINAPI XTL::EmuXGetDevices(
 
     DWORD ret = 0;
 
-    if(DeviceType != nullptr)
+    if(DeviceType != nullptr && EmuIsGamepadType(DeviceType))
     {
         const EmuInputConnectionSnapshot snapshot =
             EmuXInputConnectionSnapshot(true, true);
@@ -826,7 +833,7 @@ DWORD WINAPI XTL::EmuXGetDevices(
         DeviceType->ChangeConnected = 0;
         DeviceType->PreviousConnected = DeviceType->CurrentConnected;
     }
-    else
+    else if(!DeviceType)
     {
         EmuCleanup("Unknown DeviceType");
     }
@@ -862,7 +869,12 @@ BOOL WINAPI XTL::EmuXGetDeviceChanges(
 #endif
 
     BOOL changed = FALSE;
-    if(DeviceType != nullptr && pdwInsertions != nullptr && pdwRemovals != nullptr)
+    if(DeviceType && pdwInsertions && pdwRemovals && !EmuIsGamepadType(DeviceType))
+    {
+        *pdwInsertions = 0;
+        *pdwRemovals = 0;
+    }
+    else if(DeviceType != nullptr && pdwInsertions != nullptr && pdwRemovals != nullptr)
     {
         const EmuInputConnectionSnapshot snapshot =
             EmuXInputConnectionSnapshot(true, true);
@@ -925,7 +937,7 @@ HANDLE WINAPI XTL::EmuXInputOpen(
 
     HANDLE ret = nullptr;
 
-    if(DeviceType != nullptr && dwPort < 4)
+    if(DeviceType != nullptr && dwPort < 4 && EmuIsGamepadType(DeviceType))
     {
         const EmuInputConnectionSnapshot snapshot =
             EmuXInputConnectionSnapshot(false, false);

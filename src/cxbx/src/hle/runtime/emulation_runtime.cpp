@@ -17704,6 +17704,54 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
     return 0;
 }
 
+extern SOOVPA<8> XInputOpen_1_0_5849;
+
+// In the 5849 XInputOpen body the first call looks up the XPP device
+// descriptor in a bounded XID table. Capture the gamepad type before the
+// redirect so a connected controller never appears as a voice unit or MU.
+static void EmuLocateGamepadType(uint32 open, uint32 lower, uint32 upper)
+{
+    const auto inImage = [=](uint32 address, uint32 size) {
+        return address >= lower && address < upper && size <= upper - address &&
+               EmuIsReadableRange(address, size);
+    };
+    if(!inImage(open, 16) || *reinterpret_cast<uint08*>(open + 11) != 0xE8)
+    {
+        return;
+    }
+    uint32 displacement;
+    memcpy(&displacement, reinterpret_cast<void*>(open + 12), sizeof(displacement));
+    const uint32 lookup = open + 16 + displacement;
+    const auto* code = reinterpret_cast<const uint08*>(lookup);
+    if(!inImage(lookup, 13) || code[0] != 0xB8 || code[8] != 0xBE)
+    {
+        return;
+    }
+    uint32 begin;
+    uint32 end;
+    memcpy(&begin, code + 1, sizeof(begin));
+    memcpy(&end, code + 9, sizeof(end));
+    if(end <= begin || (begin | end) % 4 || end - begin > 256 * sizeof(uint32) ||
+       !inImage(begin, end - begin))
+    {
+        return;
+    }
+    for(; begin < end; begin += sizeof(uint32))
+    {
+        const auto info = *reinterpret_cast<const uint32*>(begin);
+        if(inImage(info, 8) && *reinterpret_cast<const uint08*>(info) == 1)
+        {
+            const auto type = *reinterpret_cast<const uint32*>(info + 4);
+            if(inImage(type, sizeof(XTL::XPP_DEVICE_TYPE)))
+            {
+                XTL::EmuGamepadDeviceType = reinterpret_cast<XTL::PXPP_DEVICE_TYPE>(type);
+                printf("Emu: XID gamepad device type at 0x%.08X.\n", type);
+                return;
+            }
+        }
+    }
+}
+
 // ******************************************************************
 // * func: EmuInstallWrappers
 // ******************************************************************
@@ -17757,6 +17805,10 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
                 printf("HLE| patch entry=%u addr=0x%.08X redirect=0x%.08X flags=%u\n",
                        a, (uint32)pFunc, (uint32)OovpaTable[a].lpRedirect, OovpaTable[a].Flags);
 
+            if(Oovpa == reinterpret_cast<OOVPA*>(&XInputOpen_1_0_5849))
+            {
+                EmuLocateGamepadType(reinterpret_cast<uint32>(pFunc), lower, upper);
+            }
             if(OovpaTable[a].lpRedirect == 0)
                 EmuInstallWrapper(pFunc, EmuXRefFailure);
             else

@@ -143,6 +143,8 @@ typedef struct _XPP_DEVICE_TYPE
     ULONG PreviousConnected;
 } XPP_DEVICE_TYPE, *PXPP_DEVICE_TYPE;
 
+extern PXPP_DEVICE_TYPE EmuGamepadDeviceType;
+
 // ******************************************************************
 // * XINPUT_GAMEPAD
 // ******************************************************************
