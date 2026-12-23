@@ -412,6 +412,9 @@ cxbx_disc_dep = declare_dependency(link_with : cxbx_disc,
 cxbx_hle_kernel = static_library(
   'cxbx_hle_kernel',
   'src/hle/kernel/file_emulation.cpp',
+  'src/hle/kernel/file_handles.cpp',
+  'src/hle/kernel/display_interrupt.cpp',
+  'src/hle/kernel/system_memory_reservation.cpp',
   'src/hle/kernel/kernel_emulation.cpp',
   include_directories : [
     cxbx_win32_inc,

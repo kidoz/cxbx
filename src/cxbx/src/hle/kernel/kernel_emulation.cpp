@@ -52,7 +52,6 @@ namespace xboxkrnl
 #include <malloc.h>
 #include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -74,7 +73,9 @@ namespace NtDll
 #include "hw/console_settings.h"
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
-#include "guest_file_path.h"
+#include "file_handles.h"
+#include "display_interrupt.h"
+#include "system_memory_reservation.h"
 #include "shared_runtime_state.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -186,30 +187,8 @@ static std::map<PVOID, BYTE*> g_EmuObjectAllocations;
 static std::map<PVOID, HANDLE> g_EmuObjectHandles;
 static std::map<PVOID, std::string> g_EmuObjectNames;
 static std::map<std::string, PVOID> g_EmuNamedObjects;
-static std::mutex g_EmuUnbufferedFileHandlesMutex;
-static std::set<HANDLE> g_EmuUnbufferedFileHandles;
 static PVOID g_EmuPsThreadNotifyRoutines[8] = {};
 static ULONG g_EmuPsThreadNotifyRoutineCount = 0;
-
-static bool EmuIsUnbufferedFileHandle(HANDLE Handle)
-{
-    const std::lock_guard<std::mutex> Lock(g_EmuUnbufferedFileHandlesMutex);
-    return g_EmuUnbufferedFileHandles.find(Handle) !=
-           g_EmuUnbufferedFileHandles.end();
-}
-
-static void EmuSetUnbufferedFileHandle(HANDLE Handle, bool IsUnbuffered)
-{
-    const std::lock_guard<std::mutex> Lock(g_EmuUnbufferedFileHandlesMutex);
-    if(IsUnbuffered)
-    {
-        g_EmuUnbufferedFileHandles.insert(Handle);
-    }
-    else
-    {
-        g_EmuUnbufferedFileHandles.erase(Handle);
-    }
-}
 
 extern "C"
 {
@@ -477,96 +456,6 @@ static bool EmuCopyAnsiToWide(const char* Source, wchar_t* Destination, SIZE_T C
 
     Destination[Converted] = L'\0';
     return true;
-}
-
-static bool EmuPathIsWithinRoot(const char* Path, DWORD PathLength, const char* Root, DWORD RootLength)
-{
-    while(RootLength > 1 && Root[RootLength - 1] == '\\')
-    {
-        --RootLength;
-    }
-
-    if(PathLength < RootLength || _strnicmp(Path, Root, RootLength) != 0)
-    {
-        return false;
-    }
-
-    return PathLength == RootLength || Path[RootLength] == '\\';
-}
-
-// A guest-supplied RootDirectory handle is usable only when it is one of the
-// emulator's known drive handles or a directory inside one of those roots.
-static bool EmuRootDirectoryIsAllowed(HANDLE RootDirectory)
-{
-    if(RootDirectory == NULL || RootDirectory == INVALID_HANDLE_VALUE)
-    {
-        return false;
-    }
-
-    const HANDLE KnownRoots[] = {
-        g_hCurDir, g_hTDrive, g_hUDrive, g_hZDrive, g_hXDrive, g_hYDrive
-    };
-    for(SIZE_T i = 0; i < sizeof(KnownRoots) / sizeof(KnownRoots[0]); ++i)
-    {
-        if(KnownRoots[i] != NULL && KnownRoots[i] != INVALID_HANDLE_VALUE &&
-           RootDirectory == KnownRoots[i])
-        {
-            return true;
-        }
-    }
-
-    char Candidate[2048];
-    const DWORD CandidateLength = GetFinalPathNameByHandleA(
-        RootDirectory, Candidate, sizeof(Candidate), FILE_NAME_NORMALIZED);
-    if(CandidateLength == 0 || CandidateLength >= sizeof(Candidate))
-    {
-        return false;
-    }
-
-    for(SIZE_T i = 0; i < sizeof(KnownRoots) / sizeof(KnownRoots[0]); ++i)
-    {
-        const HANDLE Root = KnownRoots[i];
-        if(Root == NULL || Root == INVALID_HANDLE_VALUE)
-        {
-            continue;
-        }
-
-        char RootPath[2048];
-        const DWORD RootLength = GetFinalPathNameByHandleA(
-            Root, RootPath, sizeof(RootPath), FILE_NAME_NORMALIZED);
-        if(RootLength == 0 || RootLength >= sizeof(RootPath))
-        {
-            continue;
-        }
-
-        if(EmuPathIsWithinRoot(Candidate, CandidateLength, RootPath, RootLength))
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot Root)
-{
-    switch(Root)
-    {
-        case cxbx::kernel::GuestFileRoot::XbeDirectory:
-            return g_hCurDir;
-        case cxbx::kernel::GuestFileRoot::TData:
-            return g_hTDrive;
-        case cxbx::kernel::GuestFileRoot::UData:
-            return g_hUDrive;
-        case cxbx::kernel::GuestFileRoot::ZCache:
-            return g_hZDrive;
-        case cxbx::kernel::GuestFileRoot::XCache:
-            return g_hXDrive;
-        case cxbx::kernel::GuestFileRoot::YCache:
-            return g_hYDrive;
-        default:
-            return NULL;
-    }
 }
 
 typedef int(__cdecl* EmuGuestExceptionHandler)(PEXCEPTION_RECORD ExceptionRecord, void* EstablisherFrame, PCONTEXT ContextRecord, void* DispatcherContext);
@@ -3834,7 +3723,6 @@ static EmuKernelStackAllocation g_EmuKernelStackAllocations[64] = {};
 static const ULONG EmuSystemMemoryBase = cxbx::core::SystemMemoryBase;
 static const ULONG EmuSystemMemoryLimit = cxbx::core::SystemMemoryLimit;
 static ULONG g_EmuNextSystemMemoryAddress = EmuSystemMemoryBase;
-static volatile LONG g_EmuSystemMemoryArenaState = 0;
 // Fake physical addresses for standalone fallback allocations. Keep
 // the arena ABOVE every identity-mapped guest address (XBE image, 16 MiB
 // guest low window) but below the 64 MiB Xbox RAM ceiling: a fake range that
@@ -3897,88 +3785,6 @@ static ULONG EmuSystemMemoryPages(ULONG NumberOfBytes)
 static ULONG EmuRoundToPageSize(ULONG NumberOfBytes)
 {
     return EmuSystemMemoryPages(NumberOfBytes) * EmuPageSize;
-}
-
-static bool EmuQueryMemoryRegion(void* /*Context*/, std::uint32_t Address,
-                                 cxbx::core::MemoryRegion* Region)
-{
-    MEMORY_BASIC_INFORMATION mbi;
-    if(VirtualQuery((LPCVOID)(uintptr_t)Address, &mbi, sizeof(mbi)) != sizeof(mbi))
-        return false;
-    *Region = { (ULONG)mbi.BaseAddress, (ULONG)mbi.RegionSize, mbi.State,
-                mbi.Protect, mbi.Type };
-    return true;
-}
-
-// One-shot report of what keeps the arena from being reserved: until this
-// line existed the failure was silent and every MmAllocateSystemMemory of
-// the run returned NULL.
-static void EmuReportSystemMemoryArenaFailure(ULONG Address, DWORD Error)
-{
-    static volatile LONG Reported = 0;
-    if(InterlockedIncrement(&Reported) > 1)
-        return;
-
-    cxbx::core::MemoryRegion Region = {};
-    const char* State = "unqueryable";
-    const char* Type = "";
-    if(EmuQueryMemoryRegion(nullptr, Address, &Region))
-    {
-        State = Region.State == MEM_COMMIT    ? "committed"
-                : Region.State == MEM_RESERVE ? "reserved"
-                                              : "free";
-        Type = Region.Type == MEM_PRIVATE  ? "private"
-               : Region.Type == MEM_MAPPED ? "mapped"
-               : Region.Type == MEM_IMAGE  ? "image"
-                                           : "";
-    }
-
-    printf("EmuKrnl (0x%lX): *ARENA FAILED* system memory 0x%.08lX-0x%.08lX "
-           "is not reserved (error %lu): 0x%.08lX +0x%.08lX is %s %s "
-           "protect=0x%.08lX. MmAllocateSystemMemory returns NULL for this run.\n",
-           GetCurrentThreadId(), EmuSystemMemoryBase, EmuSystemMemoryLimit,
-           (ULONG)Error, Region.Base != 0 ? Region.Base : Address,
-           Region.Size, State, Type, Region.Protect);
-    fflush(stdout);
-}
-
-static bool EmuEnsureSystemMemoryArena()
-{
-    if(InterlockedCompareExchange(&g_EmuSystemMemoryArenaState, 2, 2) == 2)
-        return true;
-
-    if(InterlockedCompareExchange(&g_EmuSystemMemoryArenaState, 1, 0) == 0)
-    {
-        PVOID Arena = VirtualAlloc((PVOID)EmuSystemMemoryBase,
-                                   EmuSystemMemoryLimit - EmuSystemMemoryBase,
-                                   MEM_RESERVE, PAGE_NOACCESS);
-        if(Arena == NULL)
-        {
-            // Not ours to reserve. The launcher reserves the range in the
-            // child before its first thread runs (see
-            // core/system_memory_arena.h), and committing works on that
-            // reservation as on our own; anything else blocks the arena.
-            const DWORD Error = GetLastError();
-            const cxbx::core::ReservedRangeCheck Check = cxbx::core::CheckReservedRange(
-                EmuSystemMemoryBase, EmuSystemMemoryLimit, EmuQueryMemoryRegion,
-                nullptr);
-            if(Check.Verdict == cxbx::core::ReservedRangeVerdict::Reserved)
-            {
-                Arena = (PVOID)EmuSystemMemoryBase;
-            }
-            else
-            {
-                EmuReportSystemMemoryArenaFailure(Check.Region.Base, Error);
-            }
-        }
-        InterlockedExchange(&g_EmuSystemMemoryArenaState, Arena != NULL ? 2 : 3);
-        return Arena != NULL;
-    }
-
-    while(InterlockedCompareExchange(&g_EmuSystemMemoryArenaState, 2, 2) == 1)
-        Sleep(0);
-
-    return InterlockedCompareExchange(&g_EmuSystemMemoryArenaState, 2, 2) == 2;
 }
 
 static void EmuTrackKernelStack(PVOID BaseAddress, PVOID StackBase, PVOID StackLimit, ULONG Size, BOOLEAN DebuggerThread)
@@ -6047,30 +5853,12 @@ extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistrat
     EmuSwapFS(); // Xbox FS
 }
 
-typedef BOOLEAN(NTAPI* EmuInterruptServiceRoutine)(PVOID Interrupt, PVOID ServiceContext);
-
-struct EmuKInterrupt
-{
-    EmuInterruptServiceRoutine ServiceRoutine;
-    PVOID ServiceContext;
-    ULONG BusInterruptLevel;
-    ULONG Irql;
-    BOOLEAN Connected;
-    BOOLEAN ShareVector;
-    UCHAR Mode;
-    UCHAR Padding;
-    ULONG ServiceCount;
-    ULONG DispatchCode[22];
-};
-
-// Xbox KINTERRUPT is caller-owned. A wider Mode shifts the dispatch buffer
-// and overwrites the next guest word when KeInitializeInterrupt clears it.
-static_assert(offsetof(EmuKInterrupt, Mode) == 0x12);
-static_assert(offsetof(EmuKInterrupt, ServiceCount) == 0x14);
-static_assert(offsetof(EmuKInterrupt, DispatchCode) == 0x18);
-static_assert(sizeof(EmuKInterrupt) == 0x70);
-
 static PVOID g_EmuInterruptList[16] = {};
+
+EmuKInterrupt* EmuDisplayInterrupt()
+{
+    return static_cast<EmuKInterrupt*>(g_EmuInterruptList[EmuDisplayInterruptLevel]);
+}
 
 static ULONG EmuInterruptVectorToIrq(ULONG Vector)
 {
@@ -6098,113 +5886,6 @@ extern "C" ULONG NTAPI EmuHalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR 
     EmuSwapFS(); // Xbox FS
 
     return Vector;
-}
-
-// ---------------------------------------------------------------------------
-// Vertical-blank interrupt delivery
-//
-// A natively-running XDK title programs the NV2A directly and blocks in D3D's
-// BlockUntilVerticalBlank until the display interrupt fires. Cxbx has no real
-// GPU generating vblanks, so this thread synthesizes them: ~60x/second it raises
-// the CRTC vblank in the NV2A model and invokes the guest's connected level-3
-// ISR (guest code, hence the FS dance from PCSTProxy). The ISR acks the source
-// and queues the DPC that signals the vblank event, releasing the render loop.
-// ---------------------------------------------------------------------------
-extern "C" void EmuNv2aRaiseVblank();
-extern "C" void EmuNv2aAckVblank();
-extern "C" void EmuNv2aEnableGpuInterrupts();
-extern "C" int EmuNv2aVblankEnabled();
-extern "C" int EmuNv2aRenderStarted();
-
-static const ULONG EmuDisplayInterruptLevel = 3;
-static bool g_EmuVblankThreadStarted = false;
-extern "C" bool g_EmuNativeVblank;
-bool g_EmuNativeVblank = false;
-
-static bool EmuNativeVblankEnabled()
-{
-    char value[8] = {};
-    return GetEnvironmentVariableA("CXBX_ENABLE_VBLANK", value, sizeof(value)) != 0
-               ? value[0] != '0'
-               : g_EmuNativeVblank;
-}
-
-extern "C" void EmuD3DVerticalBlankTick();
-
-static DWORD WINAPI EmuVblankThread(LPVOID)
-{
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    printf("EmuKrnl (0x%lX): vblank thread started.\n", GetCurrentThreadId());
-    fflush(stdout);
-
-    // Native display ISRs still require driver state that HLE may lack.
-    // Registering a D3D callback alone must never opt into that path.
-    const bool nativeInterrupts = EmuNativeVblankEnabled();
-    for(;;)
-    {
-        // Align to the same 60 Hz clock as GetDisplayFieldStatus. If a
-        // callback runs long, skip elapsed periods without a catch-up burst.
-        const auto now = GetTickCount64();
-        const auto next = ((now * 60 / 1000 + 1) * 1000 + 59) / 60;
-        Sleep(static_cast<DWORD>(next - now));
-        EmuD3DVerticalBlankTick();
-        if(!nativeInterrupts)
-            continue;
-
-        EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuDisplayInterruptLevel];
-        if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-            continue;
-
-        if(!EmuNv2aVblankEnabled())
-            continue;
-
-        // Hold off until render-state init is done (first pushbuffer submitted);
-        // firing the ISR during early GPU init races the main thread and crashes.
-        if(!EmuNv2aRenderStarted())
-            continue;
-
-        EmuNv2aRaiseVblank();
-
-        EmuSwapFS(); // Xbox FS
-        __try
-        {
-            Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
-        EmuSwapFS(); // Win2k/XP FS
-
-        // The ISR acknowledges vblank out-of-band (legacy port I/O), so clear the
-        // pending bit here; otherwise PMC_INTR_0 stays PCRTC-pending forever and
-        // the title's interrupt state machine deadlocks.
-        EmuNv2aAckVblank();
-
-        // Re-enable PMC interrupts on the title's behalf: its vblank path masks
-        // them and re-enables via a callback slot that is null in this HLE, so
-        // without this its vblank-wait loop stays masked and never advances.
-        EmuNv2aEnableGpuInterrupts();
-    }
-
-    return 0;
-}
-
-extern "C" void EmuStartVblankThread()
-{
-    static std::mutex startMutex;
-    const std::lock_guard lock(startMutex);
-    if(g_EmuVblankThreadStarted)
-        return;
-
-    HANDLE thread = CreateThread(nullptr, 0, EmuVblankThread, nullptr, 0, nullptr);
-    if(thread == nullptr)
-    {
-        EmuWarning("Could not start vertical blank delivery (error %lu)", GetLastError());
-        return;
-    }
-    CloseHandle(thread);
-    g_EmuVblankThreadStarted = true;
 }
 
 // The APU/audio interrupt (bus levels 5/6) is edge-driven by buffer completion on
