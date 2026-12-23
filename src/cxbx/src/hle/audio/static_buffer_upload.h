@@ -9,6 +9,10 @@ namespace cxbx::audio
 template <typename Buffer>
 HRESULT UploadPcmRegion(Buffer* host, const BYTE* data, DWORD hostBytes, DWORD offset = 0)
 {
+    if(!host || !data || !hostBytes)
+    {
+        return DSERR_INVALIDPARAM;
+    }
     PVOID first = NULL;
     PVOID second = NULL;
     DWORD firstBytes = 0;

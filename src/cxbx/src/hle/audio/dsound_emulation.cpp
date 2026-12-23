@@ -900,7 +900,8 @@ HRESULT StartDirectSoundSilence(XTL::LPDIRECTSOUND8 device)
     descriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY |
                          DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_GETCURRENTPOSITION2 |
                          DSBCAPS_GLOBALFOCUS;
-    descriptor.dwBufferBytes = 960;
+    static constexpr BYTE silence[960]{};
+    descriptor.dwBufferBytes = sizeof(silence);
     descriptor.lpwfxFormat = &format;
 
     XTL::IDirectSoundBuffer* pSilence = NULL;
@@ -910,21 +911,13 @@ HRESULT StartDirectSoundSilence(XTL::LPDIRECTSOUND8 device)
         return FAILED(result) ? result : static_cast<HRESULT>(E_FAIL);
     }
 
-    LPVOID pvFirst = NULL;
-    DWORD dwFirstBytes = 0;
-    LPVOID pvSecond = NULL;
-    DWORD dwSecondBytes = 0;
-    result = pSilence->Lock(0, 0, &pvFirst, &dwFirstBytes, &pvSecond, &dwSecondBytes,
-                            DSBLOCK_ENTIREBUFFER);
+    result = UploadPcmRegion(pSilence, silence, sizeof(silence));
     if(SUCCEEDED(result))
     {
-        // Samples of zero: nothing to hear.
-        std::memset(pvFirst, 0, dwFirstBytes);
-        pSilence->Unlock(pvFirst, dwFirstBytes, pvSecond, dwSecondBytes);
         result = pSilence->Play(0, 0, 0);
+        if(SUCCEEDED(result))
+            result = pSilence->Stop();
     }
-
-    pSilence->Stop();
     pSilence->Release();
     return result;
 }

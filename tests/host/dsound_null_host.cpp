@@ -56,6 +56,10 @@ void CheckBufferUpload()
     using cxbx::audio::UploadPcmRegion;
     const BYTE data[] = { 1, 2, 3, 4 };
     UploadBuffer buffer;
+    require(UploadPcmRegion<UploadBuffer>(nullptr, data, 4) == DSERR_INVALIDPARAM &&
+                UploadPcmRegion(&buffer, nullptr, 4) == DSERR_INVALIDPARAM &&
+                UploadPcmRegion(&buffer, data, 0) == DSERR_INVALIDPARAM && buffer.unlocks == 0,
+            "invalid upload");
     buffer.lockResult = DSERR_BUFFERLOST;
     require(UploadPcmRegion(&buffer, data, 4) == DSERR_BUFFERLOST && buffer.unlocks == 0, "failed lock");
     buffer.lockResult = DS_OK;
