@@ -3670,6 +3670,35 @@ int RunTests()
     Check(runSplit(splitViewport) && PositionsEqual(splitOutputs, cpuEpilogueOutputs) &&
               NearlyEqual(splitOutputs.colors[0], differentialInputs[0]),
           "split RCC removes viewport projection and preserves paired color");
+    // The alternate XDK layout stores offset before scale. Use synthetic
+    // inputs with a negative Y scale so a second projection is observable.
+    auto reverseViewport = splitViewport;
+    const auto reverseScale = EncodeNvTestInstruction(
+        2, 0, 0, positionXYZ, constantXYZ, {}, 0, 0, 0, 0xE, 0, 0, false, 164);
+    const auto reverseOffset = EncodeNvTestInstruction(
+        4, 0, 0, positionXYZ, reciprocalWSource, constantXYZ, 0, 0, 0, 0xE, 0, 0, true, 163);
+    std::copy(reverseScale.begin(), reverseScale.end(), reverseViewport.begin() + 5);
+    std::copy(reverseOffset.begin(), reverseOffset.end(), reverseViewport.begin() + 13);
+    splitConstants[164 * 4] = 320.0f;
+    splitConstants[164 * 4 + 1] = -240.0f;
+    splitConstants[164 * 4 + 2] = 1.0f;
+    splitConstants[163 * 4] = 320.0f;
+    splitConstants[163 * 4 + 1] = 240.0f;
+    Check(runSplit(reverseViewport) && PositionsEqual(splitOutputs, cpuEpilogueOutputs) &&
+              NearlyEqual(splitOutputs.colors[0], differentialInputs[0]),
+          "c68/c67 projects once and preserves the paired color");
+    const auto wrongOffset = EncodeNvTestInstruction(
+        4, 0, 0, positionXYZ, reciprocalWSource, constantXYZ, 0, 0, 0, 0xE, 0, 0, true, 165);
+    std::copy(wrongOffset.begin(), wrongOffset.end(), reverseViewport.begin() + 13);
+    Check(runSplit(reverseViewport) && !PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "c68/c69 arithmetic remains guest computation");
+    std::copy(reverseOffset.begin(), reverseOffset.end(), reverseViewport.begin() + 13);
+    const auto unrelatedRcc = EncodeNvTestInstruction(
+        1, 3, 0, vertexColorSource, {}, { 1, 12, false, { 0, 0, 0, 0 } },
+        0, 7, 0x8, 0xF, 3, 0, false);
+    std::copy(unrelatedRcc.begin(), unrelatedRcc.end(), reverseViewport.begin() + 9);
+    Check(runSplit(reverseViewport) && !PositionsEqual(splitOutputs, cpuEpilogueOutputs),
+          "c68/c67 requires the reciprocal of position.w");
     auto earlyReciprocal = splitViewport;
     std::swap_ranges(earlyReciprocal.begin() + 5, earlyReciprocal.begin() + 9,
                      earlyReciprocal.begin() + 9);

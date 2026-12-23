@@ -894,13 +894,16 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
                                 VshGetField(scale, FLD_OUT_ILU_MASK) == 0;
         // XDK shaders also use c[92:93] (hardware slots 188:189).
         // Only xyz are written, so a replicated z in the w lane is immaterial.
+        // Big Mutha Truckers stores the viewport offset before the scale
+        // in c[67:68] and schedules unrelated work between MUL and MAD.
         const DWORD scaleSlot = VshGetField(scale, FLD_CONST);
+        const DWORD offsetSlot = scaleSlot == 164 ? 163 : scaleSlot + 1;
         const auto identityXYZ = [](const VshSrc& src) {
             return !src.Neg && src.Swz[0] == 0 && src.Swz[1] == 1 && src.Swz[2] == 2;
         };
         const bool scaleShape =
             VshGetField(scale, FLD_MAC) == MAC_MUL &&
-            (scaleSlot == 58 || scaleSlot == 188) &&
+            (scaleSlot == 58 || scaleSlot == 164 || scaleSlot == 188) &&
             VshGetField(scale, FLD_A0X) == 0 &&
             VshGetField(scale, FLD_OUT_MAC_MASK) == 0 &&
             VshGetField(scale, FLD_OUT_O_MASK) == 0xE &&
@@ -925,7 +928,7 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
             const bool exactPair =
                 VshGetField(offset, FLD_MAC) == MAC_MAD &&
                 VshGetField(offset, FLD_ILU) == ILU_NOP &&
-                VshGetField(offset, FLD_CONST) == scaleSlot + 1 &&
+                VshGetField(offset, FLD_CONST) == offsetSlot &&
                 VshGetField(offset, FLD_A0X) == 0 &&
                 VshGetField(offset, FLD_OUT_MAC_MASK) == 0 &&
                 VshGetField(offset, FLD_OUT_ILU_MASK) == 0 &&
@@ -947,7 +950,7 @@ static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
             const auto reciprocal = VshViewportReciprocal(instructions, scaleIndex,
                                                           offsetIndex, offsetB.R);
             const bool fusedReciprocal = reciprocal == scaleIndex;
-            if((scaleSlot == 188 || VshGetField(scale, FLD_ILU) == ILU_RCC) &&
+            if((scaleSlot != 58 || VshGetField(scale, FLD_ILU) == ILU_RCC) &&
                reciprocal == offsetIndex)
             {
                 continue;
