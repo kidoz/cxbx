@@ -3764,6 +3764,14 @@ static bool EmuIsContiguousAlias(ULONG Address)
     return cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsHost(Address);
 }
 
+// Leave the first MiB for page zero and the synthesized kernel image.
+static constexpr ULONG EmuDmaBegin = 0x00100000;
+static constexpr ULONG EmuDmaLimit = 0x01000000;
+static bool EmuIsDmaWindow(ULONG Address)
+{
+    return Address >= EmuPhysicalAliasBase + EmuDmaBegin && Address < EmuPhysicalAliasBase + EmuDmaLimit;
+}
+
 static std::mutex g_EmuContiguousAllocationMutex;
 static const ULONG EmuPageSize = 0x1000;
 static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
@@ -4004,9 +4012,10 @@ static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
         // and the direct alias must agree even after alignment gaps or reuse.
         g_EmuContiguousMemoryAllocations[i].PhysicalAddress =
             (ULONG)Address < EmuXboxPhysicalMemoryBytes ? (ULONG)Address : g_EmuNextContiguousPhysicalAddress;
-        if(EmuIsContiguousAlias(reinterpret_cast<ULONG>(Address)))
+        const ULONG Host = reinterpret_cast<ULONG>(Address);
+        if(EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host))
         {
-            g_EmuContiguousMemoryAllocations[i].PhysicalAddress = reinterpret_cast<ULONG>(Address) - EmuPhysicalAliasBase;
+            g_EmuContiguousMemoryAllocations[i].PhysicalAddress = Host - EmuPhysicalAliasBase;
         }
         g_EmuNextContiguousPhysicalAddress += EmuRoundToPageSize(Size);
         EmuIndexContiguousPages((ULONG)Address, Size, &g_EmuContiguousMemoryAllocations[i]);
@@ -4104,9 +4113,39 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
     return p;
 }
 
-static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment)
+static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
+                                   ULONG Lowest = 0, ULONG Highest = 0xFFFFFFFFu)
 {
     const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
+    // Visibility reports have only 24 offset bits. The normal Xbox RAM
+    // arena starts at 16 MiB, so use the launcher's reserved identity view.
+    if(Highest < EmuDmaLimit)
+    {
+        const ULONG Step = std::max<ULONG>(Alignment, EmuPageSize);
+        if(Size == 0 || Highest < Size - 1 || (Step & (Step - 1)) != 0)
+        {
+            return nullptr;
+        }
+        const ULONG First = std::max<ULONG>(Lowest, EmuDmaBegin);
+        const ULONG Last = (Highest - (Size - 1)) & ~(Step - 1);
+        for(ULONG Base = Last; Base >= First; Base -= Step)
+        {
+            void* Candidate = reinterpret_cast<void*>(EmuPhysicalAliasBase + Base);
+            MEMORY_BASIC_INFORMATION Memory{};
+            if(VirtualQuery(Candidate, &Memory, sizeof(Memory)) != sizeof(Memory) ||
+               Memory.State != MEM_RESERVE || Memory.RegionSize < Size ||
+               Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase))
+            {
+                continue;
+            }
+            if(void* Block = VirtualAlloc(Candidate, Size, MEM_COMMIT, PAGE_READWRITE))
+            {
+                EmuTrackContiguousMemoryAllocation(Block, Size);
+                return Block;
+            }
+        }
+        return nullptr;
+    }
     void* Address = EmuAllocateContiguousLow(Size, Alignment);
     if(Address == nullptr && cxbx::runtime::Current().profile.contiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
        Alignment <= EmuAliasEnd - EmuAliasBegin)
@@ -9115,7 +9154,7 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     PVOID pRet = NULL;
     if(AllocationSize != 0)
     {
-        pRet = EmuAllocateContiguous(AllocationSize, Alignment);
+        pRet = EmuAllocateContiguous(AllocationSize, Alignment, LowestAcceptableAddress, HighestAcceptableAddress);
         // nxdk converts a DMA address back to its direct-mapped Xbox address
         // before comparing endpoint pointers. Return the same view to its
         // noncached pool or a revisited ED can be linked to itself.
@@ -9348,7 +9387,8 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
     {
         const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
         AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
-        if(EmuIsContiguousAlias(reinterpret_cast<ULONG>(AllocationAddress)))
+        const ULONG Host = reinterpret_cast<ULONG>(AllocationAddress);
+        if(EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host))
         {
             AliasSize = EmuQueryContiguousMemoryAllocationSize(AllocationAddress);
         }

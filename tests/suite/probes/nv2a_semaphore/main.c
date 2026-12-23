@@ -3,6 +3,7 @@
 
 #include "nv2a_test.h"
 #include "xtest.h"
+#include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 
 #define KELVIN_HANDLE   0x00000101u
@@ -102,6 +103,30 @@ int main(void)
     xt_check_u32("nv2a.report.complete", 0u, target[3]);
     xt_check_u32("nv2a.report.after_untouched", 0xCCCCCCCCu, target[4]);
 
+    // XDK visibility tests use a full RAM DMA object. Bit 24 selects
+    // the report type, so the complete page must fit below 16 MiB.
+    volatile uint32_t* page = (volatile uint32_t*)MmAllocateContiguousMemoryEx(
+        4096u, 0, 0x00FFFFFFu, 0, PAGE_READWRITE);
+    xt_check_bool("nv2a.report.page_alloc", 1, page != NULL);
+    if(page != NULL)
+    {
+        uint32_t physical = (uint32_t)MmGetPhysicalAddress((void*)page);
+        int fits = physical <= 0x00FFF000u && (physical & 4095u) == 0;
+        xt_check_bool("nv2a.report.page_range", 1, fits);
+        xt_check_u32("nv2a.report.page_mapping", physical, (uint32_t)(uintptr_t)page & 0x0FFFFFFFu);
+        if(fits)
+        {
+            volatile uint32_t* dma =
+                (volatile uint32_t*)(NV2A_BASE + NV2A_PRAMIN + DMA_INSTANCE);
+            dma[0] = 3u;
+            dma[1] = 0x03FFFFFFu;
+            dma[2] = 0u;
+            page[1023] = 0xFFFFFFFFu;
+            submit_report(pb, 0x01000000u | (physical + 4080u));
+            xt_check_u32("nv2a.report.last_complete", 0u, page[1023]);
+        }
+        MmFreeContiguousMemory((void*)page);
+    }
     MmFreeContiguousMemory((void*)target);
     return xt_end();
 }
