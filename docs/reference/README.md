@@ -4,6 +4,7 @@
 
 Look up behavior, settings, data formats, and recorded observations.
 
+- [Dependency inventory and updates](dependencies.md)
 - [Launcher](launcher.md): menus, settings, path constraints, and batch exit codes.
 - [NV2A capture and replay](nv2a-capture.md): runtime controls, validation,
   comparison rules, binary format, and supported replay operations.

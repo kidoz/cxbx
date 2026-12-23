@@ -1,0 +1,7 @@
+[wrap-file]
+# Only fetched explicitly by the Windows quality workflow.
+directory = clang+llvm-23.1.7-x86_64-pc-windows-msvc
+source_url = https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz
+source_filename = clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz
+source_hash = 3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0
+patch_directory = llvm-ci
