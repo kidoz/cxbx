@@ -71,6 +71,7 @@ namespace NtDll
 #include "core/xbox_memory.h"
 #include "core/system_memory_arena.h"
 #include "hw/console_settings.h"
+#include "hw/console_smbus.h"
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
 #include "file_handles.h"
@@ -232,14 +233,12 @@ extern "C"
     ULONG g_EmuIdexChannelObject[16] = {};
 }
 
-static ULONG g_EmuHalTrayState = 0x10;
+static constexpr ULONG g_EmuHalTrayState = cxbx::hw::ConsoleSmbus::TrayState;
 static ULONG g_EmuHalTrayStateChangeCount = 0;
 static ULONG g_EmuHalDisabledInterruptMask = 0;
 static ULONG g_EmuHalSoftwareInterruptMask = 0;
-static BOOLEAN g_EmuSecureTrayEjectEnabled = FALSE;
 static BOOLEAN g_EmuResetOrShutdownPending = FALSE;
 static BOOLEAN g_EmuShutdownInitiated = FALSE;
-static ULONG g_EmuLastSmcScratchValue = 0;
 static ULONG g_EmuPhyInitialized = 0;
 static ULONG g_EmuPhyLinkState = 0;
 static ULONG g_EmuFscCachePages = 0;
@@ -255,6 +254,7 @@ static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
 static const NTSTATUS EmuStatusAccessViolation = (NTSTATUS)0xC0000005;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
+static constexpr NTSTATUS EmuStatusIoDeviceError = static_cast<NTSTATUS>(0xC0000185u);
 
 static NTSTATUS EmuNtStatusOf(cxbx::settings::SettingStatus status)
 {
@@ -5028,10 +5028,16 @@ extern "C" ULONG NTAPI EmuHalReadSMCTrayState(
     return STATUS_SUCCESS;
 }
 
+static cxbx::hw::ConsoleSmbus& EmuConsoleSmbus()
+{
+    static cxbx::hw::ConsoleSmbus bus(cxbx::settings::ConsoleStore());
+    return bus;
+}
+
 // ******************************************************************
 // * 0x002D - HalReadSMBusValue
 // ******************************************************************
-extern "C" ULONG NTAPI EmuHalReadSMBusValue(
+XBSYSAPI EXPORTNUM(45) NTSTATUS NTAPI xboxkrnl::HalReadSMBusValue(
     UCHAR Address,
     UCHAR Command,
     BOOLEAN WordFlag,
@@ -5039,26 +5045,17 @@ extern "C" ULONG NTAPI EmuHalReadSMBusValue(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    if(Value != 0)
-        *Value = 0;
+    NTSTATUS status = EmuStatusAccessViolation;
+    if(Value != nullptr && EmuIsWritableMemoryRange(Value, sizeof(*Value)))
+    {
+        const auto result = EmuConsoleSmbus().Read(Address, Command, WordFlag != FALSE);
+        *Value = result.value_or(0);
+        status = result.has_value() ? STATUS_SUCCESS : EmuStatusIoDeviceError;
+    }
 
     EmuSwapFS(); // Xbox FS
 
-    return 0;
-}
-
-extern "C" ULONG NTAPI EmuHalWriteSMBusValueCompat(ULONG Value)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    g_EmuLastSmcScratchValue = Value;
-
-    printf("EmuKrnl (0x%lX): HalWriteSMBusValue compat value=0x%.08lX.\n",
-           GetCurrentThreadId(), Value);
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
+    return status;
 }
 
 // ******************************************************************
@@ -5099,16 +5096,18 @@ XBSYSAPI EXPORTNUM(46) VOID NTAPI xboxkrnl::HalReadWritePCISpace(
 // ******************************************************************
 // * 0x0032 - HalWriteSMBusValue
 // ******************************************************************
-XBSYSAPI EXPORTNUM(50) ULONG NTAPI xboxkrnl::HalWriteSMBusValue(
+XBSYSAPI EXPORTNUM(50) NTSTATUS NTAPI xboxkrnl::HalWriteSMBusValue(
     UCHAR Address,
     UCHAR Command,
     BOOLEAN WordFlag,
     ULONG Value)
 {
     EmuSwapFS(); // Win2k/XP FS
+    const bool success = EmuConsoleSmbus().Write(Address, Command, WordFlag != FALSE,
+                                                static_cast<std::uint16_t>(Value));
     EmuSwapFS(); // Xbox FS
 
-    return 0;
+    return success ? STATUS_SUCCESS : EmuStatusIoDeviceError;
 }
 
 extern "C" VOID NTAPI EmuREAD_PORT_BUFFER_UCHAR(PUCHAR Port, PUCHAR Buffer, ULONG Count)
@@ -5763,45 +5762,19 @@ extern "C" VOID NTAPI EmuHalEnableSystemInterrupt(UCHAR BusInterruptLevel, UCHAR
     EmuSwapFS(); // Xbox FS
 }
 
-// 0x016E - HalWriteSMCScratchRegister: the SMC scratch dword carries reboot/quick-
-// boot flags across a warm reset. No SMC hardware here; retain the value so a
-// subsequent read (were one wired) is consistent.
-static ULONG g_EmuSmcScratchRegister = 0;
-extern "C" VOID NTAPI EmuHalWriteSMCScratchRegister(ULONG ScratchRegister)
+// 0x016E - HalWriteSMCScratchRegister returns the status of the byte write.
+XBSYSAPI EXPORTNUM(366) NTSTATUS NTAPI xboxkrnl::HalWriteSMCScratchRegister(ULONG ScratchRegister)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    g_EmuSmcScratchRegister = ScratchRegister;
-
-    printf("EmuKrnl (0x%lX): HalWriteSMCScratchRegister value=0x%.08lX.\n",
-           GetCurrentThreadId(), ScratchRegister);
-
-    EmuSwapFS(); // Xbox FS
+    return xboxkrnl::HalWriteSMBusValue(cxbx::hw::ConsoleSmbus::Smc, 0x1B, FALSE, ScratchRegister);
 }
 
-extern "C" VOID NTAPI EmuHalEnableSecureTrayEject(ULONG BusInterruptLevel, BOOLEAN Enable)
+XBSYSAPI EXPORTNUM(365) VOID NTAPI xboxkrnl::HalEnableSecureTrayEject()
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    g_EmuSecureTrayEjectEnabled = Enable;
+    EmuConsoleSmbus().EnableSecureTrayEject();
 
-    if(BusInterruptLevel < 32 && Enable)
-        g_EmuHalDisabledInterruptMask &= ~(1u << BusInterruptLevel);
-
-    printf("EmuKrnl (0x%lX): HalEnableSecureTrayEject level=0x%.08lX enable=%lu.\n",
-           GetCurrentThreadId(), BusInterruptLevel, (ULONG)Enable);
-
-    EmuSwapFS(); // Xbox FS
-}
-
-extern "C" VOID NTAPI EmuHalEnableSecureTrayEjectCompat()
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    g_EmuSecureTrayEjectEnabled = TRUE;
-
-    printf("EmuKrnl (0x%lX): HalEnableSecureTrayEject compat enable=1.\n",
-           GetCurrentThreadId());
+    printf("EmuKrnl (0x%lX): HalEnableSecureTrayEject.\n", GetCurrentThreadId());
 
     EmuSwapFS(); // Xbox FS
 }
@@ -5932,16 +5905,21 @@ static ULONG EmuInterruptVectorToIrq(ULONG Vector)
     return Vector;
 }
 
-extern "C" ULONG NTAPI EmuHalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR Irql)
+XBSYSAPI EXPORTNUM(44) ULONG NTAPI xboxkrnl::HalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR Irql)
 {
     EmuSwapFS(); // Win2k/XP FS
 
     ULONG Vector = 0;
-    if(BusInterruptLevel < sizeof(g_EmuInterruptList) / sizeof(g_EmuInterruptList[0]))
+    // Both 4627 and 5838 map vectors 30h through 4Ah. The number of
+    // interrupt sources currently connected does not limit this query.
+    constexpr ULONG HighestLevel = 0x1A;
+    if(BusInterruptLevel <= HighestLevel)
     {
         Vector = 0x30 + BusInterruptLevel;
         if(Irql != NULL && EmuIsWritableMemoryRange(Irql, sizeof(*Irql)))
-            *Irql = (UCHAR)BusInterruptLevel;
+        {
+            *Irql = static_cast<UCHAR>(HighestLevel - BusInterruptLevel);
+        }
     }
 
     printf("EmuKrnl (0x%lX): HalGetInterruptVector level=0x%.08lX vector=0x%.08lX.\n",
@@ -13005,4 +12983,4 @@ XBSYSAPI EXPORTNUM(337) VOID NTAPI xboxkrnl::XcSHAFinal(UCHAR* pbSHAContext, UCH
 // 7 none). Keep it at 6 to match the encoder emulated above: 1 advertises an
 // HDTV pack and makes titles request progressive modes that the standard
 // encoder cannot supply.
-XBSYSAPI EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = 6;
+XBSYSAPI EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = cxbx::hw::ConsoleSmbus::StandardAvPack;

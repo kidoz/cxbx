@@ -1,0 +1,25 @@
+#suite xbox-conformance v1
+#probe kernel_hal
+CHK hal.vector.mismatches PASS
+CHK hal.vector.limit PASS
+CHK hal.vector.wrap PASS
+CHK hal.vector.irql_preserved PASS
+CHK hal.tray.stack_delta PASS
+CHK hal.tray.status PASS
+CHK hal.smc.tray.status PASS
+CHK hal.smc.tray PASS
+CHK hal.smc.av.status PASS
+CHK hal.smc.av PASS
+CHK hal.smc.save PASS
+CHK hal.smc.write PASS
+CHK hal.smc.scratch.status PASS
+CHK hal.smc.scratch PASS
+CHK hal.smc.restore PASS
+CHK hal.smc.restored.status PASS
+CHK hal.smc.restored PASS
+CHK hal.eeprom.language.status PASS
+CHK hal.eeprom.language PASS
+CHK hal.eeprom.video.status PASS
+CHK hal.eeprom.video PASS
+CHK hal.bus.absent PASS
+#result kernel_hal verdict=PASS checks=22 fail=0

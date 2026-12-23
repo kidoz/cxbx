@@ -1,10 +1,10 @@
 // Host coverage for the console's non-volatile settings store behind
 // ExQueryNonVolatileSetting and ExSaveNonVolatileSetting: the default console,
 // the retail kernel's record tables, its status codes and buffer rules, the
-// section checksum, and saves. Links the production archive. It says nothing
-// about the kernel thunk, the guest ABI, the SMBus EEPROM, or the encrypted
-// part of the image.
+// section checksum, saves and the shared SMBus EEPROM. The linked device
+// checks cover the SMC separately from the guest ABI.
 #include "hw/console_settings.h"
+#include "hw/console_smbus.h"
 
 #include <array>
 #include <cstdint>
@@ -494,6 +494,50 @@ bool TestNullPointers(const ConsoleSettings& store)
            ExpectTrue(untouched[0] == 0xA5u, "an unknown index writes nothing");
 }
 
+bool TestSmbus()
+{
+    ConsoleSettings store;
+    cxbx::hw::ConsoleSmbus bus(store);
+    const std::uint8_t language = 5;
+    if(!ExpectTrue(store.Save(XcLanguage, &language, 1) == SettingStatus::Success, "save language") ||
+       !ExpectTrue(bus.Read(0xA9, 0x90, true) == 5, "record save visible to SMBus") ||
+       !ExpectTrue(bus.Write(0xA8, 0x90, true, 0x1234), "write EEPROM word") ||
+       !ExpectTrue(bus.Read(0xA8, 0x91, false) == 0x12, "word high byte") ||
+       !ExpectTrue(bus.Write(0xA9, 0x90, false, 0xFF06), "write low byte with read bit set") ||
+       !ExpectDwordSetting(store, XcLanguage, 0x1206, "SMBus write visible to record query") ||
+       !ExpectTrue(bus.Write(0xA8, 0xFF, true, 0xABCD), "last EEPROM byte") ||
+       !ExpectTrue(bus.Read(0xA9, 0, false) == 0xAB, "wrapped EEPROM byte") ||
+       !ExpectTrue(bus.Read(0xA9, 0xFF, true) == 0xABCD, "wrapped EEPROM word"))
+    {
+        return false;
+    }
+
+    store.Reset();
+    if(!ExpectTrue(bus.Read(0xA9, 0x90, false) == 1, "reset visible to bus") ||
+       !ExpectTrue(bus.Read(0x21, 1, false) == 'P', "PIC version first byte") ||
+       !ExpectTrue(bus.Read(0x20, 1, false) == '0', "PIC version second byte") ||
+       !ExpectTrue(bus.Read(0x21, 1, false) == '5', "PIC version third byte") ||
+       !ExpectTrue(bus.Read(0x21, 1, false) == 'P', "PIC version wraps") ||
+       !ExpectTrue(bus.Write(0x20, 1, false, 0) && bus.Read(0x21, 1, false) == 'P',
+                   "PIC version reset") ||
+       !ExpectTrue(bus.Write(0x20, 0x0E, false, 0x34) && bus.Read(0x21, 0x0F, false) == 0x34,
+                   "SMC error code read port") ||
+       !ExpectTrue(bus.Write(0x20, 0x1B, false, 0xAB12), "write SMC scratch") ||
+       !ExpectTrue(bus.Read(0x21, 0x1B, false) == 0x12, "byte scratch") ||
+       !ExpectTrue(bus.Read(0xA9, 0x1B, false) == 0, "SMC and EEPROM independent"))
+    {
+        return false;
+    }
+
+    bus.EnableSecureTrayEject();
+    bus.EnableSecureTrayEject();
+    return ExpectTrue(bus.ResetOnEject(), "secure mode survives repeated enables") &&
+           ExpectTrue(!bus.Read(0x21, 0x1B, true), "unsupported PIC word") &&
+           ExpectTrue(!bus.Write(0x44, 0x1B, false, 0), "absent device write") &&
+           ExpectTrue(!bus.Read(0x45, 0x1B, false), "absent device read") &&
+           ExpectTrue(bus.Read(0x21, 0x1B, false) == 0x12, "failed writes preserve scratch");
+}
+
 bool TestSave(const ConsoleSettings& defaultStore, ConsoleSettings& store)
 {
     ConsoleSettings carryStore;
@@ -645,7 +689,7 @@ int main() noexcept
 
     // The save tests change the store; the reset test restores it.
     ConsoleSettings untouched{};
-    if(!TestSave(untouched, store) || !TestReset(store) || !TestConsoleStore())
+    if(!TestSave(untouched, store) || !TestReset(store) || !TestConsoleStore() || !TestSmbus())
     {
         return 1;
     }

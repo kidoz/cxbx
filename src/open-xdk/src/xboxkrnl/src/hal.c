@@ -19,20 +19,21 @@ XBSYSAPI VOID* HalDiskCachePartitionCount = 0;
 XBSYSAPI VOID* HalDiskModelNumber = 0;
 XBSYSAPI VOID* HalDiskSerialNumber = 0;
 XBSYSAPI VOID* HalEnableSystemInterrupt = 0;
-XBSYSAPI VOID* HalGetInterruptVector = 0;
+XBSYSAPI EXPORTNUM(44) ULONG NTAPI HalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR Irql)
+{
+    return 0;
+}
 
 // ******************************************************************
 // * HalReadSMBusValue
 // ******************************************************************
-XBSYSAPI EXPORTNUM(45) VOID NTAPI HalReadSMBusValue(
-    ULONG BusNumber,
-    ULONG SlotNumber,
-    ULONG RegisterNumber,
-    PVOID Buffer,
-    ULONG Length,
-    BOOLEAN WritePCISpace)
+XBSYSAPI EXPORTNUM(45) NTSTATUS NTAPI HalReadSMBusValue(
+    UCHAR Address,
+    UCHAR Command,
+    BOOLEAN WordFlag,
+    PULONG Value)
 {
-    return;
+    return 0;
 }
 
 // ******************************************************************
@@ -63,7 +64,7 @@ XBSYSAPI EXPORTNUM(49) VOID DECLSPEC_NORETURN HalReturnToFirmware(
 // ******************************************************************
 // * HalWriteSMBusValue
 // ******************************************************************
-XBSYSAPI EXPORTNUM(50) ULONG NTAPI HalWriteSMBusValue(
+XBSYSAPI EXPORTNUM(50) NTSTATUS NTAPI HalWriteSMBusValue(
     UCHAR Address,
     UCHAR Command,
     BOOLEAN WordFlag,
@@ -79,8 +80,14 @@ XBSYSAPI EXPORTNUM(356) DWORD HalBootSMCVideoMode = 0;
 
 XBSYSAPI VOID* HalIsResetOrShutdownPending = 0;
 XBSYSAPI VOID* HalInitiateShutdown = 0;
-XBSYSAPI VOID* HalEnableSecureTrayEject = 0;
-XBSYSAPI VOID* HalWriteSMCScratchRegister = 0;
+XBSYSAPI EXPORTNUM(365) VOID NTAPI HalEnableSecureTrayEject(void)
+{
+}
+
+XBSYSAPI EXPORTNUM(366) NTSTATUS NTAPI HalWriteSMCScratchRegister(ULONG ScratchRegister)
+{
+    return 0;
+}
 
 // ******************************************************************
 // * READ_PORT_BUFFER_UCHAR

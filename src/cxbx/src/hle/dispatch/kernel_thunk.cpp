@@ -80,7 +80,6 @@ extern "C" VOID NTAPI EmuFscInvalidateIdleBlocks();
 extern "C" NTSTATUS NTAPI EmuNtOpenDirectoryObject(PHANDLE DirectoryHandle, xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes);
 extern "C" NTSTATUS NTAPI EmuNtOpenSymbolicLinkObject(PHANDLE LinkHandle, xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes);
 extern "C" NTSTATUS NTAPI EmuNtCreateIoCompletion(PHANDLE IoCompletionHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, ULONG Count);
-extern "C" ULONG NTAPI EmuHalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR Irql);
 extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject);
 extern "C" BOOLEAN NTAPI EmuKeDisconnectInterrupt(PVOID InterruptObject);
 extern "C" VOID NTAPI EmuKeBugCheck(ULONG BugCheckCode);
@@ -118,21 +117,16 @@ extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(HANDLE TimerHandle, xboxkrnl::PLARGE_I
 extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObject(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Alertable, xboxkrnl::PLARGE_INTEGER Timeout);
 extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(ULONG Count, HANDLE Handles[], ULONG WaitType, ULONG WaitMode, BOOLEAN Alertable, xboxkrnl::PLARGE_INTEGER Timeout);
 extern "C" ULONG NTAPI EmuHalReadSMCTrayState(PULONG TrayState, PULONG TrayStateChangeCount);
-extern "C" ULONG NTAPI EmuHalReadSMBusValue(UCHAR Address, UCHAR Command, BOOLEAN WordFlag, PULONG Value);
-extern "C" ULONG NTAPI EmuHalWriteSMBusValueCompat(ULONG Value);
 extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistration, BOOLEAN Register);
 extern "C" VOID __fastcall EmuHalRequestSoftwareInterrupt(UCHAR Request);
 extern "C" VOID __fastcall EmuHalClearSoftwareInterrupt(UCHAR Request);
 extern "C" VOID NTAPI EmuHalDisableSystemInterrupt(UCHAR BusInterruptLevel);
 extern "C" VOID NTAPI EmuHalEnableSystemInterrupt(UCHAR BusInterruptLevel, UCHAR InterruptMode);
-extern "C" VOID NTAPI EmuHalWriteSMCScratchRegister(ULONG ScratchRegister);
-extern "C" VOID NTAPI EmuHalEnableSecureTrayEject(ULONG BusInterruptLevel, BOOLEAN Enable);
 extern "C" ULONG NTAPI EmuKeAlertResumeThread(xboxkrnl::PKTHREAD Thread);
 extern "C" BOOLEAN NTAPI EmuKeAlertThread(xboxkrnl::PKTHREAD Thread, UCHAR AlertMode);
 extern "C" VOID NTAPI EmuKeBoostPriorityThread(xboxkrnl::PKTHREAD Thread, LONG Increment);
 extern "C" xboxkrnl::BOOLEAN NTAPI EmuKeSynchronizeExecution(PVOID Interrupt, PVOID SynchronizeRoutine, PVOID SynchronizeContext);
 extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObjectEx(HANDLE SignalHandle, HANDLE WaitHandle, UCHAR WaitMode, BOOLEAN Alertable, xboxkrnl::PLARGE_INTEGER Timeout);
-extern "C" VOID NTAPI EmuHalEnableSecureTrayEjectCompat();
 extern "C" BOOLEAN NTAPI EmuHalIsResetOrShutdownPending();
 extern "C" VOID NTAPI EmuHalInitiateShutdown();
 extern "C" ULONG NTAPI EmuPhyGetLinkState(ULONG ForceUpdate);
@@ -493,8 +487,8 @@ extern "C" CXBXKRNL_API uint32 KernelThunkTable[367] = {
     (uint32)&g_EmuHalDiskModelNumber,                // 0x0029 (41)
     (uint32)&g_EmuHalDiskSerialNumber,               // 0x002A (42)
     (uint32)&EmuHalEnableSystemInterrupt,            // 0x002B (43)
-    (uint32)&EmuHalGetInterruptVector,               // 0x002C (44)
-    (uint32)&EmuHalReadSMBusValue,                   // 0x002D (45)
+    (uint32)&xboxkrnl::HalGetInterruptVector,        // 0x002C (44)
+    (uint32)&xboxkrnl::HalReadSMBusValue,            // 0x002D (45)
     (uint32)&xboxkrnl::HalReadWritePCISpace,         // 0x002E (46)
     (uint32)&EmuHalRegisterShutdownNotification,     // 0x002F (47)
     (uint32)&EmuHalRequestSoftwareInterrupt,         // 0x0030 (48)
@@ -814,6 +808,6 @@ extern "C" CXBXKRNL_API uint32 KernelThunkTable[367] = {
     (uint32)&EmuRtlSprintf,                          // 0x016A (362)
     (uint32)&EmuRtlVsnprintf,                        // 0x016B (363)
     (uint32)&EmuRtlVsprintf,                         // 0x016C (364)
-    (uint32)&EmuHalEnableSecureTrayEject,            // 0x016D (365)
-    (uint32)&EmuHalWriteSMCScratchRegister,          // 0x016E (366)
+    (uint32)&xboxkrnl::HalEnableSecureTrayEject,     // 0x016D (365)
+    (uint32)&xboxkrnl::HalWriteSMCScratchRegister,   // 0x016E (366)
 };

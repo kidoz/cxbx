@@ -56,6 +56,7 @@ cxbx_pci_dep = declare_dependency(
 cxbx_console_settings = static_library(
   'cxbx_console_settings',
   'src/hw/console_settings.cpp',
+  'src/hw/console_smbus.cpp',
   include_directories : cxbx_public_inc,
 )
 

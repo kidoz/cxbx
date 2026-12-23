@@ -42,6 +42,11 @@ class ConsoleSettings final
     // Restores the default console.
     void Reset() noexcept;
 
+    // Raw SMBus transfers share the record store. The caller owns checksums
+    // when writing individual bytes directly to the EEPROM.
+    [[nodiscard]] std::uint16_t ReadEeprom(std::uint8_t offset, bool word) const;
+    void WriteEeprom(std::uint8_t offset, bool word, std::uint16_t value);
+
     // ExQueryNonVolatileSetting. `type` and `result_length` may be null. A
     // null `value` is not written, where the kernel would fault.
     [[nodiscard]] SettingStatus Query(std::uint32_t index,
