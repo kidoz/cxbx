@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// kernel_cov - kernel HLE conformance. v1 self-checks a curated set of
-// known-implemented kernel exports (time sources, RTL string/memory ops).
-//
-// A FULL ordinal-coverage sweep (call every export, record implemented vs
-// unimplemented) requires the emulator to survive calls into unimplemented
-// kernel functions. On Cxbx that means the "warned trap" build (see the suite
-// README); on stock Cxbx an unimplemented ordinal jumps to a bogus address and
-// crashes the title, so v1 deliberately does not sweep.
+// Exercise clock, debugger notification, string and interrupt contracts.
 
 #include "xtrace.h"
 #include <windows.h>
@@ -25,7 +18,6 @@ int main(void)
 {
     xt_begin("v1", "kernel_cov");
     xt_note("v1: self-checks of known-implemented kernel exports");
-    xt_note("full ordinal sweep requires the warned-trap Cxbx build");
 
     // --- KeQuerySystemTime: nonzero and monotonic non-decreasing -------------
     LARGE_INTEGER t1, t2;
@@ -61,6 +53,12 @@ int main(void)
     c.Length = 5;
     c.MaximumLength = 6;
     c.Buffer = (PCHAR) "world";
+
+    // Both debugger notifications are void stdcall exports. The subsequent
+    // string checks also exercise the caller after both stack cleanups.
+    DbgLoadImageSymbols(&a, (void*)0x10000, 1);
+    DbgUnLoadImageSymbols(&a, (void*)0x10000, 1);
+    xt_check_bool("dbg.symbols_returned", 1, a.Length == 5 && a.Buffer[0] == 'h');
     xt_check_bool("rtl.equalstring_eq", 1, RtlEqualString(&a, &b, FALSE));
     xt_check_bool("rtl.equalstring_ne", 0, RtlEqualString(&a, &c, FALSE));
 

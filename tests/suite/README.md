@@ -280,8 +280,9 @@ after locking the backbuffer.
 | `memory`     | RAM / allocator      | contiguous alloc, page alignment, byte/word write-readback |
 | `fileio`     | FATX / file system   | create/write/reopen/size/read/seek/delete on `D:`          |
 | `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, file attributes, cleanup and the remaining rename gap |
-| `kernel_cov` | kernel HLE           | time sources monotonic, `Rtl` string/memory ops            |
-| `kernel_trap`| kernel HLE (missing) | calling an unimplemented export is trapped, not crashed     |
+| `kernel_cov` | kernel HLE           | monotonic clocks, debugger image notifications, `Rtl` strings and memory, interrupt layout |
+| `usb_hid` | USB OHCI | HID enumeration, report descriptor and gamepad input over control and interrupt transfers |
+| `kernel_trap` | kernel HLE | performance counter frequency and forward progress |
 | `kernel_wait_multiple` | Kernel dispatcher | Zero-timeout WaitAny and WaitAll, winning index, signal consumption and preservation |
 | `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |
 | `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |
@@ -330,23 +331,14 @@ The `nv2a_*` probes reach the GPU through the `0xFD000000` MMIO aperture (and, f
 into its NV2A model. They are tagged `nv2a` (see capability filtering) so they are
 skipped on targets that don't advertise a GPU model.
 
-## Emulator-side support in Cxbx (the "warned trap")
+## Kernel coverage
 
-Stock Cxbx stored an unimplemented kernel ordinal's own number in the thunk
-table, so calling it jumped to a bogus address and crashed with no diagnostic.
-`kernel_thunk.cpp` now (default `CXBX_TRAP_UNIMPLEMENTED=1`) points each
-unimplemented ordinal at a per-ordinal template stub that logs
-
-```
-KTRACE| UNIMPLEMENTED ordinal=<n> (0x<nnn>) caller=<addr>
-```
-
-and returns 0, so a title survives long enough to tell you *which export to
-implement next*. `kernel_trap` verifies this end-to-end. Caveat: the Xbox kernel
-ABI is `__stdcall`; for a multi-argument unimplemented export the stub cannot
-restore the caller stack, so the title may still destabilise after the warning —
-but you get the diagnostic first. `kernel_logging.h` also provides `KTRACE()` to
-standardise per-thunk tracing.
+The [thunk audit](../../tools/kernelaudit/check_kernel_thunks.py) checks ordinal
+wiring. All 366 exported ordinals have named entries. The debugger image
+notifications record image base and process ID without loading symbol files.
+An entry alone establishes neither complete semantics nor title compatibility.
+The historical `kernel_trap` probe now checks the actual performance counter
+and frequency. Ordinal zero is reserved.
 
 ## Graphics / NV2A — scope note
 

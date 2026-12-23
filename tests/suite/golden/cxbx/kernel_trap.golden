@@ -1,4 +1,5 @@
 #suite xbox-conformance v1
 #probe kernel_trap
-CHK trap.survived_unimplemented_call PASS
-#result kernel_trap verdict=PASS checks=1 fail=0
+CHK ke.performance_frequency PASS
+CHK ke.performance_advanced PASS
+#result kernel_trap verdict=PASS checks=2 fail=0

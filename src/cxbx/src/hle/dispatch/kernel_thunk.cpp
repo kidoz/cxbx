@@ -51,6 +51,8 @@ namespace xboxkrnl
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...);
 extern "C" VOID NTAPI EmuDbgBreakPoint();
 extern "C" VOID NTAPI EmuDbgBreakPointWithStatus(ULONG Status);
+extern "C" VOID NTAPI EmuDbgLoadImageSymbols(xboxkrnl::PSTRING fileName, PVOID imageBase, ULONG_PTR processId);
+extern "C" VOID NTAPI EmuDbgUnLoadImageSymbols(xboxkrnl::PSTRING fileName, PVOID imageBase, ULONG_PTR processId);
 extern "C" ULONG NTAPI EmuDbgPrompt(PCHAR Prompt, PCHAR Response, ULONG Length);
 extern "C" PVOID NTAPI EmuAvGetSavedDataAddress();
 extern "C" VOID NTAPI EmuAvSendTVEncoderOption(PVOID RegisterBase, ULONG Option, ULONG Param, ULONG* Result);
@@ -454,11 +456,11 @@ extern "C" CXBXKRNL_API uint32 KernelThunkTable[367] = {
     (uint32)&EmuAvSetSavedDataAddress,               // 0x0004 (4)
     (uint32)&EmuDbgBreakPoint,                       // 0x0005 (5)
     (uint32)&EmuDbgBreakPointWithStatus,             // 0x0006 (6)
-    (uint32)PANIC(0x0007),                           // 0x0007 (7)
+    (uint32)&EmuDbgLoadImageSymbols,                 // 0x0007 (7)
     (uint32)&EmuDbgPrint,                            // 0x0008 (8)
     (uint32)&EmuHalReadSMCTrayState,                 // 0x0009 (9)
     (uint32)&EmuDbgPrompt,                           // 0x000A (10)
-    (uint32)PANIC(0x000B),                           // 0x000B (11)
+    (uint32)&EmuDbgUnLoadImageSymbols,               // 0x000B (11)
     (uint32)&EmuExAcquireReadWriteLockExclusive,     // 0x000C (12)
     (uint32)&EmuExAcquireReadWriteLockShared,        // 0x000D (13)
     (uint32)&xboxkrnl::ExAllocatePool,               // 0x000E (14)

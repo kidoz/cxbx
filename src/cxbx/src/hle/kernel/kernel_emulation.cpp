@@ -268,6 +268,22 @@ static NTSTATUS EmuNtStatusOf(cxbx::settings::SettingStatus status)
     }
 }
 
+// These are debugger notifications, never requests to load a host file.
+// Keep the guest image identity in the debug log without reading its path.
+extern "C" VOID NTAPI EmuDbgLoadImageSymbols(xboxkrnl::PSTRING, PVOID imageBase, ULONG_PTR processId)
+{
+    EmuSwapFS();
+    printf("EmuKrnl: DbgLoadImageSymbols base=%p process=%lu.\n", imageBase, static_cast<unsigned long>(processId));
+    EmuSwapFS();
+}
+
+extern "C" VOID NTAPI EmuDbgUnLoadImageSymbols(xboxkrnl::PSTRING, PVOID imageBase, ULONG_PTR processId)
+{
+    EmuSwapFS();
+    printf("EmuKrnl: DbgUnLoadImageSymbols base=%p process=%lu.\n", imageBase, static_cast<unsigned long>(processId));
+    EmuSwapFS();
+}
+
 extern "C" VOID NTAPI EmuDbgBreakPoint()
 {
     EmuSwapFS(); // Win2k/XP FS
