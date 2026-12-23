@@ -160,6 +160,7 @@ launcher_session::launcher_session() : state_(std::make_unique<impl>())
         return std::string(value);
     };
     preferences.generation = number("AutoConvertToExe", 2, 2);
+    preferences.trust_warning_seen = number("TrustWarningSeen", 0, 1) != 0;
     preferences.launcher_debug = number("CxbxDebug", 0, 2);
     preferences.kernel_debug = number("KrnlDebug", 0, 2);
     preferences.launcher_log = string("CxbxDebugFilename");
@@ -194,6 +195,7 @@ void launcher_session::persist_preferences()
     auto string = [&](const char* name, const std::string& value)
     { success &= RegSetValueExA(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>(value.size()) + 1u) == ERROR_SUCCESS; };
     number("AutoConvertToExe", preferences.generation);
+    number("TrustWarningSeen", preferences.trust_warning_seen);
     number("CxbxDebug", preferences.launcher_debug);
     number("KrnlDebug", preferences.kernel_debug);
     string("CxbxDebugFilename", preferences.launcher_log);

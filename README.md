@@ -65,7 +65,8 @@ state.
 
 Run only trusted XBEs and use a standard Windows account. Guest x86 code runs
 with the user's permissions. The Windows job controls process lifetime and
-does not sandbox guest code or restrict access to host files.
+does not sandbox guest code or restrict access to host files. See the
+[trust model](docs/explanation/trust-model.md) before launching a title.
 
 ## Getting Started
 

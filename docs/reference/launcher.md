@@ -127,6 +127,10 @@ Escape closes the guest window.
 
 ## Guest isolation
 
+Before the first GUI launch, choose **Run trusted title** or **Cancel**.
+Cancel is the default and keeps the document open. The launcher remembers
+acceptance with your preferences. Batch mode runs without this prompt.
+
 Run only trusted titles without administrator privileges. Each launch passes
 a private configuration snapshot to the child and uses a Windows job that
 ends when the launcher closes. Temporary executables have separate directories.

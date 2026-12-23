@@ -17,6 +17,14 @@ launcher preferences apply on the next launch. Temporary executables and
 DLLs use separate directories, while title data keeps its existing location.
 When the launcher exits, Windows closes its job handle and stops the guest.
 Guest code runs with the user's permissions, so use only trusted titles.
+See the [trust model](trust-model.md) for what the launcher can control.
+
+The launcher and runtime resolve the same [title profile](../../include/cxbx/include/core/title_profiles.h).
+The launcher uses it to install RAM views before resuming the child.
+The runtime applies the corresponding GPU, memory and display defaults.
+The kernel owns display interrupt delivery and memory reservation. The raw
+NV2A presentation component owns render-target selection, readback and flip
+pacing. The launcher window has its own renderer.
 
 ## Disc images
 

@@ -21,6 +21,8 @@ thumbnail changes, duplicate title IDs, malformed resources, and disk cache
 reuse and recovery. `launcher-ui-smoke` and
 `launcher-ui-document` exercise real windows, settings dialogs, Escape
 cancellation, dirty-document prompts, the log shortcut, and a dropped file.
+The document test cancels the trust prompt and verifies that the document
+stays open and the guest has not started.
 They use an isolated in-memory history and suppress configuration persistence.
 The document run adds sample paths to test type filters, case-insensitive
 search, title ID lookup, sorting, view changes and keyboard activation of a
@@ -53,8 +55,9 @@ same frames can be checked against both schemes.
 
 For a locally built self-exiting guest probe, `CXBX_UI_SMOKE_LAUNCH=1` together
 with `--ui-smoke-test <probe.xbe> --log <log>` also checks the GUI launch and
-exit flow through F5. `CXBX_UI_SMOKE_SCREENSHOT=<path.ppm>` captures the launcher
-frame directly. This mode is intended for verification and discards in-memory edits.
+exit flow through F5. It accepts the trust prompt, cancels the request to
+stop the game, and waits for the probe to exit on its own.
+`CXBX_UI_SMOKE_SCREENSHOT=<path.ppm>` captures the launcher frame directly. This mode is intended for verification and discards in-memory edits.
 Physical controller mapping and multi-monitor DPI transitions still require
 interactive hardware validation. NodalKit supports Windows as a secondary
 target, but its i686 build remains experimental upstream.

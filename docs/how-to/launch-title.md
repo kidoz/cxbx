@@ -26,7 +26,9 @@ meson devenv -C $buildDir cxbx
 The guest runs in its own process and render window, and the launcher shows a
 notice that emulation is running. Closing that window stops the guest; the
 launcher reports its exit code. Closing the launcher while a guest is running
-asks whether to leave the guest running.
+asks you to **Stop emulation and exit** or **Cancel**. Save game progress
+before exiting. The first GUI launch also asks you to confirm that you trust
+the title. Cancel keeps the document open without running it.
 
 If launch fails, an error bar names the failure and the **Log** drawer opens
 with the details. Use **Settings** to configure video and controller mapping;

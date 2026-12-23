@@ -693,8 +693,14 @@ class launcher_ui
                 if(!smoke_test_) { start_emulation(true); }
                 else if(std::getenv("CXBX_UI_SMOKE_LAUNCH")) {
                     session_.preferences.generation = 2;
+                    session_.preferences.trust_warning_seen = false;
                     press(nk::KeyCode::F5);
-                    if(!busy_) { smoke_failed_ = true; }
+                    if(!dialog_ || !dialog_->is_presented() || busy_)
+                    {
+                        smoke_failed_ = true;
+                        return;
+                    }
+                    dialog_->close(response::Accept);
                 } });
         }
         if(smoke_test_)
@@ -1813,6 +1819,23 @@ class launcher_ui
                  { start_emulation(); });
             return;
         }
+        if(!session_.preferences.trust_warning_seen)
+        {
+            auto dialog = nk::Dialog::create("Run only trusted titles",
+                                             "Xbox code runs with your Windows permissions and can access your files. "
+                                             "CXBX does not sandbox it. Use a standard Windows account.");
+            dialog->add_button("Run trusted title", response::Accept);
+            dialog->add_button("Cancel", response::Cancel);
+            dialog->set_default_response(response::Cancel);
+            show_dialog(dialog, [this, temporary](response result)
+                        {
+                            if(result == response::Accept)
+                            {
+                                session_.preferences.trust_warning_seen = true;
+                                start_emulation(temporary);
+                            } });
+            return;
+        }
         auto launch = [this, temporary](std::string path)
         {
             tail_path_ = session_.preferences.kernel_debug == 2 ? session_.preferences.kernel_log : session_.preferences.launcher_log;
@@ -1825,7 +1848,18 @@ class launcher_ui
                 try { session_.start(path); }
                 catch(...) { session_.preferences.generation = generation; throw; }
                 session_.preferences.generation = generation; }, [this]
-                 { message("Emulation started. Close the game window to stop."); });
+                 {
+                     message("Emulation started. Close the game window to stop.");
+                     if(smoke_test_)
+                     {
+                         request_exit();
+                         if(!dialog_ || !dialog_->is_presented() || !session_.preferences.trust_warning_seen)
+                         {
+                             smoke_failed_ = true;
+                             return;
+                         }
+                         dialog_->close(response::Cancel);
+                     } });
         };
         if(!temporary && session_.preferences.generation == 0)
         {
@@ -1854,10 +1888,9 @@ class launcher_ui
         if(session_.running())
         {
             auto dialog = nk::Dialog::create("Emulation is still running",
-                                             "The game keeps running after the launcher closes. Close its window first, or leave it running?");
-            dialog->add_button("Leave running", response::Accept);
+                                             "Exiting stops the game immediately. Unsaved game progress will be lost.");
+            dialog->add_button("Stop emulation and exit", response::Accept, nk::DialogButtonStyle::Destructive);
             dialog->add_button("Cancel", response::Cancel);
-            // The safe answer takes Return; leaving a game running is deliberate.
             dialog->set_default_response(response::Cancel);
             show_dialog(dialog, [this, finish](response result)
                         { if(result == response::Accept) { replace_document(finish); } });
@@ -2727,6 +2760,28 @@ class launcher_ui
                 }
                 drop_smoke();
                 return;
+            case 8:
+                if(session_.loaded())
+                {
+                    session_.preferences.trust_warning_seen = false;
+                    dispatch("start");
+                    if(!dialog_ || !dialog_->is_presented() || busy_)
+                    {
+                        app_.quit(1);
+                        return;
+                    }
+                    press(nk::KeyCode::Escape);
+                    (void)app_.event_loop().set_timeout(150ms, [this]
+                                                        {
+                                                            if(dialog_ || busy_ || !session_.loaded() || session_.running() || session_.preferences.trust_warning_seen)
+                                                            {
+                                                                app_.quit(1);
+                                                                return;
+                                                            }
+                                                            window_.close(); }, "launcher-smoke-trust-cancel");
+                    return;
+                }
+                [[fallthrough]];
             default:
                 window_.close();
                 return;

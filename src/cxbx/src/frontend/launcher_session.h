@@ -13,6 +13,7 @@ namespace cxbx::frontend
 struct launcher_preferences
 {
     int generation = 2; // manual, XBE directory, temporary directory
+    bool trust_warning_seen = false;
     int launcher_debug = 0;
     int kernel_debug = 0;
     std::string launcher_log;
