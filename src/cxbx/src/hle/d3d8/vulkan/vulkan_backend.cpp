@@ -317,9 +317,18 @@ void DestroyFrameObjects()
 bool CreateFrameObjects()
 {
     VkSurfaceCapabilitiesKHR capabilities = {};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_Presenter.physicalDevice,
-                                              g_Presenter.surface,
-                                              &capabilities);
+    if(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_Presenter.physicalDevice,
+                                                 g_Presenter.surface,
+                                                 &capabilities) != VK_SUCCESS)
+    {
+        return false;
+    }
+    // A minimized Win32 surface can have no drawable area. Keep the
+    // renderer alive and defer swapchain creation until the next present.
+    if(!capabilities.currentExtent.width || !capabilities.currentExtent.height)
+    {
+        return true;
+    }
 
     unsigned int formatCount = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g_Presenter.physicalDevice,
@@ -862,6 +871,18 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     VkResult acquired = VK_INCOMPLETE;
     for(int attempt = 0; attempt < 2; ++attempt)
     {
+        if(g_Presenter.swapchain == VK_NULL_HANDLE)
+        {
+            if(!CreateFrameObjects())
+            {
+                g_Presenter.valid = false;
+                return false;
+            }
+            if(g_Presenter.swapchain == VK_NULL_HANDLE)
+            {
+                return true;
+            }
+        }
         acquired = vkAcquireNextImageKHR(g_Presenter.device,
                                          g_Presenter.swapchain, UINT64_MAX,
                                          g_Presenter.acquireSemaphore,
@@ -870,11 +891,6 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         {
             recreated = true;
             DestroyFrameObjects();
-            if(!CreateFrameObjects())
-            {
-                g_Presenter.valid = false;
-                return false;
-            }
             continue;
         }
         break;

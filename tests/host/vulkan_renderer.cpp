@@ -1206,6 +1206,15 @@ bool Run(const char* scenario, HWND window)
                 return false;
             }
         }
+        // A zero-size client can outlive several present calls. Restoring
+        // it must recreate the swapchain without losing guest pixels.
+        if(!SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE) ||
+           !vk::PresentFrame(nullptr, 0, 0, 0) ||
+           !vk::PresentFrame(nullptr, 0, 0, 0))
+        {
+            return false;
+        }
         // Recreate with bars on opposite axes. Backbuffer readback must
         // continue to address the original 640 by 480 guest surface.
         for(int width : { 960, 320 })
