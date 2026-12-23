@@ -142,6 +142,12 @@ or staging memory and queues the presentation. Intermediate batches and
 readbacks wait for completion immediately. If no batch reaches the queue,
 the caller still observes the pacing deadline.
 
+Native NV2A rendering normally copies a dirty color target back to guest
+memory when switching surfaces or flipping. When an anti-aliasing resolve
+will replace the whole scanout buffer, the runtime can skip copying the
+old destination. It still flushes the source and preserves the normal copy
+for overlapping ranges, partial overwrites and unresolved addresses.
+
 For raw scanout, a fence marks completion of the upload command buffer.
 The presenter waits for that fence before reusing staging memory. Each
 swapchain image has its own presentation semaphore, reused only after

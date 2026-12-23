@@ -301,7 +301,7 @@ after locking the backbuffer.
 | `nv2a_intr`  | NV2A interrupts      | `INTR_EN` latch, `PMC_INTR_0` aggregation, write-1-to-clear |
 | `nv2a_pfifo` | NV2A PFIFO / PGRAPH  | DMA object + pushbuffer → pusher → PGRAPH method dispatch   |
 | `nv2a_pvideo` | NV2A PVIDEO | checks configuration readback, overlay stop and buffer reuse |
-| `nv2a_semaphore` | NV2A PGRAPH | checks semaphore writes, visibility report completion and DMA bounds |
+| `nv2a_semaphore` | NV2A PGRAPH | checks semaphore writes, visibility report completion, 24-bit report page allocation and DMA bounds |
 | `nv2a_multitexture` | NV2A shaders / textures | vertex-program oT0/oT1 outputs, two independent samplers, and a pixel-exact t0*t1 register combiner |
 | `xdk_smoke`  | XDK runtime (HLE)    | XDK-5849-built XBE boots via xapilib, file I/O, clean exit  |
 | `hle_resolve`| OOVPA/HLE database   | per-function: the HLE pass patched this real d3d8/dsound.lib function (expect=0 entries = documented signature debt) |

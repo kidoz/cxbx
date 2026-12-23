@@ -118,9 +118,10 @@ present numbers and timing limits need local calibration. Check the
 Matching input markers alone cannot establish gameplay progress.
 
 Run the separate [Big Mutha Truckers startup check](../../tools/truckers_startup.example.toml)
-with the same runner. Check the city before Start and inspect the following
-frames for upside-down or very dark geometry. This exploratory scenario
-leaves the six reviewed nightly titles unchanged.
+with the same runner. Check that the buildings and road appear upright
+before Start. Inspect the later interior and road scenes for missing detail
+in dark areas. This exploratory scenario leaves the six reviewed nightly
+titles unchanged.
 
 For a reproducible route, play through it once with keyboard input or a
 controller and record successful port-zero HLE reads. For example, run
