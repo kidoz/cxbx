@@ -92,8 +92,16 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     unsigned W = 0, H = 0;
     if(!Host || !Supported ||
        map_(Host, Surface.colorPitch * Height) != Host ||
-       !cxbx::d3d8::HostBackendTargetSize(&W, &H) ||
-       static_cast<unsigned>(Width * Height) > W * H * 2)
+       !cxbx::d3d8::HostBackendTargetSize(&W, &H))
+    {
+        return false;
+    }
+    // The dashboard draws at twice the scanout dimensions and resolves
+    // through a textured triangle. Keep the existing limit for other shapes.
+    const bool doubleSize = AaMode == 0 && !Rgb565 &&
+                            static_cast<unsigned>(Width) == W * 2 &&
+                            static_cast<unsigned>(Height) == H * 2;
+    if(!doubleSize && static_cast<unsigned>(Width * Height) > W * H * 2)
     {
         return false;
     }

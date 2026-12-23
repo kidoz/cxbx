@@ -10,6 +10,7 @@ namespace
 {
 using Address = cxbx::nv2a::Presentation::Address;
 constexpr Address base = 0x10000;
+constexpr Address scene = 0x1000000;
 constexpr unsigned pitch = 640 * 4;
 constexpr unsigned bytes = pitch * 480;
 unsigned currentWidth = 0;
@@ -21,6 +22,10 @@ unsigned readPitch = 0;
 
 Address Map(Address host, Address size)
 {
+    if(host == scene && size <= 4 * bytes)
+    {
+        return host;
+    }
     return host >= base && size <= bytes && host - base <= bytes - size ? host : 0;
 }
 
@@ -144,6 +149,25 @@ int main()
     if(readbacks != 4 || presenter.Host())
     {
         return 12;
+    }
+    // The dashboard resolves a full 2x2 scene. Keep irregular oversized
+    // targets and unsupported storage layouts on the software path.
+    surface.colorPitch = 2 * pitch;
+    surface.colorOffset = scene;
+    if(presenter.Bind(surface, scene, 1280, 959) ||
+       presenter.Bind(surface, base, 1280, 960) ||
+       !presenter.Bind(surface, scene, 1280, 960) || key != scene ||
+       currentWidth != 1280 || currentHeight != 960)
+    {
+        return 13;
+    }
+    presenter.MarkDraw(15);
+    presenter.Flush();
+    surface.format = 3;
+    surface.colorPitch = pitch;
+    if(readbacks != 5 || readPitch != 2 * pitch || presenter.Bind(surface, scene, 1280, 960))
+    {
+        return 14;
     }
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }

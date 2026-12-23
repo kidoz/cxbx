@@ -50,6 +50,18 @@ bool Draw(float x, float y, std::uint32_t color, float z = 0.5f)
                               0, NoAttribute);
 }
 
+void BindTintShader()
+{
+    // One combiner: r0 = C0 * diffuse. C0 maps to runtime constant 7.
+    std::array<std::uint32_t, 60> shader = {};
+    shader[53] = 1;
+    shader[34] = 0x01040000;
+    shader[0] = 0x11140000;
+    shader[45] = shader[26] = 0x00000C00;
+    shader[57] = 7;
+    vk::RendererSetPixelShader(shader.data());
+}
+
 bool Pixel(unsigned int x, unsigned int y, std::uint32_t expected, bool checkAlpha = false,
            unsigned int tolerance = 0)
 {
@@ -153,6 +165,32 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // Reuse the key for a 2x2 supersampled scene. Exercise both the
+        // far quadrant and the last pixel of the readback staging buffer.
+        vk::RendererSetRenderTarget(&key, Width * 2, Height * 2, nullptr, &key);
+        vk::RendererSetViewport(0, 0, Width * 2, Height * 2);
+        vk::RendererClear(1, Green, 1, 0);
+        read.resize(Width * Height * 4);
+        BindTintShader();
+        vk::RendererSetRasterState(27, 1);
+        vk::RendererSetRasterState(19, 5);
+        vk::RendererSetRasterState(20, 6);
+        const float red[] = { 1, 0, 0, 1 };
+        const float blue[] = { 0, 0, 1, 1 };
+        vk::RendererSetPixelShaderConstant(7, red);
+        if(!Draw(Width + 8, Height + 8, 0xFFFFFFFFu))
+        {
+            return false;
+        }
+        vk::RendererSetPixelShaderConstant(7, blue);
+        if(!Draw(8, 8, 0xFFFFFFFFu) ||
+           vk::RendererReadTarget(read.data(), Width * 8 - 1) ||
+           !vk::RendererReadTarget(read.data(), Width * 8) ||
+           read[(Height + 16) * Width * 2 + Width + 16] != Red ||
+           read[16 * Width * 2 + 16] != Blue || read.back() != Green)
+        {
+            return false;
+        }
         vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
         return Pixel(16, 16, Red) && Pixel(100, 100, Blue);
     }
@@ -229,14 +267,7 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "combiner") == 0)
     {
-        // One combiner: r0 = C0 * diffuse; C0 maps to runtime constant 7.
-        std::array<std::uint32_t, 60> shader = {};
-        shader[53] = 1;
-        shader[34] = 0x01040000;
-        shader[0] = 0x11140000;
-        shader[45] = shader[26] = 0x00000C00;
-        shader[57] = 7;
-        vk::RendererSetPixelShader(shader.data());
+        BindTintShader();
         for(unsigned int i = 0; i < 40; ++i)
         {
             const float color[4] = { static_cast<float>(i * 6) / 255.0f,
@@ -257,7 +288,7 @@ bool Run(const char* scenario, HWND window)
         }
         // Submission and a disable/re-enable must preserve the current shader.
         vk::RendererSetPixelShader(nullptr);
-        vk::RendererSetPixelShader(shader.data());
+        BindTintShader();
         return Draw(8, 80, 0xFFFFFFFFu) && Pixel(16, 88, 0xEA1500u);
     }
     if(std::strcmp(scenario, "stencil") == 0)

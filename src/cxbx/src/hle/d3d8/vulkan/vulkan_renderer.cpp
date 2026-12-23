@@ -56,6 +56,8 @@ constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kMaxDescriptorSets = 1536;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
+// Native NV2A titles can render at twice the scanout size on both axes.
+constexpr VkDeviceSize kReadbackSamples = 2 * 2;
 using PipelineKey = std::array<unsigned int, 14>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
@@ -2122,9 +2124,8 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     }
     g_R.indexStagingSize = kIndexStagingInitial;
 
-    // Native NV2A titles can resolve a vertically supersampled target to scanout.
     const VkDeviceSize readbackSize =
-        static_cast<VkDeviceSize>(g_R.width) * g_R.height * 2 * 4;
+        static_cast<VkDeviceSize>(g_R.width) * g_R.height * kReadbackSamples * 4;
     bufferInfo.size = readbackSize;
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.readbackStaging) !=
@@ -3464,6 +3465,17 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         {
             offset = 0;
             g_R.vertexCursor = 0;
+        }
+    }
+    // On the dashboard's 2x2 target consecutive combiner programs can
+    // intermittently lose blended layers on NVIDIA. End the instance so
+    // BarrierAfterTargetWrite orders the next load without a queue wait.
+    if(g_R.renderingActive && g_R.rtCurrent >= 0 && g_R.useCombiner && g_R.combinerDirty)
+    {
+        const auto& target = g_R.rtTargets[g_R.rtCurrent];
+        if(target.width == 2 * g_R.width && target.height == 2 * g_R.height)
+        {
+            CloseRendering();
         }
     }
     // Either staging growth or the shader ring may submit the prior batch.
@@ -5579,8 +5591,7 @@ bool RendererEndFrameForPresent()
 namespace
 {
 // Submits the pending batch, then copies one color target into dst through
-// the readback staging (sized for the main target, so a larger render
-// target is refused rather than overrun). Caller holds the renderer lock.
+// the bounded readback staging buffer. Caller holds the renderer lock.
 bool ReadTargetImage(VkImage image, unsigned int readWidth,
                      unsigned int readHeight, void* dst, unsigned int pitch)
 {
@@ -5588,8 +5599,9 @@ bool ReadTargetImage(VkImage image, unsigned int readWidth,
     {
         return false;
     }
-    if(static_cast<VkDeviceSize>(readWidth) * readHeight >
-       static_cast<VkDeviceSize>(g_R.width) * g_R.height * 2)
+    if(!readWidth || !readHeight || pitch / 4 < readWidth ||
+       static_cast<VkDeviceSize>(readWidth) * readHeight >
+           static_cast<VkDeviceSize>(g_R.width) * g_R.height * kReadbackSamples)
     {
         return false;
     }
