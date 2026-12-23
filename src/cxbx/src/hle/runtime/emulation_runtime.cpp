@@ -5026,14 +5026,14 @@ extern "C" void EmuNv2aBlitResolvedFrame()
     {
         return;
     }
-    // The pump calls this every ~16 ms; an unchanged snapshot needs no new
-    // present (the swapchain keeps showing the last frame).
+    // Message traffic can wake the window without a new snapshot.
     if(Serial == LastPresentedSerial)
     {
         return;
     }
 
     AcquireSRWLockShared(&g_EmuNv2aPresentedFrameLock);
+    const ULONG LockedSerial = g_EmuNv2aPresentedFrameSerial.load(std::memory_order_relaxed);
     const ULONG* Pixels = g_EmuNv2aPresentedFramePixels;
     const ULONG Width = g_EmuNv2aPresentedFrameWidth;
     const ULONG Height = g_EmuNv2aPresentedFrameHeight;
@@ -5053,13 +5053,13 @@ extern "C" void EmuNv2aBlitResolvedFrame()
             fflush(stdout);
             ++PresentLogCount;
         }
-        LastPresentedSerial = Serial;
+        LastPresentedSerial = LockedSerial;
         ReleaseSRWLockShared(&g_EmuNv2aPresentedFrameLock);
         return;
     }
     if(Pixels != NULL && Width != 0 && Height != 0)
     {
-        LastPresentedSerial = Serial;
+        LastPresentedSerial = LockedSerial;
         if(BlitLogCount < 4)
         {
             printf("Emu (0x%lX): NV2A window blit snapshot addr=0x%.08lX "
@@ -5773,6 +5773,8 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
             PhysicalAddress, std::memory_order_release);
         g_EmuNv2aPresentedFrameSerial.fetch_add(1, std::memory_order_release);
         ReleaseSRWLockExclusive(&g_EmuNv2aPresentedFrameLock);
+        if(cxbx::runtime::Current().gpu)
+            PostMessageW(XTL::g_hEmuWindow, WM_NULL, 0, 0);
     }
 
     // Per-present CRC of the normalized pixels: the frame-level regression

@@ -2674,8 +2674,11 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
         DWORD NextResolvedBlit = 0;
         while(msg.message != WM_QUIT)
         {
+            // Only raw GPU scanouts publish immediate frame notifications.
+            // Preserve the polling cadence for software and HLE titles.
+            const bool Gpu = cxbx::runtime::Current().gpu;
             const DWORD Now = GetTickCount();
-            if(static_cast<LONG>(Now - NextResolvedBlit) >= 0)
+            if(Gpu || static_cast<LONG>(Now - NextResolvedBlit) >= 0)
             {
                 EmuNv2aBlitResolvedFrame();
                 NextResolvedBlit = Now + 16;
@@ -2684,6 +2687,12 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
             {
                 TranslateMessage(&msg);
                 DispatchMessage(&msg);
+            }
+            else if(Gpu)
+            {
+                // Raw scanout posts WM_NULL after publishing a new snapshot.
+                // Keep a timeout for missed notifications during startup.
+                MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
             else
             {
