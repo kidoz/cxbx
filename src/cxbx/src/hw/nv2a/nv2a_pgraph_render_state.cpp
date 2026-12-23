@@ -1,5 +1,7 @@
 #include "hw/nv2a_pgraph_render_state.h"
 
+#include <bit>
+
 namespace cxbx::nv2a
 {
 
@@ -17,6 +19,25 @@ bool ApplyPgraphRenderStateMethod(
 {
     switch(method & MethodMask)
     {
+        case PgraphRenderStateMethod::SetFogMode:
+            state.fogMode = data;
+            break;
+        case PgraphRenderStateMethod::SetFogGenMode:
+            state.fogGenMode = data;
+            break;
+        case PgraphRenderStateMethod::SetFogEnable:
+            state.fogEnable = data != 0;
+            break;
+        case PgraphRenderStateMethod::SetFogColor:
+            // Kelvin stores red in the low byte, the host uses ARGB.
+            state.fogColor = ((data & 0xFFu) << 16) | (data & 0xFF00u) | ((data >> 16) & 0xFFu);
+            break;
+        case PgraphRenderStateMethod::SetFogBias:
+            state.fogBias = std::bit_cast<float>(data);
+            break;
+        case PgraphRenderStateMethod::SetFogScale:
+            state.fogScale = std::bit_cast<float>(data);
+            break;
         case PgraphRenderStateMethod::SetAlphaTestEnable:
             state.alphaTest = data != 0;
             break;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace cxbx::nv2a
@@ -7,6 +8,12 @@ namespace cxbx::nv2a
 
 struct PgraphRenderStateMethod final
 {
+    static constexpr std::uint32_t SetFogMode = 0x029Cu;
+    static constexpr std::uint32_t SetFogGenMode = 0x02A0u;
+    static constexpr std::uint32_t SetFogEnable = 0x02A4u;
+    static constexpr std::uint32_t SetFogColor = 0x02A8u;
+    static constexpr std::uint32_t SetFogBias = 0x09C0u;
+    static constexpr std::uint32_t SetFogScale = 0x09C4u;
     static constexpr std::uint32_t SetAlphaTestEnable = 0x0300u;
     static constexpr std::uint32_t SetBlendEnable = 0x0304u;
     static constexpr std::uint32_t SetDepthTestEnable = 0x030Cu;
@@ -38,6 +45,12 @@ struct PgraphRenderStateMethod final
 
 struct PgraphRenderState
 {
+    bool fogEnable = false;
+    std::uint32_t fogMode = 0;
+    std::uint32_t fogGenMode = 0;
+    std::uint32_t fogColor = 0;
+    float fogBias = 0;
+    float fogScale = 0;
     bool depthTest = false;
     bool depthWrite = true;
     std::uint32_t colorWriteMask = 0xFu;
@@ -66,6 +79,17 @@ struct PgraphRenderState
     std::uint32_t zMinMaxControl = 0;
     std::uint32_t colorClearValue = 0;
 };
+
+// Kelvin's linear fog bias includes an extra unit. Preserve the raw
+// rasterizer's zero register for unimplemented coordinate sources.
+inline float PlanarFogFactor(const PgraphRenderState& state, float distance)
+{
+    if(!state.fogEnable || state.fogMode != 0x2601u || state.fogGenMode != 2u)
+    {
+        return 0.0f;
+    }
+    return std::clamp(state.fogBias - 1.0f + state.fogScale * distance, 0.0f, 1.0f);
+}
 
 [[nodiscard]] bool ApplyPgraphRenderStateMethod(
     PgraphRenderState& state, std::uint32_t method,

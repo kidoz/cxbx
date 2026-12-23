@@ -10659,6 +10659,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
     }
     HostBackendSetRasterState(168, g_EmuNv2aRenderState.colorWriteMask);
     HostBackendSetRasterState(171, BlendOp);
+    HostBackendSetFogColor(g_EmuNv2aRenderState.fogColor);
     // Repack the live PGRAPH register banks in Xbox pixel shader
     // definition order for the backend's register-combiner interpreter.
     const auto& State = g_EmuNv2aCombinerState;
@@ -10735,6 +10736,8 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw)
         V.Y = Draw.VY[Src] - 0.5f;
         V.Z = std::clamp(Draw.VZ[Src] / (T.DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
         V.Rhw = 1.0f / Draw.VW[Src];
+        // Perspective draws use clip W as an estimate of eye-space depth.
+        V.Fog = cxbx::nv2a::PlanarFogFactor(g_EmuNv2aRenderState, Draw.VW[Src]);
         V.Color = Draw.VC[Src];
         V.Secondary = T.SecondaryColor ? T.SecondaryColor[Src] : 0;
         for(int Stage = 0; Stage < 4; ++Stage)

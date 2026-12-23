@@ -214,6 +214,24 @@ int main() noexcept
         return 1;
     }
 
+    // Linear planar fog with a bias of 2 and a scale of -1/4.
+    using cxbx::nv2a::ApplyPgraphRenderStateMethod;
+    using cxbx::nv2a::PlanarFogFactor;
+    if(!ApplyPgraphRenderStateMethod(state, 0x029Cu, 0x2601u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x02A0u, 2u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x02A8u, 0xFF123456u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x09C0u, 0x40000000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x09C4u, 0xBE800000u) ||
+       !ExpectEqual(state.fogColor, 0x563412u, "fog color") ||
+       !Expect(PlanarFogFactor(state, 2.0f) == 0.0f, "disabled fog") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02A4u, 1u) ||
+       !Expect(PlanarFogFactor(state, -1.0f) == 1.0f, "near fog clamp") ||
+       !Expect(PlanarFogFactor(state, 2.0f) == 0.5f, "linear fog") ||
+       !Expect(PlanarFogFactor(state, 8.0f) == 0.0f, "far fog clamp"))
+    {
+        return 1;
+    }
+
     // The D3D8 deferred-state ring passes the encoded PGRAPH register form
     // (0x0004xxxx); the decoder must mask down to the method index.
     if(!cxbx::nv2a::ApplyPgraphRenderStateMethod(
