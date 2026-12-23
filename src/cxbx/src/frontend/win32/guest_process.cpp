@@ -1,4 +1,5 @@
 #include "guest_process.h"
+#include "guest_job.h"
 #include "core/system_memory_arena.h"
 #include "core/title_profiles.h"
 #include "core/usb_options.h"
@@ -23,6 +24,17 @@ struct close_handle
     void operator()(HANDLE handle) const noexcept { CloseHandle(handle); }
 };
 using owned_handle = std::unique_ptr<void, close_handle>;
+
+bool restricted_guest_requested()
+{
+    char value[2]{};
+    const DWORD length = GetEnvironmentVariableA("CXBX_GUEST_RESTRICTED", value, sizeof(value));
+    if(length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
+        return false;
+    if(length != 1 || (value[0] != '0' && value[0] != '1'))
+        throw std::runtime_error("CXBX_GUEST_RESTRICTED must be 0 or 1.");
+    return value[0] == '1';
+}
 
 // Keep CPU access through the cached and write-combined Xbox aliases
 // coherent with the low DMA window. The kernel commits pages on demand.
@@ -212,10 +224,7 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     stage_runtime(exe.substr(0, exe.find_last_of("\\/")));
     owned_handle mapping(cxbx::platform::CreateLaunchMapping());
     state_->job.reset(CreateJobObjectW(nullptr, nullptr));
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if(!mapping || !state_->job ||
-       !SetInformationJobObject(state_->job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    if(!mapping || !state_->job || !ConfigureGuestJob(state_->job.get(), restricted_guest_requested()))
     {
         throw std::runtime_error("Could not establish guest process ownership.");
     }

@@ -137,6 +137,13 @@ ends when the launcher closes. Temporary executables have separate directories.
 Title saves and caches retain their usual per-title locations. These measures
 do not restrict the permissions of native guest code.
 
+Set `CXBX_GUEST_RESTRICTED=1` before starting the launcher to limit its guest
+job to one process and restrict clipboard access, desktop creation and
+switching, display and system settings changes, and Windows shutdown.
+The default is `0`. Invalid values or failure to apply the limits prevent
+launch. A title that needs a helper process may fail in this mode.
+See the [trust model](../explanation/trust-model.md#isolation-options).
+
 ## Automation
 
 `--run` constructs no NodalKit application, waits for the guest, and returns its

@@ -31,7 +31,14 @@ to the new location. See [launcher behavior](../reference/launcher.md).
 
 ## Isolation options
 
-The job object controls the guest lifetime. The launcher and guest both
+The job object controls the guest lifetime. The optional
+[`CXBX_GUEST_RESTRICTED=1` mode](../reference/launcher.md) adds a
+[one-process limit](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+and selected [Windows UI restrictions](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_ui_restrictions).
+The guest retains access to files and network resources under the same
+Windows account. These limits apply only to launches through CXBX.
+
+The launcher and guest both
 process title data. When separation from the host is required, place the
 whole launcher and its inputs in a disposable virtual machine. Keep input
 media read-only, save to a private writable directory inside the VM, and

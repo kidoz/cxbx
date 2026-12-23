@@ -2,6 +2,7 @@
 #include "../../src/cxbx/src/frontend/launcher_session.h"
 #include "../../src/cxbx/src/platform/win32/disc_image.h"
 #include "../../src/cxbx/src/frontend/win32/guest_process.h"
+#include "../../src/cxbx/src/frontend/win32/guest_job.h"
 #include "../../src/cxbx/src/frontend/title_preview.h"
 #include "core/exe.h"
 #include <chrono>
@@ -351,6 +352,33 @@ static void check_disc(const std::string& root)
     session.close();
 }
 
+static void check_guest_job()
+{
+    using cxbx::frontend::ConfigureGuestJob;
+    require(!ConfigureGuestJob(nullptr, true), "invalid job rejected");
+    for(bool restricted : { false, true })
+    {
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        require(job != nullptr, "create guest job");
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+        const bool ok = ConfigureGuestJob(job, restricted) &&
+                        QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) &&
+                        QueryInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui), nullptr);
+        CloseHandle(job);
+        require(ok, "query guest limits");
+        const auto& basic = limits.BasicLimitInformation;
+        require((basic.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) != 0, "job lifetime");
+        require(((basic.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) != 0) == restricted &&
+                    (!restricted || basic.ActiveProcessLimit == 1),
+                "job process limit");
+        const DWORD expected = JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
+                               JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+                               JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_DESKTOP;
+        require(ui.UIRestrictionsClass == (restricted ? expected : 0), "job UI limits");
+    }
+}
+
 int main(int argc, char** argv)
 {
     try
@@ -358,6 +386,7 @@ int main(int argc, char** argv)
         cxbx::platform::DisableSharedRuntimePersist();
         require(argc == 2, "temporary test directory required");
         std::string root = std::string(argv[1]) + "\\";
+        check_guest_job();
         check_guest_ownership(root);
         check_disc(root);
         check_previews(root);
