@@ -4196,12 +4196,17 @@ static bool EmuNv2aPhysicalPushSpanMapped(ULONG Address, ULONG Size)
     }
 }
 
+static bool EmuNv2aInAliasWindow(ULONG Address)
+{
+    return g_EmuUseContiguousAlias && Address >= 0x04000000 && Address < 0x08000000;
+}
+
 static ULONG EmuNv2aPushHostSpan(ULONG GuestAddress, ULONG Size)
 {
     ULONG BlockSize = 0;
     // The additional physical window has a page index. Check it before
     // scanning the host allocation list for each vertex attribute.
-    if(g_EmuUseContiguousAlias && GuestAddress >= 0x04000000 && GuestAddress < 0x08000000)
+    if(EmuNv2aInAliasWindow(GuestAddress))
     {
         const ULONG Alias = GuestAddress + EmuPhysicalMapBase;
         const ULONG Base = EmuContiguousBlockBase(Alias, &BlockSize);
@@ -11654,7 +11659,10 @@ static void EmuNv2aRunPusher()
     // stubbed, so GET arrives uninitialized). The physical-map path is preserved
     // for the self-checking probes, which submit through the shadow aperture.
     ULONG BlockSize = 0;
-    ULONG BlockBase = EmuContiguousBlockBase(Put, &BlockSize);
+    // Keep GET, PUT, branch targets and capture addresses in GPU space.
+    // Only the memory reads use the CPU view of an overflow allocation.
+    const ULONG RingAlias = EmuNv2aInAliasWindow(Put) ? EmuPhysicalMapBase : 0;
+    const ULONG BlockBase = EmuContiguousBlockBase(Put | RingAlias, &BlockSize) & ~RingAlias;
     bool HostMode = BlockBase != 0;
     ULONG BaseAddress = 0;
     ULONG Limit = 0xFFFFFFFF;
@@ -11722,7 +11730,15 @@ static void EmuNv2aRunPusher()
     {
         InterlockedIncrement(&g_EmuPerfWords);
         ULONG Word = 0;
-        const ULONG FetchAddress = static_cast<ULONG>(PusherState.get);
+        ULONG FetchAddress = static_cast<ULONG>(PusherState.get);
+        if(HostMode && FetchAddress - BlockBase < BlockSize)
+        {
+            FetchAddress |= RingAlias;
+        }
+        else if(HostMode && EmuNv2aInAliasWindow(FetchAddress))
+        {
+            FetchAddress = EmuContiguousHostFromPhysical(FetchAddress);
+        }
         LARGE_INTEGER WordStart = {}, WordMid = {};
         const bool PerfWord = EmuNv2aPerfEnabled();
         if(PerfWord)
@@ -11765,7 +11781,7 @@ static void EmuNv2aRunPusher()
 
         if(Capture != nullptr)
         {
-            Capture->RecordPushWord(g_EmuNv2aDebugFrame, FetchAddress, Word);
+            Capture->RecordPushWord(g_EmuNv2aDebugFrame, PusherState.get, Word);
         }
         NV2A_TRACE_PB(Word);
         if(TracePush)
@@ -11837,7 +11853,7 @@ static void EmuNv2aRunPusher()
                                                : cxbx::nv2a::ConsumePfifoRepeatedWords(PusherState, Available);
                     if(Words != 0)
                     {
-                        const auto* Source = reinterpret_cast<const std::uint32_t*>(Next);
+                        const auto* Source = reinterpret_cast<const std::uint32_t*>(FetchAddress + sizeof(Word));
                         if(Upload)
                         {
                             // Each alias advances the constant cursor and has
