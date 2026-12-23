@@ -6,4 +6,11 @@ CHK vfs.rmdir PASS
 CHK vfs.file_attributes PASS
 CHK vfs.move_fails PASS
 CHK vfs.cleanup_absent PASS
-#result fileio_vfs verdict=PASS checks=6 fail=0
+CHK mount.volume PASS
+CHK mount.directory PASS
+CHK mount.create PASS
+CHK mount.shared PASS
+CHK mount.delete PASS
+CHK mount.detached PASS
+CHK mount.unmount PASS
+#result fileio_vfs verdict=PASS checks=13 fail=0

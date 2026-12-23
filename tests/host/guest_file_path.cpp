@@ -63,17 +63,43 @@ int main()
         return 2;
     }
 
-    // Hard-disk partitions map to the XBE directory, except the title cache.
-    if(!Translate("\\Device\\Harddisk0\\Partition1", result, path, GuestFileRoot::XbeDirectory,
+    // User data, system files and cache volumes have independent roots.
+    if(!Translate("\\Device\\Harddisk0\\Partition1", result, path, GuestFileRoot::UserPartition,
                   "", false, true) ||
        !Translate("\\Device\\Harddisk0\\Partition2\\data\\x", result, path,
-                  GuestFileRoot::XbeDirectory, "data\\x") ||
+                  GuestFileRoot::SystemPartition, "data\\x") ||
+       !Translate("\\Device\\Harddisk0\\Partition3\\data", result, path, GuestFileRoot::XCache, "data") ||
+       !Translate("\\Device\\Harddisk0\\Partition4\\data", result, path, GuestFileRoot::YCache, "data") ||
+       !Translate("\\Device\\Harddisk0\\Partition5\\data", result, path, GuestFileRoot::ZCache, "data") ||
        !Translate("\\device\\harddisk0\\partition1\\CACHE\\save", result, path,
                   GuestFileRoot::ZCache, "CACHE\\save") ||
        !Translate("\\Device\\Harddisk0\\Partition9\\a", result, path,
                   GuestFileRoot::XbeDirectory, "a"))
     {
         return 3;
+    }
+
+    using cxbx::kernel::ApplyDriveTarget;
+    using cxbx::kernel::GuestDriveLetter;
+    char mounted[GuestFilePathCapacity]{};
+    result = TranslateGuestFilePath("\\??\\x:\\a\\..\\menu.xip", mounted, sizeof(mounted));
+    if(!result.valid || GuestDriveLetter("\\??\\x:") != 'X' || GuestDriveLetter("x:\\menu.xip") != 'X' ||
+       GuestDriveLetter("T:file") || !ApplyDriveTarget("\\Device\\harddisk0\\partition2\\data", result,
+                                                     mounted, sizeof(mounted)) ||
+       result.root != GuestFileRoot::SystemPartition || std::strcmp(mounted, "data\\menu.xip") ||
+       ApplyDriveTarget("\\Device\\Harddisk0\\Partition1\\td", result, mounted, 12) ||
+       ApplyDriveTarget("\\Device\\Harddisk0\\Partition10", result, mounted, sizeof(mounted)) ||
+       ApplyDriveTarget("\\Device\\Harddisk0\\Partition2\\..\\a", result, mounted, sizeof(mounted)) ||
+       ApplyDriveTarget("\\Device\\Harddisk0\\Partition2\\*", result, mounted, sizeof(mounted)))
+    {
+        return 10;
+    }
+    result = TranslateGuestFilePath("T:", mounted, sizeof(mounted));
+    if(!result.valid || !ApplyDriveTarget("\\Device\\Harddisk0\\partition1\\TDATA\\abcd", result,
+                                          mounted, sizeof(mounted)) ||
+       result.root != GuestFileRoot::UserPartition || std::strcmp(mounted, "TDATA\\abcd"))
+    {
+        return 11;
     }
 
     // Trailing separators assert directory-ness and are reported separately.
@@ -108,6 +134,8 @@ int main()
     char rejected[GuestFilePathCapacity] = {};
     const char* unsafe[] = {
         "D:\\..\\outside",
+        "\\??\\x:\\..\\outside",
+        "\\Device\\Harddisk0\\partition10\\a",
         "D:\\a\\..\\..\\outside",
         "..\\outside",
         "\\outside",

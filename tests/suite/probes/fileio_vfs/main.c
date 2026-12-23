@@ -7,7 +7,34 @@
 
 #include "xtrace.h"
 #include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
 #include <string.h>
+
+static void check_mount(void)
+{
+    OBJECT_STRING volume, link, root, target;
+    RtlInitAnsiString(&volume, "\\??\\q:");
+    RtlInitAnsiString(&link, "\\??\\r:");
+    RtlInitAnsiString(&root, "\\Device\\Harddisk0\\partition1");
+    RtlInitAnsiString(&target, "\\Device\\Harddisk0\\Partition1\\xtest_mount");
+    xt_check_u32("mount.volume", 0, IoCreateSymbolicLink(&volume, &root));
+    CreateDirectory("Q:\\xtest_mount", NULL);
+    xt_check_u32("mount.directory", 0, IoCreateSymbolicLink(&link, &target));
+    HANDLE file = CreateFile("R:\\xtest_mount.tmp", GENERIC_WRITE, 0, NULL,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    xt_check_bool("mount.create", 1, file != INVALID_HANDLE_VALUE);
+    if(file != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(file);
+    }
+    xt_check_bool("mount.shared", 1, GetFileAttributes("Q:\\xtest_mount\\xtest_mount.tmp") != INVALID_FILE_ATTRIBUTES);
+    RtlInitAnsiString(&link, "\\??\\R:");
+    xt_check_u32("mount.delete", 0, IoDeleteSymbolicLink(&link));
+    xt_check_bool("mount.detached", 1, GetFileAttributes("R:\\xtest_mount.tmp") == INVALID_FILE_ATTRIBUTES);
+    DeleteFile("Q:\\xtest_mount\\xtest_mount.tmp");
+    RemoveDirectory("Q:\\xtest_mount");
+    xt_check_u32("mount.unmount", 0, IoDeleteSymbolicLink(&volume));
+}
 
 int main(void)
 {
@@ -64,5 +91,6 @@ int main(void)
     xt_check_bool("vfs.cleanup_absent",
                   1, GetFileAttributes("D:\\xtest_vfs.tmp") == INVALID_FILE_ATTRIBUTES);
 
+    check_mount();
     return xt_end();
 }

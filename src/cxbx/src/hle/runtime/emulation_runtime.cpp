@@ -61,6 +61,7 @@ namespace xboxkrnl
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
 #include "hw/console_settings.h"
+#include "../kernel/file_handles.h"
 #include "../kernel/xbe_sections.h"
 #include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
@@ -15268,7 +15269,19 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             return;
         }
 
-        Xbe::Certificate* pCertificate = (Xbe::Certificate*)pXbeHeader->dwCertificateAddr;
+        // The host PE still occupies the guest header. Read title storage
+        // metadata from the saved XBE, before restoring the guest view.
+        const uint32 offset = pXbeHeader->dwCertificateAddr - pXbeHeader->dwBaseAddr;
+        if(offset > dwXbeHeaderSize || sizeof(Xbe::Certificate) > dwXbeHeaderSize - offset)
+        {
+            EmuCleanup("Invalid XBE certificate metadata");
+        }
+        const auto* pCertificate = reinterpret_cast<const Xbe::Certificate*>(
+            reinterpret_cast<const BYTE*>(pXbeHeader) + offset);
+        if(!EmuInitializePartitions(szBuffer, pCertificate->dwVersion))
+        {
+            EmuCleanup("Could not map Xbox hard disk partitions");
+        }
 
         // Create TData Directory
         {

@@ -39,6 +39,8 @@ enum class GuestFileRoot : std::uint8_t
 {
     None,
     XbeDirectory,
+    UserPartition,
+    SystemPartition,
     TData,
     UData,
     ZCache,
@@ -125,8 +127,8 @@ struct GuestFilePathTranslation
 
     const char* relative = rest;
     std::size_t relativeLength = restLength;
-    if(relativeLength >= 3 && IsAsciiLetter(relative[0]) && relative[1] == ':' &&
-       IsPathSeparator(relative[2]))
+    if(relativeLength >= 2 && IsAsciiLetter(relative[0]) && relative[1] == ':' &&
+       (relativeLength == 2 || IsPathSeparator(relative[2])))
     {
         switch(AsciiUpper(relative[0]))
         {
@@ -149,8 +151,9 @@ struct GuestFilePathTranslation
                 result.root = GuestFileRoot::XbeDirectory;
                 break;
         }
-        relative += 3;
-        relativeLength -= 3;
+        const auto prefix = relativeLength == 2 ? 2u : 3u;
+        relative += prefix;
+        relativeLength -= prefix;
     }
     else
     {
@@ -158,7 +161,8 @@ struct GuestFilePathTranslation
         constexpr std::size_t kPartitionPrefixLength = sizeof(kPartitionPrefix) - 1;
         if(restLength >= kPartitionPrefixLength + 1 &&
            StartsWithIgnoreCase(rest, restLength, kPartitionPrefix) &&
-           IsAsciiDigit(rest[kPartitionPrefixLength]))
+           IsAsciiDigit(rest[kPartitionPrefixLength]) &&
+           (restLength == kPartitionPrefixLength + 1 || IsPathSeparator(rest[kPartitionPrefixLength + 1])))
         {
             const char partition = rest[kPartitionPrefixLength];
             std::size_t offset = kPartitionPrefixLength + 1;
@@ -172,7 +176,21 @@ struct GuestFilePathTranslation
                 partition == '1' && relativeLength >= sizeof("CACHE\\") - 1 &&
                 StartsWithIgnoreCase(relative, relativeLength, "CACHE") &&
                 IsPathSeparator(relative[sizeof("CACHE") - 1]);
-            result.root = cachePath ? GuestFileRoot::ZCache : GuestFileRoot::XbeDirectory;
+            result.root = GuestFileRoot::XbeDirectory;
+            if(partition == '1')
+            {
+                result.root = cachePath ? GuestFileRoot::ZCache : GuestFileRoot::UserPartition;
+            }
+            else if(partition == '2')
+            {
+                result.root = GuestFileRoot::SystemPartition;
+            }
+            else if(partition >= '3' && partition <= '5')
+            {
+                constexpr GuestFileRoot caches[]{ GuestFileRoot::XCache, GuestFileRoot::YCache,
+                                                 GuestFileRoot::ZCache };
+                result.root = caches[partition - '3'];
+            }
             result.is_partition_root = relativeLength == 0;
         }
         else
@@ -277,6 +295,62 @@ struct GuestFilePathTranslation
     result.trailing_separator = wildcard ? false : hadTrailingSeparator;
     result.valid = true;
     return result;
+}
+
+// The native XAPI uses both "\??\x:" and "x:\". Normalize just the drive
+// letter, leaving path components for the bounded translator above.
+[[nodiscard]] inline char GuestDriveLetter(const char* name) noexcept
+{
+    if(std::strncmp(name, "\\??\\", 4) == 0)
+    {
+        name += 4;
+    }
+    if(IsAsciiLetter(name[0]) && name[1] == ':' && (!name[2] || IsPathSeparator(name[2])))
+    {
+        return AsciiUpper(name[0]);
+    }
+    return 0;
+}
+
+// Normalize the drive-relative suffix before appending it to a mount. This
+// prevents ".." from escaping a subdirectory link such as T:.
+[[nodiscard]] inline bool ApplyDriveTarget(const char* target, GuestFilePathTranslation& translation,
+                                           char* relative, std::size_t capacity) noexcept
+{
+    char prefix[GuestFilePathCapacity]{};
+    constexpr char cdrom[] = "\\Device\\CdRom0";
+    if(std::strlen(target) == sizeof(cdrom) - 1 &&
+       StartsWithIgnoreCase(target, sizeof(cdrom) - 1, cdrom))
+    {
+        translation.root = GuestFileRoot::XbeDirectory;
+        return true;
+    }
+    const auto mount = TranslateGuestFilePath(target, prefix, sizeof(prefix));
+    if(!mount.valid || mount.wildcard_truncated || mount.root == GuestFileRoot::None ||
+       mount.root == GuestFileRoot::XbeDirectory ||
+       !StartsWithIgnoreCase(target, std::strlen(target), "\\Device\\Harddisk0\\Partition"))
+    {
+        return false;
+    }
+    const auto length = std::strlen(relative);
+    auto prefixLength = std::strlen(prefix);
+    if(prefixLength && length)
+    {
+        prefix[prefixLength++] = '\\';
+    }
+    if(prefixLength + length >= capacity)
+    {
+        return false;
+    }
+    std::memmove(relative + prefixLength, relative, length + 1);
+    std::memcpy(relative, prefix, prefixLength);
+    translation.root = mount.root;
+    if(mount.root == GuestFileRoot::UserPartition &&
+       StartsWithIgnoreCase(relative, prefixLength + length, "CACHE\\"))
+    {
+        translation.root = GuestFileRoot::ZCache;
+    }
+    return true;
 }
 
 } // namespace cxbx::kernel

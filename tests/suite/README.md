@@ -286,7 +286,7 @@ after locking the backbuffer.
 | `cpu_flags`  | CPU / x86            | value + EFLAGS (CF/PF/AF/ZF/SF/OF) for add/sub/and/or/xor   |
 | `memory`     | RAM / allocator      | contiguous alloc, page alignment, byte/word write-readback |
 | `fileio`     | FATX / file system   | create/write/reopen/size/read/seek/delete on `D:`          |
-| `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, file attributes, cleanup and the remaining rename gap |
+| `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, drive links to partitions and subdirectories, cleanup and the remaining rename gap |
 | `kernel_cov` | kernel HLE           | monotonic clocks, debugger image notifications, `Rtl` strings and memory, interrupt layout |
 | `usb_hid` | USB OHCI | HID enumeration, idle rate, report descriptor and gamepad input over control and interrupt transfers |
 | `kernel_trap` | kernel HLE | performance counter frequency and forward progress |

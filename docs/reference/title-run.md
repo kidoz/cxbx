@@ -32,6 +32,36 @@ the file and report names, event counts, recorded losses and validation
 messages. Capture failures retain the run outcome and include diagnostic
 details. See [Inspect host traces](../how-to/inspect-host-traces.md).
 
+## Xbox dashboard storage
+
+Set `CXBX_SYSTEM_PARTITION` to an absolute directory path to mount partition 2.
+Use either an installed system tree with `xboxdashdata.<version>` and `XODASH`,
+or a recovery tree containing sibling `XDASH`, `XDASHDATA` and `XODASH`
+directories. In a recovery tree, the dashboard's versioned directory maps
+to `XDASHDATA`. Fonts and audio come from `XDASH`. An installed versioned
+directory takes precedence. Without the setting, partition 2 uses the XBE
+directory.
+
+Use a matching dashboard XBE and data set. The dashboard checks resource
+blocks as it reads them. A mismatched XIP can cause a return to firmware.
+The emulator rejects write opens and deletes through the explicit system
+mount. Partition 1 uses `CxbxPartition1` under the title storage root.
+The dashboard creates its own drive links, so X and Y caches can start empty.
+
+To check a dashboard copy with isolated storage in PowerShell, substitute
+your local paths in this command.
+
+```powershell
+uv run python tools/run_title.py D:/dashboard/xboxdash.xbe --exe build-mcpx/src/cxbx/cxbx.exe --profile raw --isolated-data --env CXBX_SYSTEM_PARTITION=D:/recovery --env CXBX_KEYBOARD_PAD=1 --seconds 48 --shots 7
+```
+
+Leave title profiles enabled for dashboard ID `FFFE0000`. The dashboard
+draws its text in pixel coordinates and resolves a 1280×960 scene to
+640×480. Check the notice text, the highlighted OK button and the moving
+grid together. Once the menu appears, use the arrow keys to move, Space
+to select and C to go back. Add `--frame-profile` to measure presentation
+intervals. Pushbuffer capture uses software rendering and changes the timing.
+
 ## Controller replay
 
 For HLE XInput, `CXBX_INPUT_SWAP_SEQUENCE` uses the same controller state

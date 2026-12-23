@@ -190,6 +190,7 @@ extern thread_local ULONG g_EmuUserApcDepth;
 static std::mutex g_EmuThreadSuspendCountsMutex;
 static std::map<DWORD, EmuThreadSuspendState> g_EmuThreadSuspendCounts;
 static std::map<std::string, std::string> g_EmuSymbolicLinks;
+static std::mutex g_EmuSymbolicLinksMutex;
 static std::map<PVOID, BYTE*> g_EmuObjectAllocations;
 static std::map<PVOID, HANDLE> g_EmuObjectHandles;
 static std::map<PVOID, std::string> g_EmuObjectNames;
@@ -585,7 +586,9 @@ static bool EmuIsValidObjectName(const std::string& Name)
 static bool EmuIsValidSymbolicLinkName(const std::string& Name)
 {
     if(Name.size() == 6 && Name.compare(0, 4, "\\??\\") == 0 && Name[5] == ':')
-        return true;
+    {
+        return cxbx::kernel::IsAsciiLetter(Name[4]);
+    }
 
     return EmuIsValidObjectName(Name);
 }
@@ -8031,8 +8034,21 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
     }
     else
     {
+        const std::lock_guard lock(g_EmuSymbolicLinksMutex);
         if(TargetName.size() > 1 && TargetName[TargetName.size() - 1] == '\\')
+        {
             TargetName.erase(TargetName.size() - 1);
+        }
+        const bool drive = LinkName.size() == 6 && cxbx::kernel::GuestDriveLetter(LinkName.c_str());
+        bool mounted = false;
+        if(drive)
+        {
+            LinkName[4] = cxbx::kernel::AsciiUpper(LinkName[4]);
+            char prefix[cxbx::kernel::GuestFilePathCapacity]{};
+            cxbx::kernel::GuestFilePathTranslation target{};
+            mounted = TargetName.find('\0') == std::string::npos &&
+                      cxbx::kernel::ApplyDriveTarget(TargetName.c_str(), target, prefix, sizeof(prefix));
+        }
 
         if(!EmuIsValidSymbolicLinkName(LinkName))
         {
@@ -8042,15 +8058,15 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         {
             ret = EmuStatusInvalidParameter;
         }
-        else if(TargetName.compare(0, 8, "\\Device\\") != 0)
+        else if(_strnicmp(TargetName.c_str(), "\\Device\\", 8) != 0)
         {
             ret = EmuStatusInvalidParameter;
         }
-        else if(!EmuObjectNameExists(TargetName))
+        else if(!mounted && !EmuObjectNameExists(TargetName))
         {
             ret = EmuObjectNameIsBelowKnownDevice(TargetName) ? STATUS_OBJECT_NAME_NOT_FOUND : EmuStatusObjectPathNotFound;
         }
-        else if(!EmuIsKnownDeviceObject(TargetName))
+        else if(!mounted && !EmuIsKnownDeviceObject(TargetName))
         {
             ret = EmuStatusInvalidParameter;
         }
@@ -8066,6 +8082,12 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         {
             g_EmuSymbolicLinks[LinkName] = TargetName;
         }
+    }
+
+    if(EmuFileIoTraceEnabled())
+    {
+        printf("EmuKrnl (0x%lX): IoCreateSymbolicLink name=\"%s\" target=\"%s\" status=0x%08lX.\n",
+               GetCurrentThreadId(), LinkName.c_str(), TargetName.c_str(), static_cast<ULONG>(ret));
     }
 
     EmuSwapFS(); // Xbox FS
@@ -8109,7 +8131,12 @@ XBSYSAPI EXPORTNUM(69) NTSTATUS xboxkrnl::IoDeleteSymbolicLink(
     }
     else
     {
-        std::map<std::string, std::string>::iterator Entry = g_EmuSymbolicLinks.find(LinkName);
+        const std::lock_guard lock(g_EmuSymbolicLinksMutex);
+        if(LinkName.size() == 6 && cxbx::kernel::GuestDriveLetter(LinkName.c_str()))
+        {
+            LinkName[4] = cxbx::kernel::AsciiUpper(LinkName[4]);
+        }
+        const auto Entry = g_EmuSymbolicLinks.find(LinkName);
 
         if(Entry == g_EmuSymbolicLinks.end())
             ret = STATUS_OBJECT_NAME_NOT_FOUND;
@@ -10299,6 +10326,7 @@ struct GuestFileRequest
     char relative[cxbx::kernel::GuestFilePathCapacity]{};
     wchar_t wide[cxbx::kernel::GuestFilePathCapacity]{};
     cxbx::kernel::GuestFilePathTranslation translation{};
+    bool readOnly = false;
     NtDll::UNICODE_STRING name{};
     NtDll::OBJECT_ATTRIBUTES native{};
 
@@ -10315,6 +10343,23 @@ struct GuestFileRequest
             return EmuStatusObjectNameInvalid;
         }
         translation = cxbx::kernel::TranslateGuestFilePath(guest, relative, sizeof(relative));
+        if(const auto drive = cxbx::kernel::GuestDriveLetter(guest); drive && translation.valid)
+        {
+            char link[] = "\\??\\D:";
+            link[4] = drive;
+            const std::lock_guard lock(g_EmuSymbolicLinksMutex);
+            const auto entry = g_EmuSymbolicLinks.find(link);
+            if(entry != g_EmuSymbolicLinks.end() &&
+               !cxbx::kernel::ApplyDriveTarget(entry->second.c_str(), translation, relative, sizeof(relative)))
+            {
+                return EmuStatusObjectNameInvalid;
+            }
+        }
+        if(translation.root == cxbx::kernel::GuestFileRoot::SystemPartition &&
+           !EmuResolveSystemDirectory(relative, sizeof(relative)))
+        {
+            return EmuStatusObjectNameInvalid;
+        }
         if(!translation.valid || (!allowWildcard && translation.wildcard_truncated) ||
            !EmuCopyAnsiToWide(relative, wide, cxbx::kernel::GuestFilePathCapacity))
         {
@@ -10325,7 +10370,7 @@ struct GuestFileRequest
         {
             root = EmuHandleForGuestRoot(translation.root);
         }
-        if(!EmuRootDirectoryIsAllowed(root))
+        if(!EmuRootDirectoryIsAllowed(root, readOnly))
         {
             return EmuStatusAccessDenied;
         }
@@ -10361,8 +10406,8 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     {
         if(EmuFileIoTraceEnabled())
         {
-            printf("FIO| resolve tid=0x%lX status=0x%08lX\n", GetCurrentThreadId(),
-                   static_cast<uint32>(pathStatus));
+            printf("FIO| resolve tid=0x%lX status=0x%08lX path=\"%s\"\n", GetCurrentThreadId(),
+                   static_cast<uint32>(pathStatus), request.guest);
         }
         EmuSwapFS();
         return pathStatus;
@@ -10372,6 +10417,18 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     const auto& Translation = request.translation;
     HANDLE RootDirectory = request.native.RootDirectory;
     auto& NtObjAttr = request.native;
+
+    // Explicit system mounts may be an unpacked recovery set. Keep the
+    // source files read-only, including opens via guest-created aliases.
+    constexpr ACCESS_MASK writeMask = GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED |
+        DELETE | WRITE_DAC | WRITE_OWNER | FILE_WRITE_DATA | FILE_APPEND_DATA |
+        FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD;
+    if(request.readOnly &&
+       ((DesiredAccess & writeMask) || CreateDisposition != FILE_OPEN || (CreateOptions & FILE_DELETE_ON_CLOSE)))
+    {
+        EmuSwapFS();
+        return EmuStatusAccessDenied;
+    }
 
     if(FileHandle != NULL && !EmuIsWritableMemoryRange(FileHandle, sizeof(*FileHandle)))
     {
@@ -10696,6 +10753,10 @@ extern "C" NTSTATUS NTAPI EmuNtDeleteFile(IN xboxkrnl::POBJECT_ATTRIBUTES Object
 
     GuestFileRequest request;
     NTSTATUS status = request.Resolve(ObjectAttributes, false);
+    if(status == STATUS_SUCCESS && request.readOnly)
+    {
+        status = EmuStatusAccessDenied;
+    }
     if(status == STATUS_SUCCESS)
     {
         status = request.relative[0] && NtDll::NtDeleteFile
