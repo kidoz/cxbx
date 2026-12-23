@@ -47,9 +47,15 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
     {
         // Align to the same 60 Hz clock as GetDisplayFieldStatus. If a
         // callback runs long, skip elapsed periods without a catch-up burst.
-        const auto now = GetTickCount64();
+        auto now = GetTickCount64();
         const auto next = ((now * 60 / 1000 + 1) * 1000 + 59) / 60;
-        Sleep(static_cast<DWORD>(next - now));
+        // Sleep can return before the tick counter reaches the boundary.
+        // A swap notification must arrive on a new display field.
+        do
+        {
+            Sleep(static_cast<DWORD>(next - now));
+            now = GetTickCount64();
+        } while(now < next);
         EmuD3DVerticalBlankTick();
         if(!nativeInterrupts)
         {
