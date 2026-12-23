@@ -14988,7 +14988,7 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
     memcpy(&cullMode, cull + 0x2b, sizeof(cullMode));
     constexpr uint32 textureWords = 4 * 32;
     constexpr uint32 fogEnable = 92;
-    constexpr uint32 renderWords = 136 - fogEnable;
+    constexpr uint32 renderWords = 148 - fogEnable;
     const uint32 texture = texCoordIndex - 28 * 4;
     const uint32 render = cullMode - (147 - fogEnable) * 4;
     // The full render state array immediately follows the four texture
@@ -15002,6 +15002,7 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
     }
     XTL::EmuD3DDeferredTextureState = reinterpret_cast<DWORD*>(texture);
     XTL::EmuD3DDeferredRenderState = reinterpret_cast<DWORD*>(render);
+    XTL::EmuD3DGuestCullMode = reinterpret_cast<DWORD*>(cullMode);
     // Inline stage getters also see this storage. Seed the device defaults
     // directly so the guest never reads the HLE's unknown-state marker.
     for(unsigned int stage = 0; stage < 4; ++stage)
@@ -17006,6 +17007,12 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
     const uint08 SwapPrologueHeadLtcg[] = { 0x53, 0x56, 0x8B, 0x35 };
     const uint08 SwapPrologueTail5849[] = { 0x8B, 0x86, 0xD4, 0x08, 0x00, 0x00, 0x85, 0xC0 };
     const uint08 SwapPrologueTail5558[] = { 0x8B, 0x86, 0xD0, 0x08, 0x00, 0x00, 0x85, 0xC0 };
+    // A program using render states without presenting may omit Swap.
+    // 5849 GetViewportOffsetAndScale also loads D3D__pDevice, then
+    // reads the viewport width twice (integer and x87 loads).
+    const uint08 viewportLoads5849[] = {
+        0x8B, 0x88, 0xE0, 0x0E, 0x00, 0x00, 0xDB, 0x80, 0xE0, 0x0E, 0x00, 0x00
+    };
 
     uint32 Base = pXbeHeader->dwBaseAddr;
     uint32 End = Base + pXbeHeader->dwSizeofImage;
@@ -17036,7 +17043,15 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
         }
 
         static const uint32 SwapTailGaps[] = { 0, 2 };
-        bool TailMatched = false;
+        bool has5849Layout = false;
+        if(*(const uint08*)Address == 0xA1 && End - Address >= 5 + sizeof(viewportLoads5849) &&
+           !IsBadReadPtr((void*)Address, 5 + sizeof(viewportLoads5849)) &&
+           memcmp((void*)(Address + 5), viewportLoads5849, sizeof(viewportLoads5849)) == 0)
+        {
+            GlobalOffset = 1;
+            has5849Layout = true;
+        }
+        bool TailMatched = has5849Layout;
         if(MatchingHead != NULL)
         {
             for(uint32 Gap : SwapTailGaps)
@@ -17046,7 +17061,8 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
                 {
                     continue;
                 }
-                if(memcmp((void*)(Address + TailOffset), SwapPrologueTail5849, sizeof(SwapPrologueTail5849)) == 0 ||
+                has5849Layout = memcmp((void*)(Address + TailOffset), SwapPrologueTail5849, sizeof(SwapPrologueTail5849)) == 0;
+                if(has5849Layout ||
                    memcmp((void*)(Address + TailOffset), SwapPrologueTail5558, sizeof(SwapPrologueTail5558)) == 0)
                 {
                     TailMatched = true;
@@ -17058,9 +17074,16 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
         if(TailMatched)
         {
             uint32 DeviceGlobal = *(uint32*)(Address + GlobalOffset);
-            if(DeviceGlobal >= Base && DeviceGlobal < End)
+            if(DeviceGlobal >= Base && DeviceGlobal <= End - sizeof(uint32))
             {
                 static uint08 s_CdxFakeD3DDevice[0x4000];
+                if(has5849Layout)
+                {
+                    // The native GetBackBufferScale reads these floats directly.
+                    // Start at 1:1 and let the guest setter update the pair.
+                    constexpr float scale[] = { 1.0f, 1.0f };
+                    std::memcpy(s_CdxFakeD3DDevice + 0x96C, scale, sizeof(scale));
+                }
                 // At least one 5659 D3D internal (Arx Fatalis' post-intro menu
                 // setup) fetches a sub-object pointer from device+0x794 and
                 // tests a flag byte through it (`test byte [eax+4], 2`); a

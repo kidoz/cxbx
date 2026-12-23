@@ -1540,6 +1540,44 @@ SOOVPA<11> IDirect3DDevice8_EndPush_1_0_5849 =
     }
 };
 
+// Both multisample mode setters update the guest render-state table before
+// calling this helper. Keep those stores visible to inline GetRenderState.
+SOOVPA<12> D3D5849_CommonSetMultiSampleModeAndScale =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x83 },
+        { 0x17, 0x24 },
+        { 0x2C, 0x2D },
+        { 0x45, 0x12 },
+        { 0x5C, 0x00 },
+        { 0x73, 0x10 },
+        { 0x8B, 0x8B },
+        { 0xA2, 0xC1 },
+        { 0xB8, 0x05 },
+        { 0xD0, 0x8B },
+        { 0xE7, 0x75 },
+        { 0xFF, 0x00 }
+    }
+};
+
+SOOVPA<10> IDirect3DDevice8_GetViewportOffsetAndScale_1_0_5849 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0xA1 },
+        { 0x1E, 0xD8 },
+        { 0x38, 0x7D },
+        { 0x55, 0x39 },
+        { 0x71, 0x00 },
+        { 0x8D, 0x00 },
+        { 0xAA, 0x60 },
+        { 0xC6, 0x48 },
+        { 0xE2, 0x5C },
+        { 0xFF, 0xD9 }
+    }
+};
+
 SOOVPA<12> IDirect3DDevice8_LoadVertexShaderProgram_1_0_5849 =
 {
     0, 12, -1, 0,
@@ -2500,6 +2538,20 @@ OOVPATable D3D8_1_0_5849[] =
         XTL::EmuIDirect3DCubeTexture8_LockRect,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DCubeTexture8_LockRect"
+        #endif
+    },
+    {
+        (OOVPA*)&D3D5849_CommonSetMultiSampleModeAndScale,
+        XTL::EmuD3DCommonSetMultiSampleModeAndScale,
+        #ifdef _DEBUG_TRACE
+        "EmuD3DCommonSetMultiSampleModeAndScale"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_GetViewportOffsetAndScale_1_0_5849,
+        XTL::EmuIDirect3DDevice8_GetViewportOffsetAndScale,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetViewportOffsetAndScale"
         #endif
     },
 

@@ -112,6 +112,7 @@ static DWORD WINAPI EmuUpdateTickCount(LPVOID);
 static DWORD EmuCheckAllocationSize(LPVOID);
 static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
 static void* EmuRenderTargetKey(XTL::X_D3DSurface* surface);
+static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport);
 static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource);
 static void EmuAdjustPower2(UINT* dwWidth, UINT* dwHeight);
 static void EmuFlushTiledSurfaceLock(XTL::X_D3DResource* pResource);
@@ -2415,6 +2416,7 @@ XTL::X_D3DTILE XTL::EmuD3DTileCache[0x08] = { 0 };
 // * EmuD3DDeferredRenderState
 // ******************************************************************
 DWORD* XTL::EmuD3DDeferredRenderState;
+DWORD* XTL::EmuD3DGuestCullMode;
 
 // ******************************************************************
 // * EmuD3DDeferredTextureState
@@ -4793,7 +4795,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetViewportOffsetAndScale(
     D3D_TRACE("GetViewportOffsetAndScale");
 
     D3DVIEWPORT8 Viewport = {};
-    const HRESULT Result = g_pD3DDevice8->GetViewport(&Viewport);
+    const HRESULT Result = EmuVshGetViewport(&Viewport);
     if(SUCCEEDED(Result))
     {
         const FLOAT HalfWidth = static_cast<FLOAT>(Viewport.Width) * 0.5f;
@@ -14846,7 +14848,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_CullMode(
     // ******************************************************************
     // * Convert from Xbox D3D to PC D3D enumeration
     // ******************************************************************
-    // TODO: XDK-Specific Tables? So far they are the same
+    // The title reads this value inline to suppress redundant changes.
+    // Preserve the Xbox enumeration before translating it for the renderer.
+    const DWORD guestMode = Value;
     switch(Value)
     {
         case 0:
@@ -14862,6 +14866,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_CullMode(
             EmuCleanup("EmuIDirect3DDevice8_SetRenderState_CullMode: Unknown Cullmode (%d)", Value);
     }
 
+    if(EmuD3DGuestCullMode)
+        *EmuD3DGuestCullMode = guestMode;
     cxbx::d3d8::HostBackendSetRasterState(D3DRS_CULLMODE, Value);
 
     EmuSwapFS(); // XBox FS
@@ -15194,6 +15200,16 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_TwoSidedLighting(
     EmuSwapFS(); // XBox FS
 
     return;
+}
+
+// ******************************************************************
+// The HLE device uses single-sample targets. The native helper would read
+// hardware surfaces from the scratch device and rescale the viewport.
+VOID __fastcall XTL::EmuD3DCommonSetMultiSampleModeAndScale(void*, const D3DVIEWPORT8*)
+{
+    EmuSwapFS();
+    D3D_TRACE("CommonSetMultiSampleModeAndScale");
+    EmuSwapFS();
 }
 
 // ******************************************************************
@@ -16924,7 +16940,6 @@ static_assert(offsetof(EmuVshCpuVertex, fogValue) ==
                   kEmuVshCpuVertexFogOffset,
               "recorded draws replay with a baked-in fog offset");
 
-static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport);
 
 static void EmuVshProjectCpuVertex(EmuVshCpuVertex& vertex,
                                    const XTL::D3DVIEWPORT8& viewport)

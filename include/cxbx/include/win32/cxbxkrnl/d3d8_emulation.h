@@ -608,6 +608,7 @@ extern X_D3DTILE EmuD3DTileCache[0x08];
 // ******************************************************************
 #define X_D3DRS_UNK 0x7fffffff
 extern DWORD* EmuD3DDeferredRenderState;
+extern DWORD* EmuD3DGuestCullMode;
 
 // ******************************************************************
 // * EmuD3DDeferredTextureState
@@ -1298,6 +1299,7 @@ VOID WINAPI EmuIDirect3DDevice8_SetRenderState_LineWidth(DWORD Value);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_LogicOp(DWORD Value);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_BackFillMode(DWORD Value);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_TwoSidedLighting(DWORD Value);
+VOID __fastcall EmuD3DCommonSetMultiSampleModeAndScale(void* device, const D3DVIEWPORT8* viewport);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_MultiSampleMode(DWORD Value);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode(DWORD Value);
 VOID WINAPI EmuIDirect3DDevice8_SetRenderState_MultiSampleMask(DWORD Value);

@@ -5,6 +5,14 @@
 // render-state handler turning into a hard abort shows up as a named check.
 #include "xdk_xtrace.h"
 
+// The retail setters store into the guest state table, then call this
+// internal helper to program the GPU. Only the helper needs redirection.
+namespace D3D
+{
+class CDevice;
+void __fastcall CommonSetMultiSampleModeAndScale(CDevice*, const D3DVIEWPORT8*);
+}
+
 static void fill_matrix(D3DMATRIX* m, float seed)
 {
     float* f = (float*)m;
@@ -58,8 +66,14 @@ void __cdecl main()
 
     // The hooked SetRenderState_* family: every call must return (warn-level
     // gaps are fine; a hard abort or fault fails the probe by dying here).
+    D3DDevice_SetTextureState_TexCoordIndex(0, 0);
+    DWORD cullMode = ~0u;
     D3DDevice_SetRenderState_CullMode(D3DCULL_CCW);
+    D3DDevice_GetRenderState(D3DRS_CULLMODE, &cullMode);
+    xt_chk("d3d.cull_ccw", D3DCULL_CCW, cullMode);
     D3DDevice_SetRenderState_CullMode(D3DCULL_NONE);
+    D3DDevice_GetRenderState(D3DRS_CULLMODE, &cullMode);
+    xt_chk("d3d.cull_none", D3DCULL_NONE, cullMode);
     D3DDevice_SetRenderState_FillMode(D3DFILL_SOLID);
     D3DDevice_SetRenderState_ZEnable(FALSE);
     D3DDevice_SetRenderState_StencilEnable(FALSE);
@@ -74,6 +88,36 @@ void __cdecl main()
     D3DDevice_SetRenderState_ShadowFunc(D3DCMP_NEVER);
     D3DDevice_SetRenderState_YuvEnable(FALSE);
     xt_chk("d3d.renderstates_survived", 1, 1);
+
+    const int modeHook = xt_is_hle_patched((const void*)D3D::CommonSetMultiSampleModeAndScale);
+    xt_chk("d3d.multisample_hook", 1, modeHook);
+    xt_chk("d3d.guest_device", 1, D3D__pDevice != NULL);
+    if(modeHook && D3D__pDevice != NULL)
+    {
+        DWORD mode = ~0u;
+        D3DDevice_SetRenderState_MultiSampleMode(D3DMULTISAMPLEMODE_2X);
+        D3DDevice_GetRenderState(D3DRS_MULTISAMPLEMODE, &mode);
+        xt_chk("d3d.multisample_readback", D3DMULTISAMPLEMODE_2X, mode);
+        D3DDevice_SetRenderState_MultiSampleMode(D3DMULTISAMPLEMODE_1X);
+    }
+
+    const int viewportHook = xt_is_hle_patched((const void*)D3DDevice_GetViewportOffsetAndScale);
+    xt_chk("d3d.viewport_hook", 1, viewportHook);
+    if(viewportHook && D3D__pDevice != NULL)
+    {
+        D3DVECTOR4 offset, scale;
+        D3DDevice_GetViewportOffsetAndScale(&offset, &scale);
+        xt_chk("d3d.viewport_transform", 1, offset.x == 320 && offset.y == 240 &&
+               scale.x == 320 && scale.y == -240);
+        D3DVIEWPORT8 small = { 8, 12, 512, 384, 0.25f, 0.75f };
+        D3DDevice_SetViewport(&small);
+        D3DDevice_GetViewportOffsetAndScale(&offset, &scale);
+        xt_chk("d3d.viewport_changed", 1, offset.x == 264 && offset.y == 204 &&
+               offset.z == 0.25f && scale.x == 256 && scale.y == -192 && scale.z == 0.5f);
+        float x = 0, y = 0;
+        D3DDevice_GetBackBufferScale(&x, &y);
+        xt_chk("d3d.default_backbuffer_scale", 1, x == 1 && y == 1);
+    }
 
     // GetDisplayMode: must fill a plausible mode (in windowed hosts this is
     // the desktop mode, so only sanity-check the bounds).
