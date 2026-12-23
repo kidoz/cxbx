@@ -1,4 +1,4 @@
-# XDK 4627 DirectSound stream packet lifecycle and host playback progress.
+# XDK 5849 DirectSound stream packet lifecycle and host playback progress.
 tags = ["xdk"]
 
 [env]

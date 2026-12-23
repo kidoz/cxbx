@@ -324,7 +324,7 @@ after locking the backbuffer.
 | `ds_buffer`  | DSOUND HLE (host audio) | create → PCM upload → Play → play cursor advances in real time → Stop |
 | `ds_notify` | DSOUND HLE (position notifications) | Cursor and stop events on a static buffer, including natural completion, explicit stop, repeated loop crossings, region changes, bank resizing and removal of notifications |
 | `ds_status`  | DSOUND HLE (buffer state) | GetStatus state machine (stopped → PLAYING+LOOPING → stopped → PLAYING-only), `Play(DSBPLAY_FROMSTART)` restarts from the beginning wherever the cursor was, Lock/Unlock write-readback, final release and buffer recreation |
-| `ds_stream`  | DSOUND HLE (stream packets) | XDK 4627 queue → pending → host playback completion/callback → flush → release lifecycle |
+| `ds_stream`  | DSOUND HLE (stream packets) | XDK 5849 playback, callbacks, flush, release and packet status polling without DirectSound calls |
 | `ds_mixin_buffer` | DSOUND HLE (submix buffers) | buffers created with `DSBCAPS_MIXIN`/`FXIN`: creation, format-less descriptors, reference lifetime |
 | `ds_voice_properties` | DSOUND HLE (voice settings) | Checks default, reassigned and unused mix bins, per-bin and voice volume, 2D and 3D headroom, and pitch. Verifies the effects of `SetFrequency`, `SetHeadroom` and `SetFormat` through `GetVoiceProperties`. |
 | `ds_3d_calculator` | DSOUND HLE (3D calculator) | checks source direction, distance curves, Doppler, change masks and buffer/stream voice properties |

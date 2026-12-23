@@ -434,6 +434,7 @@ struct XTL::X_DSoundStreamState
     bool Paused;
     bool Synchronized;
     bool DownmixPcmToStereo;
+    PTP_TIMER CompletionTimer;
     CRITICAL_SECTION Lock;
     X_DSoundStreamState* Next;
 };
@@ -1163,11 +1164,24 @@ void SetVoiceOutputBuffer(XTL::X_DSRoutedVoice* pRoute, XTL::X_DSMixBinState* pS
     }
 }
 
+void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER);
+
 HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
 {
     if(state->PacketCount == 0)
     {
         return DS_OK;
+    }
+
+    // A producer can wait exclusively on status words or events. Only those
+    // streams can use a host worker. Guest callbacks require a guest FS.
+    if(!state->Callback && !state->CompletionTimer)
+    {
+        state->CompletionTimer = CreateThreadpoolTimer(PollStreamPackets, state, nullptr);
+        if(!state->CompletionTimer)
+        {
+            return HRESULT_FROM_WIN32(GetLastError());
+        }
     }
 
     DWORD playCursor = 0;
@@ -1177,6 +1191,12 @@ HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
 
     const HRESULT result = state->HostBuffer->Play(0, 0, DSBPLAY_LOOPING);
     state->Playing = SUCCEEDED(result);
+    if(state->Playing && state->CompletionTimer)
+    {
+        constexpr DWORD pollMs = 5;
+        FILETIME now{};
+        SetThreadpoolTimer(state->CompletionTimer, &now, pollMs, 0);
+    }
     return result;
 }
 
@@ -1217,7 +1237,10 @@ void TraceStreamFinish(const XTL::X_DSoundStreamState* state,
     }
 }
 
-void FinishStreamPacket(XTL::X_DSoundStreamState* state, const StreamPacket& packet, DWORD status)
+// Serialize status and event delivery with other pumps and Flush. Only a
+// guest callback needs to drop the lock to allow reentry.
+void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const StreamPacket& packet,
+                              DWORD status, bool invokeCallbacks)
 {
     if(packet.CompletedSize != NULL)
     {
@@ -1236,11 +1259,13 @@ void FinishStreamPacket(XTL::X_DSoundStreamState* state, const StreamPacket& pac
                                   packet.Size);
     }
 
-    if(state->Callback != NULL)
+    if(state->Callback != NULL && invokeCallbacks)
     {
+        LeaveCriticalSection(&state->Lock);
         EmuSwapFS();
         state->Callback(state->CallbackContext, packet.Context, status);
         EmuSwapFS();
+        EnterCriticalSection(&state->Lock);
     }
     else if(packet.CompletionEvent != NULL)
     {
@@ -1250,6 +1275,10 @@ void FinishStreamPacket(XTL::X_DSoundStreamState* state, const StreamPacket& pac
 
 void ResetStoppedStream(XTL::X_DSoundStreamState* state)
 {
+    if(state->CompletionTimer)
+    {
+        SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
+    }
     state->HostBuffer->Stop();
     state->HostBuffer->SetCurrentPosition(0);
     state->LastPlayCursor = 0;
@@ -1307,66 +1336,37 @@ void PumpStream(XTL::X_DSoundStreamState* state)
             ResetStoppedStream(state);
         }
 
+        if(hasCompletion)
+        {
+            FinishStreamPacketLocked(state, completed, kXMediaPacketStatusSuccess, true);
+        }
         LeaveCriticalSection(&state->Lock);
-
         if(!hasCompletion)
         {
             break;
         }
-
-        FinishStreamPacket(state, completed, kXMediaPacketStatusSuccess);
     }
+}
+
+void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER)
+{
+    PumpStream(static_cast<XTL::X_DSoundStreamState*>(context));
 }
 
 void FlushStream(XTL::X_DSoundStreamState* state, bool invokeCallbacks)
 {
-    for(;;)
+    EnterCriticalSection(&state->Lock);
+    while(state->PacketCount != 0)
     {
-        StreamPacket flushed = {};
-        bool hasPacket = false;
-
-        EnterCriticalSection(&state->Lock);
-        if(state->PacketCount != 0)
-        {
-            flushed = state->Packets[state->PacketHead];
-            state->PacketHead = (state->PacketHead + 1) % state->PacketCapacity;
-            state->PacketCount--;
-            hasPacket = true;
-        }
-        else
-        {
-            ResetStoppedStream(state);
-            state->Paused = false;
-            state->Synchronized = false;
-        }
-        LeaveCriticalSection(&state->Lock);
-
-        if(!hasPacket)
-        {
-            break;
-        }
-
-        if(invokeCallbacks)
-        {
-            FinishStreamPacket(state, flushed, kXMediaPacketStatusFlushed);
-        }
-        else
-        {
-            TraceStreamFinish(state, flushed, kXMediaPacketStatusFlushed);
-            if(flushed.CompletedSize != NULL)
-            {
-                *flushed.CompletedSize = 0;
-            }
-            if(flushed.Status != NULL)
-            {
-                *flushed.Status = kXMediaPacketStatusFlushed;
-            }
-            if(state->Callback == NULL && flushed.CompletionEvent != NULL)
-            {
-                SetEvent(flushed.CompletionEvent);
-            }
-        }
+        const StreamPacket flushed = state->Packets[state->PacketHead];
+        state->PacketHead = (state->PacketHead + 1) % state->PacketCapacity;
+        state->PacketCount--;
+        FinishStreamPacketLocked(state, flushed, kXMediaPacketStatusFlushed, invokeCallbacks);
     }
+    ResetStoppedStream(state);
+    state->Paused = false;
+    state->Synchronized = false;
+    LeaveCriticalSection(&state->Lock);
 }
 
 void DestroyStream(XTL::X_CDirectSoundStream* stream)
@@ -1392,6 +1392,13 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
     }
 
     stream->EmuState = NULL;
+    if(state->CompletionTimer)
+    {
+        SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
+        WaitForThreadpoolTimerCallbacks(state->CompletionTimer, TRUE);
+        CloseThreadpoolTimer(state->CompletionTimer);
+        state->CompletionTimer = nullptr;
+    }
     FlushStream(state, false);
 
     if(state->HostBuffer != NULL)
@@ -2475,6 +2482,10 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
             hRet = state->HostBuffer->Stop();
             if(SUCCEEDED(hRet))
             {
+                if(state->CompletionTimer)
+                {
+                    SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
+                }
                 state->Paused = true;
                 state->Synchronized = dwPause == kDsStreamPauseSynchPlayback;
             }

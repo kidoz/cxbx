@@ -115,6 +115,59 @@ void __cdecl main()
     ULONG references = stream->Release();
     xt_chk_u32("stream.release_zero", 0, references);
 
+    // A producer can wait solely on packet memory without calling DoWork,
+    // GetStatus or Process again until a slot becomes available.
+    descriptor.lpfnCallback = NULL;
+    descriptor.lpvContext = NULL;
+    stream = NULL;
+    result = DirectSoundCreateStream(&descriptor, &stream);
+    xt_chk("stream.polled_created", 1, SUCCEEDED(result) && stream != NULL);
+    if(SUCCEEDED(result) && stream != NULL)
+    {
+        volatile DWORD polled_status = 0xFFFFFFFF;
+        completed = 0;
+        packet.pdwStatus = const_cast<DWORD*>(&polled_status);
+        packet.hCompletionEvent = NULL;
+        result = stream->Process(&packet, NULL);
+        xt_chk("stream.polled_pending", 1,
+               SUCCEEDED(result) && polled_status == (DWORD)XMEDIAPACKET_STATUS_PENDING);
+        for(DWORD attempt = 0;
+            attempt < 100 && polled_status == (DWORD)XMEDIAPACKET_STATUS_PENDING;
+            attempt++)
+        {
+            Sleep(10);
+        }
+        xt_chk_u32("stream.polled_success", (DWORD)XMEDIAPACKET_STATUS_SUCCESS, polled_status);
+        xt_chk_u32("stream.polled_size", PACKET_BYTES, completed);
+
+        HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
+        xt_chk("stream.event_created", 1, event != NULL);
+        if(event != NULL)
+        {
+            packet.hCompletionEvent = event;
+            result = stream->Pause(DSSTREAMPAUSE_PAUSE);
+            xt_chk("stream.event_paused", 1, SUCCEEDED(result));
+            result = stream->Process(&packet, NULL);
+            xt_chk("stream.event_queued", 1, SUCCEEDED(result));
+            xt_chk("stream.event_deferred", 1,
+                   WaitForSingleObject(event, 150) == WAIT_TIMEOUT &&
+                   polled_status == (DWORD)XMEDIAPACKET_STATUS_PENDING);
+            result = stream->Pause(DSSTREAMPAUSE_RESUME);
+            xt_chk("stream.event_resumed", 1, SUCCEEDED(result));
+            xt_chk("stream.event_completed", 1,
+                   WaitForSingleObject(event, 1000) == WAIT_OBJECT_0 &&
+                   polled_status == (DWORD)XMEDIAPACKET_STATUS_SUCCESS &&
+                   completed == PACKET_BYTES);
+            stream->Flush();
+            CloseHandle(event);
+        }
+        packet.hCompletionEvent = NULL;
+        result = stream->Process(&packet, NULL);
+        xt_chk("stream.release_queued", 1, SUCCEEDED(result));
+        xt_chk_u32("stream.polled_release_zero", 0, stream->Release());
+        xt_chk_u32("stream.release_flushed", (DWORD)XMEDIAPACKET_STATUS_FLUSHED, polled_status);
+    }
+
     direct_sound->Release();
     xt_end_and_exit();
 }
