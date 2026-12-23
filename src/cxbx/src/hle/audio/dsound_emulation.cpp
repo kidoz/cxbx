@@ -67,9 +67,26 @@ namespace XTL
 {
 #include "dsound_emulation.h"
 #include "dsound_null_host.h"
+
+// A guest can reuse its descriptor array or close its event handles once
+// registration returns. Keep independent references across host resizes.
+struct BufferNotifications
+{
+    std::unique_ptr<DSBPOSITIONNOTIFY[]> entries;
+    DWORD count = 0;
+
+    ~BufferNotifications()
+    {
+        for(DWORD i = 0; i < count; ++i)
+        {
+            CloseHandle(entries[i].hEventNotify);
+        }
+    }
+};
 };
 
 #include "runtime_resource_ids.gen.h"
+#include "static_buffer_upload.h"
 
 #include <process.h>
 #include <clocale>
@@ -274,7 +291,7 @@ void InstallStaticXboxAdpcmState(
     RegisterStaticXboxAdpcmBuffer(buffer);
 }
 
-HRESULT UploadPcmRegion(XTL::IDirectSoundBuffer* host, const BYTE* data, DWORD hostBytes, DWORD offset = 0);
+using cxbx::audio::UploadPcmRegion;
 
 HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
                                     XTL::IDirectSoundBuffer* host,
@@ -305,34 +322,6 @@ HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
 
     EmuBufferUnlockPrevious(host);
     return UploadPcmRegion(host, buffer->EmuXboxAdpcmDecodedBuffer, hostBytes);
-}
-
-HRESULT UploadPcmRegion(XTL::IDirectSoundBuffer* host, const BYTE* data, DWORD hostBytes, DWORD offset)
-{
-    PVOID first = NULL;
-    PVOID second = NULL;
-    DWORD firstBytes = 0;
-    DWORD secondBytes = 0;
-    HRESULT result = host->Lock(
-        offset, hostBytes, &first, &firstBytes, &second, &secondBytes, 0);
-    if(FAILED(result))
-    {
-        return result;
-    }
-
-    if(first == nullptr || firstBytes > hostBytes || secondBytes != hostBytes - firstBytes ||
-       (secondBytes != 0 && second == nullptr))
-    {
-        host->Unlock(first, firstBytes, second, secondBytes);
-        return DSERR_BUFFERLOST;
-    }
-
-    std::memcpy(first, data, firstBytes);
-    if(secondBytes != 0)
-    {
-        std::memcpy(second, data + firstBytes, secondBytes);
-    }
-    return host->Unlock(first, firstBytes, second, secondBytes);
 }
 
 // Streaming voices refill their guest-owned ring directly between cursor
@@ -685,6 +674,72 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
         control->Release();
     }
     pHostBuffer->SetFrequency(PitchToFrequency(cxbx::audio::EffectivePitch(state)));
+}
+
+HRESULT SetHostNotifications(XTL::IDirectSoundBuffer* host, DWORD count, const XTL::DSBPOSITIONNOTIFY* entries)
+{
+    XTL::IDirectSoundNotify* notify = nullptr;
+    HRESULT result = host->QueryInterface(XTL::IID_IDirectSoundNotify, reinterpret_cast<void**>(&notify));
+    if(SUCCEEDED(result))
+    {
+        result = notify->SetNotificationPositions(count, entries);
+        notify->Release();
+    }
+    return result;
+}
+
+HRESULT RestoreNotifications(XTL::IDirectSoundBuffer* host, const XTL::BufferNotifications& saved, DWORD size)
+{
+    // Marks outside a shorter region remain registered on the voice. They
+    // become active again when a later region includes their offset.
+    auto active = std::unique_ptr<XTL::DSBPOSITIONNOTIFY[]>(new(std::nothrow) XTL::DSBPOSITIONNOTIFY[saved.count]);
+    if(!active)
+    {
+        return E_OUTOFMEMORY;
+    }
+    DWORD count = 0;
+    for(DWORD i = 0; i < saved.count; ++i)
+    {
+        const auto& entry = saved.entries[i];
+        if(entry.dwOffset == DSBPN_OFFSETSTOP || entry.dwOffset < size)
+        {
+            active[count++] = entry;
+        }
+    }
+    return count == 0 ? DS_OK : SetHostNotifications(host, count, active.get());
+}
+
+template <typename Upload>
+HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFERDESC& descriptor,
+                           WORD channels, Upload upload)
+{
+    XTL::IDirectSoundBuffer* candidate = nullptr;
+    HRESULT result = CreateVoiceBuffer(descriptor, voice.EmuMixBins.flags, &candidate);
+    if(FAILED(result))
+    {
+        return result;
+    }
+    const auto release = [](XTL::IDirectSoundBuffer* buffer)
+    { buffer->Release(); };
+    std::unique_ptr<XTL::IDirectSoundBuffer, decltype(release)> replacement(candidate, release);
+    result = upload(candidate);
+    if(SUCCEEDED(result) && voice.EmuNotifications)
+    {
+        result = RestoreNotifications(candidate, *voice.EmuNotifications, descriptor.dwBufferBytes);
+    }
+    if(FAILED(result))
+    {
+        return result;
+    }
+    ApplyVoiceState(candidate, voice.EmuMixBins, channels);
+    if(auto* previous = voice.EmuDirectSoundBuffer8)
+    {
+        EmuBufferUnlockPrevious(previous);
+        previous->Release();
+    }
+    voice.EmuDirectSoundBuffer8 = replacement.release();
+    voice.EmuBufferBytes = descriptor.dwBufferBytes;
+    return DS_OK;
 }
 
 // IDirectSoundBuffer::GetVoiceProperties and the stream one. The hardware
@@ -3507,6 +3562,15 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         hostDataBytes = static_cast<DWORD>(decodedBytes);
     }
 
+    if(!hostData || IsBadReadPtr(hostData, hostDataBytes))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const auto upload = [&](IDirectSoundBuffer* host)
+    {
+        return UploadPcmRegion(host, static_cast<const BYTE*>(hostData), hostDataBytes);
+    };
+    HRESULT result = DS_OK;
     const DWORD hostBufferBytes = max(hostDataBytes, static_cast<DWORD>(DSBSIZE_MIN));
     if(hostBufferBytes != pThis->EmuBufferBytes || pThis->EmuDirectSoundBuffer8 == NULL)
     {
@@ -3528,104 +3592,35 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
                    format != NULL ? format->wBitsPerSample : 0);
         }
 
-        IDirectSoundBuffer* replacement = NULL;
-        HRESULT resizeResult = CreateVoiceBuffer(descriptor, pThis->EmuMixBins.flags, &replacement);
-        if(FAILED(resizeResult))
-        {
-            return resizeResult;
-        }
-
-        if(pThis->EmuDirectSoundBuffer8 != NULL)
-        {
-            EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
-            pThis->EmuDirectSoundBuffer8->Release();
-        }
-        pThis->EmuDirectSoundBuffer8 = replacement;
-        pThis->EmuBufferBytes = hostBufferBytes;
+        result = ReplaceStaticVoice(*pThis, descriptor, pThis->EmuMixBins.channels, upload);
     }
-
-    PVOID pAudioPtr, pAudioPtr2;
-    DWORD dwAudioBytes, dwAudioBytes2;
-
-    if(pThis->EmuDirectSoundBuffer8 == NULL)
+    else
     {
-        return DSERR_GENERIC;
+        result = upload(pThis->EmuDirectSoundBuffer8);
+        if(SUCCEEDED(result))
+        {
+            ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins, pThis->EmuMixBins.channels);
+        }
     }
-
-    HRESULT hRet = pThis->EmuDirectSoundBuffer8->Lock(0, hostDataBytes, &pAudioPtr, &dwAudioBytes, &pAudioPtr2, &dwAudioBytes2, 0);
-
-    if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
+    if(FAILED(result))
     {
-        printf("AUDIO| static-buffer-lock this=0x%p source=0x%p requested=0x%lX result=0x%lX first=0x%p/0x%lX second=0x%p/0x%lX\n",
-               pThis, pvBufferData, hostDataBytes, hRet,
-               pAudioPtr, dwAudioBytes, pAudioPtr2, dwAudioBytes2);
+        return result;
     }
 
-    if(SUCCEEDED(hRet))
+    if(guestFormat && guestFormat->wFormatTag == kWaveFormatXboxAdpcm)
     {
-        if(hostData != NULL && !IsBadReadPtr(hostData, hostDataBytes))
-        {
-            const DWORD firstCopyBytes =
-                dwAudioBytes < hostDataBytes ? dwAudioBytes : hostDataBytes;
-            if(pAudioPtr != NULL && firstCopyBytes != 0)
-            {
-                std::memcpy(pAudioPtr, hostData, firstCopyBytes);
-            }
-
-            const DWORD remainingBytes = hostDataBytes - firstCopyBytes;
-            const DWORD secondCopyBytes =
-                dwAudioBytes2 < remainingBytes ? dwAudioBytes2 : remainingBytes;
-            if(pAudioPtr2 != NULL && secondCopyBytes != 0)
-            {
-                std::memcpy(
-                    pAudioPtr2,
-                    static_cast<const std::uint8_t*>(hostData) + firstCopyBytes,
-                    secondCopyBytes);
-            }
-            if(firstCopyBytes + secondCopyBytes != hostDataBytes)
-            {
-                hRet = DSERR_BUFFERLOST;
-            }
-        }
-
-        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-        {
-            printf("AUDIO| static-buffer-copy-complete this=0x%p\n", pThis);
-        }
-
-        pThis->EmuDirectSoundBuffer8->Unlock(pAudioPtr, dwAudioBytes, pAudioPtr2, dwAudioBytes2);
-
-        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-        {
-            printf("AUDIO| static-buffer-unlock-complete this=0x%p\n", pThis);
-        }
-
-        if(SUCCEEDED(hRet) && guestFormat != NULL &&
-           guestFormat->wFormatTag == kWaveFormatXboxAdpcm)
-        {
-            InstallStaticXboxAdpcmState(
-                pThis, dwBufferBytes, std::move(encodedData),
-                std::move(decodedData), false);
-        }
-        else if(SUCCEEDED(hRet))
-        {
-            ReleaseStaticXboxAdpcmState(pThis);
-        }
+        InstallStaticXboxAdpcmState(pThis, dwBufferBytes, std::move(encodedData), std::move(decodedData), false);
     }
-
-    if(SUCCEEDED(hRet))
+    else
     {
-        const bool pcm = guestFormat != nullptr && guestFormat->wFormatTag == WAVE_FORMAT_PCM;
-        pThis->EmuPcmBank = pcm ? static_cast<const BYTE*>(pvBufferData) : nullptr;
-        pThis->EmuPcmBankBytes = pcm ? dwBufferBytes : 0;
-        pThis->EmuPcmPlayStart = 0;
-        pThis->EmuPcmRefreshOffset = MAXDWORD;
-        // The host buffer may have been created or replaced above.
-        ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
-                        pThis->EmuMixBins.channels);
+        ReleaseStaticXboxAdpcmState(pThis);
     }
-
-    return hRet;
+    const bool pcm = guestFormat && guestFormat->wFormatTag == WAVE_FORMAT_PCM;
+    pThis->EmuPcmBank = pcm ? static_cast<const BYTE*>(pvBufferData) : nullptr;
+    pThis->EmuPcmBankBytes = pcm ? dwBufferBytes : 0;
+    pThis->EmuPcmPlayStart = 0;
+    pThis->EmuPcmRefreshOffset = MAXDWORD;
+    return DS_OK;
 }
 
 // ******************************************************************
@@ -3648,16 +3643,39 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetNotificationPositions(
         return DSERR_INVALIDPARAM;
     }
 
-    IDirectSoundNotify* notify = NULL;
-    HRESULT hRet = pThis->EmuDirectSoundBuffer8->QueryInterface(
-        IID_IDirectSoundNotify, reinterpret_cast<void**>(&notify));
-    if(SUCCEEDED(hRet))
+    std::unique_ptr<BufferNotifications> pending;
+    if(dwNotifyCount != 0)
     {
-        hRet = notify->SetNotificationPositions(dwNotifyCount, paNotifies);
-        notify->Release();
+        pending.reset(new(std::nothrow) BufferNotifications());
+        if(!pending)
+        {
+            return E_OUTOFMEMORY;
+        }
+        pending->entries.reset(new(std::nothrow) DSBPOSITIONNOTIFY[dwNotifyCount]);
+        if(!pending->entries)
+        {
+            return E_OUTOFMEMORY;
+        }
+        for(DWORD i = 0; i < dwNotifyCount; ++i)
+        {
+            auto& entry = pending->entries[i];
+            entry.dwOffset = paNotifies[i].dwOffset;
+            if(!DuplicateHandle(GetCurrentProcess(), paNotifies[i].hEventNotify, GetCurrentProcess(),
+                                &entry.hEventNotify, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            {
+                return DSERR_INVALIDPARAM;
+            }
+            ++pending->count;
+        }
     }
 
-    return hRet;
+    const HRESULT result = SetHostNotifications(pThis->EmuDirectSoundBuffer8, dwNotifyCount,
+                                                pending ? pending->entries.get() : nullptr);
+    if(SUCCEEDED(result))
+    {
+        pThis->EmuNotifications = std::move(pending);
+    }
+    return result;
 }
 
 // ******************************************************************
@@ -4186,25 +4204,16 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     descriptor.dwBufferBytes = hostBytes;
     descriptor.lpwfxFormat = &hostFormat;
     descriptor.guid3DAlgorithm = DS3DALG_DEFAULT;
-    IDirectSoundBuffer* replacement = nullptr;
-    HRESULT result = CreateVoiceBuffer(descriptor, pThis->EmuMixBins.flags, &replacement);
+    const HRESULT result = ReplaceStaticVoice(*pThis, descriptor, hostFormat.nChannels,
+                                              [&](IDirectSoundBuffer* host)
+                                              {
+                                                  return adpcm ? UploadStaticXboxAdpcmRegion(pThis, host, dwPlayStart, length, hostBytes)
+                                                               : UploadPcmRegion(host, pThis->EmuPcmBank + dwPlayStart, length);
+                                              });
     if(FAILED(result))
     {
         return result;
     }
-    result = adpcm ? UploadStaticXboxAdpcmRegion(pThis, replacement, dwPlayStart, length, hostBytes)
-                   : UploadPcmRegion(replacement, pThis->EmuPcmBank + dwPlayStart, length);
-    if(FAILED(result))
-    {
-        replacement->Release();
-        return result;
-    }
-
-    ApplyVoiceState(replacement, pThis->EmuMixBins, hostFormat.nChannels);
-    EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
-    pThis->EmuDirectSoundBuffer8->Release();
-    pThis->EmuDirectSoundBuffer8 = replacement;
-    pThis->EmuBufferBytes = descriptor.dwBufferBytes;
     if(adpcm)
     {
         pThis->EmuXboxAdpcmPlayStart = dwPlayStart;

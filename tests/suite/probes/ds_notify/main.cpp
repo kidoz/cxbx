@@ -138,9 +138,33 @@ void __cdecl main()
     IDirectSoundBuffer_Stop(pBuf);
     xt_chk("ds.loop_stop_on_stop", 1, WaitFor(hStop, 200));
 
-    // --- Block E: replaced by none, nothing fires ----------------------------
+    // Keep both marks across a shorter region and a bank resize. The
+    // notification array belongs to the caller and can change immediately.
+    if(!xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPlayRegion))
+    {
+        xt_chk("ds.region_hook", 1, 0);
+        xt_end_and_exit();
+    }
+    notifies[0].dwOffset = 0;
+    notifies[1].hEventNotify = NULL;
+    xt_chk("ds.region", 1, SUCCEEDED(IDirectSoundBuffer_SetPlayRegion(pBuf, BUF_BYTES / 4, 0)));
+    xt_chk("ds.region_play", 1, SUCCEEDED(IDirectSoundBuffer_Play(pBuf, 0, 0, 0)));
+    xt_chk("ds.region_half", 1, WaitFor(hHalf, 2000));
+    xt_chk("ds.region_stop", 1, WaitFor(hStop, 1500));
+    // A mark outside a short region must be dormant until the bank grows again.
+    xt_chk("ds.short_region", 1, SUCCEEDED(IDirectSoundBuffer_SetPlayRegion(pBuf, 0, BUF_BYTES / 4)));
+    xt_chk("ds.short_play", 1, SUCCEEDED(IDirectSoundBuffer_Play(pBuf, 0, 0, 0)));
+    xt_chk("ds.short_stop", 1, WaitFor(hStop, 1500));
+    xt_chk("ds.short_no_half", 1, !WaitFor(hHalf, 0));
+    xt_chk("ds.resize", 1, SUCCEEDED(IDirectSoundBuffer_SetBufferData(pBuf, g_pcm, BUF_BYTES)));
+    xt_chk("ds.resize_play", 1, SUCCEEDED(IDirectSoundBuffer_Play(pBuf, 0, 0, 0)));
+    xt_chk("ds.resize_half", 1, WaitFor(hHalf, 2000));
+    xt_chk("ds.resize_stop", 1, WaitFor(hStop, 2000));
+
+    // Removing all marks must also clear the replacement buffer's registrations.
     hr = IDirectSoundBuffer_SetNotificationPositions(pBuf, 0, NULL);
     xt_chk("ds.remove_hr", 1, SUCCEEDED(hr));
+    xt_chk("ds.reset_region", 1, SUCCEEDED(IDirectSoundBuffer_SetPlayRegion(pBuf, 0, BUF_BYTES * 3 / 4)));
     IDirectSoundBuffer_SetCurrentPosition(pBuf, 0);
     IDirectSoundBuffer_Play(pBuf, 0, 0, 0);
     Sleep(SECONDS * 1000 + 300);

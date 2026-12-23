@@ -9,6 +9,8 @@ namespace XTL
 #include "dsound_null_host.h"
 } // namespace XTL
 
+#include "static_buffer_upload.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +24,51 @@ void require(bool condition, const char* message)
     {
         throw std::runtime_error(message);
     }
+}
+
+struct UploadBuffer
+{
+    BYTE first[2]{};
+    BYTE second[2]{};
+    HRESULT lockResult = DS_OK;
+    HRESULT unlockResult = DS_OK;
+    DWORD tail = 2;
+    unsigned unlocks = 0;
+
+    HRESULT Lock(DWORD, DWORD, void** a, DWORD* aSize, void** b, DWORD* bSize, DWORD)
+    {
+        *a = first;
+        *b = second;
+        *aSize = 2;
+        *bSize = tail;
+        return lockResult;
+    }
+
+    HRESULT Unlock(void*, DWORD, void*, DWORD)
+    {
+        ++unlocks;
+        return unlockResult;
+    }
+};
+
+void CheckBufferUpload()
+{
+    using cxbx::audio::UploadPcmRegion;
+    const BYTE data[] = { 1, 2, 3, 4 };
+    UploadBuffer buffer;
+    buffer.lockResult = DSERR_BUFFERLOST;
+    require(UploadPcmRegion(&buffer, data, 4) == DSERR_BUFFERLOST && buffer.unlocks == 0, "failed lock");
+    buffer.lockResult = DS_OK;
+    buffer.tail = 1;
+    require(UploadPcmRegion(&buffer, data, 4) == DSERR_BUFFERLOST && buffer.unlocks == 1 && buffer.first[0] == 0,
+            "short lock rejected before writing");
+    buffer.tail = 2;
+    buffer.unlockResult = DSERR_INVALIDCALL;
+    require(UploadPcmRegion(&buffer, data, 4) == DSERR_INVALIDCALL && buffer.unlocks == 2, "failed unlock");
+    buffer.unlockResult = DS_OK;
+    require(UploadPcmRegion(&buffer, data, 4) == DS_OK && buffer.unlocks == 3 &&
+                std::memcmp(buffer.first, data, 2) == 0 && std::memcmp(buffer.second, data + 2, 2) == 0,
+            "split upload");
 }
 
 XTL::DSBUFFERDESC MakeDescriptor(WAVEFORMATEX* format, DWORD bytes)
@@ -40,6 +87,7 @@ int main()
 {
     try
     {
+        CheckBufferUpload();
         XTL::IDirectSound8* device = XTL::CreateNullHostDevice();
         require(device != nullptr, "null host device creation");
 

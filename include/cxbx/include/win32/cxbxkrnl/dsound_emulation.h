@@ -116,6 +116,7 @@ static_assert(sizeof(X_DSVOICEPROPS) == 0x5C, "Xbox DSVOICEPROPS ABI size change
 // include so a translation unit that includes this header first still compiles.
 } // namespace XTL
 #include "core/dsound_voice_model.h"
+#include <memory>
 namespace XTL
 {
 using X_DSMixBinState = ::cxbx::audio::VoiceSettings;
@@ -124,6 +125,7 @@ using X_DSMixBinState = ::cxbx::audio::VoiceSettings;
 // * X_CDirectSoundBuffer
 // ******************************************************************
 struct X_CDirectSoundBuffer;
+struct BufferNotifications;
 class X_CDirectSoundStream;
 
 // Host-only: the link that keeps a voice on the list of the mix-in buffer it
@@ -188,6 +190,7 @@ struct X_CDirectSoundBuffer
     // Host-only registry link: identifies HLE-created buffers when a guest
     // passes a pointer to an audio entry point.
     X_CDirectSoundBuffer* EmuRegistryNext = NULL;
+    std::unique_ptr<BufferNotifications> EmuNotifications;
 };
 
 static_assert(offsetof(X_CDirectSoundBuffer, EmuDirectSoundBuffer8) == 0x20);
