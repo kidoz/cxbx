@@ -65,3 +65,34 @@ Only the texture RGB and diffuse alpha pass with a passthrough final combiner,
 no blending and no alpha, depth or stencil tests is accepted. The checker
 returns 0 for a complete match, 1 for differing or missing pixels, and 2
 for invalid inputs or unsupported state.
+
+## Replay a dashboard scene from the first GPU draw
+
+The Vulkan replay executable uses a separate local `.gpu` trace. Build the
+Windows host tests with Vulkan enabled. Supply a dashboard XBE and its
+matching system directory. Use a new output path on every run. A 220-frame
+capture can take almost 4 GiB, and the recorder stops at 4 GiB.
+
+```powershell
+$trace = Join-Path $PWD 'build/dashboard.gpu'
+uv run python tools/run_title.py path/to/xboxdash.xbe --exe build/src/cxbx/cxbx.exe --profile raw --isolated-data --seconds 15 --env "CXBX_SYSTEM_PARTITION=$((Resolve-Path path/to/system).Path)" --env CXBX_KEYBOARD_PAD=1 --env "CXBX_INPUT_STATE_SEQUENCE=0@0;3200@0,255;3350@0" --env "CXBX_NV2A_GPU_TRACE=$trace" --env CXBX_NV2A_GPU_FRAME=220
+& .\build\tests\host\nv2a_gpu_replay.exe $trace
+```
+
+The input sequence presses A after 3.2 seconds to dismiss the notice. Menu
+timing varies by machine. Check the screenshots and look for
+`NVGPU| trace complete frame=220` in the run log. The selected frame is
+inclusive. Keep the trace private because it contains title data.
+
+Replay starts with a black 640×480 display and submits the recorded clears,
+post-transform vertices, indices, textures and draw state to a fresh Vulkan
+renderer. The display triangle samples the reconstructed 1280×960 render
+target. The trace omits the scene image. Each display checksum must match.
+The verifier reads the final reference image only after rendering and
+compares every pixel with opaque scanout alpha. A mismatch, incomplete
+stream or unsupported input returns a nonzero exit code.
+
+This checks reproducibility on the same renderer and driver. It excludes
+CPU execution, vertex transformation and physical console comparisons.
+Use the separate display-transfer check above for an independent calculation
+of the final sampling step.

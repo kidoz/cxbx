@@ -57,6 +57,7 @@ namespace xboxkrnl
 #include "runtime_log.h"
 #include "usb_ohci.h"
 #include "nv2a_presentation.h"
+#include "nv2a_gpu_trace.h"
 #include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
@@ -5686,7 +5687,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     bool WantCrc = EmuNv2aCrcEnabled();
     cxbx::nv2a::PushbufferCaptureWriter* Capture =
         EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
-    if(!WantBmp && !WantWindow && !WantOverlay && !WantCrc && Capture == nullptr)
+    if(!WantBmp && !WantWindow && !WantOverlay && !WantCrc && Capture == nullptr && !cxbx::nv2a::trace::Active())
     {
         return;
     }
@@ -5781,7 +5782,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     // Per-present CRC of the normalized pixels: the frame-level regression
     // signature (compare with Python zlib.crc32 over the BMP pixel data).
     ULONG Crc = 0;
-    if(WantCrc || Capture != nullptr)
+    if(WantCrc || Capture != nullptr || cxbx::nv2a::trace::Active())
     {
         Crc = EmuNv2aCrc32(Pixels, Width * Height * 4);
     }
@@ -5797,6 +5798,9 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
             g_EmuNv2aDebugFrame, PhysicalAddress, Width, Height, Pixels,
             Width * Height * 4);
     }
+
+    if(cxbx::nv2a::trace::Active())
+        cxbx::nv2a::trace::Present(g_EmuNv2aDebugFrame, Width, Height, Pixels, Crc);
 
     // Live window (every present, uncapped) then the BMP dump (first 16 only).
     if(WantWindow)
@@ -6311,7 +6315,12 @@ static void EmuNv2aClearSurface(ULONG Flags)
         const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
         const float Depth = g_EmuNv2aSurfaceState.zetaFormat == 2 ? (Z >> 8) / 16777215.0f : (Z & 0xFFFF) / 65535.0f;
-        cxbx::d3d8::HostBackendClear(((Flags & 0xF0) ? 1 : 0) | ((Flags & 3) << 1),
+        const ULONG Mask = ((Flags & 0xF0u) ? 1u : 0u) | ((Flags & 3u) << 1u);
+        if(cxbx::nv2a::trace::Active())
+            cxbx::nv2a::trace::RecordClear(
+                { g_EmuNv2aSurfaceState.colorOffset, unsigned(Width), unsigned(Height) },
+                { Mask, g_EmuNv2aSurfaceState.colorClearValue, Depth, Z & 255u, { MinX, MinY, MaxX + 1, MaxY + 1 } });
+        cxbx::d3d8::HostBackendClear(Mask,
                                      g_EmuNv2aSurfaceState.colorClearValue, Depth,
                                      Z & 255, Rect, 1);
     }
