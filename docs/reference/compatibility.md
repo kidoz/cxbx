@@ -15,7 +15,7 @@ game is playable.
 |---|---|---|
 | Arx Fatalis | Reached in-game inventory | A recorded 2026-12-21 Vulkan run showed the inventory over a rendered dungeon at 90 seconds and exited with code 0 after about 94 seconds. An earlier run faulted during startup. Stability beyond this point remains unverified. |
 | Beyond Good And Evil | Unresponsive | Remains running, but the window becomes unresponsive and produces no confirmed game frame. |
-| Big Mutha Truckers | Crashes | Exits during startup without a confirmed game frame. |
+| Big Mutha Truckers | Renders with errors | On 2026-12-23 the default profile for `454D0002` reached the city and continued presenting through a [75-second Start and A input sequence](../../tools/truckers_startup.example.toml). The scene appeared upside down and later frames were very dark. Driving and sound remain unverified. |
 | Bloody Roar Extreme | Won a default-length Arcade match | Rechecked 2026-12-22 with Vulkan and timed controller input. A one-round, 20-second match between Yugo and Stun reached Time Over and the Continue prompt, then returned to the title screen. A separate fight showed both Yugo and Alice transforming. Menu text and fighter names were readable. A later launch read back the 4,096-byte save. Translucent shadows appeared in Yugo versus Shenlong. After the texture stage fixes, Yugo versus Xion showed a textured metal floor and shading on both fighters during Yugo's transformation. With default Arcade rules, Yugo and Jenny won one round each and both transformed in the deciding round. Yugo won the match. The picture filled the 1280 by 960 client area. Gameplay was slow. Lighting accuracy, later stages and audio output remain unverified. |
 | Burnout 3: Takedown | Completed a three-lap Single Event race | Tested 2026-12-23 with the USA release (`4541005B`) and Vulkan. The Compact Type 1 finished sixth at Silver Lake with 1,865 points and two takedowns. The game saved a profile, returned to Race Options and loaded the profile on the next launch. Pause, resume and restart also worked. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or boosts, O accelerates, U brakes and A/D steer. The first minute of racing averaged 32.5 FPS on a Ryzen 9 9950X3D and RTX 5070 Ti. Fog and lighting are approximate. Windows audio was unavailable during the full race. A later run with the audio device active verified sound during driving and successful window restoration during training and while paused. World Tour remains unverified. |
 | Capcom Fighting Evolution | Completed a match and reached new opponents | On 2026-12-22, a 315-second Vulkan run with timed input showed Ryu and Guile against Chun-Li and Hauzer. The next match showed Guile and Sakura with 50,000 points on the scoreboard. The picture filled the 1280 by 960 client area. Audio output remains unverified. |
@@ -28,6 +28,18 @@ game is playable.
 | Soul Calibur 2 | In-game, slow | Rechecked 2026-12-21 with title ID `4E4D0003` and Vulkan. Talim beat Cassandra in both rounds of Arcade Stage 1. A recurring disc warning blocked Stage 2. Practice mode against Raphael accepted attacks and position resets. Lighting and shadows render incorrectly. Audio and saving were unverified. |
 | Turok - Evolution | In-game, slow | Rechecked 2026-12-22 with title ID `41430004` and Vulkan. A 128-second session reached Chapter 1, Into the Jungle. Timed controller input moved the player, turned the camera, swung the club, and paused and resumed gameplay twice. The weapon and foliage now show their textures. At the starting position, the last 512 frames of matched 80-second runs averaged 11.2 FPS before the changes and 19.8 FPS afterward on a Ryzen 9 9950X3D and RTX 5070 Ti. Two intermediate builds failed during loading. Longer sessions and later levels remain unverified. |
 | WhiteOut | Playable in Quick Race | Rechecked 2026-12-22 with title ID `4B4E0001` and Vulkan. In one 233-second session, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
+
+## Timed runs on 2026-12-23
+
+The [timed input plan](../../tools/game_regression.example.toml) reached a
+fight and a knockout in Samurai Shodown V during a 300-second run. Allow
+time for loading before classifying a short run as a black screen.
+
+Two 155-second WhiteOut runs reached Quick Race. The 95th percentile frame
+interval measured 61.72 ms before the Vulkan upload change and 48.29 ms
+afterwards. Median intervals were 31.12 and 31.35 ms. The runs used different
+builds and followed different paths in the race. Repeat on the same build
+configuration and route before drawing performance conclusions.
 
 ## Result meanings
 

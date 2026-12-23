@@ -1,0 +1,23 @@
+# Copy next to a games/ directory containing your trusted local installation.
+# Exploratory startup check only. Calibrate frame numbers on the target host.
+# See docs/how-to/compare-title-runs.md.
+
+[[scenario]]
+name = "big-mutha-truckers"
+review_goal = "Render the city and keep presenting after Start. Inspect orientation and dark frames."
+title_id = "454D0002"
+xbe = "games/big-mutha-truckers/default.xbe"
+seconds = 75
+repeat = 3
+present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
+record_pad = true
+expect = "deadline"
+visual_frames = [380, 600, 1200]
+checkpoints = ["timed input injection active", "timed input frame=17 "]
+input = [
+    [18000, 16], [18400, 0], [23000, 16], [23400, 0],
+    [28000, 0, 255], [28400, 0], [33000, 0, 255], [33400, 0],
+    [38000, 0, 255], [38400, 0], [43000, 0, 255], [43400, 0],
+    [48000, 0, 255], [48400, 0], [53000, 0, 255], [53400, 0],
+    [58000, 0, 255], [58400, 0],
+]

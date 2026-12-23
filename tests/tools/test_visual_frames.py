@@ -167,6 +167,18 @@ class VisualTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 visual_frames.validate(invalid)
 
+    def test_truckers_startup_is_independent_of_reviewed_nightly_games(self) -> None:
+        self.plan.write_bytes((TOOLS / "truckers_startup.example.toml").read_bytes())
+        image = self.root / "games/big-mutha-truckers/default.xbe"
+        image.parent.mkdir(parents=True)
+        image.touch()
+        with patch.object(run_title, "read_xbe_info", return_value={"title_id": 0x454D0002}):
+            (row,) = compatibility.scenarios(self.plan)
+        self.assertEqual(row["repeat"], 3)
+        self.assertEqual(row["argv"].count("--visual-frame"), 3)
+        self.assertIn("--record-pad", row["argv"])
+        self.assertIn("timed input frame=17 ", row["checkpoints"])
+
     def test_game_plan_uses_six_distinct_images_and_repeats(self) -> None:
         self.plan.write_bytes((TOOLS / "game_regression.example.toml").read_bytes())
         entries = tomllib.loads(self.plan.read_text())["scenario"]
