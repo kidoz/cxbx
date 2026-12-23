@@ -7061,6 +7061,7 @@ struct EmuNv2aGpuSurface
     int Width;
     int Height;
     ULONG Pitch;
+    bool Rgb565;
     bool ClearMirrored = false;
 };
 static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
@@ -7081,7 +7082,22 @@ static void EmuNv2aFlushGpuSurface()
        W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
        EmuNv2aPushHostSpan(S.Host, S.Pitch * H) == S.Host)
     {
-        cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), S.Pitch);
+        if(S.Rgb565)
+        {
+            // Vulkan readback is BGRA8 even when the guest binds a 16-bit
+            // render texture. Never write a 32-bit row into its half pitch.
+            static std::vector<ULONG> Pixels;
+            Pixels.resize(W * H);
+            if(cxbx::d3d8::HostBackendReadFrame(Pixels.data(), W * 4))
+            {
+                std::transform(Pixels.begin(), Pixels.end(), reinterpret_cast<WORD*>(S.Host),
+                               cxbx::nv2a::PackRgb565);
+            }
+        }
+        else
+        {
+            cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), S.Pitch);
+        }
     }
     S = {};
 }
@@ -7093,15 +7109,19 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
         return false;
     }
     const auto& Surface = g_EmuNv2aSurfaceState;
-    const ULONG Host = Surface.colorOffset;
+    const ULONG Host = EmuNv2aInAliasWindow(Surface.colorOffset)
+                           ? EmuContiguousHostFromPhysical(Surface.colorOffset)
+                           : Surface.colorOffset;
     auto& S = g_EmuNv2aGpuSurface;
     const auto ColorFormat = Surface.format & 0xFu;
     const auto AaMode = (Surface.format >> 12u) & 0xFu;
     // AA1 stores two samples per pixel. Render at logical resolution and
     // keep the guest row stride for the existing scanout resolve.
-    const bool Supported = (ColorFormat == 8 || ColorFormat == 4) &&
-                           Surface.colorPitch == static_cast<ULONG>(Width) * (AaMode == 1 ? 8u : 4u);
-    if(Supported && Host && S.Host == Host && S.Width == Width && S.Height == Height && S.Pitch == Surface.colorPitch)
+    const bool Rgb565 = ColorFormat == 3 && AaMode == 0;
+    const bool Supported = (ColorFormat == 8 || ColorFormat == 4 || Rgb565) &&
+                           Surface.colorPitch == static_cast<ULONG>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u : 4u);
+    if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
+       S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
     {
         return true;
     }
@@ -7115,14 +7135,27 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
     {
         return false;
     }
-    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H) ? nullptr : reinterpret_cast<void*>(Host);
+    // Clipping changes between the scene and HUD passes. Resizing the
+    // render target on each change would discard the preceding draws.
+    if(Width == static_cast<int>(W) && Height < static_cast<int>(H))
+    {
+        ULONG Size = 0;
+        const ULONG Base = EmuContiguousBlockBase(Host, &Size);
+        if(Base && cxbx::nv2a::IsScanoutBuffer(Size, Host - Base, Surface.colorPitch, H))
+        {
+            Height = static_cast<int>(H);
+        }
+    }
+    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H)
+                    ? nullptr
+                    : reinterpret_cast<void*>(Surface.colorOffset);
     if(!cxbx::d3d8::HostBackendSetRenderTarget(Key, Width, Height, nullptr, Key) ||
        !cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) ||
        Width != static_cast<int>(W) || Height != static_cast<int>(H))
     {
         return false;
     }
-    S = { Host, Width, Height, Surface.colorPitch };
+    S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
     return true;
 }
 
@@ -7470,7 +7503,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
     }
     const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12) & 0x0Fu;
     const int HorizontalSamples = AaMode == 1 || AaMode == 2 ? 2 : 1;
-    const int Width = ColorPitchB / 4 / HorizontalSamples;
+    const bool Rgb565 = (g_EmuNv2aSurfaceState.format & 0xFu) == 3 && AaMode == 0;
+    const int Width = ColorPitchB / (Rgb565 ? 2 : 4) / HorizontalSamples;
     int Height = static_cast<int>(g_EmuNv2aSurfaceState.clipY +
                                   g_EmuNv2aSurfaceState.clipHeight);
     if(Height <= 0 || Height > 4096)
@@ -7582,8 +7616,17 @@ static void EmuNv2aClearSurface(ULONG Flags)
             {
                 for(int X = MinX; X <= MaxX; ++X)
                 {
-                    ULONG& Pixel = Color[Y * Pitch + X];
-                    Pixel = (Pixel & ~Mask) | (g_EmuNv2aSurfaceState.colorClearValue & Mask);
+                    if(Rgb565)
+                    {
+                        auto& Pixel = reinterpret_cast<WORD*>(Color)[Y * (ColorPitchB / 2) + X];
+                        const WORD Bits = cxbx::nv2a::PackRgb565(Mask);
+                        Pixel = (Pixel & ~Bits) | (cxbx::nv2a::PackRgb565(g_EmuNv2aSurfaceState.colorClearValue) & Bits);
+                    }
+                    else
+                    {
+                        ULONG& Pixel = Color[Y * Pitch + X];
+                        Pixel = (Pixel & ~Mask) | (g_EmuNv2aSurfaceState.colorClearValue & Mask);
+                    }
                 }
             }
             // A complete color clear is already visible to the guest. Keep
@@ -10912,8 +10955,9 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         PitchB = 640 * 4;
     }
-    const int PitchPx = PitchB / 4;
     const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12) & 0x0Fu;
+    const bool Rgb565 = (g_EmuNv2aSurfaceState.format & 0xFu) == 3 && AaMode == 0;
+    const int PitchPx = PitchB / (Rgb565 ? 2 : 4);
     const int HorizontalSamples = AaMode == 1 || AaMode == 2 ? 2 : 1;
     const int Width = PitchPx / HorizontalSamples;
     int Height = (int)(g_EmuNv2aSurfaceState.clipY + g_EmuNv2aSurfaceState.clipHeight);
@@ -11477,7 +11521,22 @@ static void EmuNv2aRasterizeDrawArrays(
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;
     }
-    Triangles = EmuNv2aRasterizeFill(Draw);
+    if(Rgb565)
+    {
+        // The software filler blends in 32-bit color.
+        static std::vector<ULONG> Pixels;
+        Pixels.resize(static_cast<size_t>(PitchPx) * Height);
+        auto* Packed = reinterpret_cast<WORD*>(SurfaceHost);
+        std::transform(Packed, Packed + Pixels.size(), Pixels.begin(),
+                       [](WORD Pixel) { return EmuNv2aUnpackTexel(Pixel, 1); });
+        Draw.Target.Color = Pixels.data();
+        Triangles = EmuNv2aRasterizeFill(Draw);
+        std::transform(Pixels.begin(), Pixels.end(), Packed, cxbx::nv2a::PackRgb565);
+    }
+    else
+    {
+        Triangles = EmuNv2aRasterizeFill(Draw);
+    }
     g_EmuNv2aShadedPixelCount += Draw.Target.ShadedPixels;
     if(g_EmuNv2aReportState.counting)
     {
@@ -11514,7 +11573,7 @@ static void EmuNv2aRasterizeDrawArrays(
         float V3V = Count > 3 ? VV[0][3] : 0.0f;
         if(SampleX >= 0 && SampleX < Width && SampleY >= 0 && SampleY < Height)
         {
-            Sample = Target.Color[SampleY * Target.PitchPx + SampleX];
+            Sample = Draw.Target.Color[SampleY * Target.PitchPx + SampleX];
         }
         if(SamplerReady[0])
         {

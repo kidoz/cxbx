@@ -9,6 +9,22 @@
 namespace cxbx::nv2a
 {
 
+constexpr std::uint16_t PackRgb565(std::uint32_t argb)
+{
+    return static_cast<std::uint16_t>(((argb >> 8) & 0xF800u) |
+                                      ((argb >> 5) & 0x07E0u) |
+                                      ((argb >> 3) & 0x001Fu));
+}
+
+// A clip rectangle describes a pass, not the size of its backing image.
+// Only infer full scanout height for whole, aligned buffers in a flip chain.
+constexpr bool IsScanoutBuffer(std::uint32_t allocationBytes, std::uint32_t offset,
+                               std::uint32_t pitch, std::uint32_t height)
+{
+    const auto bytes = static_cast<std::uint64_t>(pitch) * height;
+    return bytes && offset < allocationBytes && allocationBytes % bytes == 0 && offset % bytes == 0;
+}
+
 // One cache per transform range. Entries always refer to the first occurrence
 // of an index, so copies never depend on other copies in the same group.
 class RasterVertexCache

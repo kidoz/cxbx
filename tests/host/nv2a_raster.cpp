@@ -72,6 +72,18 @@ int main()
     static_assert(cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x00FFFFFFu));
     static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC0u, 0x00FFFFFFu));
     static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x01000000u));
+    static_assert(cxbx::nv2a::PackRgb565(0xFFFF0000u) == 0xF800u);
+    static_assert(cxbx::nv2a::PackRgb565(0x0000FF00u) == 0x07E0u);
+    static_assert(cxbx::nv2a::PackRgb565(0xFF0000FFu) == 0x001Fu);
+    static_assert(cxbx::nv2a::PackRgb565(0xFF070307u) == 0);
+    // Both buffers retain their full height as the menu and HUD clips change.
+    constexpr unsigned frameBytes = 2560 * 480;
+    static_assert(cxbx::nv2a::IsScanoutBuffer(2 * frameBytes, 0, 2560, 480));
+    static_assert(cxbx::nv2a::IsScanoutBuffer(2 * frameBytes, frameBytes, 2560, 480));
+    static_assert(!cxbx::nv2a::IsScanoutBuffer(frameBytes, 2560, 2560, 480));
+    static_assert(!cxbx::nv2a::IsScanoutBuffer(frameBytes, frameBytes, 2560, 480));
+    static_assert(!cxbx::nv2a::IsScanoutBuffer(2560 * 464, 0, 2560, 480));
+    static_assert(!cxbx::nv2a::IsScanoutBuffer(frameBytes, 0, 0, 480));
     static_assert(cxbx::nv2a::RasterSpansOverlap(100, 8, 107, 16));
     static_assert(cxbx::nv2a::RasterSpansOverlap(107, 16, 100, 8));
     static_assert(!cxbx::nv2a::RasterSpansOverlap(100, 8, 108, 16));
