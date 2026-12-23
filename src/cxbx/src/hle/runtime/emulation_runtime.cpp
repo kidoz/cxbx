@@ -13577,6 +13577,16 @@ static bool EmuTryContinueStackGuard(LPEXCEPTION_POINTERS e)
 
 static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
 {
+    // A native driver can raise the Visual C++ thread-name notification
+    // during startup. Leave it to the caller's SEH handler without walking
+    // the stack or taking stdio locks on a driver thread.
+    const auto& record = *e->ExceptionRecord;
+    if(record.ExceptionCode == 0x406D1388u && record.NumberParameters == 4 &&
+       record.ExceptionInformation[0] == 0x1000 && record.ExceptionInformation[3] == 0)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
     if(EmuTryContinueStackGuard(e))
     {
         return EXCEPTION_CONTINUE_EXECUTION;
