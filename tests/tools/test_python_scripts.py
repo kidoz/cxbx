@@ -247,6 +247,22 @@ class ScriptTests(unittest.TestCase):
                     self.assertIn(failure, console.getvalue())
                     self.assertIn(failure, report.find("testcase/failure").get("message"))
 
+    def test_cxbx_log_cleanup_only_retries_transient_sharing_errors(self) -> None:
+        busy = PermissionError("guest still closing")
+        busy.winerror = 32
+        with patch.object(xtest.time, "sleep") as pause, patch.object(Path, "unlink") as unlink:
+            unlink.side_effect = [busy, None]
+            xtest._clear_probe_output(Path("run.log"))
+            pause.assert_called_once()
+            unlink.side_effect = PermissionError("denied")
+            with self.assertRaises(PermissionError):
+                xtest._clear_probe_output(Path("run.log"))
+            pause.assert_called_once()
+            unlink.side_effect = busy
+            with self.assertRaises(PermissionError):
+                xtest._clear_probe_output(Path("run.log"))
+            self.assertEqual(pause.call_count, 21)
+
     def test_cxbx_timeout_stops_only_owned_launcher(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             cfg = {

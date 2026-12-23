@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
@@ -237,6 +238,19 @@ class RunResult:
         self.timed_out = timed_out
 
 
+def _clear_probe_output(path: Path) -> None:
+    # A kill-on-close job may still be closing the guest's output handles
+    # after its launcher has exited. Retry only Windows sharing violations.
+    for attempt in range(21):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32 or attempt == 20:
+                raise
+            time.sleep(0.05)
+
+
 class CxbxAdapter:
     """Built-in adapter for the Cxbx emulator's headless --run/--log mode."""
 
@@ -248,13 +262,11 @@ class CxbxAdapter:
         bindir = self.suite_dir / "probes" / name / "bin"
         xbe = bindir / "default.xbe"
         log = bindir / "run.log"
-        if log.exists():
-            log.unlink()
+        _clear_probe_output(log)
         # D:\<name>.trace maps to the XBE directory for Cxbx.
         d_drive = (bindir / self.ecfg.get("d_drive", ".")).resolve()
         trace = d_drive / f"{name}.trace"
-        if trace.exists():
-            trace.unlink()
+        _clear_probe_output(trace)
 
         args = [self.ecfg["exe"]]
         for a in self.ecfg["run_args"]:
