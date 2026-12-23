@@ -109,13 +109,24 @@ void __cdecl main()
     xt_chk("d3d.bound_depth", 1, boundDS == pDSSurf);
     if(boundRT != NULL)
         D3DSurface_Release(boundRT);
-    if(boundDS != NULL)
-        D3DSurface_Release(boundDS);
 
     D3DVIEWPORT8 vpRT = { 0, 0, RT_SIZE, RT_SIZE, 0.0f, 1.0f };
     D3DDevice_SetViewport(&vpRT);
 
     D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, RT_CLEAR, 1.0f, 0);
+
+    // A new wrapper for the same mip must keep the green clear and share
+    // the following red draw with the texture sampled on the backbuffer.
+    D3DSurface* nextSurface = D3DTexture_GetSurfaceLevel2(pRTTex, 0);
+    xt_chk("d3d.reacquire_level", 1, nextSurface != NULL);
+    if(nextSurface == NULL)
+    {
+        xt_end_and_exit();
+    }
+    D3DDevice_SetRenderTarget(nextSurface, boundDS);
+    if(boundDS != NULL)
+        D3DSurface_Release(boundDS);
+    D3DSurface_Release(nextSurface);
 
     // Fill the left half (x 0..128) red; the clear leaves the right half green.
     D3DDevice_SetVertexShader(FVF_COL);

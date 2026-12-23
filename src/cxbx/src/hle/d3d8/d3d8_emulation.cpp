@@ -111,6 +111,7 @@ static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 static DWORD WINAPI EmuUpdateTickCount(LPVOID);
 static DWORD EmuCheckAllocationSize(LPVOID);
 static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
+static void* EmuRenderTargetKey(XTL::X_D3DSurface* surface);
 static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource);
 static void EmuAdjustPower2(UINT* dwWidth, UINT* dwHeight);
 static void EmuFlushTiledSurfaceLock(XTL::X_D3DResource* pResource);
@@ -4255,9 +4256,8 @@ static bool EmuCopyRectsFromTargetNative(
 
     std::vector<BYTE> pixels(static_cast<std::size_t>(SrcDesc.Width) *
                              SrcDesc.Height * 4);
-    // Slice C: the target registry is keyed by the guest surface pointer.
     bool readOk = cxbx::d3d8::HostBackendReadTargetPixels(
-        pSourceSurface, pixels.data(), rowBytes, SrcDesc.Width,
+        EmuRenderTargetKey(pSourceSurface), pixels.data(), rowBytes, SrcDesc.Width,
         SrcDesc.Height);
     if(EmuSurfaceContainerTraceEnabled())
     {
@@ -8298,6 +8298,18 @@ static const EmuSwizzledSurfaceLink* EmuFindSwizzledSurfaceLink(
             return &link;
     }
     return nullptr;
+}
+
+static void* EmuRenderTargetKey(XTL::X_D3DSurface* surface)
+{
+    // GetSurfaceLevel can return a fresh wrapper for every pass. Level zero
+    // belongs to the texture and must survive the wrapper's final Release.
+    const auto* link = EmuFindSwizzledSurfaceLink(surface->EmuSurface8);
+    if(link && link->dwLevel == 0 && link->pGuestTexture)
+    {
+        return link->pGuestTexture;
+    }
+    return surface;
 }
 
 static void EmuCommitSwizzledTexture(XTL::IDirect3DBaseTexture8* pBaseTexture);
@@ -12785,6 +12797,10 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
         if(uRet == 0)
         {
             EmuForgetHostResource(pResource8);
+            std::erase_if(g_EmuSwizzledSurfaceLinks, [pResource8](const auto& link) {
+                return static_cast<const void*>(link.pHostSurface) == pResource8 ||
+                       static_cast<const void*>(link.pHostTexture) == pResource8;
+            });
 #ifdef _DEBUG_TRACE
             printf("EmuIDirect3DResource8_Release (0x%X): Cleaned up a Resource!\n", GetCurrentThreadId());
 #endif
@@ -19677,11 +19693,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
             isBackBuffer = false;
         }
 
-        // Slice C: the backend keys targets on GUEST identity. The colour
-        // key is the guest surface pointer; the owning-texture key (for
-        // stage-override binds) and the depth key (for shadow binds) come
-        // from the level-surface link registry -- the link's GUEST texture
-        // pointer, stable for the resource's lifetime.
+        // The level-surface links identify the owning guest textures for
+        // sampling colour and depth targets.
         void* pDepthKey = nullptr;
         if(pPCNewZStencil != NULL)
         {
@@ -19708,13 +19721,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
         }
         else if(GotRTDesc)
         {
+            void* targetKey = EmuRenderTargetKey(pRenderTarget);
             cxbx::d3d8::HostBackendSetRenderTarget(
-                pRenderTarget, RTDesc.Width, RTDesc.Height, pDepthKey,
+                targetKey, RTDesc.Width, RTDesc.Height, pDepthKey,
                 pTextureKey);
             // The surface's pixels now live in that backend target; the
             // native device serves its copies and clears through it.
-            cxbx::d3d8::native::SetSurfaceBackendTarget(pPCRenderTarget,
-                                                        pRenderTarget);
+            cxbx::d3d8::native::SetSurfaceBackendTarget(pPCRenderTarget, targetKey);
         }
     }
 
