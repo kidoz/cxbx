@@ -13,10 +13,61 @@ constexpr bool Near(float lhs, float rhs)
     return difference > -1.0e-6f && difference < 1.0e-6f;
 }
 
+bool CheckVertexReuse()
+{
+    // Two adjacent triangles, a slot collision, then a long degenerate strip.
+    constexpr std::array<std::uint32_t, 36> indices{ 3, 1, 2, 2, 1, 65, 65, 2, 1 };
+    std::array<std::uint32_t, indices.size()> output{};
+    std::array<std::uint32_t, 4> pending{};
+    unsigned count = 0;
+    unsigned transforms = 0;
+    cxbx::nv2a::RasterVertexCache cache;
+    const auto copy = [&](std::uint32_t to, std::uint32_t from)
+    {
+        output[to] = output[from];
+    };
+    const auto flush = [&]()
+    {
+        for(unsigned lane = 0; lane < count; ++lane)
+        {
+            const auto to = pending[lane];
+            output[to] = indices[to] + 1;
+        }
+        count = 0;
+        cache.commit(copy);
+    };
+    for(std::uint32_t i = 0; i < indices.size(); ++i)
+    {
+        if(!cache.reuse(indices, i, count ? pending[0] : i, copy, flush))
+        {
+            ++transforms;
+            pending[count++] = i;
+            if(count == pending.size())
+            {
+                flush();
+            }
+        }
+    }
+    flush();
+    for(std::size_t i = 0; i < indices.size(); ++i)
+    {
+        if(output[i] != indices[i] + 1)
+        {
+            return false;
+        }
+    }
+    return transforms == 6;
+}
+
 } // namespace
 
 int main()
 {
+    if(!CheckVertexReuse())
+    {
+        std::fprintf(stderr, "indexed vertex reuse lost a pending or committed result\n");
+        return 1;
+    }
     static_assert(cxbx::nv2a::AbgrToArgb(0x40123456u) == 0x40563412u);
     static_assert(cxbx::nv2a::TextureAlphaKill(0x4003FFC4u, 0x00FFFFFFu));
     static_assert(!cxbx::nv2a::TextureAlphaKill(0x4003FFC0u, 0x00FFFFFFu));

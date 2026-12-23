@@ -1,11 +1,68 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 namespace cxbx::nv2a
 {
+
+// One cache per transform range. Entries always refer to the first occurrence
+// of an index, so copies never depend on other copies in the same group.
+class RasterVertexCache
+{
+  public:
+    bool reuse(std::span<const std::uint32_t> indices, std::uint32_t to,
+               std::uint32_t firstPending, auto copy, auto&& flush)
+    {
+        const auto index = indices[to];
+        auto& slot = previous[index % previous.size()];
+        if(!slot || indices[slot - 1] != index)
+        {
+            slot = to + 1;
+            return false;
+        }
+
+        const auto from = slot - 1;
+        if(from < firstPending)
+        {
+            copy(to, from);
+        }
+        else if(count < deferred.size())
+        {
+            // A colliding index may evict this entry before the group runs.
+            deferred[count++] = { to, from };
+        }
+        else
+        {
+            // Degenerate strips can repeat a single index indefinitely.
+            flush();
+            copy(to, from);
+        }
+        return true;
+    }
+
+    void commit(auto copy)
+    {
+        for(std::size_t i = 0; i < count; ++i)
+        {
+            copy(deferred[i].to, deferred[i].from);
+        }
+        count = 0;
+    }
+
+  private:
+    struct Copy
+    {
+        std::uint32_t to;
+        std::uint32_t from;
+    };
+    std::array<std::uint32_t, 64> previous{};
+    std::array<Copy, 16> deferred{};
+    std::size_t count = 0;
+};
 
 inline constexpr std::uint32_t TextureControl0AlphaKillEnable = 1u << 2;
 

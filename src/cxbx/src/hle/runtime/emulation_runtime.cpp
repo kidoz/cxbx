@@ -10190,6 +10190,23 @@ static EmuNv2aRasterVertexStorage RasterVertices{};
 static int VertexTraceEnabled = -1;
 static int ImmediateVertexTraceEnabled = -1;
 
+static void EmuNv2aCopyRasterVertex(ULONG To, ULONG From)
+{
+    auto& V = RasterVertices;
+    V.X[To] = V.X[From];
+    V.Y[To] = V.Y[From];
+    V.Z[To] = V.Z[From];
+    V.W[To] = V.W[From];
+    V.DiffuseColor[To] = V.DiffuseColor[From];
+    V.SecondaryColor[To] = V.SecondaryColor[From];
+    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
+    {
+        V.TextureU[Stage][To] = V.TextureU[Stage][From];
+        V.TextureV[Stage][To] = V.TextureV[Stage][From];
+        V.TextureInverseW[Stage][To] = V.TextureInverseW[Stage][From];
+    }
+}
+
 // Each worker only reads back vertices already committed within its range.
 static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
 {
@@ -10205,7 +10222,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
     // Scope validity to this worker's range so later draws see guest writes.
     const bool Reuse = Ctx->Indices && !Ctx->Inline &&
                        !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
-    ULONG Previous[64] = {};
+    cxbx::nv2a::RasterVertexCache Cache;
     const int InstructionCount = static_cast<int>(TransformState.programInstructionCount);
     const int ProgramStart = static_cast<int>((std::min)(TransformState.programStart,
                                                          TransformState.programInstructionCount));
@@ -10241,42 +10258,18 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             }
             const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->AnySamplerReady);
             EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode));
-            if(Reuse)
-            {
-                Previous[Ctx->Indices[To] % std::size(Previous)] = To + 1;
-            }
         }
+        Cache.commit(EmuNv2aCopyRasterVertex);
         Pending = 0;
     };
     InterlockedExchangeAdd(&g_EmuPerfVertices, Ctx->End - Ctx->Begin);
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
         ULONG Index = Ctx->Indices == nullptr ? Ctx->Start + i : Ctx->Indices[i];
-        if(Reuse)
+        if(Reuse && Cache.reuse({ Ctx->Indices, Ctx->End }, i, Pending ? Destinations[0] : i,
+                                EmuNv2aCopyRasterVertex, FlushGroup))
         {
-            ULONG& Slot = Previous[Index % std::size(Previous)];
-            if(Slot && Ctx->Indices[Slot - 1] == Index)
-            {
-                const ULONG From = Slot - 1;
-                auto& V = RasterVertices;
-                V.X[i] = V.X[From];
-                V.Y[i] = V.Y[From];
-                V.Z[i] = V.Z[From];
-                V.W[i] = V.W[From];
-                V.DiffuseColor[i] = V.DiffuseColor[From];
-                V.SecondaryColor[i] = V.SecondaryColor[From];
-                for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-                {
-                    V.TextureU[Stage][i] = V.TextureU[Stage][From];
-                    V.TextureV[Stage][i] = V.TextureV[Stage][From];
-                    V.TextureInverseW[Stage][i] = V.TextureInverseW[Stage][From];
-                }
-                continue;
-            }
-            if(!Grouped)
-            {
-                Slot = i + 1;
-            }
+            continue;
         }
         EmuNv2aRasterVertex Vertex{};
         cxbx::nv2a::PgraphVertexComponents RawPosition{};
