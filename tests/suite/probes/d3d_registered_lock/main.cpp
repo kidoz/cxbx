@@ -140,6 +140,19 @@ void __cdecl main()
     if(pVB->Data == 0 || pIB->Data == 0)
         xt_end_and_exit();
 
+    // A header with absolute Data can be locked before its first bind.
+    D3DVertexBuffer direct;
+    XGSetVertexBufferHeader(sizeof(VERTICES), 0, FVF_VERTEX, D3DPOOL_DEFAULT,
+                            &direct, (DWORD)(vbBlock + VB_DATA_OFFSET));
+    const int lockHook = xt_is_hle_patched((const void*)D3DVertexBuffer_Lock2);
+    xt_chk("d3d.vb_lock_hook", 1, lockHook);
+    if(lockHook)
+    {
+        BYTE* data = D3DVertexBuffer_Lock2(&direct, 0);
+        xt_chk("d3d.vb_first_lock", 1, data == vbBlock + VB_DATA_OFFSET);
+        direct.Unlock();
+    }
+
     // Lock hands out the buffer's backing store: Data + offset, inside the
     // block the title registered.
     BYTE* vbLock = NULL;
@@ -177,6 +190,14 @@ void __cdecl main()
     CopyMemory(ibBlock + IB_DATA_OFFSET, INDICES_BLOCK, sizeof(INDICES_BLOCK));
     D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 6, NULL);
 
+    // Draw the same quad one row down with indices in ordinary memory.
+    D3DDevice_BlockUntilIdle();
+    VERTEX* white = (VERTEX*)(vbBlock + VB_DATA_OFFSET + sizeof(VERTICES));
+    for(UINT i = 0; i < 6; ++i)
+        white[i].y += 128.0f;
+    D3DDevice_SetIndices(NULL, 0);
+    D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 6, INDICES_BLOCK);
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -196,6 +217,8 @@ void __cdecl main()
             // block, and its indices took over the first index range.
             xt_chk_u32("lock.block_white", COL_WHITE & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 448, 64));
+            xt_chk_u32("lock.direct_white", COL_WHITE & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 448, 192));
             xt_chk_u32("lock.clear", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 576, 64));
         }

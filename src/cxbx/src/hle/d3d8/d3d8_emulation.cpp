@@ -15499,7 +15499,14 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
     }
 #endif
 
+    EmuVerifyResourceIsRegistered(ppVertexBuffer);
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
+    if(!pVertexBuffer8)
+    {
+        *ppbData = nullptr;
+        EmuSwapFS();
+        return;
+    }
 
     // A registered buffer locks its own backing store (the memory Data
     // names and the draws read).
@@ -15601,7 +15608,14 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
     }
 #endif
 
+    // A guest-built header can be locked before its first SetStreamSource.
+    EmuVerifyResourceIsRegistered(ppVertexBuffer);
     IDirect3DVertexBuffer8* pVertexBuffer8 = ppVertexBuffer->EmuVertexBuffer8;
+    if(!pVertexBuffer8)
+    {
+        EmuSwapFS();
+        return nullptr;
+    }
 
     // Slice B: container write-in-place under the Vulkan backend (the Lock
     // wrapper above carries the birth logic). A registered buffer locks its
