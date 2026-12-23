@@ -2268,6 +2268,42 @@ void TestVertexStateProgram()
     constexpr std::uint32_t direct[] = { 0x00012078, 0, 0x0020001B, 0x08000000, 0x0000F801 };
     Check(WritesScreenPosition(direct), "direct pixel position bypasses projection");
     Check(!WritesScreenPosition(kXboxProgram), "ordinary matrix still uses projection");
+
+    // mov r2.xyz, c5 + rcp oPos.w, v3.w
+    // mov oD0, v1
+    // mad oPos.xyz, v3, c4, r2
+    const NvTestSource constant{ 3 };
+    const NvTestSource vertex{ 2 };
+    const NvTestSource rhw{ 2, 0, false, { 3, 3, 3, 3 } };
+    const NvTestSource bias{ 1, 2 };
+    std::vector<DWORD> scaled{ 0x00032078 };
+    AppendNvTestInstruction(scaled, EncodeNvTestInstruction(
+        1, 2, 3, constant, {}, rhw, 0xE, 2, 0, 1, 0, 1, false, 101));
+    AppendNvTestInstruction(scaled, EncodeNvTestInstruction(
+        1, 0, 1, vertex, {}, {}, 0, 0, 0, 0xF, 3, 0, false));
+    AppendNvTestInstruction(scaled, EncodeNvTestInstruction(
+        4, 0, 3, vertex, constant, bias, 0, 0, 0, 0xE, 0, 0, true, 100));
+    Check(WritesScreenPosition(scaled), "scaled XYZRHW bypasses projection");
+    scaled[10] ^= 1u << 9;
+    Check(!WritesScreenPosition(scaled), "unrelated reciprocal input keeps projection");
+    scaled[10] ^= 1u << 9;
+    scaled[8] |= (8u << 24) | (2u << 20);
+    Check(!WritesScreenPosition(scaled), "overwritten bias keeps projection");
+
+    // rcc r10.x, r12.w followed by mad oPos.xyz, r12, r10.x, c[-96].
+    const NvTestSource output{ 1, 12 };
+    const NvTestSource outputW{ 1, 12, false, { 3, 3, 3, 3 } };
+    const NvTestSource invW{ 1, 10, false, { 0, 0, 0, 0 } };
+    std::vector<DWORD> projected{ 0x00032078 };
+    AppendNvTestInstruction(projected, EncodeNvTestInstruction(
+        1, 0, 0, vertex, {}, {}, 0, 0, 0, 0xF, 0, 0, false));
+    AppendNvTestInstruction(projected, EncodeNvTestInstruction(
+        0, 3, 0, {}, {}, outputW, 0, 10, 8, 0, 0, 0, false));
+    AppendNvTestInstruction(projected, EncodeNvTestInstruction(
+        4, 0, 0, output, invW, constant, 0, 0, 0, 0xE, 0, 0, true));
+    Check(WritesScreenPosition(projected), "pre-scaled projection uses pixel coordinates");
+    projected[10] |= 1u << 13;
+    Check(!WritesScreenPosition(projected), "unrelated constant keeps clip coordinates");
 }
 
 int RunTests()

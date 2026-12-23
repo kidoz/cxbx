@@ -793,26 +793,105 @@ static bool VshInstructionWritesTempMask(const DWORD* instruction, DWORD tempReg
            (iluMask & componentMask) != 0;
 }
 
+// A pretransformed XYZRHW stream may convert RHW back to W while
+// applying a pixel scale and offset to XYZ. The two position writes
+// can have unrelated colour and texture instructions between them.
+static bool VshScalesScreenPosition(const DWORD* reciprocal, const DWORD* scale)
+{
+    VshSrc offset{}, rhw{}, position{}, factor{}, bias{};
+    VshDecodeSrc(reciprocal, 0, &offset);
+    VshDecodeSrc(reciprocal, 2, &rhw);
+    VshDecodeSrc(scale, 0, &position);
+    VshDecodeSrc(scale, 1, &factor);
+    VshDecodeSrc(scale, 2, &bias);
+    const auto identityXYZ = [](const VshSrc& src) {
+        return !src.Neg && src.Swz[0] == 0 && src.Swz[1] == 1 && src.Swz[2] == 2;
+    };
+    if(VshGetField(reciprocal, FLD_OUT_O_MASK) != 1 ||
+       VshGetField(reciprocal, FLD_OUT_MUX) != OMUX_ILU ||
+       VshGetField(reciprocal, FLD_ILU) != ILU_RCP ||
+       rhw.Mux != PARAM_V || rhw.Neg || rhw.Swz[0] != 3 ||
+       rhw.Swz[1] != 3 || rhw.Swz[2] != 3 || rhw.Swz[3] != 3 ||
+       VshGetField(reciprocal, FLD_MAC) != MAC_MOV || offset.Mux != PARAM_C ||
+       !identityXYZ(offset) || (VshGetField(reciprocal, FLD_OUT_MAC_MASK) & 0xE) != 0xE ||
+       VshGetField(scale, FLD_OUT_O_MASK) != 0xE || VshGetField(scale, FLD_OUT_MUX) != OMUX_MAC ||
+       VshGetField(scale, FLD_MAC) != MAC_MAD || position.Mux != PARAM_V ||
+       VshGetField(scale, FLD_V) != VshGetField(reciprocal, FLD_V) ||
+       factor.Mux != PARAM_C || bias.Mux != PARAM_R || bias.R != VshGetField(reciprocal, FLD_OUT_R) ||
+       !identityXYZ(position) || !identityXYZ(factor) || !identityXYZ(bias))
+    {
+        return false;
+    }
+    for(const DWORD* op = reciprocal + 4; op < scale; op += 4)
+    {
+        if(VshInstructionWritesTempMask(op, bias.R, 0xE))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static std::size_t VshViewportReciprocal(const DWORD* instructions, std::size_t scale,
+                                         std::size_t offset, DWORD reg);
+
+// Some projection matrices already include the viewport scale. The shader
+// divides the scaled position by W and adds the screen centre from c[-96].
+static bool VshHasScaledProjection(const DWORD* instructions, std::size_t last)
+{
+    const DWORD* op = instructions + last * 4;
+    if(VshGetField(op, FLD_MAC) != MAC_MAD || VshGetField(op, FLD_OUT_MUX) != OMUX_MAC ||
+       VshGetField(op, FLD_OUT_ORB) != OUTPUT_O || VshGetField(op, FLD_OUT_ADDRESS) != 0 ||
+       VshGetField(op, FLD_OUT_O_MASK) != 0xE || VshGetField(op, FLD_CONST) != 0 ||
+       VshGetField(op, FLD_A0X))
+        return false;
+    VshSrc pos{}, reciprocal{}, offset{};
+    VshDecodeSrc(op, 0, &pos);
+    VshDecodeSrc(op, 1, &reciprocal);
+    VshDecodeSrc(op, 2, &offset);
+    return pos.Mux == PARAM_R && pos.R == 12 && !pos.Neg &&
+           pos.Swz[0] == 0 && pos.Swz[1] == 1 && pos.Swz[2] == 2 &&
+           reciprocal.Mux == PARAM_R && !reciprocal.Neg &&
+           reciprocal.Swz[0] == 0 && reciprocal.Swz[1] == 0 && reciprocal.Swz[2] == 0 &&
+           offset.Mux == PARAM_C && !offset.Neg &&
+           offset.Swz[0] == 0 && offset.Swz[1] == 1 && offset.Swz[2] == 2 &&
+           VshViewportReciprocal(instructions, last, last, reciprocal.R) != last;
+}
+
 bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
 {
     if(function.size() < 5 || (function.size() - 1) % 4 != 0 ||
        (function.front() & 0xFFFFu) != 0x2078u || !(function.back() & 1u))
         return false;
 
+    if(VshHasScaledProjection(function.data() + 1, (function.size() - 5) / 4))
+        return true;
     // A normal XDK program also writes the viewport scale and offset to
     // oPos. Leave those multi-write programs on the clip-space path.
     const DWORD* writer = nullptr;
+    bool splitPosition = false;
     for(std::size_t i = 1; i < function.size(); i += 4)
     {
         const DWORD* op = function.data() + i;
         if(!VshInstructionWritesPosition(op))
             continue;
-        if(writer || VshGetField(op, FLD_OUT_ORB) != OUTPUT_O ||
-           VshGetField(op, FLD_OUT_ADDRESS) != 0 || VshGetField(op, FLD_OUT_MUX) != OMUX_MAC)
+        if(VshGetField(op, FLD_OUT_ORB) != OUTPUT_O || VshGetField(op, FLD_OUT_ADDRESS) != 0)
             return false;
+        if(writer)
+        {
+            if(splitPosition || !VshScalesScreenPosition(writer, op))
+            {
+                return false;
+            }
+            splitPosition = true;
+        }
         writer = op;
     }
-    if(!writer)
+    if(splitPosition)
+    {
+        return true;
+    }
+    if(!writer || VshGetField(writer, FLD_OUT_MUX) != OMUX_MAC)
         return false;
     VshSrc a{}, b{};
     VshDecodeSrc(writer, 0, &a);
