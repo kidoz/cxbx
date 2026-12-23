@@ -382,10 +382,31 @@ bool CheckRunUnusableAndRefusals()
     return passed;
 }
 
+bool CheckDeclarationLayout()
+{
+    using namespace cxbx::d3d;
+    // Position, packed normal, diffuse, float2 UV.
+    std::uint32_t tokens[] = { 0x20000000, 0x40320000, 0x40160002,
+                               0x40400003, 0x40220009, 0xFFFFFFFF };
+    FixedFunctionSource layout{};
+    bool passed = FixedFunctionDeclaration(tokens, layout) &&
+                  layout.Stride == 28 && layout.DiffuseOffset == 16 &&
+                  layout.TexCoordOffset == 20 && layout.TexCoordFloats == 2;
+    tokens[2] = 0x40320002;
+    passed &= FixedFunctionDeclaration(tokens, layout) &&
+              layout.Stride == 36 && layout.DiffuseOffset == 24;
+    tokens[2] = 0x40400003;
+    passed &= !FixedFunctionDeclaration(tokens, layout);
+    tokens[2] = 0x20000001;
+    passed &= !FixedFunctionDeclaration(tokens, layout);
+    return passed;
+}
+
 int RunFixedFunctionTest()
 {
     bool passed = true;
     passed &= CheckRunSourceLayouts();
+    passed &= CheckDeclarationLayout();
     passed &= CheckRunComposite();
     passed &= CheckRunScene();
     passed &= CheckPointSprite();

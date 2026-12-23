@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 namespace cxbx::d3d
 {
@@ -64,6 +65,47 @@ struct FixedFunctionSource
     std::uint32_t TexCoordOffset;
     std::uint32_t TexCoordFloats; // of set 0; 0 when there is none
 };
+
+// A declaration-only handle uses the fixed-function register assignments.
+// The unlit path consumes position, diffuse and UV0. Account for the other
+// attributes in the stride, including Xbox packed normals (one DWORD).
+inline bool FixedFunctionDeclaration(std::span<const std::uint32_t> tokens,
+                                     FixedFunctionSource& source) noexcept
+{
+    if(tokens.size() < 3 || tokens.front() != 0x20000000u || // stream 0
+       tokens[1] != 0x40320000u || tokens.back() != 0xFFFFFFFFu) // float3 v0
+        return false;
+    FixedFunctionSource layout{ 12, FixedFunctionNoField, FixedFunctionNoField, 0 };
+    std::uint32_t seen = 0;
+    for(auto token : tokens.subspan(2, tokens.size() - 3))
+    {
+        const auto reg = token & 0xFu;
+        if((token & 0xFF00FFF0u) != 0x40000000u || (seen & (1u << reg)))
+            return false;
+        seen |= 1u << reg;
+        const auto type = (token >> 16) & 0xFFu;
+        if(reg == 2 && (type == 0x16 || type == 0x32))
+            layout.Stride += type == 0x16 ? 4 : 12;
+        else if((reg == 3 || reg == 4) && type == 0x40)
+        {
+            if(reg == 3)
+                layout.DiffuseOffset = layout.Stride;
+            layout.Stride += 4;
+        }
+        else if(reg == 9 && type == 0x22)
+        {
+            layout.TexCoordOffset = layout.Stride;
+            layout.TexCoordFloats = 2;
+            layout.Stride += 8;
+        }
+        else if(reg >= 10 && reg <= 12 && (type == 0x16 || type == 0x22))
+            layout.Stride += type == 0x16 ? 4 : 8;
+        else
+            return false;
+    }
+    source = layout;
+    return true;
+}
 
 // XYZ and XYZRHW share the same optional fields. A pretransformed
 // stream keeps them in place, including the specular colour before UVs.

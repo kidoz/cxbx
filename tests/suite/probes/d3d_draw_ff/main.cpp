@@ -244,6 +244,16 @@ void __cdecl main()
     viewport.MaxZ = 1.0f;
     D3DDevice_SetViewport(&viewport);
     static const float WORLD_MAGENTA[4][4] = WORLD_QUARTER_TURN(-2.0f, -2.0f);
+    // A standalone layout selects fixed-function processing through its
+    // Xbox register assignments when bound with SetVertexShader.
+    const DWORD layout[] = {
+        D3DVSD_STREAM(0), D3DVSD_REG(0, D3DVSDT_FLOAT3),
+        D3DVSD_REG(3, D3DVSDT_D3DCOLOR), D3DVSD_END()
+    };
+    DWORD handle = 0;
+    hr = D3DDevice_CreateVertexShader(layout, NULL, &handle, 0);
+    xt_chk("ff.layout", 1, SUCCEEDED(hr) && handle != 0);
+    D3DDevice_SetVertexShader(handle);
     D3DDevice_SetTransform(D3DTS_WORLD, (const D3DMATRIX*)WORLD_MAGENTA);
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, UP_MAGENTA,
                              sizeof(VERTEX));

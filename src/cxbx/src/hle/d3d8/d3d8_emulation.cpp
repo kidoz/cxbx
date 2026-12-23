@@ -5164,6 +5164,28 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     const std::vector<std::uint32_t> fixedDeclaration =
         pDeclaration != nullptr ? VshInternal::CopyXboxDeclaration(pDeclaration)
                                 : std::vector<std::uint32_t>{};
+    // A declaration can be created before the program is uploaded. Keep
+    // the original Xbox types for the CPU fetch at SelectVertexShader.
+    if(!pFunction && pDeclaration)
+    {
+        std::array<std::uint32_t, VshShaderRegistry::CpuFallbackMetadata::maxDeclarationTokens> translated{};
+        const auto result = VshDiagnostics::TranslateXboxDeclaration(fixedDeclaration, translated);
+        if(result.disposition == VshDiagnostics::XboxFunctionDisposition::Reject ||
+           !result.cpuCompatible || !result.tokenCount || result.tokenCount > fixedDeclaration.size() ||
+           !VshShaderRegistry::Register(pD3DVertexShader, false, {}, {}))
+        {
+            delete pD3DVertexShader;
+            *pHandle = 0;
+            EmuSwapFS();
+            return D3DERR_INVALIDCALL;
+        }
+        auto* metadata = VshShaderRegistry::Find(pD3DVertexShader);
+        metadata->declarationTokenCount = result.tokenCount;
+        std::copy_n(fixedDeclaration.begin(), result.tokenCount, metadata->declaration.begin());
+        *pHandle = reinterpret_cast<DWORD>(pD3DVertexShader);
+        EmuSwapFS();
+        return D3D_OK;
+    }
     // The emulator-owned device has no vertex-program stage: every program
     // runs on the CPU executor, including one the vs.1.1 translation could
     // express. CXBX_VSH_NO_CPU_ROUTING=1 leaves such a program without an
@@ -10843,6 +10865,7 @@ static BOOL g_EmuCurrentVertexShaderIsCustom = FALSE;
 // Raw FVF (low-bit handles) of the active vertex shader; the P2 render path
 // uses it to interpret DrawVerticesUP vertex streams.
 static DWORD g_EmuCurrentFvf = 0;
+static cxbx::d3d::FixedFunctionSource g_EmuFixedLayout{};
 
 VOID WINAPI XTL::EmuIDirect3DDevice8_Begin(
     X_D3DPRIMITIVETYPE PrimitiveType)
@@ -15761,8 +15784,13 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
         Handle >= 0x00010000
             ? XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle))
             : nullptr;
-    g_EmuCurrentVertexShaderIsCustom = metadata != nullptr;
-    g_EmuCurrentFvf = metadata != nullptr ? 0 : Handle;
+    const bool fixed = metadata && !metadata->instructionCount &&
+        cxbx::d3d::FixedFunctionDeclaration(
+            { metadata->declaration.data(), metadata->declarationTokenCount }, g_EmuFixedLayout);
+    if(!fixed)
+        g_EmuFixedLayout = {};
+    g_EmuCurrentVertexShaderIsCustom = metadata && !fixed;
+    g_EmuCurrentFvf = fixed ? D3DFVF_XYZ : (metadata ? 0 : Handle);
     XTL::VshShaderRegistry::SetCurrent(
         metadata != nullptr && metadata->enabled ? metadata : nullptr, "SetVertexShader");
     EmuApplyActiveTexcoordRemap(metadata);
@@ -16665,9 +16693,31 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EndPush(DWORD* end)
     else if(bytes)
     {
         EmuUpdateDeferredStates();
-        const bool ok = XTL::VshShaderRegistry::Current()
-            ? EmuReplayHlePushBuffer(g_ImmediatePush.data(), static_cast<DWORD>(bytes), nullptr)
-            : EmuNv2aExecutePushBuffer(g_ImmediatePush.data(), static_cast<DWORD>(bytes));
+        bool ok = false;
+        const auto count = bytes / sizeof(DWORD);
+        auto* words = g_ImmediatePush.data();
+        cxbx::d3d::FixedFunctionSource layout{};
+        // A single BEGIN, non-incrementing INLINE_ARRAY and END uses the
+        // current HLE vertex format. Raw PGRAPH has no matching array state.
+        if(!g_EmuCurrentVertexShaderIsCustom && (g_EmuCurrentFvf & D3DFVF_XYZRHW) &&
+           count > 5 && count - 5 <= 0x7FF && words[0] == 0x000417FC &&
+           words[2] == (0x40001818u | ((count - 5) << 18)) &&
+           words[count - 2] == 0x000417FC && words[count - 1] == 0 &&
+           cxbx::d3d::FixedFunctionSourceLayout(g_EmuCurrentFvf, layout) &&
+           ((count - 5) * sizeof(DWORD)) % layout.Stride == 0)
+        {
+            const auto vertices = static_cast<UINT>((count - 5) * sizeof(DWORD) / layout.Stride);
+            EmuSwapFS();
+            XTL::EmuIDirect3DDevice8_DrawVerticesUP(words[1], vertices, words + 3, layout.Stride);
+            EmuSwapFS();
+            ok = true;
+        }
+        else
+        {
+            ok = XTL::VshShaderRegistry::Current()
+                ? EmuReplayHlePushBuffer(words, static_cast<DWORD>(bytes), nullptr)
+                : EmuNv2aExecutePushBuffer(words, static_cast<DWORD>(bytes));
+        }
         if(!ok)
             EmuWarning("EndPush rejected the immediate command stream");
     }
@@ -18285,9 +18335,9 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     // Position, diffuse, a four-float texcoord set and optional point diameter.
     static BYTE s_TransformedVertices[EMU_IM_MAXVERTS * 40];
 
-    cxbx::d3d::FixedFunctionSource source = {};
+    cxbx::d3d::FixedFunctionSource source = g_EmuFixedLayout;
     if(g_EmuCurrentVertexShaderIsCustom || g_pD3DDevice8 == NULL ||
-       !cxbx::d3d::FixedFunctionUnlitSource(g_EmuCurrentFvf, source))
+       (!source.Stride && !cxbx::d3d::FixedFunctionUnlitSource(g_EmuCurrentFvf, source)))
     {
         EmuD3DReportRefusedDraw(apiPath, EmuD3DFixedFunctionRefusal(),
                                 g_EmuCurrentFvf, 0, vertexCount);

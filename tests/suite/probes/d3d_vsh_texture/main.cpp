@@ -182,6 +182,29 @@ void __cdecl main()
     D3DDevice_EndPush(push);
     D3DDevice_SetPixelShader(0);
 
+    // A fixed-function inline quad must use the active FVF after the switch.
+    struct COLOR_VERTEX { float x, y, z, rhw; DWORD color; };
+    const COLOR_VERTEX colored[] = {
+        { 16, 280, 0, 1, COL_WHITE }, { 16, 340, 0, 1, COL_WHITE },
+        { 96, 340, 0, 1, COL_WHITE }, { 96, 280, 0, 1, COL_WHITE }
+    };
+    D3DDevice_SetTexture(0, NULL);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    D3DDevice_SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+    const DWORD colorWords = sizeof(colored) / sizeof(DWORD);
+    push = D3DDevice_BeginPush(5 + colorWords);
+    if(!push)
+        xt_end_and_exit();
+    *push++ = 0x000417FC;
+    *push++ = D3DPT_QUADLIST;
+    *push++ = 0x40001818 | (colorWords << 18);
+    memcpy(push, colored, sizeof(colored));
+    push += colorWords;
+    *push++ = 0x000417FC;
+    *push++ = 0;
+    D3DDevice_EndPush(push);
+
     D3DSurface* backBuffer = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, backBuffer != NULL);
     if(backBuffer != NULL)
@@ -198,6 +221,8 @@ void __cdecl main()
                        read_pixel(locked.pBits, locked.Pitch, 480, 120));
             xt_chk_u32("vsh.inline_atlas", COL_GREEN & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 480, 360));
+            xt_chk_u32("vsh.inline_fvf", COL_WHITE & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 56, 310));
             xt_chk_u32("vsh.clear", COL_CLEAR & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 160, 360));
         }
