@@ -63,6 +63,23 @@ struct FrameProfile
         }
     }
 
+    void BeginSubmission(VkCommandBuffer buffer) const
+    {
+        if(queries)
+        {
+            vkCmdResetQueryPool(buffer, queries, 0, 2);
+            vkCmdWriteTimestamp(buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
+        }
+    }
+
+    void EndSubmission(VkCommandBuffer buffer) const
+    {
+        if(queries)
+        {
+            vkCmdWriteTimestamp(buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 1);
+        }
+    }
+
     void Collect(VkDevice device, bool readback)
     {
         ++costs.submits;

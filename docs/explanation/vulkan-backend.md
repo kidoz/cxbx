@@ -142,6 +142,12 @@ or staging memory and queues the presentation. Intermediate batches and
 readbacks wait for completion immediately. If no batch reaches the queue,
 the caller still observes the pacing deadline.
 
+For raw scanout, a fence marks completion of the upload command buffer.
+The presenter waits for that fence before reusing staging memory. Each
+swapchain image has its own presentation semaphore, reused only after
+reacquiring the image. Swapchain teardown still waits for the device.
+See [Vulkan semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html).
+
 The [frame profiler](../reference/title-run.md#frame-performance) records
 host waits and submission counts. It uses GPU timestamps when the selected
 queue supports them. These measurements are opt-in.

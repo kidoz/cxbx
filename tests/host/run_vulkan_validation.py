@@ -99,7 +99,9 @@ def run_validation(layer: Path, output: Path) -> int:
                 result = subprocess.run(
                     [str(executable), scenario],
                     cwd=root,
-                    env=environment,
+                    env=dict(environment, CXBX_VK_PROFILE="1")
+                    if scenario == "present"
+                    else environment,
                     stdout=stream,
                     stderr=subprocess.STDOUT,
                     timeout=30,

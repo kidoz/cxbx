@@ -111,7 +111,8 @@ conversion time. Check `indexed` and `decode` for the renderer work.
 
 For a raw framebuffer, `VKSCANOUT|` records the source width, height and
 CPU microseconds spent scaling and copying into staging. The report calls
-this time `scanout`. The raw copy has no GPU timestamp. When a complete
+this time `scanout`. GPU time includes the raw upload on queues with
+timestamp support. When a complete
 profile has only raw intervals, the runner groups them into consecutive
 128-frame windows and drops the incomplete tail. Comparisons require
 three complete windows on each side and a common timing source. No HLE

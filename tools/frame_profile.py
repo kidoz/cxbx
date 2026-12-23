@@ -498,7 +498,7 @@ Range measures memory validation across calls and can overlap other columns.
 The checks column counts calls to the memory validator.
 Expand measures byte texture conversion inside stage. Palette binds are a subset of byte binds.
 Scanout measures scaling and copying a raw guest frame before presentation.
-GPU timestamps are unavailable for raw frames.</p>
+GPU time includes the raw upload when the queue supports timestamp queries.</p>
 <p>For 2D textures, hits skip an upload. Cold uploads lack a comparable snapshot.
 Changed uploads differ from a previous snapshot. Uncached sources have no snapshot.
 Reuploads reuse a texture entry in one interval. Superseded updates were replaced

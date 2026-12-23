@@ -18,6 +18,7 @@
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <vector>
 
 #define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES
@@ -57,8 +58,7 @@ struct PresenterState
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D extent = {};
-    VkImage* swapchainImages = nullptr;
-    unsigned int swapchainImageCount = 0;
+    std::vector<VkImage> swapchainImages;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     VkBuffer stagingBuffer = VK_NULL_HANDLE;
@@ -66,7 +66,8 @@ struct PresenterState
     void* stagingMapped = nullptr;
     VkDeviceSize stagingSize = 0;
     VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
-    VkSemaphore renderSemaphore = VK_NULL_HANDLE;
+    VkFence uploadComplete = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> readyToPresent;
 };
 
 PresenterState g_Presenter;
@@ -262,8 +263,7 @@ void DestroyFrameObjects()
     if(g_Presenter.device == VK_NULL_HANDLE)
     {
         g_Presenter.swapchain = VK_NULL_HANDLE;
-        g_Presenter.swapchainImageCount = 0;
-        g_Presenter.swapchainImages = nullptr;
+        g_Presenter.swapchainImages.clear();
         return;
     }
     vkDeviceWaitIdle(g_Presenter.device);
@@ -273,11 +273,16 @@ void DestroyFrameObjects()
                            nullptr);
         g_Presenter.acquireSemaphore = VK_NULL_HANDLE;
     }
-    if(g_Presenter.renderSemaphore != VK_NULL_HANDLE)
+    for(const auto ready : g_Presenter.readyToPresent)
     {
-        vkDestroySemaphore(g_Presenter.device, g_Presenter.renderSemaphore,
-                           nullptr);
-        g_Presenter.renderSemaphore = VK_NULL_HANDLE;
+        if(ready)
+            vkDestroySemaphore(g_Presenter.device, ready, nullptr);
+    }
+    g_Presenter.readyToPresent.clear();
+    if(g_Presenter.uploadComplete)
+    {
+        vkDestroyFence(g_Presenter.device, g_Presenter.uploadComplete, nullptr);
+        g_Presenter.uploadComplete = VK_NULL_HANDLE;
     }
     if(g_Presenter.stagingMapped != nullptr)
     {
@@ -308,9 +313,7 @@ void DestroyFrameObjects()
                               nullptr);
         g_Presenter.swapchain = VK_NULL_HANDLE;
     }
-    delete[] g_Presenter.swapchainImages;
-    g_Presenter.swapchainImages = nullptr;
-    g_Presenter.swapchainImageCount = 0;
+    g_Presenter.swapchainImages.clear();
     g_Presenter.stagingMapped = nullptr;
 }
 
@@ -392,10 +395,12 @@ bool CreateFrameObjects()
         printf("VULKAN| vkGetSwapchainImagesKHR returned no images\n");
         return false;
     }
-    g_Presenter.swapchainImages = new VkImage[imageCount];
-    vkGetSwapchainImagesKHR(g_Presenter.device, g_Presenter.swapchain,
-                            &imageCount, g_Presenter.swapchainImages);
-    g_Presenter.swapchainImageCount = imageCount;
+    g_Presenter.swapchainImages.resize(imageCount);
+    if(vkGetSwapchainImagesKHR(g_Presenter.device, g_Presenter.swapchain,
+                               &imageCount, g_Presenter.swapchainImages.data()) != VK_SUCCESS ||
+       !imageCount)
+        return false;
+    g_Presenter.swapchainImages.resize(imageCount);
 
     VkCommandPoolCreateInfo poolInfo = {};
     poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -421,13 +426,29 @@ bool CreateFrameObjects()
 
     VkSemaphoreCreateInfo semaphoreInfo = {};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkFenceCreateInfo fenceInfo{};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     if(vkCreateSemaphore(g_Presenter.device, &semaphoreInfo, nullptr,
                          &g_Presenter.acquireSemaphore) != VK_SUCCESS ||
-       vkCreateSemaphore(g_Presenter.device, &semaphoreInfo, nullptr,
-                         &g_Presenter.renderSemaphore) != VK_SUCCESS)
+       vkCreateFence(g_Presenter.device, &fenceInfo, nullptr, &g_Presenter.uploadComplete) != VK_SUCCESS)
     {
-        printf("VULKAN| semaphore creation failed\n");
+        printf("VULKAN| upload synchronization creation failed\n");
         return false;
+    }
+
+    // The upload fence covers the staging buffer and command buffer. The
+    // presentation engine may still be waiting on its semaphore. Only reuse
+    // that semaphore after reacquiring the corresponding swapchain image.
+    g_Presenter.readyToPresent.resize(imageCount);
+    for(auto& ready : g_Presenter.readyToPresent)
+    {
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        if(vkCreateSemaphore(g_Presenter.device, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS)
+        {
+            printf("VULKAN| present semaphore creation failed\n");
+            return false;
+        }
+        ready = semaphore;
     }
 
     printf("VULKAN| device ready: %u swapchain image(s), format=%d, "
@@ -981,6 +1002,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
+    profile.BeginSubmission(g_Presenter.commandBuffer);
+
     // The acquired image's layout is discardable, so the source layout is
     // recorded as UNDEFINED (discard) whatever the presentation engine left.
     VkImageMemoryBarrier toTransfer = {};
@@ -1023,6 +1046,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     vkCmdPipelineBarrier(g_Presenter.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toPresent);
+    profile.EndSubmission(g_Presenter.commandBuffer);
     if(vkEndCommandBuffer(g_Presenter.commandBuffer) != VK_SUCCESS)
     {
         printf("VULKAN| vkEndCommandBuffer failed\n");
@@ -1039,8 +1063,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &g_Presenter.commandBuffer;
     submitInfo.signalSemaphoreCount = 1;
-    submitInfo.pSignalSemaphores = &g_Presenter.renderSemaphore;
-    if(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, VK_NULL_HANDLE) !=
+    submitInfo.pSignalSemaphores = &g_Presenter.readyToPresent[imageIndex];
+    if(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, g_Presenter.uploadComplete) !=
        VK_SUCCESS)
     {
         printf("VULKAN| vkQueueSubmit failed\n");
@@ -1051,7 +1075,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     VkPresentInfoKHR presentInfo = {};
     presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores = &g_Presenter.renderSemaphore;
+    presentInfo.pWaitSemaphores = &g_Presenter.readyToPresent[imageIndex];
     presentInfo.swapchainCount = 1;
     presentInfo.pSwapchains = &g_Presenter.swapchain;
     presentInfo.pImageIndices = &imageIndex;
@@ -1079,11 +1103,12 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
 
     profile.Stop(profile.costs.present, presentStart);
     const auto waitStart = profile.Start();
-    // P1 keeps the frame graph trivially synchronous: one upload+copy per
-    // present, fully drained before the next frame is recorded. The queue
-    // work per frame is a single host-side copy, negligible next to the
-    // scanout read that feeds it.
-    vkQueueWaitIdle(g_Presenter.queue);
+    if(vkWaitForFences(g_Presenter.device, 1, &g_Presenter.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+       vkResetFences(g_Presenter.device, 1, &g_Presenter.uploadComplete) != VK_SUCCESS)
+    {
+        g_Presenter.valid = false;
+        return false;
+    }
 
     if(!g_Presenter.presenting)
     {
@@ -1095,9 +1120,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     if(profile.enabled)
     {
         profile.Stop(profile.costs.wait, waitStart);
-        ++profile.costs.submits;
-        // The raw scanout command buffer has no timestamp queries.
-        profile.costs.lost = true;
+        profile.Collect(g_Presenter.device, false);
         printf("VKSCANOUT| v=1 frame=%u width=%u height=%u copy=%lld\n",
                profile.frame, width, height,
                std::chrono::duration_cast<std::chrono::microseconds>(copyTime).count());

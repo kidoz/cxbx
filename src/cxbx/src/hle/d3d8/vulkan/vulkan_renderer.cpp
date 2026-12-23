@@ -826,11 +826,7 @@ bool OpenFrame()
         printf("VULKAN| renderer command buffer begin failed\n");
         return false;
     }
-    if(profile.queries)
-    {
-        vkCmdResetQueryPool(g_R.commandBuffer, profile.queries, 0, 2);
-        vkCmdWriteTimestamp(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, profile.queries, 0);
-    }
+    profile.BeginSubmission(g_R.commandBuffer);
     g_R.frameOpen = true;
     g_R.vertexCursor = 0;
     g_R.indexCursor = 0;
@@ -1022,10 +1018,7 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     {
         RecordPresentation(*target);
     }
-    if(profile.queries)
-    {
-        vkCmdWriteTimestamp(g_R.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, profile.queries, 1);
-    }
+    profile.EndSubmission(g_R.commandBuffer);
     EndFrameLabel();
     if(vkEndCommandBuffer(g_R.commandBuffer) != VK_SUCCESS)
     {

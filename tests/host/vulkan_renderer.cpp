@@ -1262,9 +1262,15 @@ bool Run(const char* scenario, HWND window)
                 return false;
             }
         }
-        const std::uint32_t padded[] = {Red, Green, 0, Blue, Red, 0};
-        return Pixel(100, 100, Green) && Pixel(16, 16, Blue) &&
-               vk::PresentExternalFrame(padded, 2, 2, 12);
+        // Reacquire the same images repeatedly, then switch back to the
+        // renderer. Raw uploads must leave the guest target untouched.
+        const std::uint32_t padded[] = { Red, Green, 0, Blue, Red, 0 };
+        for(unsigned i = 0; i < 16; ++i)
+        {
+            if(!vk::PresentExternalFrame(padded, 2, 2, 12))
+                return false;
+        }
+        return vk::PresentFrame(nullptr, 0, 0, 0) && Pixel(100, 100, Green) && Pixel(16, 16, Blue);
     }
     if(std::strcmp(scenario, "overlay") == 0)
     {
