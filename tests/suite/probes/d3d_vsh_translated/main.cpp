@@ -22,6 +22,7 @@
 //                          (DrawVerticesUP)
 //   480..600 x 360..420   red triangle from a nonzero first vertex
 //   480..600 x 45..105    green triangle after editing that same range
+//   40..160 x 45..105     green triangle using a direct index pointer
 //   everything else         stays blue (untouched clear)
 //
 // Readback discipline: all drawing happens before the single readback at the
@@ -179,6 +180,14 @@ void __cdecl main()
     }
     D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 6, 3);
 
+    // Unbinding the index buffer switches the argument from offset to pointer.
+    D3DDevice_BlockUntilIdle();
+    for(UINT j = 6; j < 9; ++j)
+        live[j].x -= 5.5f;
+    const WORD directIndices[] = { 6, 7, 8 };
+    D3DDevice_SetIndices(NULL, 0);
+    D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 3, directIndices);
+
     // Switch away, then load and select the program for the white UP triangle.
     D3DDevice_SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
     DWORD stateShader = 0;
@@ -196,6 +205,19 @@ void __cdecl main()
     D3DDevice_SelectVertexShader(stateShader, slots);
     D3DDevice_RunVertexStateShader(slots, CLIP_SCALE[0]);
     D3DDevice_SelectVertexShader(vertexShader, 0);
+
+    // The white triangle uses a declaration with no attached program.
+    // Upload the instructions separately at a nonzero starting slot.
+    DWORD layout = 0;
+    hr = D3DDevice_CreateVertexShader(declaration, NULL, &layout, 0);
+    xt_chk("vsh.layout", 1, SUCCEEDED(hr) && layout != 0);
+    const int upload = xt_is_hle_patched((const void*)D3DDevice_LoadVertexShaderProgram);
+    xt_chk("vsh.program_upload", 1, upload);
+    if(upload && layout)
+    {
+        D3DDevice_LoadVertexShaderProgram(g_CpuBridgeShader, 12);
+        D3DDevice_SelectVertexShader(layout, 12);
+    }
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 3, UP_VERTICES,
                              sizeof(VERTEX));
 
@@ -231,6 +253,8 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 510, 405));
             xt_chk_u32("vsh.live_green", COL_UPPER & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 510, 90));
+            xt_chk_u32("vsh.direct_green", COL_UPPER & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 70, 90));
             xt_chk_u32("vsh.up_white", COL_UP & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 70, 405));
             xt_chk_u32("vsh.clear", COL_CLEAR & 0xFFFFFF,

@@ -159,8 +159,8 @@ static LARGE_INTEGER g_NextSwapPresent = {};
 // Loading a shader copies its instructions, independent of handle lifetime.
 static constexpr DWORD EmuStateShaderVersion = 0x7378;
 static constexpr std::size_t EmuShaderSlots = XTL::VshShaderRegistry::CpuFallbackMetadata::maxInstructions;
-static std::array<std::uint32_t, EmuShaderSlots * 4> g_StateInstructions{};
-static std::array<bool, EmuShaderSlots> g_StateSlots{};
+static std::array<std::uint32_t, EmuShaderSlots * 4> g_ShaderInstructions{};
+static std::array<DWORD, EmuShaderSlots> g_ShaderVersions{};
 static Xbe::Header* g_XbeHeader = NULL; // XbeHeader
 static uint32 g_XbeHeaderSize = 0;      // XbeHeaderSize
 static XTL::D3DCAPS8 g_D3DCaps;         // Direct3D8 Caps
@@ -2979,7 +2979,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             // * Update Caches
             // ******************************************************************
             {
-                g_StateSlots.fill(false);
+                g_ShaderVersions.fill(0);
                 g_pCachedRenderTarget = new XTL::X_D3DSurface();
                 EmuRememberOwnedGuestResource(g_pCachedRenderTarget);
                 g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
@@ -15806,6 +15806,27 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
 // Xbox extension: loads an already-created vertex shader into NV2A vertex
 // instruction memory at the given slot Address. Draws use the handle's CPU
 // metadata, while RunVertexStateShader starts execution at a loaded slot.
+template<typename Word>
+static void EmuLoadShaderInstructions(const Word* function, DWORD address)
+{
+    if(!function || address >= EmuShaderSlots)
+        return;
+    const DWORD version = function[0] & 0xFFFFu;
+    const DWORD count = function[0] >> 16;
+    if((version != 0x2078 && version != EmuStateShaderVersion) || count > EmuShaderSlots - address)
+        return;
+    std::fill_n(&g_ShaderVersions[address], count, version);
+    std::copy_n(function + 1, count * 4, &g_ShaderInstructions[address * 4]);
+}
+
+VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShaderProgram(const DWORD* function, DWORD address)
+{
+    EmuSwapFS();
+    D3D_TRACE("LoadVertexShaderProgram");
+    EmuLoadShaderInstructions(function, address);
+    EmuSwapFS();
+}
+
 VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShader(
     DWORD Handle,
     DWORD Address)
@@ -15828,13 +15849,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShader(
     if(EmuD3DDrawTraceEnabled() && shader)
         printf("VSH| load slot=%lu count=%zu version=%04X\n", Address, shader->instructionCount,
                shader->function[0] & 0xFFFFu);
-    if(shader && Address < EmuShaderSlots && shader->instructionCount <= EmuShaderSlots - Address)
+    if(shader)
     {
-        const bool state = (shader->function[0] & 0xFFFFu) == EmuStateShaderVersion;
-        std::fill_n(&g_StateSlots[Address], shader->instructionCount, state);
-        if(state)
-            std::copy_n(shader->function.begin() + 1, shader->instructionCount * 4,
-                        &g_StateInstructions[Address * 4]);
+        EmuLoadShaderInstructions(shader->function.data(), Address);
     }
     EmuSwapFS(); // XBox FS
 }
@@ -15845,13 +15862,13 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_RunVertexStateShader(DWORD Address, const f
     D3D_TRACE("RunVertexStateShader");
 
     if(EmuD3DDrawTraceEnabled())
-        printf("VSH| state slot=%lu loaded=%d\n", Address, Address < EmuShaderSlots && g_StateSlots[Address]);
-    for(std::size_t slot = Address; slot < EmuShaderSlots && g_StateSlots[slot]; ++slot)
+        printf("VSH| state slot=%lu loaded=%d\n", Address, Address < EmuShaderSlots && g_ShaderVersions[Address] == EmuStateShaderVersion);
+    for(std::size_t slot = Address; slot < EmuShaderSlots && g_ShaderVersions[slot] == EmuStateShaderVersion; ++slot)
     {
-        if(!(g_StateInstructions[slot * 4 + 3] & 1u))
+        if(!(g_ShaderInstructions[slot * 4 + 3] & 1u))
             continue;
 
-        const auto program = std::span(g_StateInstructions).subspan(Address * 4, (slot + 1 - Address) * 4);
+        const auto program = std::span(g_ShaderInstructions).subspan(Address * 4, (slot + 1 - Address) * 4);
         const auto previous = VshCpuDeviceState::Constants();
         std::array<float, 192 * 4> constants{};
         std::copy(previous.begin(), previous.end(), constants.begin());
@@ -15882,9 +15899,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_RunVertexStateShader(DWORD Address, const f
 // * func: EmuIDirect3DDevice8_SelectVertexShader
 // ******************************************************************
 // Xbox extension: selects the vertex shader resident at slot Address and binds
-// Handle as the active declaration. On the host this is equivalent to
-// SetVertexShader (the slot model does not exist); resolve the wrapper handle
-// the same way SetVertexShader does and forward it.
+// Handle as the active declaration. The upload and declaration are independent.
 VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
     DWORD Handle,
     DWORD Address)
@@ -15912,6 +15927,47 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
             : nullptr;
     g_EmuCurrentVertexShaderIsCustom = metadata != nullptr;
     g_EmuCurrentFvf = metadata != nullptr ? 0 : Handle;
+    if(metadata && metadata->declarationTokenCount)
+    {
+        for(std::size_t slot = Address; slot < EmuShaderSlots && g_ShaderVersions[slot] == 0x2078; ++slot)
+        {
+            if(!(g_ShaderInstructions[slot * 4 + 3] & 1u))
+                continue;
+            const auto count = slot + 1 - Address;
+            // Repeated uploads to the same address can alternate between
+            // programs. Keep diagnostics and classification per program.
+            static std::array<VshShaderRegistry::CpuFallbackMetadata, 64> cache{};
+            static std::size_t next = 0;
+            const auto* words = &g_ShaderInstructions[Address * 4];
+            const auto found = std::ranges::find_if(cache, [&](const auto& entry) {
+                return entry.instructionCount == count &&
+                       std::equal(words, words + count * 4, entry.function.begin() + 1) &&
+                       entry.declarationTokenCount == metadata->declarationTokenCount &&
+                       std::equal(metadata->declaration.begin(),
+                                  metadata->declaration.begin() + metadata->declarationTokenCount,
+                                  entry.declaration.begin());
+            });
+            if(found != cache.end())
+            {
+                metadata = &*found;
+                break;
+            }
+            auto& selected = cache[next++ % cache.size()];
+            selected = {};
+            selected.instructionCount = count;
+            selected.function[0] = static_cast<std::uint32_t>(count << 16) | 0x2078;
+            std::copy_n(words, count * 4, selected.function.begin() + 1);
+            const auto program = std::span(selected.function).first(1 + count * 4);
+            selected.hash = VshDiagnostics::HashXboxFunction(program);
+            selected.screenPosition = VshDiagnostics::WritesScreenPosition(program);
+            selected.declarationTokenCount = metadata->declarationTokenCount;
+            std::copy_n(metadata->declaration.begin(), selected.declarationTokenCount, selected.declaration.begin());
+            selected.enabled = true;
+            metadata = &selected;
+            break;
+        }
+    }
+    g_EmuFixedLayout = {};
     XTL::VshShaderRegistry::SetCurrent(
         metadata != nullptr && metadata->enabled ? metadata : nullptr, "SelectVertexShader");
     EmuApplyActiveTexcoordRemap(metadata);
@@ -17283,6 +17339,28 @@ struct EmuD3DIndexBytes
         return data != nullptr;
     }
 
+    // Without SetIndices, DrawIndexedVertices takes a guest pointer.
+    // With a bound buffer the same parameter is a byte offset.
+    bool AcquireDraw(XTL::X_D3DIndexBuffer* resource, const WORD* indices, UINT count)
+    {
+        if(!count || count > (std::numeric_limits<UINT>::max)() / sizeof(WORD))
+            return false;
+        const UINT bytes = count * sizeof(WORD);
+        if(resource)
+        {
+            const auto offset = reinterpret_cast<std::size_t>(indices);
+            if(!Acquire(resource) || offset > byteSize || bytes > byteSize - offset)
+                return false;
+            data += offset;
+        }
+        else
+        {
+            data = reinterpret_cast<const BYTE*>(indices);
+        }
+        byteSize = bytes;
+        return data && EmuD3DIsReadableRange(data, bytes);
+    }
+
     void Release()
     {
         if(lockedBuffer != nullptr)
@@ -18188,15 +18266,7 @@ static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primiti
     {
         const XTL::VshCpuDeviceState::IndexBinding binding =
             XTL::VshCpuDeviceState::IndexBuffer();
-        const std::size_t byteOffset = reinterpret_cast<std::size_t>(indexData);
-        const std::size_t drawnBytes =
-            static_cast<std::size_t>(vertexCount) * sizeof(WORD);
-        if(!indexBytes.Acquire(binding.resource) ||
-           byteOffset > indexBytes.byteSize ||
-           drawnBytes > indexBytes.byteSize - byteOffset ||
-           (drawnBytes != 0 &&
-            !EmuD3DIsReadableRange(indexBytes.data + byteOffset,
-                                   static_cast<DWORD>(drawnBytes))))
+        if(vertexCount > 65536 || !indexBytes.AcquireDraw(binding.resource, indexData, vertexCount))
         {
             indexBytes.Release();
             return false;
@@ -18205,7 +18275,7 @@ static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primiti
         for(UINT index = 0; index < vertexCount; ++index)
         {
             WORD value = 0;
-            std::memcpy(&value, indexBytes.data + byteOffset + index * sizeof(WORD), sizeof(value));
+            std::memcpy(&value, indexBytes.data + index * sizeof(WORD), sizeof(value));
             indices[index] = value;
         }
         // Released before the draw, as the container lock always was.
@@ -19228,15 +19298,13 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
             XTL::VshCpuDeviceState::Stream(0);
         const XTL::VshCpuDeviceState::IndexBinding indexBinding =
             XTL::VshCpuDeviceState::IndexBuffer();
-        if(streamBinding.resource == nullptr || streamBinding.stride == 0 ||
-           indexBinding.resource == nullptr)
+        if(streamBinding.resource == nullptr || streamBinding.stride == 0)
         {
             static LONG bindWarned = 0;
             if(InterlockedIncrement(&bindWarned) <= 5)
             {
                 EmuWarning("DrawIndexedVertices under the Vulkan render path "
-                           "requires a bound stream-0 vertex buffer and "
-                           "index buffer");
+                           "requires a bound stream-0 vertex buffer");
             }
             EmuSwapFS(); // XBox FS
             return;
@@ -19272,16 +19340,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         }
 
         EmuD3DIndexBytes indexBytes;
-        const std::size_t indexByteOffset =
-            reinterpret_cast<std::size_t>(pIndexData);
-        bool ready = indexBytes.Acquire(indexBinding.resource) &&
-                     indexByteOffset <= indexBytes.byteSize &&
-                     static_cast<std::size_t>(VertexCount) * sizeof(WORD) <=
-                         indexBytes.byteSize - indexByteOffset &&
-                     (VertexCount == 0 ||
-                      EmuD3DIsReadableRange(
-                          indexBytes.data + indexByteOffset,
-                          static_cast<DWORD>(VertexCount) * sizeof(WORD)));
+        bool ready = indexBytes.AcquireDraw(indexBinding.resource, pIndexData, VertexCount);
 
         // Quad list: expand each quad's four indices to two triangles.
         static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
@@ -19303,7 +19362,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
                     for(UINT k = 0; k < 6; ++k)
                     {
                         s_IndexQuadExpand[quad * 6 + k] = reinterpret_cast<const WORD*>(
-                            indexBytes.data + indexByteOffset)[quad * 4 + quadOrder[k]];
+                            indexBytes.data)[quad * 4 + quadOrder[k]];
                     }
                 }
                 drawIndices = s_IndexQuadExpand;
@@ -19315,7 +19374,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
         else if(ready)
         {
             drawIndices =
-                reinterpret_cast<const WORD*>(indexBytes.data + indexByteOffset);
+                reinterpret_cast<const WORD*>(indexBytes.data);
         }
 
         unsigned int drawVertexCount = 0;

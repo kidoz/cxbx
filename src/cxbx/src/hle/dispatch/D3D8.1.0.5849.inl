@@ -1540,6 +1540,16 @@ SOOVPA<11> IDirect3DDevice8_EndPush_1_0_5849 =
     }
 };
 
+SOOVPA<12> IDirect3DDevice8_LoadVertexShaderProgram_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x8B }, { 0x09, 0x55 }, { 0x12, 0x08 }, { 0x1B, 0x56 },
+        { 0x24, 0xC1 }, { 0x2D, 0x10 }, { 0x36, 0x13 }, { 0x3F, 0x24 },
+        { 0x48, 0x1E }, { 0x51, 0x04 }, { 0x5C, 0x89 }, { 0x63, 0x00 }
+    }
+};
+
 OOVPATable D3D8_1_0_5849[] =
 {
     {
@@ -2159,6 +2169,13 @@ OOVPATable D3D8_1_0_5849[] =
         XTL::EmuIDirect3DDevice8_RunVertexStateShader,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_RunVertexStateShader"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_LoadVertexShaderProgram_1_0_5849,
+        XTL::EmuIDirect3DDevice8_LoadVertexShaderProgram,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_LoadVertexShaderProgram"
         #endif
     },
     // IDirect3DDevice8::SelectVertexShader
