@@ -136,6 +136,16 @@ cxbx_yuy2_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_nv2a_presentation = static_library(
+  'cxbx_nv2a_presentation',
+  'src/hle/runtime/nv2a_presentation.cpp',
+  include_directories : cxbx_public_inc,
+)
+cxbx_nv2a_presentation_dep = declare_dependency(
+  link_with : cxbx_nv2a_presentation,
+  include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')],
+)
+
 cxbx_vsh_private_inc = include_directories('src/hw/nv2a/vsh')
 
 cxbx_vsh_components = static_library(
@@ -768,6 +778,7 @@ cxbx_runtime = shared_library(
     cxbx_hle_dispatch_dep,
     cxbx_hle_kernel_dep,
     cxbx_hle_runtime_dep,
+    cxbx_nv2a_presentation_dep,
     cxbx_hle_xapi_dep,
     cxbx_hle_xonline_dep,
     cxbx_hle_xg_dep,

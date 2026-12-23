@@ -53,6 +53,7 @@ namespace xboxkrnl
 #include "core/nv2a_raster.h"
 #include "core/nvnet.h"
 #include "core/title_profiles.h"
+#include "nv2a_presentation.h"
 #include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
@@ -84,7 +85,6 @@ namespace XTL
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <cstdlib>
@@ -6887,13 +6887,6 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         return;
     }
 
-    // Geometry: pitch from the video HAL (else a 640-wide default); height from
-    // the contiguous surface's tracked size (a scanout buffer is width*height*4).
-    ULONG Pitch = g_EmuDisplayPitch != 0 ? g_EmuDisplayPitch : (640u * 4u);
-    ULONG Width = Pitch / 4u;
-    if(Width == 0 || Width > 4096)
-        return;
-
     // Resolve the scanout physical address to a readable host pointer. With the
     // framebuffer in the low Xbox-RAM window, host == physical in the low bits,
     // so the masked PCRTC_START value maps straight back to the host surface.
@@ -6902,15 +6895,14 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     if(Host != 0)
         EmuContiguousBlockBase(Host, &BlockSize);
 
-    ULONG Height = g_EmuNv2aSurfaceState.clipHeight;
-    if(Height == 0)
+    const auto geometry = cxbx::nv2a::Scanout(g_EmuDisplayPitch, g_EmuNv2aSurfaceState.clipHeight, BlockSize);
+    if(!geometry.width)
     {
-        Height = (BlockSize != 0) ? (BlockSize / Pitch) : 480u;
+        return;
     }
-    if(Height == 0)
-        Height = 480u;
-    if(Height > 2048)
-        Height = 2048u;
+    const ULONG Width = geometry.width;
+    const ULONG Height = geometry.height;
+    const ULONG Pitch = geometry.pitch;
 
     ULONG SurfaceSize = Pitch * Height;
     BYTE* Surface = new BYTE[SurfaceSize];
@@ -7052,55 +7044,11 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     delete[] Surface;
 }
 
-// Native push buffers can alternate between the display and smaller
-// render targets. Complete the old color image in guest memory before
-// resolving texture inputs for the next surface or presenting a flip.
-struct EmuNv2aGpuSurface
-{
-    ULONG Host;
-    int Width;
-    int Height;
-    ULONG Pitch;
-    bool Rgb565;
-    bool ClearMirrored = false;
-};
-static EmuNv2aGpuSurface g_EmuNv2aGpuSurface = {};
+static cxbx::nv2a::Presentation g_EmuPresentation(EmuNv2aPushHostSpan, EmuContiguousBlockBase);
 static bool g_EmuNv2aGpuEnabled = false;
 extern "C" bool g_EmuSoulCaliburProfile;
 bool g_EmuSoulCaliburProfile = false;
 static bool g_EmuViewportScaleBakedIn = false;
-
-static void EmuNv2aFlushGpuSurface()
-{
-    auto& S = g_EmuNv2aGpuSurface;
-    if(!S.Host)
-    {
-        return;
-    }
-    unsigned W = 0, H = 0;
-    if(!S.ClearMirrored && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
-       W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
-       EmuNv2aPushHostSpan(S.Host, S.Pitch * H) == S.Host)
-    {
-        if(S.Rgb565)
-        {
-            // Vulkan readback is BGRA8 even when the guest binds a 16-bit
-            // render texture. Never write a 32-bit row into its half pitch.
-            static std::vector<ULONG> Pixels;
-            Pixels.resize(W * H);
-            if(cxbx::d3d8::HostBackendReadFrame(Pixels.data(), W * 4))
-            {
-                std::transform(Pixels.begin(), Pixels.end(), reinterpret_cast<WORD*>(S.Host),
-                               cxbx::nv2a::PackRgb565);
-            }
-        }
-        else
-        {
-            cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(S.Host), S.Pitch);
-        }
-    }
-    S = {};
-}
 
 static bool EmuNv2aGpuTarget(int Width, int Height)
 {
@@ -7112,51 +7060,7 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
     const ULONG Host = EmuNv2aInAliasWindow(Surface.colorOffset)
                            ? EmuContiguousHostFromPhysical(Surface.colorOffset)
                            : Surface.colorOffset;
-    auto& S = g_EmuNv2aGpuSurface;
-    const auto ColorFormat = Surface.format & 0xFu;
-    const auto AaMode = (Surface.format >> 12u) & 0xFu;
-    // AA1 stores two samples per pixel. Render at logical resolution and
-    // keep the guest row stride for the existing scanout resolve.
-    const bool Rgb565 = ColorFormat == 3 && AaMode == 0;
-    const bool Supported = (ColorFormat == 8 || ColorFormat == 4 || Rgb565) &&
-                           Surface.colorPitch == static_cast<ULONG>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u : 4u);
-    if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
-       S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
-    {
-        return true;
-    }
-    EmuNv2aFlushGpuSurface();
-    unsigned W = 0, H = 0;
-    if(!Host || Width <= 0 || Height <= 0 || Width > 4096 || Height > 4096 ||
-       !Supported ||
-       EmuNv2aPushHostSpan(Host, Surface.colorPitch * Height) != Host ||
-       !cxbx::d3d8::HostBackendTargetSize(&W, &H) ||
-       static_cast<unsigned>(Width * Height) > W * H * 2)
-    {
-        return false;
-    }
-    // Clipping changes between the scene and HUD passes. Resizing the
-    // render target on each change would discard the preceding draws.
-    if(Width == static_cast<int>(W) && Height < static_cast<int>(H))
-    {
-        ULONG Size = 0;
-        const ULONG Base = EmuContiguousBlockBase(Host, &Size);
-        if(Base && cxbx::nv2a::IsScanoutBuffer(Size, Host - Base, Surface.colorPitch, H))
-        {
-            Height = static_cast<int>(H);
-        }
-    }
-    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H)
-                    ? nullptr
-                    : reinterpret_cast<void*>(Surface.colorOffset);
-    if(!cxbx::d3d8::HostBackendSetRenderTarget(Key, Width, Height, nullptr, Key) ||
-       !cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) ||
-       Width != static_cast<int>(W) || Height != static_cast<int>(H))
-    {
-        return false;
-    }
-    S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
-    return true;
+    return g_EmuPresentation.Bind(Surface, Host, Width, Height);
 }
 
 static void EmuNv2aPresentColorSurface()
@@ -7168,18 +7072,7 @@ static void EmuNv2aPresentColorSurface()
 
     if(g_EmuNativeVblank)
     {
-        // The synchronous pusher retires flips immediately. Limit native
-        // presentation to one per display tick, skipping elapsed intervals.
-        using Clock = std::chrono::steady_clock;
-        constexpr auto Period = std::chrono::nanoseconds(1'000'000'000 / 60);
-        static auto Next = Clock::now();
-        const auto Now = Clock::now();
-        if(Now < Next)
-        {
-            const auto Delay = std::chrono::ceil<std::chrono::milliseconds>(Next - Now);
-            Sleep(static_cast<DWORD>(Delay.count()));
-        }
-        Next = Now >= Next + Period ? Now + Period : Next + Period;
+        g_EmuPresentation.WaitForFlip();
     }
 
     ULONG Base = EmuNv2aResolveDmaBase(g_EmuNv2aSurfaceState.contextDmaColor);
@@ -7195,7 +7088,7 @@ static void EmuNv2aPresentColorSurface()
     g_EmuNv2aScanoutAddress = EmuContiguousBlockBase(Address, &blockSize) != 0
                                   ? Address
                                   : Address & 0x0FFFFFFF;
-    EmuNv2aFlushGpuSurface();
+    g_EmuPresentation.Flush();
     EmuNv2aResolveAaColorSurface(g_EmuNv2aScanoutAddress);
     EmuNv2aDumpScanout(g_EmuNv2aScanoutAddress);
 
@@ -7557,7 +7450,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
     if(GpuTarget)
     {
         // A clear can precede the first draw after switching from scanout.
-        g_EmuNv2aGpuSurface.ClearMirrored = false;
+        g_EmuPresentation.MarkDraw();
         cxbx::d3d8::HostBackendSetViewport(0, 0, static_cast<float>(Width), static_cast<float>(Height));
         const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
@@ -7632,10 +7525,10 @@ static void EmuNv2aClearSurface(ULONG Flags)
             // A complete color clear is already visible to the guest. Keep
             // the GPU clear for subsequent rendering, but avoid a synchronous
             // readback if the next command switches to another surface.
-            if(GpuTarget && ColorHost == g_EmuNv2aGpuSurface.Host && Mask == 0xFFFFFFFFu &&
+            if(GpuTarget && ColorHost == g_EmuPresentation.Host() && Mask == 0xFFFFFFFFu &&
                MinX == 0 && MinY == 0 && MaxX + 1 == Width && MaxY + 1 == Height)
             {
-                g_EmuNv2aGpuSurface.ClearMirrored = true;
+                g_EmuPresentation.MarkMirroredClear();
             }
         }
 
@@ -11516,7 +11409,7 @@ static void EmuNv2aRasterizeDrawArrays(
     EmuNv2aFillChunk Draw{ Target, &TextureCoordinates, VX, VY, VZ, VW, VC, BeginOp, Count };
     if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
     {
-        g_EmuNv2aGpuSurface.ClearMirrored = false;
+        g_EmuPresentation.MarkDraw();
         EmuNv2aGpuDraw(Draw);
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;

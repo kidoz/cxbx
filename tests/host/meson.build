@@ -34,6 +34,16 @@ if not build_host_asan
   test('host-input-translation', host_input_test)
 endif
 
+host_presentation_test = executable('host_presentation_test', 'nv2a_presentation.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
+  dependencies : cxbx_nv2a_presentation_dep, install : false)
+if build_host_asan
+  test('host-nv2a-presentation', host_presentation_test,
+    env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-nv2a-presentation', host_presentation_test)
+endif
+
 host_yuy2_test = executable(
   'host_yuy2_test',
   'yuy2_conversion.cpp',

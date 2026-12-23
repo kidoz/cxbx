@@ -1,0 +1,125 @@
+#include "nv2a_presentation.h"
+#include "../d3d8/host_backend.h"
+#include "core/nv2a_raster.h"
+
+#include <algorithm>
+#include <windows.h>
+
+namespace cxbx::nv2a
+{
+ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes)
+{
+    pitch = pitch ? pitch : 640u * 4u;
+    const auto width = pitch / 4u;
+    if(!width || width > 4096)
+    {
+        return {};
+    }
+    const auto height = clipHeight ? clipHeight : allocationBytes / pitch;
+    return { width, (std::min)(height ? height : 480u, 2048u), pitch };
+}
+
+// Native push buffers can alternate between the display and smaller
+// render targets. Complete the old color image in guest memory before
+// resolving texture inputs for the next surface or presenting a flip.
+void Presentation::Flush()
+{
+    auto& S = target_;
+    if(!S.Host)
+    {
+        return;
+    }
+    unsigned W = 0, H = 0;
+    if(!S.ClearMirrored && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
+       W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
+       map_(S.Host, S.Pitch * H) == S.Host)
+    {
+        if(S.Rgb565)
+        {
+            // Vulkan readback is BGRA8 even when the guest binds a 16-bit
+            // render texture. Never write a 32-bit row into its half pitch.
+            pixels_.resize(W * H);
+            if(cxbx::d3d8::HostBackendReadFrame(pixels_.data(), W * 4))
+            {
+                std::transform(pixels_.begin(), pixels_.end(), reinterpret_cast<WORD*>(static_cast<std::uintptr_t>(S.Host)),
+                               cxbx::nv2a::PackRgb565);
+            }
+        }
+        else
+        {
+            cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
+        }
+    }
+    S = {};
+}
+
+bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Width, int Height)
+{
+    // A cached target can be taller than a clipped pass, but an empty
+    // rectangle must never be treated as a successful bind.
+    if(Width <= 0 || Height <= 0 || Width > 4096 || Height > 4096)
+    {
+        return false;
+    }
+    auto& S = target_;
+    const auto ColorFormat = Surface.format & 0xFu;
+    const auto AaMode = (Surface.format >> 12u) & 0xFu;
+    // AA1 stores two samples per pixel. Render at logical resolution and
+    // keep the guest row stride for the existing scanout resolve.
+    const bool Rgb565 = ColorFormat == 3 && AaMode == 0;
+    const bool Supported = (ColorFormat == 8 || ColorFormat == 4 || Rgb565) &&
+                           Surface.colorPitch == static_cast<ULONG>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u
+                                                                                                        : 4u);
+    if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
+       S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
+    {
+        return true;
+    }
+    Flush();
+    unsigned W = 0, H = 0;
+    if(!Host || !Supported ||
+       map_(Host, Surface.colorPitch * Height) != Host ||
+       !cxbx::d3d8::HostBackendTargetSize(&W, &H) ||
+       static_cast<unsigned>(Width * Height) > W * H * 2)
+    {
+        return false;
+    }
+    // Clipping changes between the scene and HUD passes. Resizing the
+    // render target on each change would discard the preceding draws.
+    if(Width == static_cast<int>(W) && Height < static_cast<int>(H))
+    {
+        ULONG Size = 0;
+        const ULONG Base = block_(Host, &Size);
+        if(Base && cxbx::nv2a::IsScanoutBuffer(Size, Host - Base, Surface.colorPitch, H))
+        {
+            Height = static_cast<int>(H);
+        }
+    }
+    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H)
+                    ? nullptr
+                    : reinterpret_cast<void*>(static_cast<std::uintptr_t>(Surface.colorOffset));
+    if(!cxbx::d3d8::HostBackendSetRenderTarget(Key, Width, Height, nullptr, Key) ||
+       !cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) ||
+       Width != static_cast<int>(W) || Height != static_cast<int>(H))
+    {
+        return false;
+    }
+    S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
+    return true;
+}
+
+void Presentation::WaitForFlip()
+{
+    // The synchronous pusher retires flips immediately. Limit native
+    // presentation to one per display tick, skipping elapsed intervals.
+    using Clock = std::chrono::steady_clock;
+    constexpr auto Period = std::chrono::nanoseconds(1'000'000'000 / 60);
+    const auto Now = Clock::now();
+    if(Now < next_)
+    {
+        const auto Delay = std::chrono::ceil<std::chrono::milliseconds>(next_ - Now);
+        Sleep(static_cast<DWORD>(Delay.count()));
+    }
+    next_ = Now >= next_ + Period ? Now + Period : next_ + Period;
+}
+} // namespace cxbx::nv2a
