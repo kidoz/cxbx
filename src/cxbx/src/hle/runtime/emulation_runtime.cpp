@@ -4177,7 +4177,8 @@ static bool EmuNv2aSetupSampler(
     ULONG Host = EmuNv2aHostPointer(Address);
     // A validated, tightly packed 32-bit image already has the sampler's
     // layout. Copy it once instead of allocating a second temporary image.
-    constexpr ULONG MaxLinearBytes = 2 * 1024 * 1024;
+    // Include the dashboard's 1280x960 BGRA scene texture.
+    constexpr ULONG MaxLinearBytes = 8 * 1024 * 1024;
     if(!S->Swizzled && S->Kind == 0 && S->SourcePitch == S->Width * sizeof(ULONG) &&
        S->Size <= MaxLinearBytes && Host && EmuNv2aPushHostSpan(Address, S->Size) == Host)
     {
