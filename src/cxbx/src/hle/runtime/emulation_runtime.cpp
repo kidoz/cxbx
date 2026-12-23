@@ -6227,8 +6227,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
     const bool GpuTarget = EmuNv2aGpuTarget(Width, Height);
     if(GpuTarget)
     {
-        // A clear can precede the first draw after switching from scanout.
-        g_EmuPresentation.MarkDraw();
+        // A depth-only clear leaves the color image unchanged.
+        g_EmuPresentation.MarkDraw(Flags >> 4);
         cxbx::d3d8::HostBackendSetViewport(0, 0, static_cast<float>(Width), static_cast<float>(Height));
         const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
@@ -6306,7 +6306,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
             if(GpuTarget && ColorHost == g_EmuPresentation.Host() && Mask == 0xFFFFFFFFu &&
                MinX == 0 && MinY == 0 && MaxX + 1 == Width && MaxY + 1 == Height)
             {
-                g_EmuPresentation.MarkMirroredClear();
+                g_EmuPresentation.MarkMirroredClear(Width, Height);
             }
         }
 
@@ -10187,7 +10187,7 @@ static void EmuNv2aRasterizeDrawArrays(
     EmuNv2aFillChunk Draw{ Target, &TextureCoordinates, VX, VY, VZ, VW, VC, BeginOp, Count };
     if(GpuTarget && BeginOp >= 5 && BeginOp <= 10)
     {
-        g_EmuPresentation.MarkDraw();
+        g_EmuPresentation.MarkDraw(g_EmuNv2aRenderState.colorWriteMask);
         EmuNv2aGpuDraw(Draw);
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;

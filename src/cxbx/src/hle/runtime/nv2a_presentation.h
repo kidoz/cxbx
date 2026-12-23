@@ -29,8 +29,16 @@ class Presentation
     bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height);
     void Flush();
     void WaitForFlip();
-    void MarkDraw() { target_.ClearMirrored = false; }
-    void MarkMirroredClear() { target_.ClearMirrored = true; }
+    void MarkDraw(unsigned colorMask)
+    {
+        if(colorMask & 15u)
+            target_.colorDirty = true;
+    }
+    void MarkMirroredClear(int width, int height)
+    {
+        if(width == target_.Width && height == target_.Height)
+            target_.colorDirty = false;
+    }
     [[nodiscard]] Address Host() const { return target_.Host; }
 
   private:
@@ -41,7 +49,7 @@ class Presentation
         int Height;
         Address Pitch;
         bool Rgb565;
-        bool ClearMirrored = false;
+        bool colorDirty = false;
     };
     Target target_{};
     MapSpan map_;

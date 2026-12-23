@@ -85,14 +85,15 @@ int main()
     {
         return 2;
     }
-    presenter.MarkMirroredClear();
+    presenter.MarkMirroredClear(640, 480);
     presenter.Flush();
     if(readbacks || presenter.Host() || !presenter.Bind(surface, base, 640, 480))
     {
         return 3;
     }
-    presenter.MarkMirroredClear();
-    presenter.MarkDraw();
+    presenter.MarkMirroredClear(640, 480);
+    presenter.MarkDraw(0xFu);
+    presenter.MarkMirroredClear(640, 300);
     surface.colorPitch = 320 * 4;
     surface.colorOffset = 0x4000000;
     if(!presenter.Bind(surface, base, 320, 240) || key != surface.colorOffset ||
@@ -100,10 +101,25 @@ int main()
     {
         return 4;
     }
+    presenter.MarkDraw(1);
     presenter.Flush();
     if(readbacks != 2 || readPitch != 1280 || presenter.Bind(surface, base + bytes, 320, 240))
     {
         return 5;
     }
+    // Binding, depth-only writes and a completely mirrored color clear
+    // must all preserve guest RAM without a GPU round trip.
+    if(!presenter.Bind(surface, base, 320, 240))
+        return 6;
+    presenter.MarkDraw(0);
+    presenter.Flush();
+    if(readbacks != 2 || !presenter.Bind(surface, base, 320, 240))
+        return 7;
+    presenter.MarkDraw(15);
+    presenter.MarkMirroredClear(320, 240);
+    presenter.MarkDraw(0);
+    presenter.Flush();
+    if(readbacks != 2)
+        return 8;
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }

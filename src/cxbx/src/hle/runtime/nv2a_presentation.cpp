@@ -30,7 +30,7 @@ void Presentation::Flush()
         return;
     }
     unsigned W = 0, H = 0;
-    if(!S.ClearMirrored && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
+    if(S.colorDirty && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
        W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
        map_(S.Host, S.Pitch * H) == S.Host)
     {
