@@ -13,12 +13,17 @@ int main()
     constexpr auto underground = Resolve(0x45410047u, true);
     constexpr auto snk = Resolve(0x534E0004u, true);
     constexpr auto snkD3D = Resolve(0x534E0006u, true);
+    constexpr auto dashboard = Resolve(0xFFFE0000u, true);
+    static_assert(dashboard.sharedRam && dashboard.nativeD3D && dashboard.nativeGpu && dashboard.bakedViewport);
+    static_assert(Resolve(0xFFFE0000u, false) == Profile{});
     static_assert(burnout.sharedRam && burnout.contiguousAlias && burnout.nativeVblank && burnout.nativeGpu);
     static_assert(whiteOut.sharedRam && !whiteOut.nativeVblank && whiteOut.whiteOut);
     static_assert(!soul.sharedRam && soul.contiguousAlias && soul.bakedViewport && soul.soulCalibur);
     static_assert(underground.nativeD3D && underground.nativeGpu && !underground.contiguousAlias);
     static_assert(snk.snk && !snk.nativeD3D && snkD3D.snk && snkD3D.nativeD3D && !snkD3D.nativeGpu);
     constexpr auto truckers = Resolve(0x454D0002u, true);
+    static_assert(Resolve(0x53450086u, true) == Profile{.sharedRam = true, .singleCpu = true});
+    static_assert(Resolve(0x53450086u, false) == Profile{});
     static_assert(soul.singleCpu && truckers.singleCpu && truckers.lockableArgbTargets);
     static_assert(!soul.lockableArgbTargets && !Resolve(0x454D0002u, false).lockableArgbTargets);
     static_assert(!burnout.singleCpu && !Resolve(0x454D0002u, false).singleCpu);

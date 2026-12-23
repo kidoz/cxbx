@@ -34,21 +34,28 @@ struct Profile
     const bool whiteOut = id == 0x4B4E0001u;
     const bool truckers = id == 0x454D0002u;
     const bool burnout3 = id == 0x4541005Bu;
-    const bool sharedRam = whiteOut || burnout3;
-    const bool alias = sharedRam || soulCalibur;
+    // Shadow the Hedgehog reads disc data directly into the physical RAM
+    // view. Host file I/O needs mapped pages even when D3D runs through HLE.
+    const bool shadow = id == 0x53450086u;
+    // The dashboard builds meshes directly in physical RAM. Its native
+    // D3DX release path must own the buffers created by the D3D library.
+    const bool dashboard = id == 0xFFFE0000u;
+    const bool alias = whiteOut || burnout3 || soulCalibur;
     // Underground submits commands through native CDevice::KickOff.
-    const bool gpu = alias || id == 0x45410047u;
+    const bool gpu = alias || id == 0x45410047u || dashboard;
     return {
-        .sharedRam = sharedRam,
+        .sharedRam = whiteOut || burnout3 || shadow || dashboard,
         .contiguousAlias = alias,
-        .bakedViewport = alias,
+        // Dashboard fixed-function overlays already use pixel coordinates.
+        // The preceding vertex program leaves its viewport scale in Kelvin.
+        .bakedViewport = alias || dashboard,
         .nativeVblank = burnout3,
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
-        .singleCpu = soulCalibur || truckers,
+        .singleCpu = soulCalibur || truckers || shadow,
         .lockableArgbTargets = truckers,
     };
 }

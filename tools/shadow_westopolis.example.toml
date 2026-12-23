@@ -1,0 +1,50 @@
+# Copy beside a games directory with the original extracted disc files.
+# Timing starts at controller initialization. Allow the story movie to finish
+# even if the screen goes black. Adjust the captures for host speed.
+[[scenario]]
+name = "shadow-westopolis"
+review_goal = "Check the descent, street movement, jumping, pause and resume in Westopolis."
+title_id = "53450086"
+xbe = "games/shadow/default.xbe"
+seconds = 240
+shots = 0
+repeat = 1
+record_pad = true
+expect = "deadline"
+env = { CXBX_KEYBOARD_PAD = "1" }
+visual_frames = [990, 1200, 8700, 9100, 9600, 10000, 10400, 10800, 11000, 11400, 11700, 12000, 12300, 12700, 12900, 13200]
+checkpoints = ["timed input injection active", "timed input frame=31 "]
+input = [
+    [9500, 16],
+    [9800, 0],
+    [11400, 0, 255],
+    [11700, 0],
+    [13300, 16],
+    [13600, 0],
+    [15200, 0, 255],
+    [15500, 0],
+    [17100, 16],
+    [17400, 0],
+    [19000, 0, 255],
+    [19300, 0],
+    [20900, 0, 255],
+    [21200, 0],
+    [22800, 0, 255],
+    [23100, 0],
+    [144000, 0, 255],
+    [144300, 0],
+    [150000, 0, 255],
+    [150300, 0],
+    [188000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [196000, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [196400, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [200000, 0],
+    [203000, 16],
+    [203400, 0],
+    [210000, 16],
+    [210400, 0],
+    [213000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [219000, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [219400, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [233000, 0],
+]
