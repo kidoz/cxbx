@@ -389,6 +389,56 @@ class ScriptTests(unittest.TestCase):
             self.assertEqual(recording.frames, 1)
             self.assertEqual(recording.format, audio_level.AudioFormat(2, 48000, "h"))
 
+    def test_process_tones_follow_only_the_launched_guest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            probe = root / "probes/example"
+            (probe / "bin").mkdir(parents=True)
+            (probe / "probe.toml").write_text('[[audio_tone]]\nname = "ref"\nhz = 1000\n')
+            adapter = xtest.CxbxAdapter(
+                {
+                    "paths": {"suite_dir": temp},
+                    "emulator": {
+                        "cxbx": {"exe": "launcher.exe", "build_dir": temp, "run_args": []}
+                    },
+                }
+            )
+            with (
+                patch.object(xtest.subprocess, "Popen") as launch,
+                patch.object(xtest, "child_guest_pid", return_value=321) as find,
+                patch.object(xtest, "ProcessRecorder") as capture,
+                patch.object(xtest, "Recorder") as endpoint,
+            ):
+                proc = launch.return_value
+                proc.pid = 123
+                proc.wait.return_value = proc.poll.return_value = 0
+                capture.return_value.stop.return_value = audio_level.Recording(
+                    audio_level.AudioFormat(2, 48000, "h"), bytes(48000 * 4)
+                )
+
+                def run() -> list[str]:
+                    result, lines = xtest.run_with_audio(
+                        adapter, "example", 25, None, root, audio_source="process"
+                    )
+                    self.assertEqual(result.exit_code, 0)
+                    return lines
+
+                self.assertEqual(run(), ["AUDIO segments expect=1 got=0 FAIL"])
+                find.assert_called_once_with(123, timeout=5)
+                capture.assert_called_once_with(root / "tests/host/process_loopback.exe", 321)
+                capture.return_value.start.assert_called_once()
+                capture.return_value.stop.assert_called_once()
+                capture.return_value.start.side_effect = audio_level.AudioCaptureError(
+                    "unavailable"
+                )
+                self.assertEqual(run(), ["AUDIO capture FAIL: unavailable"])
+                find.return_value = None
+                self.assertEqual(run(), ["AUDIO capture FAIL: guest process not found"])
+                self.assertEqual(launch.call_count, 3)
+                capture.return_value.stop.assert_called_once()
+                endpoint.assert_not_called()
+                self.assertFalse((probe / "bin/audio.wav").exists())
+
     def test_audio_tone_tables_are_checked_against_the_recording(self) -> None:
         run = lambda name, timeout, env: xtest.RunResult(Path("t"), Path("l"), 0, False)  # noqa: E731
         adapter = SimpleNamespace(run=run)

@@ -40,12 +40,14 @@ if str(TOOLS_DIR) not in sys.path:
 
 from audio_level import (  # noqa: E402
     AudioCaptureError,
+    ProcessRecorder,
     parse_tone_expectations,
 )
 from audio_level import IsolatedRecorder as Recorder  # noqa: E402
 from audio_level import check_tones as check_audio_tones  # noqa: E402
 from audio_level import failed as audio_failed  # noqa: E402
 from launch_temp import launch_directory  # noqa: E402
+from run_title import child_guest_pid  # noqa: E402
 from tool_config import (  # noqa: E402
     config_path_value,
     repo_root,
@@ -258,7 +260,14 @@ class CxbxAdapter:
         self.ecfg = cfg["emulator"]["cxbx"]
         self.suite_dir = Path(cfg["paths"]["suite_dir"])
 
-    def run(self, name: str, timeout: int, extra_env: dict[str, str] | None = None) -> RunResult:
+    def run(
+        self,
+        name: str,
+        timeout: int,
+        extra_env: dict[str, str] | None = None,
+        *,
+        on_launch: Callable[[int, float], None] | None = None,
+    ) -> RunResult:
         bindir = self.suite_dir / "probes" / name / "bin"
         xbe = bindir / "default.xbe"
         log = bindir / "run.log"
@@ -285,7 +294,10 @@ class CxbxAdapter:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         try:
-            code = p.wait(timeout=timeout)
+            deadline = time.monotonic() + timeout
+            if on_launch is not None:
+                on_launch(p.pid, deadline)
+            code = p.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
@@ -341,6 +353,7 @@ def run_with_audio(
     runtime_env: dict[str, str] | None,
     suite_dir: Path,
     keep_audio: bool = False,
+    audio_source: str = "endpoint",
 ) -> tuple[RunResult, list[str]]:
     """One emulator run, recorded when the probe states what must be heard.
 
@@ -354,31 +367,53 @@ def run_with_audio(
         return adapter.run(name, timeout, runtime_env), [f"AUDIO config FAIL: {error}"]
     if not tables:
         return adapter.run(name, timeout, runtime_env), []
-    # Opening the endpoint happens here, before the launch: a machine without
-    # one fails the probe's audio rather than its guest checks.
-    try:
-        recorder = Recorder()
-        recorder.start()
-    except AudioCaptureError as error:
-        return adapter.run(name, timeout, runtime_env), [f"AUDIO capture FAIL: {error}"]
+    recorder: Recorder | ProcessRecorder | None = None
     lines: list[str] = []
-    try:
-        result = adapter.run(name, timeout, runtime_env)
-    finally:
+    if audio_source == "endpoint":
+        # Open the shared endpoint before the guest can start playing.
         try:
-            recording = recorder.stop()
+            recorder = Recorder()
+            recorder.start()
         except AudioCaptureError as error:
-            lines = [f"AUDIO capture FAIL: {error}"]
-        else:
-            if keep_audio:
+            return adapter.run(name, timeout, runtime_env), [f"AUDIO capture FAIL: {error}"]
+
+    try:
+        if audio_source == "process" and isinstance(adapter, CxbxAdapter):
+            helper = Path(adapter.ecfg["build_dir"]) / "tests/host/process_loopback.exe"
+
+            def attach(parent: int, deadline: float) -> None:
+                nonlocal recorder
+                guest = child_guest_pid(parent, timeout=min(timeout, 5))
+                if guest is None:
+                    lines.append("AUDIO capture FAIL: guest process not found")
+                    return
                 try:
-                    recording.write_wav(suite_dir / "probes" / name / "bin" / "audio.wav")
-                except OSError as error:
-                    print(f"Could not retain audio for {name}: {error}", file=sys.stderr)
+                    capture = ProcessRecorder(helper, guest)
+                    capture.start(timeout=max(0.01, min(10.0, deadline - time.monotonic())))
+                    recorder = capture
+                except AudioCaptureError as error:
+                    lines.append(f"AUDIO capture FAIL: {error}")
+
+            result = adapter.run(name, timeout, runtime_env, on_launch=attach)
+        else:
+            result = adapter.run(name, timeout, runtime_env)
+    finally:
+        if recorder is not None:
             try:
-                lines = check_audio_tones(recording, expectations)
-            except (TypeError, ValueError) as error:
-                lines = [f"AUDIO check FAIL: {error}"]
+                recording = recorder.stop()
+            except AudioCaptureError as error:
+                lines.append(f"AUDIO capture FAIL: {error}")
+    if recorder is None or lines:
+        return result, lines or ["AUDIO capture FAIL: guest capture did not start"]
+    if keep_audio:
+        try:
+            recording.write_wav(suite_dir / "probes" / name / "bin" / "audio.wav")
+        except OSError as error:
+            print(f"Could not retain audio for {name}: {error}", file=sys.stderr)
+    try:
+        lines = check_audio_tones(recording, expectations)
+    except (TypeError, ValueError) as error:
+        lines = [f"AUDIO check FAIL: {error}"]
     return result, lines
 
 
@@ -793,6 +828,12 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
     names = args.probe or discover_probes(suite_dir)
     adapter = make_adapter(cfg, args)
     timeout = args.timeout or cfg["emulator"].get("cxbx", {}).get("timeout", 25)
+    audio_source = getattr(args, "audio_source", "endpoint")
+    if audio_source == "process" and (
+        not isinstance(adapter, CxbxAdapter) or not adapter.ecfg.get("build_dir")
+    ):
+        print("--audio-source process requires the cxbx adapter and build_dir", file=sys.stderr)
+        return 2
     if args.host_channel and args.emulator != "cxbx":
         print("--host-channel currently requires the cxbx adapter", file=sys.stderr)
         return 2
@@ -846,6 +887,7 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
                     runtime_env,
                     suite_dir,
                     getattr(args, "keep_audio", False),
+                    audio_source,
                 )
                 res = ProbeResult(name)
                 if rr.trace_path and Path(rr.trace_path).exists():
@@ -1057,9 +1099,15 @@ def main() -> int:
         help="print decoded host-channel captures after the report",
     )
     r.add_argument(
+        "--audio-source",
+        choices=("endpoint", "process"),
+        default="endpoint",
+        help="capture the default output mix or only the launched Cxbx guest",
+    )
+    r.add_argument(
         "--keep-audio",
         action="store_true",
-        help="retain the full endpoint mix as a WAV for tone probes",
+        help="retain the selected audio source as a WAV for tone probes",
     )
     r.set_defaults(func=cmd_run)
 

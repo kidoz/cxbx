@@ -154,14 +154,18 @@ balance_db = [-120.0, -20.0]   # optional: right minus left in dB (balance_tol, 
 The runner uses a separate helper process for WASAPI loopback. A failed
 helper fails that probe's audio checks and the suite continues. The helper
 allows up to 10 seconds for the endpoint to open before the guest starts.
-The runner records the default render endpoint around the
+The standard mode records the default render endpoint around the
 emulator run, splits the recording on silence and matches the sounds to the
 tables in order: an extra or missing sound fails, as does a sound that is not
 its tone (reported like image goldens, and in the JUnit output). Only `xtest run --keep-audio`
-retains the endpoint mix as `probes/<name>/bin/audio.wav`. Play each sound for at least 150 ms
+retains the selected recording as `probes/<name>/bin/audio.wav`. Play each sound for at least 150 ms
 and leave at least 150 ms of silence between sounds. Loopback carries every
 sound on the endpoint, so audio from another application during the run shows
-up as an extra sound. `tools/audio_level.py` measures the endpoint by hand:
+up as an extra sound. To isolate the launched guest on supported Windows
+builds, use [`xtest run --audio-source process`](../../tools/xtest/README.md#configuration--toolsconfigtoml).
+The runner checks the same tone tables for either source.
+
+`tools/audio_level.py` measures the endpoint by hand:
 
 ```powershell
 uv run python tools/audio_level.py --seconds 10 --wav out.wav --out levels.json

@@ -50,11 +50,26 @@ clean CXBX exits get a retry. Custom adapters retain their trace-based verdict.
 
 Each attempt gets a separate temporary directory. On timeout, the runner
 stops its own launcher. Closing the launcher closes the guest job. Legacy
-`kill_names` settings are ignored. Tone checks use the entire audio endpoint
-mix, which can include other applications. Only `run --keep-audio` saves it.
-A separate helper owns endpoint capture. It sends PCM through a pipe and
-exits after each recording. If activation fails or the helper terminates
-early, the audio check fails and the guest verdict is still reported.
+`kill_names` settings are ignored. Tone checks use the default Windows
+endpoint mix unless a different source is requested. That mix includes
+other applications. Only `run --keep-audio` saves the selected recording.
+
+To check the guest while another application is playing sound, use
+
+```powershell
+uv run python tools/xtest/xtest.py run --all --audio-source process --no-build --timeout 45
+```
+
+This mode requires the Cxbx adapter, a configured `build_dir` and
+[Windows process loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+on build 20348 or later. Meson builds `tests/host/process_loopback.exe`
+when the SDK provides `audioclientactivationparams.h`. The runner finds
+the guest by launcher PID and image name. Attachment counts against the
+probe timeout and can miss the beginning of a sound that starts immediately.
+
+Both sources use the same tone checks. Failure to attach, activate or
+finish the requested recording fails the audio check. The guest verdict
+is still reported. Process capture never switches to the endpoint mix.
 
 ## CI — the `gate` command
 
