@@ -43,6 +43,7 @@ namespace xboxkrnl
 };
 
 #include "emulation_runtime.h"
+#include "../runtime/runtime_options.h"
 #include "core/vertex_shader_translator.h"
 #include "vsh_decoder.h"
 #include "vsh_decoder_internal.h"
@@ -8685,7 +8686,10 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         s_RenderResourceGate = EmuD3DEnvironmentEnabled("CXBX_NO_RT_TEXTURES") ? 0 : 1;
     // LIN_AL8 is uploaded through LockRect. A host render target would
     // reject the lock and the guest would lose access to its byte plane.
-    const bool bWantRenderTarget = s_RenderResourceGate && Format != 0x1B &&
+    // Big Mutha Truckers fills its one-level swizzled ARGB targets by CPU.
+    // Keep those lockable without changing depth or other color formats.
+    const bool cpuUpload = Format == 0x06 && Levels == 1 && cxbx::runtime::Current().profile.lockableArgbTargets;
+    const bool bWantRenderTarget = s_RenderResourceGate && Format != 0x1B && !cpuUpload &&
                                    (Usage & static_cast<DWORD>(D3DUSAGE_RENDERTARGET)) != 0;
     const bool bWantDepthStencil = s_RenderResourceGate &&
                                    (Usage & static_cast<DWORD>(D3DUSAGE_DEPTHSTENCIL)) != 0;

@@ -7491,7 +7491,8 @@ static DWORD WINAPI PCSTProxy(
 
     delete iPCSTProxyParam;
 
-    if(cxbx::runtime::Current().profile.soulCalibur)
+    const auto& profile = cxbx::runtime::Current().profile;
+    if(profile.singleCpu)
     {
         // The movie decoder and loader exchange state assuming a single
         // Xbox CPU. Serialize guest threads only, leaving host workers free.
@@ -7501,6 +7502,9 @@ static DWORD WINAPI PCSTProxy(
         {
             SetThreadAffinityMask(GetCurrentThread(), Available & (0u - Available));
         }
+    }
+    if(profile.soulCalibur)
+    {
         // The 5455 idle routine increments a counter until shutdown. Its
         // guest priority is otherwise lost in KeSetBasePriorityThread.
         if(StartContext1 == 0x00109E70u)

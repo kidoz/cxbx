@@ -18,6 +18,10 @@ int main()
     static_assert(!soul.sharedRam && soul.contiguousAlias && soul.bakedViewport && soul.soulCalibur);
     static_assert(underground.nativeD3D && underground.nativeGpu && !underground.contiguousAlias);
     static_assert(snk.snk && !snk.nativeD3D && snkD3D.snk && snkD3D.nativeD3D && !snkD3D.nativeGpu);
+    constexpr auto truckers = Resolve(0x454D0002u, true);
+    static_assert(soul.singleCpu && truckers.singleCpu && truckers.lockableArgbTargets);
+    static_assert(!soul.lockableArgbTargets && !Resolve(0x454D0002u, false).lockableArgbTargets);
+    static_assert(!burnout.singleCpu && !Resolve(0x454D0002u, false).singleCpu);
     static_assert(Resolve(0, true) == Profile{});
     static_assert(Resolve(0x4541005Bu, false) == Profile{});
     using namespace cxbx::runtime::alias;
