@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //
-// Exercise clock, debugger notification, string and interrupt contracts.
+// Exercise clock, IDE queue, debugger notification, string and interrupt contracts.
 
 #include "xtrace.h"
 #include <windows.h>
@@ -40,6 +40,14 @@ int main(void)
     DWORD k2 = KeTickCount;
     xt_ev("tickcount k1=%lu k2=%lu", (unsigned long)k1, (unsigned long)k2);
     xt_check_bool("ke.tickcount_monotonic", 1, k2 >= k1);
+
+    // Ordinal 357 is inline data. An idle channel still has a circular list.
+    const KDEVICE_QUEUE* queue = &IdexChannelObject.DeviceQueue;
+    const LIST_ENTRY* head = &queue->DeviceListHead;
+    xt_check_u32("idex.queue_type", 0x14, queue->Type);
+    xt_check_u32("idex.queue_size", 12, queue->Size);
+    xt_check_bool("idex.queue_forward", 1, head->Flink == head);
+    xt_check_bool("idex.queue_backward", 1, head->Blink == head);
 
     // --- RtlEqualString ------------------------------------------------------
     // Build ANSI_STRINGs by hand to avoid depending on RtlInitAnsiString.

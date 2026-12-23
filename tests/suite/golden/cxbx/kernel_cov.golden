@@ -3,6 +3,10 @@
 CHK ke.systime_nonzero PASS
 CHK ke.systime_monotonic PASS
 CHK ke.tickcount_monotonic PASS
+CHK idex.queue_type PASS
+CHK idex.queue_size PASS
+CHK idex.queue_forward PASS
+CHK idex.queue_backward PASS
 CHK dbg.symbols_returned PASS
 CHK rtl.equalstring_eq PASS
 CHK rtl.equalstring_ne PASS
@@ -11,4 +15,4 @@ CHK rtl.comparemem_first8 PASS
 CHK ke.interrupt_mode PASS
 CHK ke.interrupt_count PASS
 CHK ke.interrupt_guard PASS
-#result kernel_cov verdict=PASS checks=11 fail=0
+#result kernel_cov verdict=PASS checks=15 fail=0

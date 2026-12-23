@@ -198,6 +198,22 @@ static std::map<std::string, PVOID> g_EmuNamedObjects;
 static PVOID g_EmuPsThreadNotifyRoutines[8] = {};
 static ULONG g_EmuPsThreadNotifyRoutineCount = 0;
 
+// Ordinal 357 exposes the channel itself. Guest cancellation code walks the
+// IRP list directly, even though host file I/O never queues a guest IRP.
+struct EmuIdexChannel
+{
+    UCHAR ChannelState[0x20]{};
+    ULONG CurrentIrp{};
+    SHORT QueueType{0x14};
+    UCHAR QueueSize{0x0C};
+    BOOLEAN Busy{};
+    xboxkrnl::LIST_ENTRY DeviceListHead{&DeviceListHead, &DeviceListHead};
+    UCHAR DmaAndInterruptState[0xD4]{};
+};
+
+static_assert(offsetof(EmuIdexChannel, DeviceListHead) == 0x28);
+static_assert(sizeof(EmuIdexChannel) == 0x104);
+
 extern "C"
 {
     ULONG g_EmuObpObjectHandleTable[4] = {};
@@ -232,7 +248,7 @@ extern "C"
         0x01, 0x00, 0x01, 0x00,
         0xC7
     };
-    ULONG g_EmuIdexChannelObject[16] = {};
+    constinit EmuIdexChannel g_EmuIdexChannelObject{};
 }
 
 static constexpr ULONG g_EmuHalTrayState = cxbx::hw::ConsoleSmbus::TrayState;
