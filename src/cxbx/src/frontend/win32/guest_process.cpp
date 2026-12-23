@@ -307,7 +307,8 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     }
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
-    const bool shared_ram = title_id == cxbx::titles::WhiteOut && !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0);
+    const bool shared_ram = (title_id == cxbx::titles::WhiteOut || title_id == cxbx::titles::Burnout3) &&
+                            !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0);
     if(shared_ram)
     {
         map_ram_views(pi.hProcess, reserveBase, reserveSize);

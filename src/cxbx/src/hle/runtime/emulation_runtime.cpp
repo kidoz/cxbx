@@ -82,7 +82,9 @@ namespace XTL
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <cstdlib>
@@ -151,6 +153,7 @@ extern "C" void EmuApuStartVoiceThread(bool EnableByDefault); // kernel_emulatio
 extern "C" void EmuStartTimerDpcThread();                     // kernel_emulation.cpp: due-time KeSetTimer DPC dispatch
 extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alignment);
 extern "C" bool g_EmuUseContiguousAlias;
+extern "C" bool g_EmuNativeVblank;
 extern "C" ULONG g_EmuDsoundApuContextTable;
 static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe::Header* pXbeHeader);
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count);
@@ -2715,8 +2718,14 @@ static ULONG EmuNv2aPendingPmcInterrupts()
 // display ISR, which reads these pending bits, acks them, and queues the DPC
 // that unblocks D3D's BlockUntilVerticalBlank -- letting a natively-running XDK
 // title (e.g. NestopiaX 1.3) advance from render-state init into its frame loop.
+// The XDK display ISR samples bit 5 of port 0x80C0 for field parity.
+// Publish one toggle per blank, stable across repeated reads. The bit
+// carries no other state between the display and guest threads.
+static std::atomic<BYTE> g_EmuDisplayField{ 0 };
+
 extern "C" void EmuNv2aRaiseVblank()
 {
+    g_EmuDisplayField.fetch_xor(0x20, std::memory_order_relaxed);
     ULONG Intr = EmuNv2aCachedRegister(NV_PCRTC_INTR_0, 0);
     EmuNv2aStoreRegister(NV_PCRTC_INTR_0, Intr | EmuNv2aPcrtcIntrVblank);
 }
@@ -7122,6 +7131,22 @@ static void EmuNv2aPresentColorSurface()
     if(g_EmuNv2aSurfaceState.colorOffset == 0)
     {
         return;
+    }
+
+    if(g_EmuNativeVblank)
+    {
+        // The synchronous pusher retires flips immediately. Limit native
+        // presentation to one per display tick, skipping elapsed intervals.
+        using Clock = std::chrono::steady_clock;
+        constexpr auto Period = std::chrono::nanoseconds(1'000'000'000 / 60);
+        static auto Next = Clock::now();
+        const auto Now = Clock::now();
+        if(Now < Next)
+        {
+            const auto Delay = std::chrono::ceil<std::chrono::milliseconds>(Next - Now);
+            Sleep(static_cast<DWORD>(Delay.count()));
+        }
+        Next = Now >= Next + Period ? Now + Period : Next + Period;
     }
 
     ULONG Base = EmuNv2aResolveDmaBase(g_EmuNv2aSurfaceState.contextDmaColor);
@@ -12923,7 +12948,8 @@ static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
         switch(Instruction[0])
         {
             case 0xEC:
-                EmuSetContextByteRegister(e->ContextRecord, 0, 0);
+                EmuSetContextByteRegister(e->ContextRecord, 0,
+                                          Port == 0x80C0 ? g_EmuDisplayField.load(std::memory_order_relaxed) : 0);
                 e->ContextRecord->Eip += 1;
                 if(EmuMmioTraceEnabled())
                 {
@@ -16629,13 +16655,18 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         soulCalibur = profilesEnabled && titleId == 0x4E4D0003u;
         g_EmuSoulCaliburProfile = soulCalibur;
         const bool whiteOut = profilesEnabled && titleId == cxbx::titles::WhiteOut;
-        g_EmuViewportScaleBakedIn = soulCalibur || whiteOut;
-        g_EmuUseContiguousAlias = soulCalibur || whiteOut;
+        // Burnout 3 allocates its push buffer after the low RAM window fills.
+        // Native D3D submits the low 28 bits of that allocation to PFIFO.
+        const bool burnout3 = profilesEnabled && titleId == cxbx::titles::Burnout3;
+        // Native XMV schedules frames against the display ISR's field count.
+        g_EmuNativeVblank = burnout3;
+        g_EmuViewportScaleBakedIn = soulCalibur || whiteOut || burnout3;
+        g_EmuUseContiguousAlias = soulCalibur || whiteOut || burnout3;
         if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
         {
             SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
         }
-        const bool nativeGpu = underground || soulCalibur || whiteOut;
+        const bool nativeGpu = underground || soulCalibur || whiteOut || burnout3;
         const bool nativeD3D = (snkProfile && titleId == 0x534E0006u) || nativeGpu;
         char gpu[8] = {};
         g_EmuNv2aGpuEnabled =

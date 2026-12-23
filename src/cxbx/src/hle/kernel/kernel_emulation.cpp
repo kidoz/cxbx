@@ -6118,6 +6118,16 @@ extern "C" int EmuNv2aRenderStarted();
 
 static const ULONG EmuDisplayInterruptLevel = 3;
 static bool g_EmuVblankThreadStarted = false;
+extern "C" bool g_EmuNativeVblank;
+bool g_EmuNativeVblank = false;
+
+static bool EmuNativeVblankEnabled()
+{
+    char value[8] = {};
+    return GetEnvironmentVariableA("CXBX_ENABLE_VBLANK", value, sizeof(value)) != 0
+               ? value[0] != '0'
+               : g_EmuNativeVblank;
+}
 
 extern "C" void EmuD3DVerticalBlankTick();
 
@@ -6130,7 +6140,7 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
 
     // Native display ISRs still require driver state that HLE may lack.
     // Registering a D3D callback alone must never opt into that path.
-    const bool nativeInterrupts = getenv("CXBX_ENABLE_VBLANK") != nullptr;
+    const bool nativeInterrupts = EmuNativeVblankEnabled();
     for(;;)
     {
         // Align to the same 60 Hz clock as GetDisplayFieldStatus. If a
@@ -6901,9 +6911,10 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
     printf("EmuKrnl (0x%lX): KeConnectInterrupt interrupt=0x%.08lX level=0x%lX connected=%lu.\n",
            GetCurrentThreadId(), (ULONG)InterruptObject, Level, (ULONG)Connected);
 
-    if(Connected && Interrupt->BusInterruptLevel == EmuDisplayInterruptLevel &&
-       getenv("CXBX_ENABLE_VBLANK") != nullptr)
+    if(Connected && Interrupt->BusInterruptLevel == EmuDisplayInterruptLevel && EmuNativeVblankEnabled())
+    {
         EmuStartVblankThread();
+    }
 
     if(Connected && Level == EmuNvnetInterruptLevel)
         EmuStartNvnetIrqThread();
