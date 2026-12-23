@@ -85,15 +85,16 @@ jobs:
           BASE_REVISION: ${{ steps.comparison.outputs.base_revision }}
         run: |
           $formatDiff = & git clang-format --diff $env:BASE_REVISION HEAD
-          if ($LASTEXITCODE -ne 0) {
-              throw "git clang-format failed with exit code $LASTEXITCODE"
-          }
+          $formatExit = $LASTEXITCODE
           $formatText = $formatDiff -join [Environment]::NewLine
           if ($formatText) {
               Write-Output $formatText
           }
           if ($formatText -match '(?m)^diff --git ') {
               throw 'Changed C/C++ lines are not clang-formatted.'
+          }
+          if ($formatExit -ne 0) {
+              throw "git clang-format failed with exit code $formatExit"
           }
 
       - name: Configure canonical Win32 build

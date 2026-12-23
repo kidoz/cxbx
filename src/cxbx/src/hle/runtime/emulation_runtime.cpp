@@ -10133,7 +10133,8 @@ static void EmuNv2aRasterizeDrawArrays(
         Pixels.resize(static_cast<size_t>(PitchPx) * Height);
         auto* Packed = reinterpret_cast<WORD*>(SurfaceHost);
         std::transform(Packed, Packed + Pixels.size(), Pixels.begin(),
-                       [](WORD Pixel) { return EmuNv2aUnpackTexel(Pixel, 1); });
+                       [](WORD Pixel)
+                       { return EmuNv2aUnpackTexel(Pixel, 1); });
         Draw.Target.Color = Pixels.data();
         Triangles = EmuNv2aRasterizeFill(Draw);
         std::transform(Pixels.begin(), Pixels.end(), Packed, cxbx::nv2a::PackRgb565);
