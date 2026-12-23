@@ -387,6 +387,8 @@ class ProbeResult:
         self.diff = ""
         self.trace_text = ""
         self.timed_out = False
+        self.exit_code: int | None = None
+        self.process_error = ""
         self.host_trace_text = ""
         self.host_trace_error = ""
         self.image_lines: list[str] = []  # per-artifact image-golden outcomes
@@ -397,6 +399,7 @@ class ProbeResult:
     def passed(self) -> bool:
         return (
             self.verdict == "PASS"
+            and not self.process_error
             and self.fails == 0
             and not self.fail_names
             and self.golden != "DIFF"
@@ -667,6 +670,8 @@ def print_report(results: Sequence[ProbeResult], emulator: str) -> bool:
     print(f"  {n_pass} passed, {n_fail} not-passed, {len(results)} total")
 
     for r in results:
+        if r.process_error:
+            print(f"  [{r.name}] {r.process_error}")
         if r.fail_lines:
             # Show the full failing checks (with expect=/got=) so a divergence is
             # actionable without opening the .trace file.
@@ -711,6 +716,8 @@ def write_junit(results: Sequence[ProbeResult], emulator: str) -> None:
         )
         if not r.passed():
             msg = f"verdict={r.verdict} fails={r.fails}"
+            if r.process_error:
+                msg += "; " + r.process_error
             if r.fail_names:
                 msg += " (" + ", ".join(r.fail_names) + ")"
             if r.golden == "DIFF":
@@ -829,7 +836,6 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
                     getattr(args, "keep_audio", False),
                 )
                 res = ProbeResult(name)
-                res.timed_out = rr.timed_out
                 if rr.trace_path and Path(rr.trace_path).exists():
                     res.trace_text = Path(rr.trace_path).read_text(
                         encoding="utf-8", errors="replace"
@@ -849,20 +855,33 @@ def cmd_run(cfg: Config, args: argparse.Namespace) -> int:
                         mres = ProbeResult(name)
                         parse_trace(mirror, mres)
                         if mres.verdict not in ("NOTRACE", "PARTIAL"):
-                            mres.timed_out = rr.timed_out
                             mres.trace_text = mirror
                             res = mres
-                if attempt == 1 or res.verdict not in ("TIMEOUT", "NOTRACE", "PARTIAL"):
-                    golden_images_compare(suite_dir, args.emulator, res, args.update_golden, temp)
-            if res.verdict not in ("TIMEOUT", "NOTRACE", "PARTIAL"):
+                # A complete trace can precede a crash or a hung shutdown.
+                # Apply the adapter contract after selecting either trace channel.
+                res.timed_out = rr.timed_out
+                res.exit_code = rr.exit_code
+                if args.emulator == "cxbx":
+                    if rr.timed_out:
+                        res.process_error = "launcher timeout"
+                    elif rr.exit_code != 0:
+                        res.process_error = f"launcher exit code {rr.exit_code}"
+                retry = (
+                    attempt == 0
+                    and not res.process_error
+                    and res.verdict in ("TIMEOUT", "NOTRACE", "PARTIAL")
+                )
+                if not retry:
+                    update = args.update_golden and not res.process_error
+                    golden_images_compare(suite_dir, args.emulator, res, update, temp)
+            if not retry:
                 break
-            if attempt == 0:
-                print(f"{res.verdict}, retrying ...", end=" ", flush=True)
+            print(f"{res.verdict}, retrying ...", end=" ", flush=True)
         if event_path is not None:
             res.host_trace_text, res.host_trace_error = capture_host_trace(event_path, name)
         if res.trace_text:
             keep_values = args.golden_values or probe_golden_mode(suite_dir, name) == "values"
-            golden_compare(suite_dir, args.emulator, res, args.update_golden, keep_values)
+            golden_compare(suite_dir, args.emulator, res, update, keep_values)
         res.audio_lines = audio_lines
         res.audio_fail = audio_failed(audio_lines) > 0
         status = "FAIL" if res.verdict == "PASS" and not res.passed() else res.verdict

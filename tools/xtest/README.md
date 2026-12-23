@@ -43,6 +43,11 @@ see [Inspect host traces](../../docs/how-to/inspect-host-traces.md).
   and `build_dir` (the
   emulator's meson/ninja build directory, used by `gate`).
 
+The CXBX adapter requires both a passing trace and a clean launcher exit.
+A timeout or nonzero exit fails the run and JUnit case even after a complete
+trace. Failed processes cannot update goldens. Only incomplete traces from
+clean CXBX exits get a retry. Custom adapters retain their trace-based verdict.
+
 Each attempt gets a separate temporary directory. On timeout, the runner
 stops its own launcher. Closing the launcher closes the guest job. Legacy
 `kill_names` settings are ignored. Tone checks use the entire audio endpoint

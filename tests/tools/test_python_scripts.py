@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 import wave
+import xml.etree.ElementTree as ET
 import zlib
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -190,6 +191,50 @@ class ScriptTests(unittest.TestCase):
                 (directory / "guest.exe").touch()
         self.assertEqual(attempts, 2)
         self.assertFalse(directory.exists())
+
+    def test_cxbx_trace_and_process_must_both_succeed(self) -> None:
+        for channel, code, timeout, failure in (
+            ("trace", 0, False, ""),
+            ("trace", None, True, "timeout"),
+            ("trace", 1, False, "exit code 1"),
+            ("mirror", None, True, "timeout"),
+            ("missing", None, True, "timeout"),
+            ("mirror", 0, False, ""),
+        ):
+            with self.subTest(channel=channel, code=code), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                trace, log = root / "sample.trace", root / "run.log"
+                text = "#result sample verdict=PASS checks=1 fail=0"
+                if channel == "trace":
+                    trace.write_text(text, encoding="utf-8")
+                elif channel == "mirror":
+                    log.write_text("XT| " + text, encoding="utf-8")
+                cfg = {"paths": {"suite_dir": temp}, "emulator": {"cxbx": {}}}
+                args = SimpleNamespace(
+                    emulator="cxbx",
+                    probe=["sample"],
+                    timeout=1,
+                    host_channel=[],
+                    all=True,
+                    no_build=True,
+                    update_golden=True,
+                    golden_values=False,
+                    capability=None,
+                )
+                run = xtest.RunResult(trace, log, code, timeout)
+                with (
+                    patch.object(xtest, "OUT_DIR", root),
+                    patch.object(xtest.CxbxAdapter, "run", return_value=run) as launch,
+                    redirect_stdout(io.StringIO()) as console,
+                ):
+                    self.assertEqual(xtest.cmd_run(cfg, args), int(bool(failure)))
+                launch.assert_called_once()
+                self.assertEqual((root / "golden/cxbx/sample.golden").exists(), not failure)
+                report = ET.parse(root / "results.xml").getroot()
+                self.assertEqual(report.get("failures"), str(int(bool(failure))))
+                if failure:
+                    self.assertIn(failure, console.getvalue())
+                    self.assertIn(failure, report.find("testcase/failure").get("message"))
 
     def test_cxbx_timeout_stops_only_owned_launcher(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
