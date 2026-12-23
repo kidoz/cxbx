@@ -163,6 +163,12 @@ struct X_CDirectSoundBuffer
     DWORD EmuWaveFormatBytes;
     BYTE EmuWaveFormat[64];
     DWORD EmuGuestBufferBytes;
+    // SetBufferData binds guest-owned memory. A voice can subsequently
+    // choose a PCM format and a byte range within this bank.
+    const BYTE* EmuPcmBank = nullptr;
+    DWORD EmuPcmBankBytes = 0;
+    DWORD EmuPcmPlayStart = 0;
+    DWORD EmuPcmRefreshOffset = MAXDWORD;
     // Encoded byte range represented by the host PCM voice. Lock still
     // addresses the entire guest bank.
     DWORD EmuXboxAdpcmPlayStart;

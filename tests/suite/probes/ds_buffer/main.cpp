@@ -74,5 +74,30 @@ void __cdecl main()
 
     xt_chk("ds.stop_hr", 1, SUCCEEDED(IDirectSoundBuffer_Stop(pBuf)));
 
+    // A PCM bank can be bound before the title selects the voice format.
+    // Seek and playback positions are relative to the selected region.
+    if(!xt_is_hle_patched((const void*)IDirectSoundBuffer_SetFormat) ||
+       !xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPlayRegion) ||
+       !xt_is_hle_patched((const void*)IDirectSoundBuffer_SetCurrentPosition))
+    {
+        xt_chk("ds.region_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    wfx.nChannels = 2;
+    wfx.nBlockAlign = 4;
+    wfx.nAvgBytesPerSec = 22050 * 4;
+    xt_chk("ds.stereo", 1, SUCCEEDED(IDirectSoundBuffer_SetFormat(pBuf, &wfx)));
+    const DWORD region = 4096;
+    xt_chk("ds.region", 1, SUCCEEDED(IDirectSoundBuffer_SetPlayRegion(pBuf, 8192, region)));
+    xt_chk("ds.region_overrun", 1, FAILED(IDirectSoundBuffer_SetPlayRegion(pBuf, BUF_BYTES - 4, region)));
+    xt_chk("ds.region_seek", 1, FAILED(IDirectSoundBuffer_SetCurrentPosition(pBuf, region + 4)));
+    xt_chk("ds.region_loop", 1, SUCCEEDED(IDirectSoundBuffer_Play(pBuf, 0, 0, DSBPLAY_LOOPING)));
+    Sleep(150);
+    hr = IDirectSoundBuffer_GetCurrentPosition(pBuf, &play1, &write1);
+    xt_chk("ds.region_cursors", 1, SUCCEEDED(hr) && play1 < region && write1 < region);
+    IDirectSoundBuffer_Stop(pBuf);
+    xt_chk("ds.bank_reset", 1, SUCCEEDED(IDirectSoundBuffer_SetPlayRegion(pBuf, 0, 0)));
+    xt_chk("ds.bank_seek", 1, SUCCEEDED(IDirectSoundBuffer_SetCurrentPosition(pBuf, 8192)));
+
     xt_end_and_exit();
 }
