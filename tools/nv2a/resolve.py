@@ -16,6 +16,23 @@ from nv2a.drawreport import read_bmp
 from nv2a_capture import OfflinePixelReplay, OfflineSampler, OfflineVertex, PgraphReplayState
 
 
+def resolve_2x2(data: bytes, width: int, height: int) -> tuple[bytearray, bytearray]:
+    """Return the lower nearest integer and mark exact half-integer ties."""
+    pitch = width * 8
+    result = bytearray(width * height * 4)
+    ties = bytearray(len(result))
+    for y in range(height):
+        for x in range(width):
+            start = y * 2 * pitch + x * 8
+            for channel in range(3):
+                i = start + channel
+                total = data[i] + data[i + 4] + data[i + pitch] + data[i + pitch + 4]
+                offset = (y * width + x) * 4 + channel
+                result[offset] = (total + 1) // 4
+                ties[offset] = total % 4 == 2
+    return result, ties
+
+
 def replay_resolve(path: Path) -> dict[str, int | bool]:
     lines = path.read_text(encoding="utf-8").splitlines()
 
@@ -77,9 +94,20 @@ def replay_resolve(path: Path) -> dict[str, int | bool]:
     state.registers[0x260 // 4] = 0x14200000
     backend = OfflinePixelReplay(b"", {}, {})
     target = backend.memory.ensure(0, width * height * 4)
-    backend.fill_triangle(
-        state, vertices, (0, 1, 2), target, None, width * 4, 0, width, height, 0, sampler
-    )
+    ties = None
+    if (
+        int(texture["filter"], 0) == 0x04074000
+        and (sw, sh) == (width * 2, height * 2)
+        and [(v.x, v.y, v.texture_u, v.texture_v, v.w) for v in vertices]
+        == [(0, 0, 0, 0, 1), (width * 4, 0, 4, 0, 1), (0, height * 4, 0, 4, 1)]
+    ):
+        averaged, ties = resolve_2x2(data, width, height)
+        target.data[:] = averaged
+        target.known[:] = bytes([1]) * len(target.data)
+    else:
+        backend.fill_triangle(
+            state, vertices, (0, 1, 2), target, None, width * 4, 0, width, height, 0, sampler
+        )
     # Dumped bitmaps force alpha opaque. The reference is opened only after rendering.
     target.data[3::4] = bytes([255]) * (width * height)
     reference = read_bmp(path.with_suffix(".bmp"))
@@ -87,6 +115,12 @@ def replay_resolve(path: Path) -> dict[str, int | bool]:
         raise ValueError("invalid destination bitmap")
     expected = reference[2]
     known_pixels = sum(target.known[::4])
+    # Keep the byte-for-byte result strict. Separately count values outside
+    # both nearest integers when the exact mean lies halfway between them.
+    outside_rounding = sum(
+        actual != wanted and (ties is None or not ties[i] or actual + 1 != wanted)
+        for i, (actual, wanted) in enumerate(zip(target.data, expected, strict=True))
+    )
     return {
         "frame": int(fields("frame=")["frame"]),
         "width": width,
@@ -97,6 +131,8 @@ def replay_resolve(path: Path) -> dict[str, int | bool]:
         ),
         "actual_crc32": zlib.crc32(target.data),
         "expected_crc32": zlib.crc32(expected),
+        "max_channel_delta": max(abs(a - b) for a, b in zip(target.data, expected, strict=True)),
+        "channels_outside_rounding": outside_rounding,
         "match": known_pixels == width * height and target.data == expected,
     }
 

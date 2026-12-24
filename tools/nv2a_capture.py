@@ -1557,15 +1557,12 @@ class OfflinePixelReplay:
         )
         if stages == ((0x08090000, 0x18190000, 0xC00, 0xC00),):
             return "product"
-        # The software capture producer's generic path runs stage zero
-        # only. Match that behavior solely for this known pass-through
-        # sequence. Both samplers still participate in alpha kill.
         if state.vp_execution_mode != 2 and stages == (
             (0x08200000, 0x18200000, 0xC00, 0xC00),
             (0x0C202009, 0x1C190000, 0xC00, 0xC00),
             (0x0C200000, 0x1C110000, 0xC00, 0xC00),
         ):
-            return "software_stage0"
+            return "add_textures"
         return None
 
     def draw_unsupported_reason(
@@ -1839,6 +1836,12 @@ class OfflinePixelReplay:
                         if state.registers[0x1B4C // 4] & 4 and second >> 24 == 0:
                             continue
                         color = texture
+                        if dual_mode == "add_textures":
+                            alpha = (texture >> 24) * (second >> 24) * (factor >> 24)
+                            color = ((alpha + 32512) // 65025) << 24
+                            for shift in (0, 8, 16):
+                                pair = ((texture >> shift) & 255) + ((second >> shift) & 255)
+                                color |= min(255, pair) << shift
                         if dual_mode == "product":
                             color = sum(
                                 ((((texture >> shift) & 255) * ((second >> shift) & 255)) // 255)

@@ -9,6 +9,28 @@
 
 namespace cxbx::nv2a
 {
+// Three register-combiner stages copy T0, add T1, then scale alpha by C0.
+constexpr std::uint32_t CombineAddTextures(std::uint32_t first, std::uint32_t second,
+                                           std::uint32_t factor) noexcept
+{
+    const auto alpha = (first >> 24) * (second >> 24) * (factor >> 24);
+    auto color = ((alpha + 32512u) / 65025u) << 24;
+    for(unsigned shift = 0; shift < 24; shift += 8)
+    {
+        const auto sum = ((first >> shift) & 255u) + ((second >> shift) & 255u);
+        color |= (sum > 255u ? 255u : sum) << shift;
+    }
+    return color;
+}
+
+// The low bit of each standard MIN mode selects point versus linear
+// within a mip level. Preserve the existing fallback for special modes.
+constexpr unsigned MinFilter(std::uint32_t filter, unsigned mag) noexcept
+{
+    const auto mode = (filter >> 16) & 15u;
+    return mode >= 1 && mode <= 6 ? 2u - (mode & 1u) : mag;
+}
+
 // Preserve submission order while transforming each referenced vertex once.
 // Tag the high half of each slot with the draw generation to avoid clearing
 // the whole table or following a second pointer for every element.

@@ -27,6 +27,7 @@ void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
        static_cast<unsigned>(target_.Height) <= bytes / target_.Pitch)
     {
         target_ = {};
+        previous_ = {};
         return;
     }
     Flush();
@@ -63,6 +64,7 @@ void Presentation::Flush()
             cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
         }
     }
+    previous_ = S;
     S = {};
 }
 
@@ -126,6 +128,7 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
         return false;
     }
     S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
+    S.Offset = Surface.colorOffset;
     return true;
 }
 

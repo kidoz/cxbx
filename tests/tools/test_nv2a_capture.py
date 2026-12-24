@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import nv2a_capture  # noqa: E402
-from nv2a.resolve import replay_resolve  # noqa: E402
+from nv2a.resolve import replay_resolve, resolve_2x2  # noqa: E402
 
 
 def record(record_type: int, payload: bytes) -> bytes:
@@ -601,8 +601,7 @@ class Nv2aCaptureTests(unittest.TestCase):
         backend.memory.observe(0x6000, bytes.fromhex("80ff00ff"))
         backend.execute_draw(state, checkpoint)
         self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("808000ff") * 4)
-        # The software rasterizer samples stage 1 for alpha kill even when
-        # its generic combiner returns the stage 0 color.
+        # Alpha kill precedes the three-stage RGB sum and alpha product.
         state.registers[0x1E60 // 4] = 3
         state.registers[0xAC0 // 4 : 0xAC0 // 4 + 3] = [0x08200000, 0x0C202009, 0x0C200000]
         state.registers[0x260 // 4 : 0x260 // 4 + 3] = [0x18200000, 0x1C190000, 0x1C110000]
@@ -613,9 +612,13 @@ class Nv2aCaptureTests(unittest.TestCase):
         backend.execute_draw(state, checkpoint)
         self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("808000ff") * 4)
         state.registers[0x1B4C // 4] &= ~4
+        state.registers[0x0A60 // 4] = 0x80000000
         backend.execute_draw(state, checkpoint)
-        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("ff8040ff") * 4)
-        self.assertEqual(backend.draws_executed, 3)
+        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("ff804000") * 4)
+        backend.memory.observe(0x6000, bytes.fromhex("01801080"))
+        backend.execute_draw(state, checkpoint)
+        self.assertEqual(backend.memory.regions[0x2000].data, bytes.fromhex("ffff5040") * 4)
+        self.assertEqual(backend.draws_executed, 4)
         state.registers[0xAC4 // 4] ^= 1
         self.assertEqual(
             backend.draw_unsupported_reason(state, checkpoint), "draw_arrays_multitexture"
@@ -684,6 +687,12 @@ class Nv2aCaptureTests(unittest.TestCase):
         backend.execute_draw(state, checkpoint)
         self.assertEqual(backend.unsupported, {})
         self.assertEqual(backend.memory.regions[0x2000].data, struct.pack("<I", 0xFF00FF00) * 4)
+
+    def test_resolve_averages_four_distinct_samples(self) -> None:
+        samples = bytes.fromhex("ff000000 00ff0000 0000ff00 ff00ff00")
+        values, ties = resolve_2x2(samples, 1, 1)
+        self.assertEqual(values, bytes.fromhex("7f407f00"))
+        self.assertEqual(ties, bytes.fromhex("01000100"))
 
     def test_resolve_uses_source_before_comparing_the_reference(self) -> None:
         def bitmap(pixel: int) -> bytes:

@@ -7,6 +7,11 @@
 
 namespace
 {
+static_assert(cxbx::nv2a::CombineAddTextures(0x80402010, 0x80104020, 0x80000000) == 0x20506030);
+static_assert(cxbx::nv2a::CombineAddTextures(0xFFFFFE00, 0xFF010242, 0xFF000000) == 0xFFFFFF42);
+static_assert(cxbx::nv2a::MinFilter(0x01060000, 1) == 2);
+static_assert(cxbx::nv2a::MinFilter(0x02030000, 2) == 1);
+static_assert(cxbx::nv2a::MinFilter(0x04074000, 1) == 1);
 
 constexpr bool Near(float lhs, float rhs)
 {

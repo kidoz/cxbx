@@ -6855,6 +6855,7 @@ static void EmuNv2aCommitRasterVertex(
 // (zeta) surface and the depth-test state. Populated once per DRAW_ARRAYS.
 struct EmuNv2aRasterTarget
 {
+    bool SceneResolve;
     ULONG* Color;
     int PitchPx;
     int Width;
@@ -6880,6 +6881,7 @@ struct EmuNv2aRasterTarget
     ULONG CombinerColorOcw, CombinerAlphaOcw;
     ULONG CombinerFactor0, CombinerFactor1;
     ULONG CombinerMode;
+    ULONG AddTextureFactor;
     const ULONG* SecondaryColor;
     ULONG FinalCombinerCw0, FinalCombinerCw1;
     bool FinalCombiner;
@@ -6906,6 +6908,7 @@ enum EmuNv2aCombinerMode : ULONG
     EmuNv2aCombinerModulate,
     EmuNv2aCombinerModulate2X,
     EmuNv2aCombinerSpecularModulate,
+    EmuNv2aCombinerAddTextures,
     EmuNv2aCombinerMaskedModulate,
 };
 
@@ -7106,6 +7109,14 @@ static ULONG EmuNv2aClassifyCombiner(const EmuNv2aRasterTarget* Target)
     const auto& C = State.stages[2];
     // Match all live inputs and destinations before folding register
     // stages. Inputs whose products are discarded do not affect R0/R1.
+    if((State.control & 0xFFu) == 3 &&
+       A.colorIcw == 0x08200000u && A.alphaIcw == 0x18200000u &&
+       B.colorIcw == 0x0C202009u && B.alphaIcw == 0x1C190000u &&
+       C.colorIcw == 0x0C200000u && C.alphaIcw == 0x1C110000u &&
+       A.colorOcw == 0xC00 && A.alphaOcw == 0xC00 &&
+       B.colorOcw == 0xC00 && B.alphaOcw == 0xC00 &&
+       C.colorOcw == 0xC00 && C.alphaOcw == 0xC00)
+        return EmuNv2aCombinerAddTextures;
     if((State.control & 0xFFu) == 2 &&
        A.colorIcw == 0x0520090Au && A.colorOcw == 0xC00 &&
        A.alphaIcw == 0x18143030u && A.alphaOcw == 0x100C0 &&
@@ -7286,7 +7297,11 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         g_EmuNv2aPixelStats.TexelOpaque++;
     }
     ULONG Color;
-    if(Target->CombinerMode == EmuNv2aCombinerSpecularModulate)
+    if(Target->CombinerMode == EmuNv2aCombinerAddTextures)
+    {
+        Color = cxbx::nv2a::CombineAddTextures(Textures[0], Textures[1], Target->AddTextureFactor);
+    }
+    else if(Target->CombinerMode == EmuNv2aCombinerSpecularModulate)
     {
         Color = cxbx::nv2a::CombineSpecularModulate(
             Diffuse, Secondary, Textures[0], Textures[1], Textures[2]);
@@ -9506,20 +9521,25 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
             Pitch = S->SourcePitch;
             Data = S->Source;
         }
+        const auto& Texture = g_EmuNv2aTextureState.stages[Stage];
+        const bool Resolve = Stage == 0 && T.SceneResolve;
+        const unsigned Mag = Resolve || S->Bilinear ? 2u : 1u;
+        const unsigned Min = Resolve ? 2u : cxbx::nv2a::MinFilter(Texture.filter, Mag);
         if(trace::Active())
         {
-            StateDraw.textures[Stage] = { g_EmuNv2aTextureState.stages[Stage].offset,
+            StateDraw.textures[Stage] = { Texture.offset,
                                           unsigned(S->Width), unsigned(S->Height), Format,
-                                          S->Address, S->Bilinear ? 2u : 1u };
+                                          S->Address, Mag | (Min << 16u) };
             TextureData[Stage] = Data;
         }
-        HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
-                              S->Kind == 5 ? S->Palette : nullptr,
-                              S->Kind == 5 ? S->Pixels : nullptr);
+        if(!Resolve || !HostBackendSetStageRenderTargetTexture(Stage, Key))
+            HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
+                                  S->Kind == 5 ? S->Palette : nullptr,
+                                  S->Kind == 5 ? S->Pixels : nullptr);
         HostBackendSetSamplerState(Stage, 0, S->Address & 7);
         HostBackendSetSamplerState(Stage, 1, (S->Address >> 8) & 7);
-        HostBackendSetSamplerState(Stage, 2, S->Bilinear ? 2 : 1);
-        HostBackendSetSamplerState(Stage, 3, S->Bilinear ? 2 : 1);
+        HostBackendSetSamplerState(Stage, 2, Mag);
+        HostBackendSetSamplerState(Stage, 3, Min);
     }
     const ULONG Type = Quads || BeginOp == 5 ? 4 : (BeginOp == 6 ? 5 : 6);
     if(trace::Active())
@@ -9766,6 +9786,10 @@ static void EmuNv2aRasterizeDrawArrays(
         return;
     }
 
+    const auto& Source = g_EmuNv2aTextureState.stages[0];
+    const bool PreviousScene = Width == 640 && Height == 480 && BeginOp == 5 && Count == 3 &&
+                               Source.filter == 0x04074000 && Source.offset != g_EmuNv2aSurfaceState.colorOffset &&
+                               g_EmuPresentation.HasScene(Source.offset, 1280, 960);
     const bool GpuTarget = EmuNv2aGpuTarget(Width, Height);
     EmuNv2aRasterTarget Target = {};
     Target.Color = (ULONG*)(uintptr_t)SurfaceHost;
@@ -9793,6 +9817,9 @@ static void EmuNv2aRasterizeDrawArrays(
     Target.CombinerFactor0 = Stage0Combiner.factor0;
     Target.CombinerFactor1 = Stage0Combiner.factor1;
     Target.CombinerMode = EmuNv2aClassifyCombiner(&Target);
+    Target.AddTextureFactor = (Target.CombinerControl & 0x1000u)
+                                  ? g_EmuNv2aCombinerState.stages[2].factor0
+                                  : Stage0Combiner.factor0;
     Target.FinalCombinerCw0 = g_EmuNv2aCombinerState.finalCombinerCw0;
     Target.FinalCombinerCw1 = g_EmuNv2aCombinerState.finalCombinerCw1;
     Target.FinalCombiner = cxbx::nv2a::IsPgraphFinalCombinerComplete(
@@ -10048,6 +10075,26 @@ static void EmuNv2aRasterizeDrawArrays(
         return;
     }
 
+    // The supersampled display triangle starts half a texel into the
+    // previous scene. Center a bilinear tap over each 2x2 sample block
+    // as an approximation of its convolution filter.
+    const auto* Scene = Target.Sampler[0];
+    Target.SceneResolve = GpuTarget && PreviousScene && Scene && !Scene->Swizzled && Scene->Kind == 0 &&
+                          Scene->Width == 1280 && Scene->Height == 960 && Scene->SourcePitch == 5120 &&
+                          !Target.DepthTest && !Target.BlendEnable && !Target.AlphaTest && !Target.StencilTest &&
+                          VX[0] == 0 && VY[0] == 0 && VX[1] == 2560 && VY[1] == 0 && VX[2] == 0 && VY[2] == 1920 &&
+                          VU[0][0] == 0.5f && VV[0][0] == 0.5f && VU[0][1] == 5120.5f && VV[0][2] == 3840.5f &&
+                          VU[0][2] == 0.5f && VV[0][1] == 0.5f;
+    if(Target.SceneResolve)
+    {
+        for(unsigned i = 0; i < 3; ++i)
+        {
+            VU[0][i] -= 0.5f;
+            VV[0][i] -= 0.5f;
+        }
+        if(cxbx::nv2a::trace::Active())
+            cxbx::nv2a::trace::CenterResolve();
+    }
     // Linear textures use texel coordinates. Normalize before
     // interpolation so wrapping and filtering see the same units as P8.
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)

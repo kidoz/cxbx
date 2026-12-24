@@ -121,9 +121,9 @@ differences and texture interpolation follow the software rasterizer's
 single-precision rounding order.
 
 The fixed-function path also recognizes a three-stage sequence in the dashboard.
-For that sequence the software rasterizer uses the first combiner stage for
-color and alpha. Replay mirrors that limitation. This check covers the
-software producer's behavior and cannot establish hardware accuracy.
+After alpha kill, the software rasterizer and replay add both RGB samples
+with saturation and multiply their alpha values by the constant alpha.
+Older captures that used stage zero alone can differ on these draws.
 
 Draw execution is deferred until the memory records caused by the submission
 have been consumed. Indexed checkpoints retain the submitted indices, and

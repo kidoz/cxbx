@@ -163,6 +163,9 @@ int main()
     }
     presenter.MarkDraw(15);
     presenter.Flush();
+    if(!presenter.HasScene(scene, 1280, 960) || presenter.HasScene(base, 1280, 960) ||
+       presenter.HasScene(scene, 1280, 480))
+        return 15;
     surface.format = 3;
     surface.colorPitch = pitch;
     if(readbacks != 5 || readPitch != 2 * pitch || presenter.Bind(surface, scene, 1280, 960))

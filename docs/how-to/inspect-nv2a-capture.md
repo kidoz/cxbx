@@ -56,10 +56,17 @@ uv run python tools/nv2a/resolve.py path/to/frames/cxbx_nv2a_draw/f00222_d0000.t
 
 The checker uses the raster vertices and the separate `_source.bmp` texture
 dump to render a textured triangle. It then compares the result with the
-GPU output BMP. Compare `actual_crc32` with the same frame's hexadecimal
+GPU output BMP. Compare `expected_crc32` from that BMP with the same frame's hexadecimal
 `NVCRC` value to check whether that draw reached the display unchanged.
 This tests the final transfer from a captured scene. It does not reconstruct
 the draws that generated the scene.
+
+The dashboard's 1280×960 scene uses a centered bilinear tap to approximate
+its convolution filter when reducing to 640×480. For the matching oversized
+triangle the checker computes the four-sample mean directly. It rounds exact
+halves down for the strict CRC comparison. `channels_outside_rounding` counts
+channels that disagree even after allowing either nearest integer for ties.
+An exact mismatch still returns 1.
 
 Only the texture RGB and diffuse alpha pass with a passthrough final combiner,
 no blending and no alpha, depth or stencil tests is accepted. The checker

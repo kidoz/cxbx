@@ -41,6 +41,12 @@ class Presentation
             target_.colorDirty = false;
     }
     [[nodiscard]] Address Host() const { return target_.Host; }
+    [[nodiscard]] bool HasScene(Address offset, int width, int height) const
+    {
+        const auto& scene = target_.Host ? target_ : previous_;
+        return offset && scene.Offset == offset && scene.colorDirty && !scene.Rgb565 &&
+               scene.Width == width && scene.Height == height && scene.Pitch == unsigned(width) * 4;
+    }
 
   private:
     struct Target
@@ -51,7 +57,9 @@ class Presentation
         Address Pitch;
         bool Rgb565;
         bool colorDirty = false;
+        Address Offset = 0;
     };
+    Target previous_{};
     Target target_{};
     MapSpan map_;
     BlockBase block_;
