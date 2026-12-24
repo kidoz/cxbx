@@ -65,9 +65,38 @@ bool CheckRejectedWalk(const std::vector<std::uint32_t>& words, const char* name
     return false;
 }
 
+bool CheckInlineConstants()
+{
+    constexpr std::uint32_t load = 0x41EA4, upload = 0x100B80;
+    constexpr std::uint32_t one = 0x3F800000;
+    const auto decode = [](const std::vector<std::uint32_t>& words) {
+        std::vector<std::pair<unsigned, std::array<float, 4>>> result;
+        cxbx::d3d::ApplyInlineTransformConstants(std::span(words),
+            [&](unsigned index, const std::array<float, 4>& value) {
+                result.emplace_back(index, value);
+            });
+        return result;
+    };
+    auto values = decode({load, 5, upload, 0, 0, 0, one,
+                          load, 190, 0x200B80, one, 0, one, 0, one, one, one, one});
+    if(values.size() != 3 || values[0].first != 5 || values[0].second[3] != 1 ||
+       values[1].first != 190 || values[1].second[1] != 0 ||
+       values[2].first != 191 || values[2].second != std::array<float, 4>{1, 1, 1, 1} ||
+       !decode({load, 192, upload, one, one, one, one}).empty() ||
+       !decode({load, 191, 0x200B80, 0, 0, 0, 0, 0, 0, 0, 0}).empty() ||
+       !decode({load, 5, upload, one, one, one}).empty() ||
+       !decode({load, 5, 0xC0B80, one, one, one}).empty() ||
+       !decode({load, 5, 0x100B00, one, one, one, one}).empty())
+    {
+        std::fprintf(stderr, "inline transform constant upload mismatch\n");
+        return false;
+    }
+    return true;
+}
+
 int RunPushBufferTest()
 {
-    bool passed = true;
+    bool passed = CheckInlineConstants();
     constexpr std::uint32_t textureType = 0x00040000u;
     constexpr std::uint32_t dxt1_256x256 =
         0x00000C00u | (8u << 20) | (8u << 24);

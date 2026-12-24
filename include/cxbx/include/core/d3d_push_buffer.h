@@ -1,13 +1,44 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <span>
+
+#include "hw/nv2a_pgraph_transform_state.h"
 
 namespace cxbx::d3d
 {
 
 constexpr std::uint32_t PushBufferCpuCopy = 0x80000000u;
 constexpr std::uint32_t PushBufferMaxBytes = 16u * 1024u * 1024u;
+
+// Inline constant uploads reserve a load index and one or more complete
+// vectors together. Only consume that packet form from HLE scratch space.
+template <typename Word, typename Write>
+void ApplyInlineTransformConstants(std::span<const Word> words, Write&& write)
+{
+    using Method = nv2a::PgraphTransformMethod;
+    constexpr auto load = (1u << 18) | Method::SetTransformConstantLoad;
+    while(words.size() >= 3 && words[0] == load)
+    {
+        const auto first = words[1];
+        const auto count = words[2] >> 18;
+        if((words[2] & 0x3FFFFu) != Method::SetTransformConstant0 ||
+           !count || count > nv2a::TransformUploadMethodCount || count % 4 ||
+           count > words.size() - 3 || first > nv2a::PgraphTransformConstantCount - count / 4)
+            return;
+        words = words.subspan(3);
+        for(unsigned i = 0; i < count; i += 4)
+        {
+            std::array<float, 4> value;
+            for(unsigned lane = 0; lane < 4; ++lane)
+                value[lane] = std::bit_cast<float>(words[i + lane]);
+            write(first + i / 4, value);
+        }
+        words = words.subspan(count);
+    }
+}
 
 inline constexpr std::array<std::uint32_t, 2> DecodeArrayElement16(
     std::uint32_t packedIndices) noexcept

@@ -21,6 +21,7 @@
 //                    count of one (Constant1Fast)
 //   right    green   c0..c3 as a Fast count of four (NotInlineFast)
 //   bottom   yellow  c0..c3 as an ordinary count of four (Constant4)
+//   top      white   two inline constant packets through BeginState
 // A setter the emulator misses leaves its matrix incomplete -- no clip w --
 // so its triangle draws nothing.
 //
@@ -33,6 +34,7 @@ static const D3DCOLOR COL_CLEAR = 0xFF0000FF; // blue
 static const D3DCOLOR COL_RED = 0xFFFF0000;
 static const D3DCOLOR COL_GREEN = 0xFF00FF00;
 static const D3DCOLOR COL_YELLOW = 0xFFFFFF00;
+static const D3DCOLOR COL_WHITE = 0xFFFFFFFF;
 
 struct VERTEX
 {
@@ -51,6 +53,7 @@ struct VERTEX
 static const VERTEX TRIANGLE_RED[3] = { TRIANGLE(COL_RED) };
 static const VERTEX TRIANGLE_GREEN[3] = { TRIANGLE(COL_GREEN) };
 static const VERTEX TRIANGLE_YELLOW[3] = { TRIANGLE(COL_YELLOW) };
+static const VERTEX TRIANGLE_WHITE[3] = { TRIANGLE(COL_WHITE) };
 
 // Matrix columns, four floats per constant: c0 = (0.25, 0, 0, tx),
 // c1 = (0, 0.25, 0, ty), c2 = (0, 0, 0, 0), c3 = (0, 0, 0, 1).
@@ -78,6 +81,22 @@ static const float COLUMNS_ZERO[4][4] = {
     { 0.0f, 0.0f, 0.0f, 0.0f },
     { 0.0f, 0.0f, 0.0f, 0.0f },
 };
+
+static void inline_constant(DWORD index, const float* value)
+{
+    DWORD* push = D3DDevice_BeginState(7);
+    if(!push)
+    {
+        xt_chk("constants.begin_state", 1, 0);
+        xt_end_and_exit();
+        return;
+    }
+    *push++ = 0x00041EA4; // SET_TRANSFORM_CONSTANT_LOAD
+    *push++ = 96 + index;
+    *push++ = 0x00100B80; // SET_TRANSFORM_CONSTANT, four words
+    memcpy(push, value, 4 * sizeof(float));
+    D3DDevice_EndState(push + 4);
+}
 
 static DWORD read_pixel(void* pBits, INT pitch, int x, int y)
 {
@@ -148,6 +167,16 @@ void __cdecl main()
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 3, TRIANGLE_YELLOW,
                              sizeof(VERTEX));
 
+    // Both reservations must survive reuse of the push buffer. Without
+    // the Y column the triangle collapses and without W it clips away.
+    const float topY[4] = { 0.0f, 0.25f, 0.0f, 0.6f };
+    D3DDevice_SetVertexShaderConstant4(0, COLUMNS_ZERO);
+    D3DDevice_SetVertexShaderConstant(0, COLUMNS_BOTTOM, 1);
+    inline_constant(1, topY);
+    inline_constant(3, ROW_W);
+    D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 3, TRIANGLE_WHITE,
+                             sizeof(VERTEX));
+
     // Single readback at the end.
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -166,6 +195,8 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 560, 300));
             xt_chk_u32("constants.count4_yellow", COL_YELLOW & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 320, 440));
+            xt_chk_u32("constants.inline_white", COL_WHITE & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 320, 120));
             // Above each apex and between the triangles.
             xt_chk_u32("constants.clear_top", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 320, 200));

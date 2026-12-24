@@ -5388,6 +5388,36 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     return D3D_OK;
 }
 
+static const DWORD* g_InlinePushCursor = nullptr;
+alignas(64) static thread_local std::array<DWORD, 16 * 1024> g_PushScratch{};
+static thread_local bool g_PushReserved = false;
+
+extern "C" void EmuD3DSetPushCursor(const DWORD* cursor)
+{
+    g_InlinePushCursor = cursor;
+}
+
+static void EmuSetTransformConstant(DWORD index, std::span<const float, 4> value)
+{
+    XTL::VshCpuDeviceState::SetConstant(index, value);
+    EmuNv2aSetTransformConstant(index, value.data());
+}
+
+static void EmuFlushInlineConstants()
+{
+    if(!g_PushReserved || !g_InlinePushCursor)
+        return;
+    // EndPush publishes the end address. Never follow it into guest memory
+    // or interpret commands from another thread's reservation.
+    const auto bytes = *g_InlinePushCursor - reinterpret_cast<DWORD>(g_PushScratch.data());
+    if(bytes == 0 || bytes > sizeof(g_PushScratch) || bytes % sizeof(DWORD))
+        return;
+    g_PushReserved = false;
+    cxbx::d3d::ApplyInlineTransformConstants(
+        std::span<const DWORD>{ g_PushScratch.data(), bytes / sizeof(DWORD) },
+        EmuSetTransformConstant);
+}
+
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetVertexShaderConstant
 // ******************************************************************
@@ -5398,6 +5428,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("SetVertexShaderConstant");
+    EmuFlushInlineConstants();
 
 // ******************************************************************
 // * debug trace
@@ -5428,11 +5459,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
                 const std::int64_t hardwareIndex = static_cast<std::int64_t>(Register) + 96 + constant;
                 if(hardwareIndex >= 0 && hardwareIndex < 192)
                 {
-                    XTL::VshCpuDeviceState::SetConstant(
-                        static_cast<std::size_t>(hardwareIndex),
-                        std::span<const float, 4>{ &source[constant * 4], 4 });
-                    EmuNv2aSetTransformConstant(static_cast<ULONG>(hardwareIndex),
-                                                &source[constant * 4]);
+                    EmuSetTransformConstant(static_cast<DWORD>(hardwareIndex),
+                                            std::span<const float, 4>{ &source[constant * 4], 4 });
                 }
             }
         }
@@ -11100,12 +11128,11 @@ DWORD* WINAPI XTL::EmuIDirect3DDevice8_MakeSpace()
     }
 #endif
 
-    // Xbox extension: reserve room in the NV2A push buffer and return its
-    // writable cursor. HLE has no guest-visible host push buffer, but callers
-    // still emit packets through the returned pointer before advancing their
-    // device cursor. Give each guest thread discardable storage for that ABI.
-    alignas(64) static thread_local std::array<DWORD, 16 * 1024> pushBufferScratch{};
-    DWORD* const pushBuffer = pushBufferScratch.data();
+    // Consume the preceding reservation before reusing its storage.
+    EmuFlushInlineConstants();
+    g_PushScratch[0] = 0;
+    g_PushReserved = g_InlinePushCursor != nullptr;
+    DWORD* const pushBuffer = g_PushScratch.data();
 
     EmuSwapFS(); // XBox FS
 
@@ -15947,6 +15974,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_RunVertexStateShader(DWORD Address, const f
 {
     EmuSwapFS();
     D3D_TRACE("RunVertexStateShader");
+    EmuFlushInlineConstants();
 
     if(EmuD3DDrawTraceEnabled())
         printf("VSH| state slot=%lu loaded=%d\n", Address, Address < EmuShaderSlots && g_ShaderVersions[Address] == EmuStateShaderVersion);
@@ -16153,6 +16181,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetVertexShaderSize(
 // ******************************************************************
 static void EmuUpdateDeferredStates()
 {
+    EmuFlushInlineConstants();
     EmuDrawTimer timer(g_FrameProfile.costs.deferred);
     using namespace XTL;
 

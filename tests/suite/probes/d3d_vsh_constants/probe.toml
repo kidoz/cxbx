@@ -1,6 +1,7 @@
 # XDK-toolchain probe (see xdk_smoke): pixel-exact verification that vertex
 # shader constants reach the program through every XDK setter -- one vector,
-# four vectors, any other count (NotInline) and the Fast variants.
+# four vectors, any other count (NotInline), the Fast variants and consecutive
+# BeginState reservations containing inline transform constant packets.
 tags = ["xdk"]
 
 [env]
