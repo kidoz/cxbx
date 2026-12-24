@@ -49,7 +49,7 @@ struct Profile
         // Dashboard fixed-function overlays already use pixel coordinates.
         // The preceding vertex program leaves its viewport scale in Kelvin.
         .bakedViewport = alias || dashboard,
-        .nativeVblank = burnout3,
+        .nativeVblank = burnout3 || dashboard,
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
         .snk = snk,
