@@ -58,6 +58,7 @@ namespace xboxkrnl
 #include "runtime_log.h"
 #include "usb_ohci.h"
 #include "nv2a_presentation.h"
+#include "nv2a_sampler.h"
 #include "nv2a_gpu_trace.h"
 #include "nv2a_gpu_vertex.h"
 #include "core/vertex_shader_translator.h"
@@ -3808,60 +3809,21 @@ static bool EmuNv2aTextureFormatInfo(
     return layout.bytes != 0;
 }
 
-// A bound texture prepared for sampling. Decoded texels remain cached until the
-// texture memory descriptor changes or the guest finishes the frame.
-struct EmuNv2aSampler
-{
-    ULONG* Pixels;
-    BYTE* Source;
-    ULONG Size, Width, Height, SourcePitch, Bpp, Kind, LogW, LogH;
-    ULONG DxtFormat, BlockBytes;
-    ULONG Palette[256];
-    ULONG Address;
-    ULONG Control0;
-    bool Swizzled;
-    bool Bilinear; // mag filter == LINEAR
-    bool OwnsSource;
-    bool UsesLinearStorage;
-};
-
-static EmuNv2aSampler g_EmuNv2aSamplerCache[EmuNv2aTextureStageCount] = {};
-static bool g_EmuNv2aSamplerCacheValid[EmuNv2aTextureStageCount] = {};
-// Keep storage, never contents, across linear texture rebinds. Each stage
-// owns its snapshot until invalidation, including during parallel sampling.
-static std::vector<ULONG> g_EmuNv2aLinearPixels[EmuNv2aTextureStageCount];
+using EmuNv2aSampler = cxbx::nv2a::Sampler;
+static cxbx::nv2a::SamplerSlot g_EmuNv2aSamplers[EmuNv2aTextureStageCount];
 
 static void EmuNv2aInvalidateSampler(ULONG Stage)
 {
-    if(Stage >= EmuNv2aTextureStageCount)
-    {
-        return;
-    }
-
-    if(g_EmuNv2aSamplerCache[Stage].Pixels != nullptr)
-    {
-        if(!g_EmuNv2aSamplerCache[Stage].UsesLinearStorage)
-        {
-            delete[] g_EmuNv2aSamplerCache[Stage].Pixels;
-        }
-        g_EmuNv2aSamplerCache[Stage].Pixels = nullptr;
-    }
-    if(g_EmuNv2aSamplerCache[Stage].OwnsSource &&
-       g_EmuNv2aSamplerCache[Stage].Source != nullptr)
-    {
-        delete[] g_EmuNv2aSamplerCache[Stage].Source;
-    }
-    g_EmuNv2aSamplerCache[Stage].Source = nullptr;
-    g_EmuNv2aSamplerCache[Stage].OwnsSource = false;
-    g_EmuNv2aSamplerCacheValid[Stage] = false;
+    if(Stage < EmuNv2aTextureStageCount)
+        g_EmuNv2aSamplers[Stage].Invalidate();
 }
 
 static void EmuNv2aInvalidateFrameSamplers()
 {
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
     {
-        const EmuNv2aSampler& Sampler = g_EmuNv2aSamplerCache[Stage];
-        if(!g_EmuNv2aSamplerCacheValid[Stage] ||
+        const EmuNv2aSampler& Sampler = g_EmuNv2aSamplers[Stage].value;
+        if(!g_EmuNv2aSamplers[Stage].valid ||
            Sampler.Kind != 5 || Sampler.OwnsSource)
         {
             EmuNv2aInvalidateSampler(Stage);
@@ -4047,7 +4009,7 @@ static bool EmuNv2aSetupSampler(
     if(!S->Swizzled && S->Kind == 0 && S->SourcePitch == S->Width * sizeof(ULONG) &&
        S->Size <= MaxLinearBytes && Host && EmuNv2aPushHostSpan(Address, S->Size) == Host)
     {
-        auto& Pixels = g_EmuNv2aLinearPixels[Stage];
+        auto& Pixels = g_EmuNv2aSamplers[Stage].linearPixels;
         const ULONG Count = S->Width * S->Height;
         if(Pixels.size() < Count)
         {
@@ -4247,30 +4209,31 @@ static const EmuNv2aSampler* EmuNv2aGetSampler(
         return nullptr;
     }
 
-    if(!g_EmuNv2aSamplerCacheValid[Stage])
+    auto& slot = g_EmuNv2aSamplers[Stage];
+    if(!slot.valid)
     {
         EmuNv2aInvalidateSampler(Stage);
         if(!EmuNv2aSetupSampler(
-               Stage, &g_EmuNv2aSamplerCache[Stage], AllowDisabled))
+               Stage, &slot.value, AllowDisabled))
         {
             return nullptr;
         }
-        g_EmuNv2aSamplerCacheValid[Stage] = true;
+        slot.valid = true;
     }
-    else if(g_EmuNv2aSamplerCache[Stage].Kind == 5 &&
-            !EmuNv2aLoadSamplerPalette(Stage, &g_EmuNv2aSamplerCache[Stage]))
+    else if(slot.value.Kind == 5 &&
+            !EmuNv2aLoadSamplerPalette(Stage, &slot.value))
     {
         EmuNv2aInvalidateSampler(Stage);
         return nullptr;
     }
     const auto& Texture = g_EmuNv2aTextureState.stages[Stage];
-    g_EmuNv2aSamplerCache[Stage].Address =
+    slot.value.Address =
         static_cast<ULONG>(Texture.address);
-    g_EmuNv2aSamplerCache[Stage].Control0 = Texture.control0;
-    g_EmuNv2aSamplerCache[Stage].Bilinear =
+    slot.value.Control0 = Texture.control0;
+    slot.value.Bilinear =
         ((Texture.filter >> 24) & 0xFu) == 2u;
-    if(g_EmuNv2aSamplerCache[Stage].Kind == 5 &&
-       g_EmuNv2aSamplerCache[Stage].Source != nullptr)
+    if(slot.value.Kind == 5 &&
+       slot.value.Source != nullptr)
     {
         const ULONG Format = static_cast<ULONG>(Texture.format);
         const ULONG Base = EmuNv2aResolveDmaBase(
@@ -4281,10 +4244,10 @@ static const EmuNv2aSampler* EmuNv2aGetSampler(
                                          : EmuPhysicalMapBase +
                                                (Address & EmuPhysicalRamMirrorMask);
         EmuNv2aCaptureMemory(CaptureAddress,
-                             g_EmuNv2aSamplerCache[Stage].Source,
-                             g_EmuNv2aSamplerCache[Stage].Size);
+                             slot.value.Source,
+                             slot.value.Size);
     }
-    return &g_EmuNv2aSamplerCache[Stage];
+    return &slot.value;
 }
 
 static float EmuNv2aAddressCoordinate(float Coordinate, ULONG Mode)
@@ -5911,6 +5874,11 @@ static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
         Source.Pitch / sizeof(ULONG), Source.Width, Height,
         reinterpret_cast<std::uint32_t*>(Destination),
         DestinationPitch / sizeof(ULONG), DestinationWidth);
+    if(Source.Mode == 1 && Height == 480 && Source.Width == 640 && DestinationPitch == 2560 &&
+       (SourceEnd <= DestinationHost || DestinationEnd <= Source.Host))
+    {
+        g_EmuPresentation.RememberResolve(Source.Host, DestinationHost);
+    }
     static ULONG ResolveLogCount = 0;
     if(ResolveLogCount < 8)
     {
@@ -9656,6 +9624,7 @@ static void EmuNv2aRasterizeDrawArrays(
     }
 
     const auto& Source = g_EmuNv2aTextureState.stages[0];
+    const bool Resolved = g_EmuPresentation.TakeResolve(Source.offset, SurfaceHost);
     const bool PreviousScene = Width == 640 && Height == 480 && BeginOp == 5 && Count == 3 &&
                                Source.filter == 0x04074000 && Source.offset != g_EmuNv2aSurfaceState.colorOffset &&
                                g_EmuPresentation.HasScene(Source.offset, 1280, 960);
@@ -9958,6 +9927,26 @@ static void EmuNv2aRasterizeDrawArrays(
     // previous scene. Center a bilinear tap over each 2x2 sample block
     // as an approximation of its convolution filter.
     const auto* Scene = Target.Sampler[0];
+    // AA1 stores one logical color per pixel on the main GPU image.
+    // The flip has already copied that image to the scanout. Replaying
+    // the XDK display triangle against the double-pitch source samples
+    // padding and forces another full upload and readback.
+    if(Resolved && GpuTarget && BeginOp == 5 && Count == 3 && Width == 640 && Height == 480 &&
+       PitchB == 2560 && Scene && Scene->Pixels && Scene->UsesLinearStorage &&
+       Scene->Width == 1280 && Scene->Height == 480 && Scene->SourcePitch == 5120 &&
+       Source.format == 0x11E29 && Source.filter == 0x02022000 &&
+       !Target.DepthTest && !Target.BlendEnable && !Target.AlphaTest && !Target.StencilTest &&
+       g_EmuNv2aRenderState.colorWriteMask == 15 &&
+       (g_EmuNv2aCombinerState.shaderStageProgram & ~0x8000u) == 1 &&
+       Target.CombinerControl == 1 && Target.CombinerColorIcw == 0x08200000 &&
+       Target.CombinerColorOcw == 0xC00 && Target.CombinerAlphaIcw == 0x14200000 &&
+       Target.CombinerAlphaOcw == 0xC00 && Target.FinalCombinerCw0 == 12 && Target.FinalCombinerCw1 == 0x1C80 &&
+       !cxbx::nv2a::trace::Active() &&
+       cxbx::nv2a::IsAa1DisplayTriangle(VX, VY, VW, VU[0].data(), VV[0].data()) &&
+       cxbx::nv2a::MatchesResolvedRows(Scene->Pixels, Target.Color))
+    {
+        return;
+    }
     Target.SceneResolve = GpuTarget && PreviousScene && Scene && !Scene->Swizzled && Scene->Kind == 0 &&
                           Scene->Width == 1280 && Scene->Height == 960 && Scene->SourcePitch == 5120 &&
                           !Target.DepthTest && !Target.BlendEnable && !Target.AlphaTest && !Target.StencilTest &&

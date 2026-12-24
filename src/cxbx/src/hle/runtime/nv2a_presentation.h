@@ -2,11 +2,33 @@
 
 #include "hw/nv2a_pgraph_surface.h"
 #include <chrono>
+#include <cstring>
 #include <cstdint>
 #include <vector>
 
 namespace cxbx::nv2a
 {
+// The XDK stretches the double-pitch source across one fullscreen
+// triangle. A partial quad or a perspective draw still needs rendering.
+[[nodiscard]] constexpr bool IsAa1DisplayTriangle(const float* x, const float* y, const float* w,
+                                                  const float* u, const float* v)
+{
+    return x[0] == 0 && y[0] == 0 && x[1] == 2560 && y[1] == 0 && x[2] == 0 && y[2] == 1920 &&
+           u[0] == 0 && v[0] == 0 && u[1] == 5120 && v[2] == 1920 && u[2] == 0 && v[1] == 0 &&
+           w[0] == 1 && w[1] == 1 && w[2] == 1;
+}
+
+// Only the first half of each double-pitch AA1 row contains color.
+inline bool MatchesResolvedRows(const unsigned long* source, const unsigned long* destination)
+{
+    for(unsigned row = 0; row < 480; ++row)
+    {
+        if(std::memcmp(source + row * 1280, destination + row * 640, 2560))
+            return false;
+    }
+    return true;
+}
+
 struct ScanoutGeometry
 {
     std::uint32_t width;
@@ -30,6 +52,11 @@ class Presentation
     void Flush();
     void FlushBeforeOverwrite(Address destination, Address bytes);
     void WaitForFlip();
+    // A logical-resolution AA1 scene and the scanout share the main
+    // renderer image. Only the first draw following that resolve may
+    // reuse its existing guest copy.
+    void RememberResolve(Address source, Address destination);
+    [[nodiscard]] bool TakeResolve(Address source, Address destination);
     void MarkDraw(unsigned colorMask)
     {
         if(colorMask & 15u)
@@ -58,7 +85,10 @@ class Presentation
         bool Rgb565;
         bool colorDirty = false;
         Address Offset = 0;
+        bool mirrored = false;
     };
+    Address resolvedSource_ = 0;
+    Address resolvedDestination_ = 0;
     Target previous_{};
     Target target_{};
     MapSpan map_;

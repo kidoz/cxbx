@@ -23,6 +23,7 @@ ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint
 // The GPU image remains live. Only its redundant copy to RAM can be skipped.
 void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
 {
+    resolvedSource_ = 0;
     if(target_.Host == destination && target_.Pitch &&
        static_cast<unsigned>(target_.Height) <= bytes / target_.Pitch)
     {
@@ -38,9 +39,11 @@ void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
 // resolving texture inputs for the next surface or presenting a flip.
 void Presentation::Flush()
 {
+    resolvedSource_ = 0;
     auto& S = target_;
     if(!S.Host)
     {
+        previous_.mirrored = false;
         return;
     }
     unsigned W = 0, H = 0;
@@ -61,7 +64,7 @@ void Presentation::Flush()
         }
         else
         {
-            cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
+            S.mirrored = cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
         }
     }
     previous_ = S;
@@ -130,6 +133,25 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
     S.Offset = Surface.colorOffset;
     return true;
+}
+
+void Presentation::RememberResolve(Address source, Address destination)
+{
+    resolvedSource_ = 0;
+    if(previous_.Host == source && previous_.Width == 640 && previous_.Height == 480 &&
+       previous_.Pitch == 5120 && previous_.mirrored && !target_.Host && destination && source != destination)
+    {
+        resolvedSource_ = source;
+        resolvedDestination_ = destination;
+    }
+    previous_.mirrored = false;
+}
+
+bool Presentation::TakeResolve(Address source, Address destination)
+{
+    const bool match = resolvedSource_ && resolvedSource_ == source && resolvedDestination_ == destination;
+    resolvedSource_ = 0;
+    return match;
 }
 
 void Presentation::WaitForFlip()

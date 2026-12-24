@@ -1,6 +1,7 @@
 // Link the production presentation code to a recording backend. Guest
 // addresses are opaque identifiers here, never dereferenced by the backend.
 #include "nv2a_presentation.h"
+#include "nv2a_sampler.h"
 #include "host_backend.h"
 
 #include <cstdint>
@@ -72,6 +73,26 @@ bool HostBackendReadFrame(void*, unsigned stride)
 int main()
 {
     using namespace cxbx::nv2a;
+    constexpr float x[] = { 0, 2560, 0 }, y[] = { 0, 0, 1920 }, w[] = { 1, 1, 1 };
+    constexpr float u[] = { 0, 5120, 0 }, perspective[] = { 1, 1, 2 };
+    static_assert(IsAa1DisplayTriangle(x, y, w, u, y));
+    static_assert(!IsAa1DisplayTriangle(x, y, perspective, u, y));
+    static_assert(!IsAa1DisplayTriangle(x, y, w, x, y));
+    SamplerSlot slot;
+    unsigned char guest[] = { 7 };
+    slot.linearPixels.resize(8);
+    slot.value.Pixels = slot.linearPixels.data();
+    slot.value.UsesLinearStorage = true;
+    slot.value.Source = guest;
+    slot.valid = true;
+    slot.Invalidate();
+    if(slot.valid || slot.value.Pixels || slot.value.Source || guest[0] != 7 || slot.linearPixels.size() != 8)
+        return 21;
+    slot.value.Pixels = new unsigned long[4];
+    slot.value.OwnsSource = true;
+    slot.value.Source = new unsigned char[8];
+    slot.Invalidate();
+    slot.Invalidate();
     const auto fallback = Scanout(0, 0, 0);
     if(fallback.width != 640 || fallback.pitch != pitch || fallback.height != 480 ||
        Scanout(3, 0, bytes).width || Scanout(4097 * 4, 0, bytes).width ||
@@ -172,5 +193,28 @@ int main()
     {
         return 14;
     }
+    surface.format = 0x1124;
+    surface.colorPitch = 5120;
+    if(!presenter.Bind(surface, scene, 640, 480))
+        return 16;
+    presenter.MarkDraw(15);
+    presenter.Flush();
+    presenter.RememberResolve(scene, base);
+    if(!presenter.TakeResolve(scene, base) || presenter.TakeResolve(scene, base))
+        return 17;
+    if(!presenter.Bind(surface, scene, 640, 480))
+        return 22;
+    presenter.MarkDraw(15);
+    presenter.Flush();
+    presenter.RememberResolve(scene, base);
+    if(presenter.TakeResolve(scene, base + 4) || presenter.TakeResolve(scene, base))
+        return 18;
+    std::vector<unsigned long> aa(1280 * 480), output(640 * 480);
+    aa[640] = 123;
+    if(!MatchesResolvedRows(aa.data(), output.data()))
+        return 19;
+    aa[1280 * 479 + 639] = 456;
+    if(MatchesResolvedRows(aa.data(), output.data()))
+        return 20;
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }
