@@ -7056,6 +7056,20 @@ struct EmuNativeTexture
     // compressed registered texture only (its container is captured once).
     const BYTE* pCompressedSource = nullptr;
     std::size_t CompressedSourceBytes = 0;
+    // Registered swizzled textures borrow the title's Morton-order storage.
+    // Only the renderer's copy uses linear rows.
+    BYTE* swizzledSource = nullptr;
+    bool swizzledDirty = false;
+
+    void RefreshSwizzledLevel()
+    {
+        if(!swizzledDirty || !swizzledSource ||
+           !EmuD3DIsReadableRange(swizzledSource, Pitch * Height))
+            return;
+        XTL::EmuXGUnswizzleRect(swizzledSource, Width, Height, 1,
+                                Pixels.data(), Pitch, {}, {}, Pitch / Width);
+        swizzledDirty = false;
+    }
 
     UINT StorageRows() const
     {
@@ -7425,6 +7439,8 @@ static EmuNativeTexture* EmuNativeTextureEnsureGuestContainer(
     }
     // A level reload can reuse the guest header for a different allocation.
     // Rebind its container before writing any rows with the new geometry.
+    entry->swizzledSource = nullptr;
+    entry->swizzledDirty = false;
     if(entry->pHostTexture != pHostTexture || entry->Width != width ||
        entry->Height != height || entry->Pitch != pitch || entry->HostFormat != hostFormat)
     {
@@ -7783,6 +7799,7 @@ static void EmuBakeHostTextureFromContainer(
         {
             return;
         }
+        pNative->RefreshSwizzledLevel();
         pixels = pNative->Pixels;
         containerPitch = pNative->Pitch;
         containerHeight = pNative->Height;
@@ -10110,6 +10127,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 if(native->Width == description.Width &&
                    native->Height == description.Height)
                 {
+                    native->RefreshSwizzledLevel();
                     if(EmuVkBindTraceEnabled())
                     {
                         printf("VKBIND| stage=%lu key=%p container served "
@@ -12403,6 +12421,8 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         }
                         else if(bSwizzled)
                         {
+                            if(dwDepth == 1 && (dwBPP == 2 || dwBPP == 4))
+                                pNative->swizzledSource = static_cast<BYTE*>(pBase);
                             XTL::EmuXGUnswizzleRect(
                                 sourceCopy.data(), dwSourceWidth, dwSourceHeight, dwDepth,
                                 pNative->Pixels.data(), pNative->Pitch, iRect, iPoint, dwBPP);
@@ -13747,6 +13767,21 @@ XTL::X_D3DResource* WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel2(
     return pSurfaceLevel;
 }
 
+static bool EmuMapRegisteredSwizzledLevel(XTL::X_D3DTexture* texture,
+                                         XTL::D3DLOCKED_RECT* locked, bool readOnly)
+{
+    std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
+    auto* entry = EmuNativeTextureFindForBind(texture->EmuTexture8, texture);
+    if(!entry || !entry->swizzledSource || entry->pHostTexture != texture->EmuTexture8 ||
+       reinterpret_cast<DWORD>(entry->swizzledSource) != texture->Data ||
+       !EmuD3DIsReadableRange(entry->swizzledSource, entry->Pitch * entry->Height))
+        return false;
+    locked->pBits = entry->swizzledSource;
+    locked->Pitch = static_cast<LONG>(entry->Pitch);
+    entry->swizzledDirty |= !readOnly;
+    return true;
+}
+
 // ******************************************************************
 // * func: EmuIDirect3DTexture8_LockRect
 // ******************************************************************
@@ -13799,6 +13834,12 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     const DWORD format = (pThis->Format & DWORD{ X_D3DFORMAT_FORMAT_MASK }) >>
                          DWORD{ X_D3DFORMAT_FORMAT_SHIFT };
     const bool indexed = format == 0x0B;
+    if(Level == 0 && pRect == nullptr &&
+       EmuMapRegisteredSwizzledLevel(pThis, pLockedRect, readOnly))
+    {
+        EmuSwapFS();
+        return D3D_OK;
+    }
     if(Level == 0 && pRect == nullptr && (readOnly || indexed) &&
        EmuMapTiledGuestLevel(pTexture8, pThis->Data, pLockedRect, readOnly))
     {

@@ -16,7 +16,7 @@
 // memory, so every write path must reach the block -- a write that lands
 // only in a host copy is discarded by the next bind.
 //
-// Nine registered 64x64 textures, each written in its top-right quadrant
+// Ten registered 64x64 textures, each written in its top-right quadrant
 // unless noted:
 //   A  DXT1, CopyRects from a DXT1 image surface      (host-forward copy)
 //   B  swizzled A8R8G8B8, CopyRects from a render target (native readback)
@@ -30,6 +30,7 @@
 //   H  linear, quadrant streamed straight into the registered block, no D3D
 //      write at all (control: the block is the live source)
 //   I  swizzled A8, top-left quadrant at half opacity, transparent elsewhere
+//   J  swizzled A8R8G8B8, repeated full texture locks in Morton order
 // Every quad maps the whole texture, so one screen quadrant shows one
 // texture quadrant.
 //
@@ -217,13 +218,14 @@ void __cdecl main()
     D3DTexture* pTexG = register_texture(D3DFMT_LIN_A8R8G8B8, COL_G_BASE, false);
     D3DTexture* pTexH = register_texture(D3DFMT_LIN_A8R8G8B8, COL_H_BASE, false, &pBlockH);
     D3DTexture* pTexI = register_texture(D3DFMT_A8, 0, false);
+    D3DTexture* pTexJ = register_texture(D3DFMT_A8R8G8B8, COL_A_BASE, false);
     xt_chk("reg.textures_ok", 1,
            pTexA != NULL && pTexB != NULL && pTexC != NULL && pTexD != NULL &&
                pTexE != NULL && pTexF != NULL && pTexG != NULL && pTexH != NULL &&
-               pTexI != NULL && pBlockD != NULL && pBlockH != NULL);
+               pTexI != NULL && pTexJ != NULL && pBlockD != NULL && pBlockH != NULL);
     if(pTexA == NULL || pTexB == NULL || pTexC == NULL || pTexD == NULL ||
        pTexE == NULL || pTexF == NULL || pTexG == NULL || pTexH == NULL ||
-       pTexI == NULL || pBlockD == NULL || pBlockH == NULL)
+       pTexI == NULL || pTexJ == NULL || pBlockD == NULL || pBlockH == NULL)
         xt_end_and_exit();
 
     // Register resolves Data once. A later bind or header reuse must not
@@ -394,6 +396,23 @@ void __cdecl main()
     draw_quad(QUAD_X(0), QUAD_Y(2), pTexG);
     draw_quad(QUAD_X(1), QUAD_Y(2), pTexH);
 
+    // In Morton order the second quarter is the top right. In row order
+    // it would be a horizontal band. Re-lock after sampling the first frame.
+    for(int frame = 0; frame < 2; ++frame)
+    {
+        D3DLOCKED_RECT lock = { 0 };
+        D3DTexture_LockRect(pTexJ, 0, &lock, NULL, 0);
+        if(lock.pBits == NULL)
+        {
+            xt_chk("reg.j_lock", 1, 0);
+            xt_end_and_exit();
+        }
+        DWORD* quadrant = (DWORD*)lock.pBits + TEX_HALF * TEX_HALF;
+        for(int i = 0; i < TEX_HALF * TEX_HALF; ++i)
+            quadrant[i] = frame == 0 ? COL_A_COPY : COL_B_COPY;
+        draw_quad(8, 104.0f + 48.0f * frame, pTexJ, 32);
+    }
+
     // Blend white by the sampled alpha. The zero-alpha texels leave the clear intact.
     D3DDevice_SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
     D3DDevice_SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
@@ -432,6 +451,9 @@ void __cdecl main()
         {
             xt_chk_u32("reg.multiply_add", 0x40FFC0, read_pixel(lr.pBits, lr.Pitch, 32, 16));
             xt_chk_u32("reg.lerp", 0xBFFF3F, read_pixel(lr.pBits, lr.Pitch, 32, 64));
+            xt_chk_u32("reg.j_first", COL_A_COPY & 0xFFFFFF, read_pixel(lr.pBits, lr.Pitch, 32, 108));
+            xt_chk_u32("reg.j_second", COL_B_COPY & 0xFFFFFF, read_pixel(lr.pBits, lr.Pitch, 32, 156));
+            xt_chk_u32("reg.j_untouched", COL_A_BASE & 0xFFFFFF, read_pixel(lr.pBits, lr.Pitch, 16, 164));
             // Written quadrant, then an untouched one, per texture.
             xt_chk_u32("reg.a_copy_quadrant", COL_A_COPY & 0xFFFFFF,
                        quad_pixel(lr.pBits, lr.Pitch, 0, 0, 1, 0));

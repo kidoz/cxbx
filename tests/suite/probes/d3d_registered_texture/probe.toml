@@ -1,9 +1,8 @@
 # XDK-toolchain probe (see d3d_rt_copyrects): pixel-exact verification of the
 # write paths that touch a REGISTERED texture (a resource handed to D3D through
-# Register, as title resource systems do). Eight registered DXT1, swizzled and
-# linear textures are each written once -- by an image-surface CopyRects, by a
-# render-target CopyRects, by a level-surface LockRect or by a sub-rect texture
-# LockRect -- and checked for both the written and the untouched colour.
+# Register, as title resource systems do). Check written and untouched pixels
+# after CopyRects, surface locks, partial texture locks and repeated full
+# Morton-order texture writes. Also verify the sampled alpha of registered A8.
 # Compressed and swizzled captures must be laid into the host texture BEFORE
 # the write lands (the native Vulkan backend leaves that shell empty). A linear
 # texture's guest block is its live source, so every write must reach the
