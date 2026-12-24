@@ -155,6 +155,7 @@ struct Replay
                 }
             }
             const auto code = std::span(state.program).first(state.programInstructionCount * 4u);
+            const bool defaultDiffuseToWhite = batch.sampled && !XTL::VshDiagnostics::RasterProgramWritesDiffuseRgb(code, state.programStart);
             for(Word i = 0; i < batch.count; i += 4)
             {
                 const float* lanes[4];
@@ -166,7 +167,7 @@ struct Replay
                     return false;
                 for(unsigned lane = 0; lane < 4 && i + lane < batch.count; ++lane)
                 {
-                    pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], batch.sampled != 0));
+                    pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], defaultDiffuseToWhite));
                     if(sprites)
                         EmuNv2aPackSpriteSize(transformed[i + lane], output[lane].raster);
                 }

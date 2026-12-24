@@ -177,6 +177,7 @@ struct VertexShaderOutput
 // Independent invocations share the program and constants of a draw.
 // Each input points to a complete bank of 16 float4 registers.
 // Raw PGRAPH programs have no XDK header and own the viewport transform.
+bool RasterProgramWritesDiffuseRgb(ShaderWordView instructions, unsigned start);
 bool ExecuteRasterVertexGroup(ShaderWordView instructions, unsigned start, const float* constants,
                               const float* const (&inputs)[4], VertexShaderOutput (&outputs)[4]);
 bool ExecuteXboxVertexShaderGroup(ShaderWordView xboxFunction, const float* constants,

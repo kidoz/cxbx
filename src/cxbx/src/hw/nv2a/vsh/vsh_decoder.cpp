@@ -3935,6 +3935,24 @@ struct VshInstruction
     std::uint8_t dotComponent = 4;
 };
 
+bool XTL::VshDiagnostics::RasterProgramWritesDiffuseRgb(ShaderWordView instructions, unsigned start)
+{
+    for(std::size_t pc = start; pc < instructions.size() / 4; ++pc)
+    {
+        const auto* words = instructions.data() + pc * 4;
+        if(VshGetField(words, FLD_OUT_ORB) == OUTPUT_O && VshGetField(words, FLD_OUT_ADDRESS) == 3 &&
+           (VshGetField(words, FLD_OUT_O_MASK) & 0xEu) != 0)
+        {
+            return true;
+        }
+        if(VshGetField(words, FLD_FINAL))
+        {
+            break;
+        }
+    }
+    return false;
+}
+
 static VshInstruction VshDecodeInstruction(const DWORD* words)
 {
     const auto field = [words](VshField id) { return static_cast<std::uint8_t>(VshGetField(words, id)); };

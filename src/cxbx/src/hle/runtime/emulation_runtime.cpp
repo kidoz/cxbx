@@ -8758,7 +8758,7 @@ struct EmuNv2aTransformChunk
     ULONG End;
     bool VpActive;
     bool Inline;
-    bool AnySamplerReady;
+    bool DefaultDiffuseToWhite;
     bool PointSprites;
 };
 
@@ -8864,7 +8864,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                                            TransformState.constants.data(), Lanes[Lane],
                                            Output.position, Output.colors, Output.texCoords);
             }
-            const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->AnySamplerReady);
+            const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->DefaultDiffuseToWhite);
             const auto Projection = EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode);
             if(Ctx->GpuVertices)
             {
@@ -8983,7 +8983,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 fflush(stdout);
             }
             Vertex =
-                EmuNv2aBuildVertexProgramRasterVertex(VertexProgram, Ctx->AnySamplerReady);
+                EmuNv2aBuildVertexProgramRasterVertex(VertexProgram, Ctx->DefaultDiffuseToWhite);
         }
         else
         {
@@ -9824,6 +9824,11 @@ static void EmuNv2aRasterizeDrawArrays(
                                                          AnySamplerReady, Target.DepthFormat, g_EmuNv2aCombinerState.shaderStageProgram,
                                                          TransformState, g_EmuNv2aRenderState);
     EmuNv2aProgramArrays Arrays;
+    // A black oD0 can be intentional, e.g. a texture plus diffuse pass.
+    const bool DefaultDiffuseToWhite = VpActive && AnySamplerReady &&
+                                       !XTL::VshDiagnostics::RasterProgramWritesDiffuseRgb(
+                                           std::span(TransformState.program).first(TransformState.programInstructionCount * 4u),
+                                           TransformState.programStart);
     const bool Dense = !Elements.empty() && VpActive &&
                        Arrays.Prepare(VertexFetchPlan, VertexBase, *std::max_element(Indices, Indices + Count));
     // Untextured indexed programs need no display-pass classification or
@@ -9881,7 +9886,7 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.End = ChunkEnd;
             Chunk.VpActive = VpActive;
             Chunk.Inline = Inline;
-            Chunk.AnySamplerReady = AnySamplerReady;
+            Chunk.DefaultDiffuseToWhite = DefaultDiffuseToWhite;
             if(Slot != 0)
             {
                 ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
@@ -9917,7 +9922,7 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.End = Count;
         Serial.VpActive = VpActive;
         Serial.Inline = Inline;
-        Serial.AnySamplerReady = AnySamplerReady;
+        Serial.DefaultDiffuseToWhite = DefaultDiffuseToWhite;
         EmuNv2aTransformVertexRange(&Serial);
     }
 

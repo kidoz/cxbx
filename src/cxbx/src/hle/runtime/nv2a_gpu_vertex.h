@@ -33,7 +33,7 @@ struct EmuNv2aRasterVertex
 
 inline EmuNv2aRasterVertex
 EmuNv2aBuildVertexProgramRasterVertex(
-    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool AnySamplerReady)
+    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool DefaultDiffuseToWhite)
 {
     EmuNv2aRasterVertex Result{};
     // Vertex-program output is screen space: Kelvin folds the viewport
@@ -62,7 +62,7 @@ EmuNv2aBuildVertexProgramRasterVertex(
                           (EmuNv2aClampByte(Colors[0] * 255.0f) << 16u) |
                           (EmuNv2aClampByte(Colors[1] * 255.0f) << 8u) |
                           EmuNv2aClampByte(Colors[2] * 255.0f);
-    if(AnySamplerReady && Result.DiffuseColor == 0xFF000000)
+    if(DefaultDiffuseToWhite && Result.DiffuseColor == 0xFF000000)
     {
         // XDK passthrough programs often leave oD0 unwritten because
         // their combiner selects texture registers directly.

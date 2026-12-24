@@ -3673,6 +3673,24 @@ int RunTests()
     }
 
     const NvTestSource vertexSecondaryColorSource{ 2, 1, false, { 0, 1, 2, 3 } };
+    {
+        using namespace XTL::VshDiagnostics;
+        std::vector<DWORD> program;
+        AppendNvTestInstruction(program, EncodeNvTestInstruction(
+                                             1, 0, 3, vertexColorSource, {}, {}, 0, 0, 0, 1, 3, 0, true));
+        AppendNvTestInstruction(program, EncodeNvTestInstruction(
+                                             1, 0, 3, vertexColorSource, {}, {}, 0, 0, 0, 0xF, 3, 0, true));
+        Check(!RasterProgramWritesDiffuseRgb(program, 0), "alpha alone and instructions after FINAL do not write diffuse RGB");
+        Check(RasterProgramWritesDiffuseRgb(program, 1), "diffuse RGB output at nonzero program start");
+        VertexShaderOutput black{};
+        black.colors[3] = 1.0f;
+        const auto color = [&](unsigned start)
+        {
+            return EmuNv2aBuildVertexProgramRasterVertex(black, !RasterProgramWritesDiffuseRgb(program, start)).DiffuseColor;
+        };
+        Check(color(1) == 0xFF000000u && color(0) == 0xFFFFFFFFu,
+              "textured raster draws preserve explicit black and default only unwritten RGB to white");
+    }
     std::vector<DWORD> interleavedViewportPairProgram{ 0x00052078u };
     AppendNvTestInstruction(
         interleavedViewportPairProgram,
