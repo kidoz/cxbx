@@ -196,6 +196,16 @@ the latest 64 KiB of the log in `stall.log` once. The sample must still be
 in that log window. The full log supplies the eventual regression verdict.
 Presentation can continue even when the game repeats a frozen image.
 
+With `--audio-source process --audio-min-present-seconds 10`, the runner
+enables both capture and presentation monitoring. `audio.start_tick_ms`
+records the host tick when the recorder signals readiness.
+`log.audio_present_bins` lists the zero-based seconds from that tick
+with a progress sample. `audio.present_seconds` counts the complete bins
+that also meet the [audio activity threshold](../how-to/compare-title-runs.md#check-process-audio-during-presentation).
+Missing capture or invalid progress makes the check inconclusive. Use
+the compatibility runner for a pass or fail verdict. The title runner
+prints audio issues and saves the evidence for that verdict.
+
 An observed presentation stall also triggers a short thread sample. Use
 `--sample-timeout` for a guest expected to exit before its deadline. The
 compatibility runner sets this for exit and reboot scenarios. The runner

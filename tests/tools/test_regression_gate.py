@@ -30,6 +30,27 @@ def sine(third: float) -> audio_level.Recording:
 
 
 class AudioRegressionTests(unittest.TestCase):
+    def test_only_active_seconds_with_present_progress_count(self) -> None:
+        run: dict[str, Any] = {
+            "settings": {"audio_source": "process", "audio_checks": {"min_present_seconds": 2}},
+            "log": {"presents": {"count": 10}, "audio_present_bins": [0, 0, 2, 3]},
+            "audio": {
+                "recorded": True,
+                "duration_seconds": 3.9,
+                "second_levels": [
+                    {"second": i, "rms_db": db} for i, db in enumerate((-20, -30, -85, -30))
+                ],
+            },
+        }
+        self.assertEqual(audio_regression.check(run), ([], ["audio during presentation 1 s < 2 s"]))
+        run["log"]["audio_present_bins"].append(1)
+        self.assertEqual(audio_regression.check(run), ([], []))
+        run["log"]["presents"]["invalid"] = True
+        self.assertTrue(audio_regression.check(run)[0])
+        run["log"]["presents"].pop("invalid")
+        run["settings"]["audio_source"] = "endpoint"
+        self.assertTrue(audio_regression.check(run)[0])
+
     def test_driver_thread_names_do_not_change_successful_runs(self) -> None:
         baseline, candidate = self.report(), self.report()
         counts = {"406D1388": 1}

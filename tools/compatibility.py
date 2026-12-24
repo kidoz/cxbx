@@ -277,6 +277,8 @@ def scenarios(
             argv.append("--audio-prime")
         if "audio" in s:
             audio_regression.validate(s["audio"])
+            if "min_present_seconds" in s["audio"] and s.get("audio_source") != "process":
+                raise ValueError("min_present_seconds requires process audio")
             if s.get("performance") or "CXBX_TRACE_EVT_FILE" in env or "trace_trigger" in s:
                 raise ValueError("use audio checks separately from performance or partial traces")
             for key, value in s["audio"].items():
@@ -576,7 +578,8 @@ def execute(
                     missing, failures = audio_regression.check(run)
                     attempt["audio_issues"] = missing + failures
                     attempt["audio"] = {
-                        k: run["audio"].get(k) for k in ("active_seconds", "peak_db")
+                        k: run["audio"].get(k)
+                        for k in ("active_seconds", "present_seconds", "peak_db")
                     }
                     attempt["audio"]["underruns"] = (
                         run.get("trace", {}).get("counts", {}).get("audio_underrun", 0)

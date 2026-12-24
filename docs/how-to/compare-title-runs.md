@@ -248,6 +248,23 @@ emulator fallback to silent buffers or an incomplete trace makes the
 corresponding check inconclusive. A working recording of unexpected
 silence fails the active sound and tone checks.
 
+### Check process audio during presentation
+
+Copy the [two-title example](../../tools/av_regression.example.toml) and
+set the XBE paths to your trusted local installations. Run the copy with
+`uv run python tools/compatibility.py path/to/av.toml --dashboard`.
+It captures three frames per title for inspection. Timed input can reach
+different scenes across runs.
+
+Use `audio_source = "process"` and `audio = { min_present_seconds = 10 }`
+to require ten complete one-second windows that each contain a presentation
+progress sample and process audio at or above -60 dBFS RMS. The windows
+can be nonconsecutive. This is a smoke test for simultaneous activity.
+It can miss short interruptions, repeated images and lip-sync errors.
+Compare [the run evidence](../reference/title-run.md) with the audio trace
+before treating an empty stream queue as an audible gap. A finite stream
+can drain normally after its last packet.
+
 ## Inspect progress across attempts
 
 Build the 24 trusted probes in `tools/regression.example.toml`. Each runs

@@ -36,6 +36,19 @@ class PresentationTests(unittest.TestCase):
                 "provenance": {"host": "test", "exe": "launcher", "xbe": "probe", "dll": "guest"},
             }
 
+    def test_present_bins_are_relative_to_process_capture(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "run.log"
+            log.write_text(
+                "".join(
+                    f"VULKAN| progress count={i} tick_ms={tick} longest_ms={0 if i == 1 else 1}\n"
+                    for i, tick in enumerate([4999, 5000, 5999, 6000, 8999], start=1)
+                )
+            )
+            self.assertNotIn("audio_present_bins", run_title.summarize_log(log))
+            summary = run_title.summarize_log(log, audio_start_ms=5000)
+            self.assertEqual(summary["audio_present_bins"], [0, 1, 3])
+
     def test_resumed_and_terminal_stalls(self) -> None:
         before = self.run_data()
         resumed = self.run_data(gap=3100)

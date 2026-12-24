@@ -490,7 +490,9 @@ def controller_sequence(frames: list[list[int]], seconds: float, *, by_poll: boo
     return encoded
 
 
-def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str, Any]:
+def summarize_log(
+    logpath: Path, checkpoints: tuple[str, ...] = (), *, audio_start_ms: int | None = None
+) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "lines": 0,
         "exception_lines": 0,
@@ -567,6 +569,11 @@ def summarize_log(logpath: Path, checkpoints: tuple[str, ...] = ()) -> dict[str,
                 summary["silent_audio"] = line.strip()
             if line.startswith("VULKAN| progress "):
                 present_progress.observe(summary, line)
+                if audio_start_ms is not None and not summary["presents"].get("invalid"):
+                    second = (summary["presents"]["last"] - audio_start_ms) // 1000
+                    bins = summary.setdefault("audio_present_bins", [])
+                    if second >= 0 and (not bins or second > bins[-1]):
+                        bins.append(second)
             if line.startswith("VULKAN| visual frame="):
                 capture = re.match(r"VULKAN\| visual frame=(\d+) source=(target|upload) ", line)
                 if capture and len(summary["visual_sources"]) < 64:
@@ -734,6 +741,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--audio-source", choices=("endpoint", "process"), default="endpoint")
     ap.add_argument("--audio-min-active-seconds", type=int)
     ap.add_argument("--audio-max-peak-db", type=float)
+    ap.add_argument(
+        "--audio-min-present-seconds",
+        type=int,
+        help="minimum full seconds with process audio and presentation progress",
+    )
     ap.add_argument("--audio-max-underruns", type=int, help="check complete host audio trace")
     ap.add_argument(
         "--frame-profile", action="store_true", help="measure Vulkan frames and write frames.html"
@@ -788,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
     audio_checks: dict[str, Any] = {
         key: value
-        for key in ("min_active_seconds", "max_peak_db", "max_underruns")
+        for key in ("min_active_seconds", "min_present_seconds", "max_peak_db", "max_underruns")
         if (value := getattr(args, "audio_" + key)) is not None
     }
     if args.audio_prime and not (
@@ -803,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
             audio_regression.validate(audio_checks)
     except (OSError, ValueError, TypeError) as exc:
         ap.error(str(exc))
+    if "min_present_seconds" in audio_checks and args.audio_source != "process":
+        ap.error("--audio-min-present-seconds requires --audio-source process")
     args.audio_checks = audio_checks
     if audio_checks.keys() - {"max_underruns"}:
         args.audio_levels = True
@@ -906,7 +920,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         env["CXBX_FRAME_PROFILE"] = "1"
     if args.visual_frame:
         env["CXBX_VISUAL_FRAMES"] = ",".join(map(str, args.visual_frame))
-    if args.present:
+    if args.present or "min_present_seconds" in args.audio_checks:
         env["CXBX_PRESENT_STATS"] = "1"
     verify_pad = bool(env.get("CXBX_INPUT_POLL_SEQUENCE") or env.get("CXBX_INPUT_SWAP_SEQUENCE"))
     if args.record_pad or verify_pad:
@@ -1002,6 +1016,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
 
     # Endpoint loopback may include other applications.
     recorder: audio_level.Recorder | audio_level.ProcessRecorder | None = None
+    audio_start_ms: int | None = None
     audio_error: str | None = None
     if args.audio_levels and args.audio_source == "endpoint":
         recorder = audio_level.Recorder()
@@ -1057,6 +1072,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                 except audio_level.AudioCaptureError as error:
                     recorder, audio_error = None, str(error)
                 else:
+                    if args.present or "min_present_seconds" in args.audio_checks:
+                        audio_start_ms = present_progress.tick_ms()
                     for storage in tone_dirs:
                         (storage / "tone.ready").touch()
 
@@ -1153,7 +1170,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     if isinstance(recorder, audio_level.ProcessRecorder) and recorder.diagnostic:
         audio["capture_diagnostic"] = recorder.diagnostic
     n_frames = collect_dumps(frames_dir, temp) if args.dump_frames else 0
-    log_summary = summarize_log(logpath, tuple(args.checkpoint))
+    log_summary = summarize_log(logpath, tuple(args.checkpoint), audio_start_ms=audio_start_ms)
+    if audio_start_ms is not None and audio.get("recorded"):
+        audio["start_tick_ms"] = audio_start_ms
+        audio["present_seconds"] = audio_regression.present_seconds(audio, log_summary)
     if args.audio_prime and not log_summary.get("capture_ready"):
         audio.update(
             recorded=False,
@@ -1349,6 +1369,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                 f"{audio['duration_seconds']:.0f} s active, {audio['active_mean_rms_db']:.1f} dBFS "
                 "mean when active"
             )
+            if audio.get("present_seconds") is not None:
+                print(f"  overlap  : {audio['present_seconds']} s active during presentation")
         else:
             print(f"  audio    : not recorded ({audio['error']})")
     print(f"  shots    : {shots_taken}/{len(shot_times)} saved in {shots_dir}")

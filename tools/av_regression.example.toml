@@ -1,0 +1,48 @@
+# Copy next to games/ and adjust the paths to trusted local installations.
+# One bounded run per title. Review the captured frames separately.
+# Require ten seconds of overlapping audio and presentation per title.
+# See docs/how-to/compare-title-runs.md for interpretation and limitations.
+
+[[scenario]]
+name = "big-mutha-truckers"
+review_goal = "Render the city and keep presenting after Start. Inspect orientation and dark frames."
+title_id = "454D0002"
+xbe = "games/big-mutha-truckers/default.xbe"
+seconds = 75
+audio_source = "process"
+audio = { min_present_seconds = 10 }
+present = { max_gap_seconds = 30 }
+record_pad = true
+expect = "deadline"
+visual_frames = [380, 600, 1200]
+checkpoints = ["timed input injection active", "timed input frame=17 "]
+input = [
+    [18000, 16], [18400, 0], [23000, 16], [23400, 0],
+    [28000, 0, 255], [28400, 0], [33000, 0, 255], [33400, 0],
+    [38000, 0, 255], [38400, 0], [43000, 0, 255], [43400, 0],
+    [48000, 0, 255], [48400, 0], [53000, 0, 255], [53400, 0],
+    [58000, 0, 255], [58400, 0],
+]
+
+[[scenario]]
+name = "whiteout"
+review_goal = "Quick Race with the sled moving"
+title_id = "4B4E0001"
+xbe = "games/whiteout/default.xbe"
+seconds = 90
+audio_source = "process"
+audio = { min_present_seconds = 10 }
+present = { max_gap_seconds = 30 }
+record_pad = true
+expect = "deadline"
+visual_frames = [300, 1000, 2100]
+checkpoints = ["timed input injection active", "timed input frame=31 "]
+input = [
+    [0, 0], [1800, 16, 255], [2120, 0], [4000, 16, 255], [4320, 0],
+    [6200, 16, 255], [6520, 0], [8400, 16, 255], [8720, 0], [10600, 16, 255],
+    [10920, 0], [12800, 16, 255], [13120, 0], [15000, 16, 255], [15320, 0],
+    [17200, 16, 255], [17520, 0], [19400, 0, 255], [19720, 0], [21600, 0, 255],
+    [21920, 0], [23800, 0, 255], [24120, 0], [26000, 0, 255], [26320, 0],
+    [28200, 0, 255], [28520, 0], [30400, 0, 255], [30720, 0], [32600, 0, 255],
+    [32920, 0], [33600, 0, 255, 0, 0, 0, 0, 0, 0, 255],
+]

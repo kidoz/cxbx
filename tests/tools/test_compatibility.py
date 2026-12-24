@@ -82,6 +82,19 @@ class CrossTitleTests(unittest.TestCase):
     def candidate(self) -> tuple[int, Path]:
         return self.batch("after", "--baseline", str(self.baseline), "--fix-target", "target")
 
+    def test_overlap_check_requires_process_audio(self) -> None:
+        plan = (
+            '[[scenario]]\nname="target"\nxbe="target.xbe"\nexpect="deadline"\n'
+            "audio = { min_present_seconds = 10 }\n"
+        )
+        self.plan.write_text(plan)
+        with self.assertRaisesRegex(ValueError, "requires process audio"):
+            compatibility.scenarios(self.plan)
+        self.plan.write_text(plan + 'audio_source = "process"\n')
+        args = compatibility.scenarios(self.plan)[0]["argv"]
+        self.assertEqual(args[args.index("--audio-source") + 1], "process")
+        self.assertEqual(args[args.index("--audio-min-present-seconds") + 1], "10")
+
     def test_dashboard_records_missing_checkpoint_and_links(self) -> None:
         self.broken.add("target")
         code, batch = self.batch("report", "--dashboard")
