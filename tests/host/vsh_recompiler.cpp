@@ -2285,6 +2285,29 @@ void TestVertexStateProgram()
     AppendNvTestInstruction(scaled, EncodeNvTestInstruction(
         4, 0, 3, vertex, constant, bias, 0, 0, 0, 0xE, 0, 0, true, 100));
     Check(WritesScreenPosition(scaled), "scaled XYZRHW bypasses projection");
+    // A movie quad supplies infinite RHW at zero depth. The reciprocal
+    // instruction still writes zero. Recover its pixel corners before clipping.
+    constants[100 * 4] = constants[100 * 4 + 1] = 1.0f;
+    for(float side : { 0.0f, 1.0f })
+    {
+        std::array<float, 16 * 4> inputs{};
+        inputs[3 * 4] = 640.0f * side;
+        inputs[3 * 4 + 1] = 480.0f * side;
+        inputs[3 * 4 + 3] = std::numeric_limits<float>::infinity();
+        VertexShaderOutput result{};
+        Check(ExecuteXboxVertexShader(scaled, constants.data(), inputs.data(),
+                                      result.position, result.colors, 8, result.texCoords, 16) &&
+                  result.position[3] == 0.0f,
+              "infinite RHW yields zero output W");
+        ScreenToClipPosition(result.position, 0, 0, 640, 480, 0, 1);
+        Check(result.position[0] == side * 2 - 1 && result.position[1] == 1 - side * 2 &&
+                  result.position[2] == 0 && result.position[3] == 1,
+              "zero W preserves screen-space corners");
+    }
+    float perspective[] = { 330, 140, 0.5f, 4 };
+    ScreenToClipPosition(perspective, 10, 20, 640, 480, 0.25f, 0.75f);
+    Check(perspective[0] == 0 && perspective[1] == 2 && perspective[2] == 2 && perspective[3] == 4,
+          "screen-space conversion preserves perspective W and viewport offsets");
     scaled[10] ^= 1u << 9;
     Check(!WritesScreenPosition(scaled), "unrelated reciprocal input keeps projection");
     scaled[10] ^= 1u << 9;
@@ -2305,6 +2328,28 @@ void TestVertexStateProgram()
     Check(WritesScreenPosition(projected), "pre-scaled projection uses pixel coordinates");
     projected[10] |= 1u << 13;
     Check(!WritesScreenPosition(projected), "unrelated constant keeps clip coordinates");
+
+    // The scheduler can pair RCC with an independent position write and
+    // leave colour work until after the final position MAD.
+    const NvTestSource invR1{ 1, 1, false, { 0, 0, 0, 0 } };
+    const auto scheduled = [&](DWORD positionMask, DWORD tempMask, DWORD tailOutput) {
+        std::vector<DWORD> shader{ 0x00052078 };
+        AppendNvTestInstruction(shader, EncodeNvTestInstruction(
+            1, 0, 0, vertex, {}, {}, 0, 0, 0, 1, 0, 0, false));
+        AppendNvTestInstruction(shader, EncodeNvTestInstruction(
+            1, 3, 0, vertex, {}, outputW, 0, 11, 8, 8, 0, 0, false));
+        AppendNvTestInstruction(shader, EncodeNvTestInstruction(
+            1, 0, 0, vertex, {}, {}, tempMask, 1, 0, positionMask, 0, 0, false));
+        AppendNvTestInstruction(shader, EncodeNvTestInstruction(
+            4, 0, 0, output, invR1, constant, 0, 0, 0, 0xE, 0, 0, false));
+        AppendNvTestInstruction(shader, EncodeNvTestInstruction(
+            1, 0, 1, vertex, {}, {}, 0, 0, 0, 0xF, tailOutput, 0, true));
+        return WritesScreenPosition(shader);
+    };
+    Check(scheduled(6, 1, 3), "independent XYZ and colour work preserve the perspective divide");
+    Check(!scheduled(7, 1, 3), "overwritten W invalidates the perspective divide");
+    Check(!scheduled(6, 8, 3), "overwritten reciprocal invalidates the perspective divide");
+    Check(!scheduled(6, 1, 0), "later position output supersedes the projected position");
 }
 
 int RunTests()

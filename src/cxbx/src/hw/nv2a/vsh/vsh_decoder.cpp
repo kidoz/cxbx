@@ -602,16 +602,16 @@ static bool VshUsesRelativeConstants(const DWORD* XboxFunction,
     return false;
 }
 
-static bool VshInstructionWritesPosition(const DWORD* Instruction)
+static bool VshInstructionWritesPosition(const DWORD* Instruction, DWORD components = 0xF)
 {
     const DWORD macMask = VshGetField(Instruction, FLD_OUT_MAC_MASK);
     const DWORD iluMask = VshGetField(Instruction, FLD_OUT_ILU_MASK);
     const DWORD outputMask = VshGetField(Instruction, FLD_OUT_O_MASK);
     const DWORD outputR = VshGetField(Instruction, FLD_OUT_R);
     const DWORD mac = VshGetField(Instruction, FLD_MAC);
-    return (macMask != 0 && outputR == 12) ||
-           (iluMask != 0 && VshIluDestination(mac, outputR) == 12) ||
-           (outputMask != 0 && VshGetField(Instruction, FLD_OUT_ORB) == OUTPUT_O &&
+    return ((macMask & components) && outputR == 12) ||
+           ((iluMask & components) && VshIluDestination(mac, outputR) == 12) ||
+           ((outputMask & components) && VshGetField(Instruction, FLD_OUT_ORB) == OUTPUT_O &&
             VshGetField(Instruction, FLD_OUT_ADDRESS) == 0);
 }
 
@@ -864,8 +864,16 @@ bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
        (function.front() & 0xFFFFu) != 0x2078u || !(function.back() & 1u))
         return false;
 
-    if(VshHasScaledProjection(function.data() + 1, (function.size() - 5) / 4))
-        return true;
+    // Lighting and texture outputs may follow the final position write.
+    const DWORD* instructions = function.data() + 1;
+    for(std::size_t i = (function.size() - 1) / 4; i-- > 0;)
+    {
+        if(!VshInstructionWritesPosition(instructions + i * 4))
+            continue;
+        if(VshHasScaledProjection(instructions, i))
+            return true;
+        break;
+    }
     // A normal XDK program also writes the viewport scale and offset to
     // oPos. Leave those multi-write programs on the clip-space path.
     const DWORD* writer = nullptr;
@@ -927,10 +935,13 @@ bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
 static std::size_t VshViewportReciprocal(const DWORD* instructions, std::size_t scale,
                                          std::size_t offset, DWORD reg)
 {
+    // With scale folded into the matrix, RCC only depends on position.w.
+    // A separate scale instruction also needs its XYZ result preserved.
+    const DWORD protectedComponents = scale == offset ? 0x1 : 0xF;
     for(std::size_t i = offset; i-- > 0;)
     {
         const DWORD* op = instructions + i * 4;
-        if(i != scale && VshInstructionWritesPosition(op))
+        if(i != scale && VshInstructionWritesPosition(op, protectedComponents))
             break;
         if(!VshInstructionWritesTempMask(op, reg, 0x8))
             continue;

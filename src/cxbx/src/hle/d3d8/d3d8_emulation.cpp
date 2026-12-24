@@ -17990,15 +17990,10 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
         std::copy(std::begin(position), std::end(position), vertex.clipPosition);
         if(metadata->screenPosition && viewport.Width && viewport.Height)
         {
-            // Recover homogeneous coordinates for clipping. Projection below
-            // then returns the program's original pixel position.
-            const float w = position[3];
-            const float x = position[0] - static_cast<float>(viewport.X);
-            const float y = position[1] - static_cast<float>(viewport.Y);
-            vertex.clipPosition[0] = (x * 2.0f / static_cast<float>(viewport.Width) - 1.0f) * w;
-            vertex.clipPosition[1] = (1.0f - y * 2.0f / static_cast<float>(viewport.Height)) * w;
-            const float range = viewport.MaxZ - viewport.MinZ;
-            vertex.clipPosition[2] = range != 0.0f ? (position[2] - viewport.MinZ) * w / range : 0.0f;
+            XTL::VshDiagnostics::ScreenToClipPosition(
+                vertex.clipPosition, static_cast<float>(viewport.X), static_cast<float>(viewport.Y),
+                static_cast<float>(viewport.Width), static_cast<float>(viewport.Height),
+                viewport.MinZ, viewport.MaxZ);
         }
         std::copy(&colors[0], &colors[4], vertex.diffuseComponents);
         std::copy(&colors[4], &colors[8], vertex.specularComponents);

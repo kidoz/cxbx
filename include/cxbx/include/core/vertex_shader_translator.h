@@ -87,6 +87,20 @@ struct TranslationCapture
 // Identify direct screen-space output without the XDK viewport epilogue.
 bool WritesScreenPosition(ShaderWordView xboxFunction);
 
+// Recover clip coordinates for a program that already emitted pixel positions.
+// An infinite input RHW can produce zero W even with valid screen XY. Use
+// affine interpolation in that case so clipping retains the pixel rectangle.
+inline void ScreenToClipPosition(std::span<float, 4> position, float x, float y,
+                                 float width, float height, float minZ, float maxZ)
+{
+    const float w = position[3] == 0.0f ? 1.0f : position[3];
+    position[0] = ((position[0] - x) * 2.0f / width - 1.0f) * w;
+    position[1] = (1.0f - (position[1] - y) * 2.0f / height) * w;
+    const float range = maxZ - minZ;
+    position[2] = range != 0.0f ? (position[2] - minZ) * w / range : 0.0f;
+    position[3] = w;
+}
+
 // Execute loaded state instructions against the 192 shared constant registers.
 bool ExecuteVertexStateShader(ShaderWordView instructions, std::span<float, 192 * 4> constants,
                               std::span<const float, 4> input);
