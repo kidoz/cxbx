@@ -749,9 +749,17 @@ bool Run(const char* scenario, HWND window)
         // r=0.7 lights and r=0.3 stays dark. Single-vec4 texcoord mode
         // (u, v, r, q).
         int rtKey = 0;
+        int secondColor = 0;
         int depthKey = 0;
         vk::RendererSetRenderTarget(&rtKey, 64, 64, &depthKey, nullptr);
+        vk::RendererClear(2, 0, 0.9f, 0);
+        // A second colour pass updates the same depth surface. Rebinding
+        // the first colour surface must not restore its old depth values.
+        if(!vk::RendererSetRenderTarget(&secondColor, 64, 64, &depthKey, nullptr))
+            return false;
         vk::RendererClear(2, 0, 0.5f, 0); // D3DCLEAR_ZBUFFER
+        if(!vk::RendererSetRenderTarget(&rtKey, 64, 64, &depthKey, nullptr))
+            return false;
         vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
         vk::RendererSetShadowFunc(4); // D3DCMP_LESSEQUAL
         struct ShadowVertex

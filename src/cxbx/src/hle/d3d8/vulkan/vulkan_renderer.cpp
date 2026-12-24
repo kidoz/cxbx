@@ -12,6 +12,7 @@
 #include <cstring>
 #include <array>
 #include <map>
+#include <utility>
 #include <vector>
 
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -196,9 +197,8 @@ struct RendererState
         VkDeviceMemory depthMemory = VK_NULL_HANDLE;
         VkImageView depthView = VK_NULL_HANDLE;
         VkImageView sampledDepth = VK_NULL_HANDLE;
-        // Stable identity of the attached depth-stencil resource (the GUEST
-        // depth texture pointer, resolved by the HLE's surface-link
-        // registry): shadow-map binds look the entry up by this key.
+        // Guest depth texture or plain surface whose contents live here.
+        // The key stays with the allocation across colour-only passes.
         void* depthKey = nullptr;
         // Stable identity of the owning texture when the colour target is a
         // texture level (the GUEST texture pointer, resolved the same way);
@@ -4901,6 +4901,29 @@ bool RendererSetStageRenderTargetTexture(unsigned int stage, void* key)
     return false;
 }
 
+// Two colour passes can bind the same depth surface. Keep one owner for
+// each depth image so both passes see the preceding writes and destruction
+// still releases every allocation exactly once.
+static void BindTargetDepth(RTEntry& target, void* depthKey)
+{
+    if(!depthKey || target.depthKey == depthKey)
+        return;
+    for(unsigned int i = 0; i < g_R.rtTargetCount; ++i)
+    {
+        auto& owner = g_R.rtTargets[i];
+        if(owner.depthKey != depthKey || owner.width != target.width ||
+           owner.height != target.height)
+            continue;
+        std::swap(target.depthImage, owner.depthImage);
+        std::swap(target.depthMemory, owner.depthMemory);
+        std::swap(target.depthView, owner.depthView);
+        std::swap(target.sampledDepth, owner.sampledDepth);
+        std::swap(target.depthKey, owner.depthKey);
+        return;
+    }
+    target.depthKey = depthKey;
+}
+
 bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
                              void* textureKey)
@@ -4976,7 +4999,7 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
             }
             CloseRendering();
             g_R.rtCurrent = static_cast<int>(i);
-            g_R.rtTargets[i].depthKey = depthKey;
+            BindTargetDepth(g_R.rtTargets[i], depthKey);
             g_R.rtTargets[i].textureKey = textureKey;
             return true;
         }
@@ -4989,7 +5012,7 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
     }
     CloseRendering();
     g_R.rtCurrent = static_cast<int>(g_R.rtTargetCount) - 1;
-    g_R.rtTargets[g_R.rtTargetCount - 1].depthKey = depthKey;
+    BindTargetDepth(g_R.rtTargets[g_R.rtTargetCount - 1], depthKey);
     g_R.rtTargets[g_R.rtTargetCount - 1].textureKey = textureKey;
     return true;
 }

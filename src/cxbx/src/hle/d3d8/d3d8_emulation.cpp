@@ -19824,6 +19824,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
         void* pDepthKey = nullptr;
         if(pPCNewZStencil != NULL)
         {
+            // A plain depth surface can be shared by multiple colour targets
+            // even when it has no owning texture.
+            pDepthKey = pNewZStencil;
             if(const EmuSwizzledSurfaceLink* pDepthLink =
                    EmuFindSwizzledSurfaceLink(pPCNewZStencil))
             {
