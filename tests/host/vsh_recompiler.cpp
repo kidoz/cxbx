@@ -1,4 +1,5 @@
 #include "core/vertex_shader_translator.h"
+#include "../../src/cxbx/src/hle/runtime/nv2a_gpu_vertex.h"
 #include "vsh_decoder.h"
 #include "vsh_cpu_device_state.h"
 #include "vsh_shader_creation.h"
@@ -3430,6 +3431,15 @@ int RunTests()
           "fog value and write mask are preserved");
     Check(rasterOutputs.pointSizeWriteMask == 0x8u && rasterOutputs.pointSize[0] == 7.5f,
           "point-size value and write mask are preserved");
+
+    cxbx::d3d8::RawRasterVertex sprite{};
+    sprite.Tex[3][3] = 1.0f;
+    EmuNv2aPackSpriteSize(sprite, rasterOutputs);
+    float diameter = 0;
+    std::memcpy(&diameter, reinterpret_cast<const char*>(&sprite) + EmuNv2aSpriteSizeOffset, sizeof(diameter));
+    Check(diameter == 7.5f && sprite.Tex[3][3] == 1.0f, "sprite size reaches the renderer at its declared offset");
+    EmuNv2aPackSpriteSize(sprite, {});
+    Check(sprite.Tex[3][2] == 1.0f, "unwritten sprite size resets to one pixel");
 
     const float maskedRaster[] = { 1.0f, 2.0f, 3.0f, 4.0f };
     Check(XTL::VshDiagnostics::SelectRasterOutput(maskedRaster, 0x2u, 9.0f) == 3.0f,

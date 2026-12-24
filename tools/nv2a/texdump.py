@@ -30,7 +30,17 @@ from pathlib import Path
 
 MAGIC = 0x58455458  # 'XTEX'
 
-KIND_NAMES = {0: "A8R8G8B8", 1: "R5G6B5", 2: "A1R5G5B5/X1R5G5B5", 3: "A4R4G4B4", 4: "Y8", 5: "P8"}
+KIND_NAMES = {
+    0: "A8R8G8B8",
+    1: "R5G6B5",
+    2: "A1R5G5B5",
+    3: "A4R4G4B4",
+    4: "Y8",
+    5: "P8",
+    7: "X1R5G5B5",
+    8: "A8",
+    9: "A8Y8",
+}
 
 
 def load(path: Path) -> tuple[int, int, int, int, int, list[int]]:

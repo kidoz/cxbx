@@ -1,4 +1,5 @@
 #include "core/nv2a_raster.h"
+#include "core/nv2a_texel.h"
 
 #include <array>
 #include <cstdio>
@@ -12,6 +13,19 @@ static_assert(cxbx::nv2a::CombineAddTextures(0xFFFFFE00, 0xFF010242, 0xFF000000)
 static_assert(cxbx::nv2a::MinFilter(0x01060000, 1) == 2);
 static_assert(cxbx::nv2a::MinFilter(0x02030000, 2) == 1);
 static_assert(cxbx::nv2a::MinFilter(0x04074000, 1) == 1);
+
+using cxbx::nv2a::DecodeTexelLayout;
+using cxbx::nv2a::UnpackTexel;
+static_assert(UnpackTexel(0x7C00, DecodeTexelLayout(0x02).kind) == 0x00F80000);
+static_assert(UnpackTexel(0xFC00, DecodeTexelLayout(0x10).kind) == 0xFFF80000);
+static_assert(UnpackTexel(0x7C00, DecodeTexelLayout(0x03).kind) == 0xFFF80000);
+static_assert(UnpackTexel(0x8E42, DecodeTexelLayout(0x1D).kind) == 0x88EE4422);
+static_assert(UnpackTexel(0xFFFF, DecodeTexelLayout(0x04).kind) == 0xFFFFFFFF);
+static_assert(DecodeTexelLayout(0x19).swizzled && DecodeTexelLayout(0x19).bytes == 1);
+static_assert(DecodeTexelLayout(0x1C).bytes == 2 && !DecodeTexelLayout(0x1C).swizzled);
+static_assert(UnpackTexel(0x80, DecodeTexelLayout(0x19).kind) == 0x80FFFFFF);
+static_assert(UnpackTexel(0x8090, DecodeTexelLayout(0x1A).kind) == 0x80909090);
+static_assert(!DecodeTexelLayout(0xFF).bytes);
 
 constexpr bool Near(float lhs, float rhs)
 {
@@ -370,6 +384,12 @@ try
         5u,
         6u,
     };
+    std::array<std::uint32_t, 8> equalWidth{};
+    cxbx::nv2a::StretchSurfaceRowsNearest(narrowSurface.data(), 3, 2, 2, equalWidth.data(), 4, 2);
+    if(equalWidth != std::array<std::uint32_t, 8>{ 1, 2, 0, 0, 4, 5, 0, 0 })
+    {
+        return 1;
+    }
     std::array<std::uint32_t, 10> stretchedSurface = {};
     cxbx::nv2a::StretchSurfaceRowsNearest(
         narrowSurface.data(), 3, 3, 2,

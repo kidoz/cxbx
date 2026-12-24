@@ -158,6 +158,19 @@ EmuNv2aProjectRasterVertexTextures(
     return Result;
 }
 
+// Sprite coordinates come from the rasterizer. Reuse the otherwise
+// unused third component of stage 3 for the diameter, keeping the raw
+// vertex stride and all triangle captures unchanged.
+inline constexpr unsigned EmuNv2aSpriteSizeOffset = offsetof(cxbx::d3d8::RawRasterVertex, Tex[3][2]);
+
+inline void EmuNv2aPackSpriteSize(cxbx::d3d8::RawRasterVertex& vertex,
+                                  const XTL::VshDiagnostics::RasterOutputs& raster)
+{
+    vertex.Tex[3][2] = XTL::VshDiagnostics::ClampPointSize(
+        XTL::VshDiagnostics::SelectRasterOutput(raster.pointSize, raster.pointSizeWriteMask, 1.0f),
+        1.0f, 64.0f);
+}
+
 inline void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a::PgraphVertexComponents& Position, std::uint32_t DepthFormat, const cxbx::nv2a::PgraphRenderState& state)
 {
     const auto& [X, Y, Z, W] = Position;

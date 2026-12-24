@@ -1223,10 +1223,10 @@ class OfflinePixelReplay:
             0x00: (1, 4, True),
             0x13: (1, 4, False),
             0x02: (2, 2, True),
-            0x03: (2, 2, True),
+            0x03: (2, 7, True),
             0x10: (2, 2, False),
             0x04: (2, 3, True),
-            0x19: (2, 3, False),
+            0x1D: (2, 3, False),
             0x05: (2, 1, True),
             0x11: (2, 1, False),
             0x06: (4, 0, True),
@@ -1235,8 +1235,11 @@ class OfflinePixelReplay:
             0x0C: (0, 0, True),
             0x0E: (0, 0, True),
             0x12: (4, 0, False),
-            0x1A: (4, 0, False),
-            0x1C: (4, 0, False),
+            0x19: (1, 8, True),
+            0x1F: (1, 8, False),
+            0x1A: (2, 9, True),
+            0x20: (2, 9, False),
+            0x1C: (2, 7, False),
             0x1E: (4, 0, False),
         }.get(color_format)
 
@@ -1375,15 +1378,20 @@ class OfflinePixelReplay:
             red = ((raw >> 11) & 0x1F) << 3
             green = ((raw >> 5) & 0x3F) << 2
             blue = (raw & 0x1F) << 3
-        elif kind == 2:
+        elif kind in (2, 7):
+            alpha = 255 if kind == 7 or raw & 0x8000 else 0
             red = ((raw >> 10) & 0x1F) << 3
             green = ((raw >> 5) & 0x1F) << 3
             blue = (raw & 0x1F) << 3
         elif kind == 3:
-            alpha = ((raw >> 12) & 0xF) << 4
-            red = ((raw >> 8) & 0xF) << 4
-            green = ((raw >> 4) & 0xF) << 4
-            blue = (raw & 0xF) << 4
+            alpha = ((raw >> 12) & 0xF) * 17
+            red = ((raw >> 8) & 0xF) * 17
+            green = ((raw >> 4) & 0xF) * 17
+            blue = (raw & 0xF) * 17
+        elif kind == 8:
+            return ((raw & 255) << 24) | 0xFFFFFF
+        elif kind == 9:
+            return ((raw & 0xFF00) << 16) | ((raw & 255) * 0x010101)
         else:
             red = green = blue = raw & 0xFF
         return (alpha << 24) | (red << 16) | (green << 8) | blue

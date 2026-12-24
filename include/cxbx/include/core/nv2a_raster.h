@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <span>
 #include <vector>
@@ -521,6 +522,12 @@ inline void StretchSurfaceRowsNearest(
         const std::uint32_t* sourceRow = source + y * sourcePitchPixels;
         std::uint32_t* destinationRow =
             destination + y * destinationPitchPixels;
+        if(sourceWidth == destinationWidth)
+        {
+            // AA1 already has one resolved color per logical pixel.
+            std::memmove(destinationRow, sourceRow, sourceWidth * sizeof(*sourceRow));
+            continue;
+        }
         for(std::size_t x = 0; x < destinationWidth; ++x)
         {
             destinationRow[x] =

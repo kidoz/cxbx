@@ -550,6 +550,20 @@ def build_texture_capture(path: Path, *, paletted: bool, bilinear: bool) -> None
 
 
 class Nv2aCaptureTests(unittest.TestCase):
+    def test_texture_alpha_and_linear_layout(self) -> None:
+        replay = nv2a_capture.OfflinePixelReplay
+        for code, raw, expected, layout in (
+            (0x02, 0x7C00, 0x00F80000, (2, 2, True)),
+            (0x10, 0xFC00, 0xFFF80000, (2, 2, False)),
+            (0x03, 0x7C00, 0xFFF80000, (2, 7, True)),
+            (0x1D, 0x8E42, 0x88EE4422, (2, 3, False)),
+            (0x19, 0x80, 0x80FFFFFF, (1, 8, True)),
+            (0x20, 0x8090, 0x80909090, (2, 9, False)),
+        ):
+            with self.subTest(format=code):
+                self.assertEqual(replay.texture_format_info(code), layout)
+                self.assertEqual(replay.unpack_texel(raw, layout[1]), expected)
+
     def test_initial_binding_needs_a_full_independent_zero_observation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "initial.nv2acap"

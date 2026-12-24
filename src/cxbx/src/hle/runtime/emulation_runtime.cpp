@@ -51,6 +51,7 @@ namespace xboxkrnl
 #include "core/d3d_texture.h"
 #include "core/nv2a_capture.h"
 #include "core/nv2a_raster.h"
+#include "core/nv2a_texel.h"
 #include "core/nvnet.h"
 #include "contiguous_alias.h"
 #include "runtime_options.h"
@@ -3776,11 +3777,6 @@ static ULONG EmuNv2aLog2(ULONG Value)
     return Log;
 }
 
-// Decode a KELVIN texture color format code to bytes-per-texel, an unpack kind
-// (0=A8R8G8B8/X8R8G8B8, 1=R5G6B5, 2=A1R5G5B5, 3=A4R4G4B4, 4=Y8,
-// 5=P8 palette index, 6=A8B8G8R8), and whether it
-// is swizzled (Morton) or linear. Returns false for unsupported codes.
-//
 // Opt-in linear override (CXBX_NV2A_TEXTURE_LINEAR=1): on hardware, a guest
 // CPU upload into a PFB-tiled VRAM window is swizzled by the memory
 // controller, so an SZ-format binding holds Morton data. This emulator does
@@ -3800,149 +3796,16 @@ static bool EmuNv2aTextureLinearOverride(void)
     return s_Enabled != 0;
 }
 
-static bool EmuNv2aTextureFormatCodeInfo(
-    ULONG Color, ULONG* Bpp, ULONG* Kind, bool* Swizzled)
-{
-    switch(Color)
-    {
-        case 0x00:
-            *Bpp = 1;
-            *Kind = 4;
-            *Swizzled = true;
-            return true; // SZ_Y8
-        case 0x13:
-            *Bpp = 1;
-            *Kind = 4;
-            *Swizzled = false;
-            return true; // LU_Y8
-        case 0x02:
-            *Bpp = 2;
-            *Kind = 2;
-            *Swizzled = true;
-            return true; // SZ_A1R5G5B5
-        case 0x03:
-            *Bpp = 2;
-            *Kind = 2;
-            *Swizzled = true;
-            return true; // SZ_X1R5G5B5
-        case 0x10:
-            *Bpp = 2;
-            *Kind = 2;
-            *Swizzled = false;
-            return true; // LU_A1R5G5B5
-        case 0x04:
-            *Bpp = 2;
-            *Kind = 3;
-            *Swizzled = true;
-            return true; // SZ_A4R4G4B4
-        case 0x19:
-            *Bpp = 2;
-            *Kind = 3;
-            *Swizzled = false;
-            return true; // LU_A4R4G4B4
-        case 0x05:
-            *Bpp = 2;
-            *Kind = 1;
-            *Swizzled = true;
-            return true; // SZ_R5G6B5
-        case 0x11:
-            *Bpp = 2;
-            *Kind = 1;
-            *Swizzled = false;
-            return true; // LU_R5G6B5
-        case 0x06:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = true;
-            return true; // SZ_A8R8G8B8
-        case 0x07:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = true;
-            return true; // SZ_X8R8G8B8
-        case 0x0B:
-            *Bpp = 1;
-            *Kind = 5;
-            *Swizzled = true;
-            return true; // SZ_I8_A8R8G8B8 (P8)
-        case 0x12:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = false;
-            return true; // LU_A8R8G8B8
-        case 0x1A:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = false;
-            return true; // LU_A8R8G8B8 (rect)
-        case 0x1C:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = false;
-            return true; // LU_X8R8G8B8
-        case 0x1E:
-            *Bpp = 4;
-            *Kind = 0;
-            *Swizzled = false;
-            return true; // LU_A8B8G8R8 approx
-        case 0x3F:
-            *Bpp = 4;
-            *Kind = 6;
-            *Swizzled = false;
-            return true; // LU_A8B8G8R8
-        default: return false;
-    }
-}
-
 // Apply the per-title linear override on top of the format-code layout so the
 // sampler and the source dump stay in agreement about the data in memory.
 static bool EmuNv2aTextureFormatInfo(
     ULONG Color, ULONG* Bpp, ULONG* Kind, bool* Swizzled)
 {
-    if(!EmuNv2aTextureFormatCodeInfo(Color, Bpp, Kind, Swizzled))
-    {
-        return false;
-    }
-    if(EmuNv2aTextureLinearOverride())
-    {
-        *Swizzled = false;
-    }
-    return true;
-}
-
-// Unpack one raw texel (per the format Kind) to 0xAARRGGBB.
-static ULONG EmuNv2aUnpackTexel(ULONG Raw, ULONG Kind)
-{
-    ULONG R = 0, G = 0, B = 0, A = 0xFF;
-    switch(Kind)
-    {
-        case 0:
-            B = Raw & 0xFF;
-            G = (Raw >> 8) & 0xFF;
-            R = (Raw >> 16) & 0xFF;
-            A = (Raw >> 24) & 0xFF;
-            break;
-        case 1:
-            R = ((Raw >> 11) & 0x1F) << 3;
-            G = ((Raw >> 5) & 0x3F) << 2;
-            B = (Raw & 0x1F) << 3;
-            break;
-        case 2:
-            R = ((Raw >> 10) & 0x1F) << 3;
-            G = ((Raw >> 5) & 0x1F) << 3;
-            B = (Raw & 0x1F) << 3;
-            A = (Raw & 0x8000) ? 0xFF : 0xFF;
-            break;
-        case 3:
-            A = ((Raw >> 12) & 0xF) << 4;
-            R = ((Raw >> 8) & 0xF) << 4;
-            G = ((Raw >> 4) & 0xF) << 4;
-            B = (Raw & 0xF) << 4;
-            break;
-        case 4: R = G = B = Raw & 0xFF; break;
-        case 6: return cxbx::nv2a::AbgrToArgb(Raw);
-    }
-    return (A << 24) | (R << 16) | (G << 8) | B;
+    const auto layout = cxbx::nv2a::DecodeTexelLayout(Color);
+    *Bpp = layout.bytes;
+    *Kind = layout.kind;
+    *Swizzled = layout.swizzled && !EmuNv2aTextureLinearOverride();
+    return layout.bytes != 0;
 }
 
 // A bound texture prepared for sampling. Decoded texels remain cached until the
@@ -4317,7 +4180,7 @@ static bool EmuNv2aSetupSampler(
             {
                 Raw |= static_cast<ULONG>(Source[ByteOffset + Byte]) << (Byte * 8);
             }
-            S->Pixels[Y * S->Width + X] = EmuNv2aUnpackTexel(Raw, S->Kind);
+            S->Pixels[Y * S->Width + X] = cxbx::nv2a::UnpackTexel(Raw, S->Kind);
         }
         V = (V - YMask) & YMask;
     }
@@ -4679,11 +4542,7 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
     ULONG* True = new ULONG[Width * Height];   // format-true ARGB (sidecar)
 
     // The BMP forces alpha opaque so image viewers show the colors; the
-    // sidecar keeps the format's real alpha so "is the texture actually
-    // transparent" is answerable from the dump (the forced BMP alpha
-    // previously masqueraded as evidence). The sampler's own unpack keeps
-    // its documented opaque-alpha simplification -- this is ground truth
-    // for the dump only.
+    // sidecar keeps the same alpha used by the sampler.
     ULONG DistinctSample = 0;
     ULONG FirstColor = 0;
     ULONG FirstRaw = 0;
@@ -4701,17 +4560,9 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
 
             ULONG Argb = Kind == 5
                              ? Palette[Raw & 0xFF]
-                             : EmuNv2aUnpackTexel(Raw, Kind);
-
-            // Format-true alpha: A8R8G8B8 kinds carry it in Argb already;
-            // A4R4G4B4 too; A1R5G5B5 (colors 0x02/0x10) encodes it in bit 15,
-            // which the sampler's opaque simplification drops.
-            ULONG TrueAlpha = (Argb >> 24) & 0xFF;
-            if(Kind == 2 && (Color == 0x02 || Color == 0x10))
-            {
-                TrueAlpha = (Raw & 0x8000) != 0 ? 0xFF : 0x00;
-            }
-            ULONG TrueArgb = (TrueAlpha << 24) | (Argb & 0x00FFFFFF);
+                             : cxbx::nv2a::UnpackTexel(Raw, Kind);
+            const ULONG TrueAlpha = Argb >> 24;
+            const ULONG TrueArgb = Argb;
             True[Y * Width + X] = TrueArgb;
             if(TrueAlpha == 0)
             {
@@ -6045,7 +5896,16 @@ static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
         static_cast<uintptr_t>(DestinationHost));
     const BYTE* SourcePixels = reinterpret_cast<const BYTE*>(
         static_cast<uintptr_t>(Source.Host));
-    memset(Destination, 0, DestinationPitch * 480);
+    // Every logical pixel in the resolved rows is replaced. Preserve
+    // the original clear behavior for overlap or unaligned pitches.
+    const ULONG ClearFrom = (SourceEnd <= DestinationHost || DestinationEnd <= Source.Host) &&
+                                    DestinationPitch % sizeof(ULONG) == 0
+                                ? Height
+                                : 0;
+    if(ClearFrom < 480)
+    {
+        memset(Destination + DestinationPitch * ClearFrom, 0, DestinationPitch * (480 - ClearFrom));
+    }
     cxbx::nv2a::StretchSurfaceRowsNearest(
         reinterpret_cast<const std::uint32_t*>(SourcePixels),
         Source.Pitch / sizeof(ULONG), Source.Width, Height,
@@ -8719,7 +8579,7 @@ static void EmuNv2aRasterizeInlineArray(
     const ULONG ByteCount =
         static_cast<ULONG>(Batch.wordCount) * sizeof(ULONG);
     ULONG VertexCount = ByteCount / VertexSize;
-    if(VertexCount < 3)
+    if(VertexCount < (BeginOp == 1 ? 1u : 3u))
     {
         return;
     }
@@ -8781,7 +8641,7 @@ static void EmuNv2aRasterizeImmediateVertices(
 
     const ULONG VertexCount =
         static_cast<ULONG>(Batch.wordCount) / WordsPerVertex;
-    if(VertexCount < 3)
+    if(VertexCount < (BeginOp == 1 ? 1u : 3u))
     {
         return;
     }
@@ -8925,6 +8785,7 @@ struct EmuNv2aTransformChunk
     bool VpActive;
     bool Inline;
     bool AnySamplerReady;
+    bool PointSprites;
 };
 
 enum EmuNv2aPoolWorkKind
@@ -8980,16 +8841,16 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
     // Repeated indices in a draw reference the same inputs and constants.
     // Scope validity to this worker's range so later draws see guest writes.
     const auto Capture = Ctx->Capture;
-    const bool Reuse = !Capture.program && !Capture.fixed && Ctx->Indices && !Ctx->Unique && !Ctx->Inline &&
+    const bool Reuse = !Ctx->GpuVertices && !Capture.program && !Capture.fixed && Ctx->Indices && !Ctx->Unique && !Ctx->Inline &&
                        !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
     cxbx::nv2a::RasterVertexCache Cache;
     const int InstructionCount = static_cast<int>(TransformState.programInstructionCount);
     const int ProgramStart = static_cast<int>((std::min)(TransformState.programStart,
                                                          TransformState.programInstructionCount));
-    const bool Grouped = Ctx->VpActive && Ctx->End - Ctx->Begin >= 4 &&
+    const bool Grouped = Ctx->VpActive && (Ctx->GpuVertices || Ctx->End - Ctx->Begin >= 4) &&
                          TransformState.programStart < TransformState.programInstructionCount &&
                          !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame) &&
-                         !(Ctx->Inline && ImmediateVertexTraceEnabled == 1);
+                         (Ctx->PointSprites || !(Ctx->Inline && ImmediateVertexTraceEnabled == 1));
     const unsigned GroupSize = Grouped && Ctx->End - Ctx->Begin >= 8 &&
                                        XTL::VshDiagnostics::WideVertexGroupsEnabled()
                                    ? 8u
@@ -9024,6 +8885,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             auto& Output = Outputs[Lane];
             if(!Ran)
             {
+                Output.raster = {};
                 EmuVshExecuteProgramRaster(Program.data(), InstructionCount, ProgramStart,
                                            TransformState.constants.data(), Lanes[Lane],
                                            Output.position, Output.colors, Output.texCoords);
@@ -9042,6 +8904,10 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                     V.Tex[i][1] = Projection.Stages[i].v;
                     V.Tex[i][2] = 0;
                     V.Tex[i][3] = 1;
+                }
+                if(Ctx->PointSprites)
+                {
+                    EmuNv2aPackSpriteSize(V, Output.raster);
                 }
             }
             else
@@ -9538,7 +9404,7 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
         HostBackendSetSamplerState(Stage, 2, Mag);
         HostBackendSetSamplerState(Stage, 3, Min);
     }
-    const ULONG Type = Quads || BeginOp == 5 ? 4 : (BeginOp == 6 ? 5 : 6);
+    const ULONG Type = BeginOp == 1 ? 1 : (Quads || BeginOp == 5 ? 4 : (BeginOp == 6 ? 5 : 6));
     if(trace::Active())
     {
         StateDraw.type = Type;
@@ -9547,7 +9413,13 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
         trace::RecordDraw({ g_EmuNv2aSurfaceState.colorOffset, unsigned(T.Width), unsigned(T.Height) },
                           StateDraw, TextureData, Data, Elements);
     }
-    if(!Elements.empty())
+    if(Type == 1)
+    {
+        HostBackendDrawUP(Type, Count, Data, sizeof(Vertex), offsetof(Vertex, Color),
+                          offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog),
+                          offsetof(Vertex, Secondary), EmuNv2aSpriteSizeOffset);
+    }
+    else if(!Elements.empty())
     {
         HostBackendDrawIndexed(Type, Elements.size() / 3, Data, Count,
                                sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex),
@@ -9675,7 +9547,7 @@ static void EmuNv2aRasterizeDrawArrays(
     const std::uint32_t* Indices,
     std::span<const BYTE> InlineData)
 {
-    if(!EmuNv2aRasterEnabled() || BeginOp == 0 || Count < 3)
+    if(!EmuNv2aRasterEnabled() || BeginOp == 0 || Count < (BeginOp == 1 ? 1u : 3u))
     {
         return;
     }
@@ -9982,8 +9854,16 @@ static void EmuNv2aRasterizeDrawArrays(
     // Untextured indexed programs need no display-pass classification or
     // coordinate normalization. Let grouped workers write the upload directly.
     static std::vector<cxbx::d3d8::RawRasterVertex> Prepared;
-    const bool Direct = Dense && !AnySamplerReady && Count >= 128 &&
+    // A programmable stage-3 sprite generates its own UVs. Submit its
+    // vertex output directly, including batches smaller than a triangle.
+    const bool PointSprites = BeginOp == 1 && GpuTarget && VpActive && SamplerReady[3] &&
+                              g_EmuNv2aCombinerState.shaderStageProgram == 0x8000;
+    const bool Direct = (PointSprites || (Dense && !AnySamplerReady && Count >= 128)) &&
                         TransformState.programStart < TransformState.programInstructionCount;
+    if(BeginOp == 1 && !Direct)
+    {
+        return;
+    }
     if(Direct && Prepared.size() < Count)
         Prepared.resize(Count);
     // Transform [0, Count): small draws inline; large draws split contiguously
@@ -10018,6 +9898,7 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.Unique = !Elements.empty();
             Chunk.ProgramArrays = Dense ? &Arrays : nullptr;
             Chunk.Capture = CaptureInputs;
+            Chunk.PointSprites = PointSprites;
             Chunk.GpuVertices = Direct ? Prepared.data() : nullptr;
             Chunk.DepthFormat = Target.DepthFormat;
             Chunk.Start = Start;
@@ -10053,6 +9934,7 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.Unique = !Elements.empty();
         Serial.ProgramArrays = Dense ? &Arrays : nullptr;
         Serial.Capture = CaptureInputs;
+        Serial.PointSprites = PointSprites;
         Serial.GpuVertices = Direct ? Prepared.data() : nullptr;
         Serial.DepthFormat = Target.DepthFormat;
         Serial.Start = Start;
@@ -10067,7 +9949,7 @@ static void EmuNv2aRasterizeDrawArrays(
     if(Direct)
     {
         g_EmuPresentation.MarkDraw(g_EmuNv2aRenderState.colorWriteMask);
-        EmuNv2aSubmitGpuDraw(Target, BeginOp, Elements.size(), { Prepared.data(), Count }, Elements);
+        EmuNv2aSubmitGpuDraw(Target, BeginOp, PointSprites ? Count : Elements.size(), { Prepared.data(), Count }, Elements);
         EmuNv2aTrackAaColorSurface(SurfaceHost, PitchB, Width, Height);
         return;
     }
@@ -10375,7 +10257,7 @@ static void EmuNv2aRasterizeDrawArrays(
         auto* Packed = reinterpret_cast<WORD*>(SurfaceHost);
         std::transform(Packed, Packed + Pixels.size(), Pixels.begin(),
                        [](WORD Pixel)
-                       { return EmuNv2aUnpackTexel(Pixel, 1); });
+                       { return cxbx::nv2a::UnpackTexel(Pixel, 1); });
         Draw.Target.Color = Pixels.data();
         Triangles = EmuNv2aRasterizeFill(Draw);
         std::transform(Pixels.begin(), Pixels.end(), Packed, cxbx::nv2a::PackRgb565);

@@ -79,7 +79,7 @@ struct Replay
         VertexBatch batch{};
         if(!Read(batch) || !batch.count || batch.count > MaxVertices ||
            batch.registerMask > 0xFFFF || batch.normalized > 15 ||
-           batch.primitive < 5 || batch.primitive > 10 || batch.centerResolve > 1)
+           (batch.primitive != 1 && batch.primitive < 5) || batch.primitive > 10 || batch.centerResolve > 1)
             return false;
         const auto& state = batch.transform;
         const bool quads = batch.primitive == 8 || batch.primitive == 9;
@@ -87,7 +87,12 @@ struct Replay
         if(quads && (batch.count < 4 || draw.indices))
             return false;
         const auto count = quads ? (1 + (batch.count - 4) / step) * 6 : batch.count;
-        const auto type = quads || batch.primitive == 5 ? 4u : (batch.primitive == 6 ? 5u : 6u);
+        const bool sprites = batch.primitive == 1;
+        if(sprites && (!batch.programmable || batch.textureProgram != 0x8000 || batch.centerResolve || batch.normalized))
+        {
+            return false;
+        }
+        const auto type = sprites ? 1u : (quads || batch.primitive == 5 ? 4u : (batch.primitive == 6 ? 5u : 6u));
         if(count != draw.count || type != draw.type)
             return false;
 
@@ -160,7 +165,11 @@ struct Replay
                        code, state.programStart, state.constants.data(), lanes, output))
                     return false;
                 for(unsigned lane = 0; lane < 4 && i + lane < batch.count; ++lane)
+                {
                     pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], batch.sampled != 0));
+                    if(sprites)
+                        EmuNv2aPackSpriteSize(transformed[i + lane], output[lane].raster);
+                }
             }
             programmed += batch.count;
         }
@@ -194,7 +203,8 @@ struct Replay
     bool Submit()
     {
         Draw draw{};
-        if(!Read(draw) || draw.type < 4 || draw.type > 6 || draw.count < 3 || draw.count > MaxVertices ||
+        if(!Read(draw) || ((legacy || draw.type != 1) && draw.type < 4) || draw.type > 6 ||
+           draw.count < (draw.type == 1 ? 1u : 3u) || draw.count > MaxVertices ||
            draw.indices > 65536 || (draw.indices && (draw.type != 4 || draw.indices % 3)))
             return false;
         for(unsigned i = 0; i < std::size(draw.depth); ++i)
@@ -211,6 +221,12 @@ struct Replay
         if(legacy ? std::fread(vertices.data(), sizeof(Vertex), draw.count, file) != draw.count : !Transform(draw))
             return false;
         ++draws;
+        if(draw.type == 1)
+        {
+            return vk::RendererDrawUP(1, draw.count, vertices.data(), sizeof(Vertex), offsetof(Vertex, Color),
+                                      offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary),
+                                      EmuNv2aSpriteSizeOffset);
+        }
         if(!draw.indices)
             return vk::RendererDrawUP(draw.type, draw.type == 4 ? draw.count / 3 : draw.count - 2,
                                       vertices.data(), sizeof(Vertex), offsetof(Vertex, Color),
