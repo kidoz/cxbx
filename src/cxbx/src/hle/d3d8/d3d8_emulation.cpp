@@ -6785,6 +6785,7 @@ static bool EmuXboxFormatIsLinear(DWORD xboxFormat, DWORD* bytesPerPixel)
     switch(xboxFormat)
     {
         case 0x11: // LIN_R5G6B5
+        case 0x1D: // LIN_A4R4G4B4
         case 0x17: // LIN_G8B8
         case 0x20: // LIN_A8L8
         {
@@ -11969,6 +11970,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 }
                 else if(X_Format == 0x11 /* D3DFMT_LIN_R5G6B5 */ ||
                         X_Format == 0x10 /* D3DFMT_LIN_A1R5G5B5 */ ||
+                        X_Format == 0x1D /* D3DFMT_LIN_A4R4G4B4 */ ||
                         X_Format == 0x24 /* D3DFMT_YUY2 */)
                 {
                     // Linear/packed 16 Bit

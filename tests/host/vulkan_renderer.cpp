@@ -258,8 +258,8 @@ bool Run(const char* scenario, HWND window)
             std::fprintf(stderr, "a draw over an uploaded target lost the upload\n");
             return false;
         }
-        // A second read without intervening draws starts a fresh command
-        // buffer. Preserve padding in every destination row.
+        // A second read without intervening draws can reuse the staging
+        // contents. Preserve padding in every destination row.
         std::vector<std::uint32_t> padded(67 * 32, 0xDEADBEEFu);
         if(!vk::RendererReadTargetPixels(&key, padded.data(), 67 * 4, 64, 32))
         {
@@ -274,6 +274,21 @@ bool Run(const char* scenario, HWND window)
                     return false;
                 }
             }
+        }
+        // A partial copy has a different row stride in staging. Rebinding
+        // the full extent must fetch all its rows again.
+        if(!vk::RendererReadTargetPixels(&key, padded.data(), 67 * 4, 8, 8) ||
+           !vk::RendererReadTargetPixels(&key, padded.data(), 67 * 4, 64, 32) ||
+           padded[31 * 67 + 63] != Green)
+        {
+            return false;
+        }
+        // CPU uploads do not open a draw batch but invalidate cached pixels.
+        rows[0] = Green;
+        if(!vk::RendererWriteTargetPixels(&key, rows.data(), 64 * 4, 64, 32) ||
+           !vk::RendererReadTargetPixels(&key, read.data(), 64 * 4, 64, 32) || read != rows)
+        {
+            return false;
         }
         int missing = 0;
         if(vk::RendererWriteTargetPixels(&missing, rows.data(), 64 * 4, 64, 32) ||
@@ -828,8 +843,16 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "sampling") == 0)
     {
-        // D3DFMT_R5G6B5 keeps red in bits 15..11 and blue in bits 4..0.
         int packedKey = 0;
+        // A4R4G4B4 stores alpha in the most significant nibble.
+        const std::uint16_t argb = 0x8E42;
+        if(!vk::RendererSetTexture(0, &packedKey, &argb, 2, 1, 1, 26) ||
+           !Draw(8, 8, 0xFFFFFFFFu) || !Pixel(16, 16, 0x88EE4422u, true))
+        {
+            return false;
+        }
+
+        // D3DFMT_R5G6B5 keeps red in bits 15..11 and blue in bits 4..0.
         const std::uint16_t red565 = 0xF800;
         const std::uint16_t blue565 = 0x001F;
         if(!vk::RendererSetTexture(0, &packedKey, &red565, 2, 1, 1, 23) ||

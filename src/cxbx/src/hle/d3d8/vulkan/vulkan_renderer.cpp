@@ -249,6 +249,11 @@ struct RendererState
     VkBuffer readbackStaging = VK_NULL_HANDLE;
     VkDeviceMemory readbackMemory = VK_NULL_HANDLE;
     void* readbackMapped = nullptr;
+    // The single mapped staging buffer retains the last completed color
+    // copy until another batch, CPU upload, or target release.
+    VkImage readbackImage = VK_NULL_HANDLE;
+    unsigned readbackWidth = 0;
+    unsigned readbackHeight = 0;
 
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
@@ -829,6 +834,7 @@ bool OpenFrame()
         return false;
     }
     profile.BeginSubmission(g_R.commandBuffer);
+    g_R.readbackImage = VK_NULL_HANDLE;
     g_R.frameOpen = true;
     g_R.vertexCursor = 0;
     g_R.indexCursor = 0;
@@ -917,6 +923,23 @@ struct TargetReadback
     unsigned int pitch;
 };
 
+void CopyReadback(const TargetReadback& readback)
+{
+    const size_t rowBytes = static_cast<size_t>(readback.width) * 4;
+    if(readback.pitch == rowBytes)
+    {
+        memcpy(readback.destination, g_R.readbackMapped, rowBytes * readback.height);
+    }
+    else
+    {
+        for(unsigned int row = 0; row < readback.height; ++row)
+        {
+            memcpy(static_cast<char*>(readback.destination) + static_cast<size_t>(row) * readback.pitch,
+                   static_cast<const char*>(g_R.readbackMapped) + row * rowBytes, rowBytes);
+        }
+    }
+}
+
 struct PresentTarget
 {
     VkImage image;
@@ -939,7 +962,7 @@ void RecordPresentation(const PresentTarget& target)
     toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     toDst.subresourceRange.levelCount = 1;
     toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toDst);
 
@@ -1030,7 +1053,8 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     }
     VkSubmitInfo submit = {};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    // Only the presentation transfer touches the acquired image.
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     if(target)
     {
         submit.waitSemaphoreCount = 1;
@@ -1064,18 +1088,12 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     if(readback)
     {
         // The optional depth trace below reuses the same mapped buffer.
-        const size_t rowBytes = static_cast<size_t>(readback->width) * 4;
-        if(readback->pitch == rowBytes)
+        CopyReadback(*readback);
+        if(!VkDrawTraceEnabled())
         {
-            memcpy(readback->destination, g_R.readbackMapped, rowBytes * readback->height);
-        }
-        else
-        {
-            for(unsigned int row = 0; row < readback->height; ++row)
-            {
-                memcpy(static_cast<char*>(readback->destination) + static_cast<size_t>(row) * readback->pitch,
-                       static_cast<const char*>(g_R.readbackMapped) + row * rowBytes, rowBytes);
-            }
+            g_R.readbackImage = readback->image;
+            g_R.readbackWidth = readback->width;
+            g_R.readbackHeight = readback->height;
         }
     }
     // CXBX_VK_DRAW_TRACE=1: one-shot depth-buffer readback at frame 400
@@ -1329,6 +1347,23 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
         }
     }
     return true;
+}
+
+VkComponentMapping TextureComponents(unsigned int hostFormat)
+{
+    if(hostFormat == 26)
+    {
+        // A4R4G4B4 stores ARGB from high to low. The packed Vulkan view
+        // reads those same nibbles as BGRA, including the low alpha nibble.
+        return { VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
+                 VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B };
+    }
+    VkComponentMapping components{};
+    if(hostFormat == 22)
+    {
+        components.a = VK_COMPONENT_SWIZZLE_ONE;
+    }
+    return components;
 }
 
 unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
@@ -1738,6 +1773,10 @@ RendererTexture* AcquireTextureSlot(unsigned int stage, VkDeviceSize levelBytes 
 // current-target index themselves.
 void DestroyRenderTargetEntry(RTEntry& entry)
 {
+    if(g_R.readbackImage == entry.image)
+    {
+        g_R.readbackImage = VK_NULL_HANDLE;
+    }
     if(entry.view != VK_NULL_HANDLE)
     {
         vkDestroyImageView(g_R.device, entry.view, nullptr);
@@ -2684,6 +2723,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
 void RendererShutdown()
 {
     RendererLockScope rendererLock;
+    g_R.readbackImage = VK_NULL_HANDLE;
     if(g_R.device == VK_NULL_HANDLE)
     {
         g_R = {};
@@ -4274,8 +4314,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
         // The unused byte in X8R8G8B8 must sample as opaque.
-        if(hostFormat == 22)
-            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
+        viewInfo.components = TextureComponents(hostFormat);
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -4451,8 +4490,7 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
         // The unused byte in X8R8G8B8 must sample as opaque.
-        if(hostFormat == 22)
-            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
+        viewInfo.components = TextureComponents(hostFormat);
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -4705,8 +4743,7 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = entry->image;
         // The unused byte in X8R8G8B8 must sample as opaque.
-        if(hostFormat == 22)
-            viewInfo.components.a = VK_COMPONENT_SWIZZLE_ONE;
+        viewInfo.components = TextureComponents(hostFormat);
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
         viewInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -5607,6 +5644,12 @@ bool ReadTargetImage(VkImage image, unsigned int readWidth,
         return false;
     }
     const TargetReadback readback{ image, readWidth, readHeight, dst, pitch };
+    if(!g_R.frameOpen && g_R.readbackImage == image && g_R.readbackWidth == readWidth &&
+       g_R.readbackHeight == readHeight)
+    {
+        CopyReadback(readback);
+        return true;
+    }
     if(!OpenFrame() || !SubmitFrame(&readback))
     {
         g_R.valid = false;
@@ -5627,6 +5670,7 @@ bool WriteTargetImage(VkImage image, unsigned int writeWidth,
     {
         return false;
     }
+    g_R.readbackImage = VK_NULL_HANDLE;
     // Drain guest draws and clears first: the upload reuses the staging
     // ring from its start and must not overtake queued work.
     if(!SubmitFrame())

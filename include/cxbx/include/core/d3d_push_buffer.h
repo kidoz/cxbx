@@ -75,6 +75,7 @@ inline constexpr bool IsRecordedLinearTextureFormat(
         case 0x12u: // LIN_A8R8G8B8
         case 0x13u: // LIN_L8
         case 0x17u: // LIN_G8B8
+        case 0x1Du: // LIN_A4R4G4B4
         case 0x1Eu: // LIN_X8R8G8B8
         case 0x20u: // LIN_A8L8
         case 0x2Eu: // LIN_D24S8
