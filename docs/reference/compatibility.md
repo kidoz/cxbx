@@ -15,7 +15,7 @@ game is playable.
 |---|---|---|
 | Arx Fatalis | Reached in-game inventory | A recorded 2026-12-21 Vulkan run showed the inventory over a rendered dungeon at 90 seconds and exited with code 0 after about 94 seconds. An earlier run faulted during startup. Stability beyond this point remains unverified. |
 | Beyond Good And Evil | Unresponsive | Remains running, but the window becomes unresponsive and produces no confirmed game frame. |
-| Big Mutha Truckers | Renders the opening sequence | On 2026-12-23 the default profile for `454D0002` presented 2,092 frames during a [75-second Start and A input sequence](../../tools/truckers_startup.example.toml). After correcting the viewport transform, the city, trailer interior and road appeared upright. Some areas remained dark. Driving and sound quality remain unverified. |
+| Big Mutha Truckers | Renders the opening sequence | On 2026-12-24 the default profile for `454D0002` presented 2,087 frames during a [75-second Start and A sequence](../../tools/truckers_startup.example.toml). The city and road appeared upright. Linear A4R4G4B4 textures registered without the previous 30 blank-texture warnings. Formats 0x00 and 0x30 still produced warnings and some scenes remained dark. Driving and sound quality remain unverified. |
 | Bloody Roar Extreme | Won a default-length Arcade match and reached Stage 2 | Rechecked 2026-12-24 with Vulkan and scripted controller input. Yugo defeated Long and fought Shenlong in Stage 2. Both fighters transformed during the first match. Training reached Yugo versus Shina at Asian Gate. Process audio recordings confirmed that music advanced through character selection and combat without the previous two-second repeat. A separate Yugo versus Uriko run averaged 60 FPS over 4,957 presentations during gameplay on the test machine. Earlier checks covered the Continue prompt, returning to the title screen and reading back a 4,096-byte save. Later stages, lighting accuracy and audio fidelity remain unverified. |
 | Burnout 3: Takedown | Completed a three-lap Single Event race | Tested 2026-12-23 with the USA release (`4541005B`) and Vulkan. The Compact Type 1 finished sixth at Silver Lake with 1,865 points and two takedowns. The game saved a profile, returned to Race Options and loaded the profile on the next launch. Pause, resume and restart also worked. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or boosts, O accelerates, U brakes and A/D steer. The first minute of racing averaged 32.5 FPS on a Ryzen 9 9950X3D and RTX 5070 Ti. Fog and lighting are approximate. Windows audio was unavailable during the full race. A later run with the audio device active verified sound during driving and successful window restoration during training and while paused. World Tour remains unverified. |
 | Capcom Fighting Evolution | Completed a match and reached new opponents | On 2026-12-22, a 315-second Vulkan run with timed input showed Ryu and Guile against Chun-Li and Hauzer. The next match showed Guile and Sakura with 50,000 points on the scoreboard. The picture filled the 1280 by 960 client area. Audio output remains unverified. |
@@ -35,6 +35,13 @@ game is playable.
 The [timed input plan](../../tools/game_regression.example.toml) reached a
 fight and a knockout in Samurai Shodown V during a 300-second run. Allow
 time for loading before classifying a short run as a black screen.
+
+On 2026-12-24, [process audio and presentation](../how-to/compare-title-runs.md#check-process-audio-during-presentation)
+overlapped in 65 complete seconds of a 75-second Big Mutha Truckers run
+and 77 complete seconds of a 90-second WhiteOut run. The latter showed
+the snowmobile moving at 57 mph on lap one with a visible snow trail.
+The respective traces recorded 2 and 12 empty-queue events without
+dropped trace records. These counts alone do not measure audible gaps.
 
 Two 155-second WhiteOut runs reached Quick Race. The 95th percentile frame
 interval measured 61.72 ms before the Vulkan upload change and 48.29 ms

@@ -58,6 +58,13 @@ heuristic can misread normalized coordinates that extend past the edge.
 The `d3d_render_to_texture` probe checks normalized sampling, wrapping and
 clamped texel coordinates.
 
+The D3D8 path registers linear Xbox A4R4G4B4 textures (0x1D) and maps the
+packed channels in the Vulkan image view. The raw NV2A sampler handles
+linear and swizzled alpha formats separately from opaque X1R5G5B5. Raw
+programmable points using texture stage 3 alone (program 0x8000) pass
+their shader diameter to the sprite rasterizer. Live draws and GPU replay
+use the same size conversion, with one pixel for an unwritten output.
+
 For a resident 2D texture, the renderer can hold one changed level in
 owned memory until the next draw. This applies to tightly packed,
 uncompressed pixels up to 256 KiB. For linear P8 textures with up to
@@ -141,6 +148,13 @@ confirms completion before the renderer reuses the command buffer, descriptors
 or staging memory and queues the presentation. Intermediate batches and
 readbacks wait for completion immediately. If no batch reaches the queue,
 the caller still observes the pacing deadline.
+
+The swapchain acquire semaphore blocks the transfer stage that first uses
+the acquired image. A completed color readback stays in mapped staging
+memory. A second request for the same image and extent can copy those
+bytes with a different destination pitch. Opening a batch, writing the
+target or releasing its image invalidates the copy. Draw tracing bypasses
+reuse because the depth trace shares this buffer.
 
 Native NV2A rendering normally copies a dirty color target back to guest
 memory when switching surfaces or flipping. When an anti-aliasing resolve
