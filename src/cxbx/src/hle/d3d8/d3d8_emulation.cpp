@@ -6786,6 +6786,7 @@ static bool EmuXboxFormatIsLinear(DWORD xboxFormat, DWORD* bytesPerPixel)
     {
         case 0x11: // LIN_R5G6B5
         case 0x1D: // LIN_A4R4G4B4
+        case 0x30: // LIN_D16
         case 0x17: // LIN_G8B8
         case 0x20: // LIN_A8L8
         {
@@ -11901,7 +11902,15 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 // Keep A8 in its native one-byte layout until upload so locks see the original bytes.
                 const bool alphaTexture = texture2D && X_Format == 0x19;
                 const bool byteTexture = texture2D && (X_Format == 0x00 || X_Format == 0x01 || X_Format == 0x0B);
-                D3DFORMAT Format = byteTexture ? D3DFMT_A8R8G8B8 : EmuXB2PC_D3DFormat(X_Format);
+                // An uninitialized surface descriptor reserves a placeholder.
+                // A populated descriptor with format code zero instead contains L8.
+                const bool emptySurface = dwCommonType == X_D3DCOMMON_TYPE_SURFACE &&
+                                          !pPixelContainer->Format && !pPixelContainer->Size &&
+                                          !dwRegisterBase && !dwDataOffset;
+                const bool luminanceSurface = dwCommonType == X_D3DCOMMON_TYPE_SURFACE &&
+                                              !emptySurface && X_Format == 0;
+                D3DFORMAT Format = byteTexture || emptySurface ? D3DFMT_A8R8G8B8 : luminanceSurface ? D3DFMT_L8
+                                                                                                    : EmuXB2PC_D3DFormat(X_Format);
 
                 // TODO: HACK: Temporary?
                 if(X_Format == 0x2E)
@@ -11934,7 +11943,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 // ******************************************************************
                 // * Interpret Width/Height/BPP
                 // ******************************************************************
-                if(byteTexture || alphaTexture || X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
+                if(emptySurface || luminanceSurface || byteTexture || alphaTexture || X_Format == 0x07 /* X_D3DFMT_X8R8G8B8 */ || X_Format == 0x06 /* X_D3DFMT_A8R8G8B8 */)
                 {
                     bSwizzled = TRUE;
 
@@ -11942,7 +11951,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     dwWidth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_USIZE_MASK) >> X_D3DFORMAT_USIZE_SHIFT);
                     dwHeight = 1 << ((pPixelContainer->Format & X_D3DFORMAT_VSIZE_MASK) >> X_D3DFORMAT_VSIZE_SHIFT);
                     dwDepth = 1 << ((pPixelContainer->Format & X_D3DFORMAT_PSIZE_MASK) >> X_D3DFORMAT_PSIZE_SHIFT);
-                    dwBPP = (byteTexture || alphaTexture) ? 1 : 4;
+                    dwBPP = (byteTexture || alphaTexture || luminanceSurface) ? 1 : 4;
                     dwPitch = dwWidth * dwBPP;
                 }
                 else if(X_Format == 0x05 /* X_D3DFMT_R5G6B5 */ || X_Format == 0x04 /* X_D3DFMT_A4R4G4B4 */ ||
@@ -11971,6 +11980,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 else if(X_Format == 0x11 /* D3DFMT_LIN_R5G6B5 */ ||
                         X_Format == 0x10 /* D3DFMT_LIN_A1R5G5B5 */ ||
                         X_Format == 0x1D /* D3DFMT_LIN_A4R4G4B4 */ ||
+                        X_Format == 0x30 /* D3DFMT_LIN_D16 */ ||
                         X_Format == 0x24 /* D3DFMT_YUY2 */)
                 {
                     // Linear/packed 16 Bit
@@ -12152,9 +12162,18 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 // ******************************************************************
                 if(dwCommonType == X_D3DCOMMON_TYPE_SURFACE)
                 {
-                    hRet = g_pD3DDevice8->CreateImageSurface(dwWidth, dwHeight, Format, &pResource->EmuSurface8);
-                    if(SUCCEEDED(hRet))
-                        EmuRememberHostResource(pResource->EmuSurface8);
+                    // Depth surfaces have no image-surface lock. The guest
+                    // keeps its original backing while the renderer owns depth.
+                    const bool depth = Format == D3DFMT_D16;
+                    if(depth)
+                        hRet = g_pD3DDevice8->CreateDepthStencilSurface(dwWidth, dwHeight, Format, D3DMULTISAMPLE_NONE, &pResource->EmuSurface8);
+                    else
+                        hRet = g_pD3DDevice8->CreateImageSurface(dwWidth, dwHeight, Format, &pResource->EmuSurface8);
+                    if(FAILED(hRet) || !pResource->EmuSurface8)
+                        break;
+                    EmuRememberHostResource(pResource->EmuSurface8);
+                    if(depth)
+                        break;
                 }
                 else
                 {
@@ -12279,9 +12298,10 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                                        dwSourceHeight;
 
                 std::vector<BYTE> sourceCopy;
-                bool copiedSource =
-                    EmuD3DCopyReadableRange(pBase, dwSourceSize, sourceCopy);
-                if(!copiedSource && dwUnmaskedDataAddress != reinterpret_cast<DWORD>(pBase))
+                const bool hasSource = !emptySurface && (bCompressed || dwPitch >= dwSourceWidth * dwBPP);
+                bool copiedSource = hasSource && EmuD3DCopyReadableRange(pBase, dwSourceSize, sourceCopy);
+                if(!copiedSource && hasSource &&
+                   dwUnmaskedDataAddress != reinterpret_cast<DWORD>(pBase))
                 {
                     // Register may receive a directly readable host alias that does not
                     // belong to a tracked Xbox allocation. Preserve that exact alias
@@ -12290,7 +12310,12 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         reinterpret_cast<const void*>(dwUnmaskedDataAddress), dwSourceSize,
                         sourceCopy);
                 }
-                if(!copiedSource)
+                if(emptySurface)
+                {
+                    // Preserve the one-pixel shell without reading a null guest address.
+                    std::memset(LockedRect.pBits, 0, sizeof(DWORD));
+                }
+                else if(!copiedSource)
                 {
                     printf("*Warning* Register skipped copying a texture with an unreadable source "
                            "(resource=0x%.08lX common=0x%.08lX base_arg=0x%.08lX data=0x%.08lX "

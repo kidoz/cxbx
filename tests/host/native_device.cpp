@@ -852,10 +852,17 @@ void TestBuffersAndSurfaces(Device* device)
     CheckHr(device->CreateRenderTarget(16, 16, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_2_SAMPLES, FALSE,
                                        &surface),
             D3DERR_INVALIDCALL, "multisampled render targets are refused");
-    CheckHr(device->CreateDepthStencilSurface(16, 16, D3DFMT_D16, D3DMULTISAMPLE_NONE, &surface),
+    CheckHr(device->CreateImageSurface(256, 256, D3DFMT_D16, &surface),
+            D3DERR_INVALIDCALL, "D16 registration must use a depth surface");
+    CheckHr(device->CreateDepthStencilSurface(256, 256, D3DFMT_D16, D3DMULTISAMPLE_NONE, &surface),
             D3D_OK, "CreateDepthStencilSurface");
     if(surface != nullptr)
     {
+        D3DSURFACE_DESC info{};
+        CheckHr(surface->GetDesc(&info), D3D_OK, "registered depth surface descriptor");
+        Check(info.Format == D3DFMT_D16 && info.Width == 256 && info.Height == 256 &&
+                  info.Usage == D3DUSAGE_DEPTHSTENCIL,
+              "registered depth format and extent");
         D3DLOCKED_RECT locked = {};
         CheckHr(surface->LockRect(&locked, nullptr, 0), D3DERR_INVALIDCALL,
                 "a depth surface refuses direct locks");
