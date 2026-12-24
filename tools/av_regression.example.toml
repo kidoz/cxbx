@@ -9,12 +9,14 @@ review_goal = "Render the city and keep presenting after Start. Inspect orientat
 title_id = "454D0002"
 xbe = "games/big-mutha-truckers/default.xbe"
 seconds = 75
+trace = "audio"
 audio_source = "process"
-audio = { min_present_seconds = 10 }
+audio = { min_present_seconds = 10, max_quiet_present_seconds = 2 }
 present = { max_gap_seconds = 30 }
 record_pad = true
 expect = "deadline"
 visual_frames = [380, 600, 1200]
+visual_min_mean_rgb = [25, 30, 20]
 checkpoints = ["timed input injection active", "timed input frame=17 "]
 input = [
     [18000, 16], [18400, 0], [23000, 16], [23400, 0],
@@ -30,12 +32,14 @@ review_goal = "Quick Race with the sled moving"
 title_id = "4B4E0001"
 xbe = "games/whiteout/default.xbe"
 seconds = 90
+trace = "audio"
 audio_source = "process"
-audio = { min_present_seconds = 10 }
+audio = { min_present_seconds = 10, max_quiet_present_seconds = 2 }
 present = { max_gap_seconds = 30 }
 record_pad = true
 expect = "deadline"
 visual_frames = [300, 1000, 2100]
+visual_min_mean_rgb = [5, 20, 75]
 checkpoints = ["timed input injection active", "timed input frame=31 "]
 input = [
     [0, 0], [1800, 16, 255], [2120, 0], [4000, 16, 255], [4320, 0],

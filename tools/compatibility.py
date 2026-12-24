@@ -96,6 +96,7 @@ def scenarios(
             "review_goal",
             "visual_frames",
             "visual_tolerance",
+            "visual_min_mean_rgb",
             "audio",
             "audio_source",
             "audio_prime",
@@ -288,6 +289,15 @@ def scenarios(
                 argv.extend(["--audio-" + key.replace("_", "-"), str(value)])
         if "CXBX_VISUAL_FRAMES" in env or "CXBX_RECORD_PAD" in env:
             raise ValueError("use visual_frames and replay a saved controller recording")
+        if "visual_min_mean_rgb" in s:
+            visual_frames.validate(s.get("visual_frames"))
+            limits = s["visual_min_mean_rgb"]
+            if (
+                not isinstance(limits, list)
+                or len(limits) != len(s["visual_frames"])
+                or any(type(v) is not int or not 1 <= v <= 255 for v in limits)
+            ):
+                raise ValueError("visual_min_mean_rgb requires one integer 1..255 per frame")
         if "visual_tolerance" in s:
             if "visual_frames" not in s:
                 raise ValueError("visual_tolerance requires visual_frames")
@@ -327,6 +337,7 @@ def scenarios(
                 "expect": expect,
                 "repeat": repeat,
                 "visual_frames": s.get("visual_frames"),
+                "visual_min_mean_rgb": s.get("visual_min_mean_rgb"),
                 "audio": "audio" in s,
                 "review_goal": s.get("review_goal"),
                 "checkpoints": markers,
@@ -366,6 +377,8 @@ def issue_kind(row: Row, run: Row, attempt: Row) -> str:
         return "Unexpected guest exit"
     if attempt.get("present_issue"):
         return "Presentation stall"
+    if attempt.get("dim_frames"):
+        return "Frame below brightness threshold"
     if attempt.get("audio_issues"):
         return "Audio check failed"
     return "Checkpoint failure" if attempt["status"] == "fail" else "Baseline difference"
@@ -403,6 +416,8 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
         return "inconclusive"
     if visual_frames.issues(run, allow_solid=allow_solid):
         return "inconclusive"
+    if visual_frames.dim_frames(row, run):
+        return "fail"
     if row.get("audio") and not run.get("settings", {}).get("audio_checks"):
         return "inconclusive"
     missing, failures = audio_regression.check(run)
@@ -574,12 +589,23 @@ def execute(
                     attempt["silent_audio"] = reason
                 if "trace" in run:
                     attempt["trace"] = run["trace"]
+                if row.get("visual_min_mean_rgb") and not visual_frames.issues(
+                    run, allow_solid=True
+                ):
+                    attempt["mean_rgb"] = [item["mean_rgb"] for item in run["visual_frames"]]
+                    attempt["dim_frames"] = visual_frames.dim_frames(row, run)
                 if row.get("audio"):
                     missing, failures = audio_regression.check(run)
                     attempt["audio_issues"] = missing + failures
                     attempt["audio"] = {
                         k: run["audio"].get(k)
-                        for k in ("active_seconds", "present_seconds", "peak_db")
+                        for k in (
+                            "active_seconds",
+                            "present_seconds",
+                            "first_active_present_second",
+                            "longest_quiet_present_seconds",
+                            "peak_db",
+                        )
                     }
                     attempt["audio"]["underruns"] = (
                         run.get("trace", {}).get("counts", {}).get("audio_underrun", 0)

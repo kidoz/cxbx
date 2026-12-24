@@ -74,6 +74,7 @@ def fingerprint(path: Path) -> Row:
         "height": height,
         "sha256": hashlib.sha256(pixels).hexdigest(),
         "solid": pixels.count(pixels[:3]) == width * height,
+        "mean_rgb": sum(pixels) // len(pixels),
         "tiles": tiles,
     }
 
@@ -114,6 +115,8 @@ def verify(folder: Path, run: Row) -> None:
         path = f"frames/cxbx_visual_{frame}.bmp"
         try:
             actual = fingerprint(folder / path)
+            # Derive the new metric from the verified bitmap for older summaries too.
+            record["mean_rgb"] = actual["mean_rgb"]
             if record.get("path") != path or any(record.get(k) != v for k, v in actual.items()):
                 record["error"] = "visual evidence changed"
         except (OSError, ValueError) as exc:
@@ -137,6 +140,17 @@ def issues(run: Row, *, allow_solid: bool = False) -> list[str]:
         elif run["settings"].get("visual_tolerance", [0, 0])[1] >= r["width"] * r["height"]:
             reasons.append(f"frame {r['frame']}: pixel budget covers the entire image")
     return reasons
+
+
+def dim_frames(row: Row, run: Row) -> list[int]:
+    """Return frames below their configured mean RGB after verifying the capture."""
+    if not (limits := row.get("visual_min_mean_rgb")):
+        return []
+    return [
+        item["frame"]
+        for item, floor in zip(run["visual_frames"], limits, strict=True)
+        if item["mean_rgb"] < floor
+    ]
 
 
 def pixels_for(run: Row, record: Row) -> bytearray:

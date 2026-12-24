@@ -34,6 +34,20 @@ class VisualTests(unittest.TestCase):
         self.xbe = self.root / "default.xbe"
         self.xbe.touch()
 
+    def test_dim_frame_limits_use_visible_channels_and_reject_missing_thresholds(self) -> None:
+        plan = (
+            '[[scenario]]\nname="scene"\nxbe="default.xbe"\n'
+            'expect="clean exit"\nvisual_frames=[7]\n'
+        )
+        self.plan.write_text(plan + "visual_min_mean_rgb=[1]\n")
+        row = compatibility.scenarios(self.plan)[0]
+        self.assertEqual(visual_frames.dim_frames(row, self.run_data(191)), [7])
+        self.assertEqual(visual_frames.dim_frames(row, self.run_data(192, alpha=0)), [])
+        for bad in ("[]", "[0]", "[256]", "[true]", "[1,2]"):
+            self.plan.write_text(plan + f"visual_min_mean_rgb={bad}\n")
+            with self.assertRaisesRegex(ValueError, "visual_min_mean_rgb"):
+                compatibility.scenarios(self.plan)
+
     def run_data(
         self, color: int = 1, alpha: int = 255, *, tolerance: list[int] | None = None
     ) -> dict[str, Any]:
