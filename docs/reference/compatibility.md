@@ -15,7 +15,7 @@ game is playable.
 |---|---|---|
 | Arx Fatalis | Reached in-game inventory | A recorded 2026-12-21 Vulkan run showed the inventory over a rendered dungeon at 90 seconds and exited with code 0 after about 94 seconds. An earlier run faulted during startup. Stability beyond this point remains unverified. |
 | Beyond Good And Evil | Unresponsive | Remains running, but the window becomes unresponsive and produces no confirmed game frame. |
-| Big Mutha Truckers | Renders the opening sequence | On 2026-12-24 the default profile for `454D0002` presented 2,087 frames during a [75-second Start and A sequence](../../tools/truckers_startup.example.toml). The city and road appeared upright. Linear A4R4G4B4 textures registered without the previous 30 blank-texture warnings. Formats 0x00 and 0x30 still produced warnings and some scenes remained dark. Driving and sound quality remain unverified. |
+| Big Mutha Truckers | Renders the opening sequence | On 2026-12-24, a 75-second replay of recorded [Start and A inputs](../../tools/truckers_startup.example.toml) on `454D0002` reached the city, trailer and road. D16 registered as a 256 by 256 depth surface. The empty surface placeholders and X1R5G5B5 no longer generated format warnings. Some scenes remained dark. Driving and sound quality remain unverified. |
 | Bloody Roar Extreme | Won a default-length Arcade match and reached Stage 2 | Rechecked 2026-12-24 with Vulkan and scripted controller input. Yugo defeated Long and fought Shenlong in Stage 2. Both fighters transformed during the first match. Training reached Yugo versus Shina at Asian Gate. Process audio recordings confirmed that music advanced through character selection and combat without the previous two-second repeat. A separate Yugo versus Uriko run averaged 60 FPS over 4,957 presentations during gameplay on the test machine. Earlier checks covered the Continue prompt, returning to the title screen and reading back a 4,096-byte save. Later stages, lighting accuracy and audio fidelity remain unverified. |
 | Burnout 3: Takedown | Completed a three-lap Single Event race | Tested 2026-12-23 with the USA release (`4541005B`) and Vulkan. The Compact Type 1 finished sixth at Silver Lake with 1,865 points and two takedowns. The game saved a profile, returned to Race Options and loaded the profile on the next launch. Pause, resume and restart also worked. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or boosts, O accelerates, U brakes and A/D steer. The first minute of racing averaged 32.5 FPS on a Ryzen 9 9950X3D and RTX 5070 Ti. Fog and lighting are approximate. Windows audio was unavailable during the full race. A later run with the audio device active verified sound during driving and successful window restoration during training and while paused. World Tour remains unverified. |
 | Capcom Fighting Evolution | Completed a match and reached new opponents | On 2026-12-22, a 315-second Vulkan run with timed input showed Ryu and Guile against Chun-Li and Hauzer. The next match showed Guile and Sakura with 50,000 points on the scoreboard. The picture filled the 1280 by 960 client area. Audio output remains unverified. |
@@ -30,24 +30,56 @@ game is playable.
 | Turok - Evolution | In-game, slow | Rechecked 2026-12-22 with title ID `41430004` and Vulkan. A 128-second session reached Chapter 1, Into the Jungle. Timed controller input moved the player, turned the camera, swung the club, and paused and resumed gameplay twice. The weapon and foliage now show their textures. At the starting position, the last 512 frames of matched 80-second runs averaged 11.2 FPS before the changes and 19.8 FPS afterward on a Ryzen 9 9950X3D and RTX 5070 Ti. Two intermediate builds failed during loading. Longer sessions and later levels remain unverified. |
 | WhiteOut | Playable in Quick Race | On 2026-12-23 two 155-second Vulkan runs of `4B4E0001` reached Quick Race after the visibility report allocation fix. Both showed the snowmobile moving on lap one at 62 seconds. The timed input later left it against a barrier. In a separate 233-second session on 2026-12-22, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
 
-## Timed runs on 2026-12-23
+## Timed runs on 2026-12-23 and 2026-12-24
 
 The [timed input plan](../../tools/game_regression.example.toml) reached a
 fight and a knockout in Samurai Shodown V during a 300-second run. Allow
 time for loading before classifying a short run as a black screen.
 
-On 2026-12-24, [process audio and presentation](../how-to/compare-title-runs.md#check-process-audio-during-presentation)
-overlapped in 65 complete seconds of a 75-second Big Mutha Truckers run
-and 77 complete seconds of a 90-second WhiteOut run. The latter showed
-the snowmobile moving at 57 mph on lap one with a visible snow trail.
-The respective traces recorded 2 and 12 empty-queue events without
-dropped trace records. These counts alone do not measure audible gaps.
+On 2026-12-24, the [two-title check](../../tools/av_regression.example.toml)
+recorded 65 seconds of overlapping audio and presentation in a 75-second
+Big Mutha Truckers run and 77 seconds in a 90-second WhiteOut run. All six
+captures cleared their [brightness floors](../how-to/compare-title-runs.md#catch-dark-frames).
+At frame 2,100 WhiteOut showed the sled moving on lap one with snow spray.
+A large gray area and a dark rider silhouette were still visible.
+
+| Title | Empty queues | Same stream refilled | Quiet intervals in the mix | Longest quiet interval |
+| --- | ---: | ---: | ---: | ---: |
+| Big Mutha Truckers | 2 | 1 | 2 | 400 ms |
+| WhiteOut | 14 | 13 | 3 | 380 ms |
+
+Neither title had a full quiet second with presentation progress after
+audio started. The [10 ms measurement](title-run.md) detected shorter
+pauses between active blocks. Both traces completed without dropped
+records. The measurements do not identify the cause of the pauses or
+establish lip-sync.
 
 Two 155-second WhiteOut runs reached Quick Race. The 95th percentile frame
 interval measured 61.72 ms before the Vulkan upload change and 48.29 ms
 afterwards. Median intervals were 31.12 and 31.35 ms. The runs used different
 builds and followed different paths in the race. Repeat on the same build
 configuration and route before drawing performance conclusions.
+
+### WhiteOut display resolve
+
+Two 70-second runs per build replayed the same controller polls. The
+comparison covers the raw NV2A display changes from `cf5bb6d` to
+`2c40c5f` on a GeForce RTX 5070 Ti. All four input recordings matched.
+The runs used the frame profiler without screenshot or audio capture.
+
+| Metric | Before | With AA1 reuse |
+| --- | ---: | ---: |
+| Profiled frames, both runs | 6,240 | 6,332 |
+| GPU readbacks per frame | 3.36 | 2.61 |
+| Queue submissions per frame | 4.36 | 3.61 |
+| Uploaded MB per frame | 2.65 | 0.68 |
+| Median frame intervals in ms | 17.80, 17.47 | 17.77, 17.86 |
+| 95th percentile intervals in ms | 31.33, 33.93 | 33.10, 32.61 |
+
+The [AA1 display path](../explanation/vulkan-backend.md) avoided a
+2,457,600-byte upload and a second readback at frame 1,000 in each replay.
+The race can follow different paths even with identical inputs. The
+measurements support reduced transfers. Frame intervals remained similar.
 
 ## Result meanings
 

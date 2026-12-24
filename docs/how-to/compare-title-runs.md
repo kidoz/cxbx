@@ -206,6 +206,22 @@ the first and last sample. Missing samples or an incompatible timing host
 make the comparison inconclusive. Use a separate run without readback
 for precise performance profiling.
 
+### Catch dark frames
+
+Add `visual_min_mean_rgb = [25, 30, 20]` alongside
+`visual_frames = [380, 600, 1200]` to set a floor for each capture.
+Each integer must be between 1 and 255. The runner averages all visible
+red, green and blue bytes, discards the fractional part and ignores
+alpha. A frame below its floor fails the scenario. The attempt records
+`mean_rgb` in capture order and lists failing frame numbers in `dim_frames`.
+A missing or invalid capture remains inconclusive.
+
+Calibrate these floors on repeated runs. The
+[two-title example](../../tools/av_regression.example.toml) uses broad limits
+because timed input can reach different scenes at a given frame. A single
+mean can miss a missing object or a local shadow. Keep inspecting the
+captures and use pixel comparisons for deterministic scenes.
+
 ### Check sound
 
 Build the trusted `ds_tone` probe and run the [audio plan](../../tools/audio_regression.example.toml)
@@ -261,8 +277,16 @@ to require ten complete one-second windows that each contain a presentation
 progress sample and process audio at or above -60 dBFS RMS. The windows
 can be nonconsecutive. This is a smoke test for simultaneous activity.
 It can miss short interruptions, repeated images and lip-sync errors.
-Compare [the run evidence](../reference/title-run.md) with the audio trace
-before treating an empty stream queue as an audible gap. A finite stream
+To catch longer interruptions, keep the minimum and add
+`max_quiet_present_seconds = 2` inside the same audio table. After the
+first active window, three consecutive quiet seconds with presentation
+progress will fail this example. A window without a progress sample
+breaks the streak. Check presentation stalls separately.
+
+Use `trace = "audio"` to record queue events without the other channels
+of the sound preset. Compare [the run evidence](../reference/title-run.md)
+with the audio trace before treating an empty stream queue as an audible
+gap. A finite stream
 can drain normally after its last packet.
 
 ## Inspect progress across attempts

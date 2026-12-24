@@ -206,6 +206,32 @@ Missing capture or invalid progress makes the check inconclusive. Use
 the compatibility runner for a pass or fail verdict. The title runner
 prints audio issues and saves the evidence for that verdict.
 
+With `--audio-max-quiet-present-seconds`, also supply
+`--audio-min-present-seconds`. The start of activity is the zero-based
+`audio.first_active_present_second` relative to capture readiness.
+`audio.longest_quiet_present_seconds` counts consecutive quiet windows
+with presentation samples after that point. Both metrics are unavailable
+when no active window has a presentation sample.
+
+The process overlap check also measures `audio.continuity` in 10 ms
+blocks. It reports the first active block and the count, maximum length
+and total duration of quiet intervals of at least 60 ms between active
+blocks. This excludes initial loading and silence at the end of a
+capture. `audio.onset_from_first_present_ms` estimates the time from the
+first successful presentation to the first active block using recorder
+readiness as the capture origin. This includes any intentional intro
+silence and capture latency. It cannot measure lip-sync.
+
+For complete audio traces, `trace.lifetimes.audio_refilled` counts empty
+queues followed by a first packet on the same stream generation.
+`audio_no_refill_observed` counts drains with no later refill in the
+capture. `trace.audio_refill_us` gives the count, total and maximum
+elapsed microseconds for paired events. Records are ordered by the capture
+clock. More than 8,192 transitions disables pairing and sets
+`audio_refills_untracked`. Check for loss and incomplete captures before
+interpreting the counts. Other streams can keep playing throughout an
+idle interval.
+
 An observed presentation stall also triggers a short thread sample. Use
 `--sample-timeout` for a guest expected to exit before its deadline. The
 compatibility runner sets this for exit and reboot scenarios. The runner

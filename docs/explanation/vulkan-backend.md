@@ -59,8 +59,13 @@ The `d3d_render_to_texture` probe checks normalized sampling, wrapping and
 clamped texel coordinates.
 
 The D3D8 path registers linear Xbox A4R4G4B4 textures (0x1D) and maps the
-packed channels in the Vulkan image view. The raw NV2A sampler handles
-linear and swizzled alpha formats separately from opaque X1R5G5B5. Raw
+packed channels in the Vulkan image view. It keeps X1R5G5B5 in its
+16-bit layout and forces the unused high bit to sample as opaque. A
+linear D16 surface uses depth-stencil creation and retains guest backing.
+The ordinary image lock path cannot initialize a depth attachment.
+
+The raw NV2A sampler separates linear and swizzled alpha formats from
+opaque X1R5G5B5. It forces opaque alpha on swizzled X8R8G8B8. Raw
 programmable points using texture stage 3 alone (program 0x8000) pass
 their shader diameter to the sprite rasterizer. Live draws and GPU replay
 use the same size conversion, with one pixel for an unwritten output.
@@ -161,6 +166,15 @@ memory when switching surfaces or flipping. When an anti-aliasing resolve
 will replace the whole scanout buffer, the runtime can skip copying the
 old destination. It still flushes the source and preserves the normal copy
 for overlapping ranges, partial overwrites and unresolved addresses.
+
+For AA1, the main GPU image holds logical 640 by 480 color pixels.
+Each guest source row has a 5,120-byte pitch, with 2,560 bytes of color.
+After successful readback and resolve, the first matching fullscreen
+display triangle can reuse that image. The runtime checks the source
+and destination, raster and combiner state, vertex positions and texture
+coordinates. It compares all logical color rows with the scanout before
+omitting the duplicate draw. A pixel difference, a different pass or
+active GPU capture keeps the normal draw path.
 
 For raw scanout, a fence marks completion of the upload command buffer.
 The presenter waits for that fence before reusing staging memory. Each
