@@ -9962,6 +9962,19 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         return;
     }
+    // A clipped AA1 pass still needs its display triangle for subsequent
+    // filtering. Only the first half of each double-pitch row holds pixels.
+    const auto& Aa = g_EmuNv2aAaColorSurface;
+    if(GpuTarget && Aa.Valid && Aa.Mode == 1 && Aa.Frame + 1 == g_EmuNv2aDebugFrame &&
+       Aa.Address == Source.offset && SurfaceHost == g_EmuNv2aScanoutAddress &&
+       BeginOp == 5 && Count == 3 && Width == 640 && Height == 480 && PitchB == 2560 &&
+       Scene && Scene->UsesLinearStorage && Scene->Width == 1280 && Scene->Height == 480 &&
+       Scene->SourcePitch == 5120 && Aa.Pitch == Scene->SourcePitch &&
+       !cxbx::nv2a::trace::Active() &&
+       cxbx::nv2a::IsAa1DisplayTriangle(VX, VY, VW, VU[0].data(), VV[0].data()))
+    {
+        VU[0][1] *= 0.5f;
+    }
     Target.SceneResolve = GpuTarget && PreviousScene && Scene && !Scene->Swizzled && Scene->Kind == 0 &&
                           Scene->Width == 1280 && Scene->Height == 960 && Scene->SourcePitch == 5120 &&
                           !Target.DepthTest && !Target.BlendEnable && !Target.AlphaTest && !Target.StencilTest &&
