@@ -23,10 +23,9 @@ import tempfile
 import zlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import combiner
-import vp_disasm
+from nv2a import combiner, vp_disasm
 
 
 def read_bmp(path: Path) -> tuple[int, int, bytes] | None:

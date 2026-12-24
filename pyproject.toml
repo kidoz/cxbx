@@ -43,7 +43,7 @@ files = ["tools"]
 strict = true
 # Same reason as ruff's src: resolve the bare sibling imports (traceevt,
 # tracegrammar, tool_config, gen_oovpa, ...) the scripts do at runtime.
-mypy_path = "tools:tools/xtest:tools/oovpa:tools/nv2a:tools/kernelaudit:tools/xdkaudit"
+mypy_path = "tools:tools/xtest:tools/oovpa:tools/kernelaudit:tools/xdkaudit"
 exclude = [
     "tools/xtest/out",
     "tools/xtest/__pycache__",
