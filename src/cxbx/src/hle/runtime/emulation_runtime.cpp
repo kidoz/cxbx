@@ -5711,7 +5711,10 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     const ULONG Pitch = geometry.pitch;
 
     ULONG SurfaceSize = Pitch * Height;
-    BYTE* Surface = new BYTE[SurfaceSize];
+    // Pack the owned copy in place. The destination cannot overtake the
+    // source because every row is at least Width * 4 bytes wide.
+    ULONG* Pixels = new ULONG[(SurfaceSize + 3u) / 4u];
+    auto* Surface = reinterpret_cast<BYTE*>(Pixels);
     const char* SourceKind = NULL;
 
     if(Host != 0 && EmuTryReadHost(Host, Surface, SurfaceSize))
@@ -5732,27 +5735,22 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         printf("Emu (0x%lX): scanout 0x%.08lX unreadable (host=0x%.08lX); skipping dump.\n",
                GetCurrentThreadId(), PhysicalAddress, Host);
         fflush(stdout);
-        delete[] Surface;
+        delete[] Pixels;
         return;
     }
 
     // Repack each X8R8G8B8 scanline to BGRA (drop any pitch padding beyond width)
     // and force opaque alpha so the BMP renders solid.
-    ULONG* Pixels = new ULONG[Width * Height];
-    ULONG DistinctSample = 0, FirstColor = 0;
     for(ULONG Y = 0; Y < Height; Y++)
     {
         const ULONG* Row = (const ULONG*)(Surface + (size_t)Y * Pitch);
         for(ULONG X = 0; X < Width; X++)
-        {
-            ULONG Bgra = (Row[X] & 0x00FFFFFF) | 0xFF000000;
-            Pixels[Y * Width + X] = Bgra;
-            if(X == 0 && Y == 0)
-                FirstColor = Bgra;
-            else if(Bgra != FirstColor && DistinctSample < 2)
-                DistinctSample = 2;
-        }
+            Pixels[Y * Width + X] = Row[X] | 0xFF000000;
     }
+    const ULONG FirstColor = Pixels[0];
+    const bool Distinct = WantBmp && std::any_of(Pixels + 1, Pixels + Width * Height,
+                                                 [FirstColor](ULONG color)
+                                                 { return color != FirstColor; });
 
     EmuNv2aCompositePvideo(Pixels, Width, Height);
 
@@ -5845,14 +5843,13 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         printf("Emu (0x%lX): NV2A scanout dumped %lux%lu pitch=%lu %s phys=0x%.08lX host=0x%.08lX first=0x%.08lX distinct>=2:%s -> %s\n",
                GetCurrentThreadId(), Width, Height, Pitch, SourceKind,
                PhysicalAddress, Host, FirstColor,
-               DistinctSample >= 2 ? "yes" : "no", path);
+               Distinct ? "yes" : "no", path);
         fflush(stdout);
         g_EmuNv2aScanoutDumpIndex++;
         s_LastDumpTick = NowTick;
     }
 
     delete[] Pixels;
-    delete[] Surface;
 }
 
 static cxbx::nv2a::Presentation g_EmuPresentation(EmuNv2aPushHostSpan, EmuContiguousBlockBase);
