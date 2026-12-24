@@ -27,9 +27,18 @@ def validate(policy: Row) -> None:
         not isinstance(policy, dict)
         or not policy
         or policy.keys()
-        - {"min_active_seconds", "min_present_seconds", "max_peak_db", "max_underruns", "tones"}
+        - {
+            "min_active_seconds",
+            "min_present_seconds",
+            "max_quiet_present_seconds",
+            "max_peak_db",
+            "max_underruns",
+            "tones",
+        }
     ):
         raise ValueError("invalid audio checks")
+    if "max_quiet_present_seconds" in policy and "min_present_seconds" not in policy:
+        raise ValueError("max_quiet_present_seconds requires min_present_seconds")
     for key, value in policy.items():
         if key == "tones":
             if not isinstance(value, str) or not value:
@@ -41,7 +50,7 @@ def validate(policy: Row) -> None:
             raise ValueError(f"invalid {key}")
 
 
-def present_seconds(audio: Row, log: Row) -> int | None:
+def presentation_activity(audio: Row, log: Row) -> Row | None:
     """Count complete guest capture seconds with both sound and presentation progress."""
     progress = log.get("presents", {})
     seconds = log.get("audio_present_bins")
@@ -63,7 +72,8 @@ def present_seconds(audio: Row, log: Row) -> int | None:
     ):
         return None
     samples = set(seconds)
-    count = 0
+    count = gap = longest = 0
+    first = None
     for index, row in enumerate(levels[: int(duration)]):
         if not isinstance(row, dict) or row.get("second") != index:
             return None
@@ -74,9 +84,21 @@ def present_seconds(audio: Row, log: Row) -> int | None:
             or not math.isfinite(level)
         ):
             return None
-        if index in samples and level >= audio_level.DEFAULT_THRESHOLD_DB:
+        if index not in samples:
+            gap = 0
+        elif level >= audio_level.DEFAULT_THRESHOLD_DB:
+            if first is None:
+                first = index
             count += 1
-    return count
+            gap = 0
+        elif first is not None:
+            gap += 1
+            longest = max(longest, gap)
+    return {
+        "present_seconds": count,
+        "first_active_present_second": first,
+        "longest_quiet_present_seconds": longest if first is not None else None,
+    }
 
 
 def check(run: Row) -> tuple[list[str], list[str]]:
@@ -117,13 +139,17 @@ def check(run: Row) -> tuple[list[str], list[str]]:
             elif actual < policy[key] if key.startswith("min") else actual > policy[key]:
                 failures.append(f"audio {field} was {actual}, {key} is {policy[key]}")
         if "min_present_seconds" in policy:
-            overlap = present_seconds(audio, run.get("log", {}))
-            if run["settings"].get("audio_source") != "process" or overlap is None:
+            activity = presentation_activity(audio, run.get("log", {}))
+            if run["settings"].get("audio_source") != "process" or activity is None:
                 missing.append("missing synchronized process audio and presentation samples")
-            elif overlap < policy["min_present_seconds"]:
+            elif (overlap := activity["present_seconds"]) < policy["min_present_seconds"]:
                 failures.append(
                     f"audio during presentation {overlap} s < {policy['min_present_seconds']} s"
                 )
+            elif "max_quiet_present_seconds" in policy:
+                longest = activity["longest_quiet_present_seconds"]
+                if longest > policy["max_quiet_present_seconds"]:
+                    failures.append(f"quiet during presentation for {longest} s")
         if "tones" in policy:
             if not audio.get("tone_checks"):
                 missing.append("missing tone checks")

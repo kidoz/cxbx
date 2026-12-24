@@ -746,6 +746,11 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         help="minimum full seconds with process audio and presentation progress",
     )
+    ap.add_argument(
+        "--audio-max-quiet-present-seconds",
+        type=int,
+        help="maximum consecutive quiet seconds during presentation after audio starts",
+    )
     ap.add_argument("--audio-max-underruns", type=int, help="check complete host audio trace")
     ap.add_argument(
         "--frame-profile", action="store_true", help="measure Vulkan frames and write frames.html"
@@ -800,7 +805,13 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
     audio_checks: dict[str, Any] = {
         key: value
-        for key in ("min_active_seconds", "min_present_seconds", "max_peak_db", "max_underruns")
+        for key in (
+            "min_active_seconds",
+            "min_present_seconds",
+            "max_quiet_present_seconds",
+            "max_peak_db",
+            "max_underruns",
+        )
         if (value := getattr(args, "audio_" + key)) is not None
     }
     if args.audio_prime and not (
@@ -1173,7 +1184,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     log_summary = summarize_log(logpath, tuple(args.checkpoint), audio_start_ms=audio_start_ms)
     if audio_start_ms is not None and audio.get("recorded"):
         audio["start_tick_ms"] = audio_start_ms
-        audio["present_seconds"] = audio_regression.present_seconds(audio, log_summary)
+        audio.update(audio_regression.presentation_activity(audio, log_summary) or {})
     if args.audio_prime and not log_summary.get("capture_ready"):
         audio.update(
             recorded=False,

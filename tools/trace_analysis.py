@@ -71,6 +71,8 @@ class Lifetimes:
         self.waits: dict[tuple[int, int], Row] = {}
         self.single: dict[int, dict[int, str]] = {}
         self.audio: dict[tuple[int, int], Row] = {}
+        self.stream_changes: list[tuple[int, int, bool]] = []
+        self.stream_overflow = False
         self.totals: Counter[str] = Counter()
         self.notable: dict[str, Row] = {}
         self.durations: dict[str, Counter[str]] = {}
@@ -84,6 +86,13 @@ class Lifetimes:
     def observe(self, record: Row, key: str) -> None:
         slot = record["thread_index"]
         values = record["values"]
+        # The writer flushes per-thread buffers independently. Correlate
+        # empty queues and first packets by stream and capture clock.
+        if key == "audio_underrun" or (key == "audio_submit" and values[3] == 1):
+            if len(self.stream_changes) < MAX_PENDING:
+                self.stream_changes.append((values[0], record["tick"], key == "audio_submit"))
+            else:
+                self.stream_overflow = True
         if key == "wait_begin":
             identity = (slot, record["lseq"] & 0xFFFFFFFF)
             if identity in self.waits or len(self.waits) >= MAX_PENDING:
@@ -144,6 +153,20 @@ class Lifetimes:
                 self.notable.setdefault("packet failure", end)
 
     def finish(self) -> None:
+        if self.stream_overflow:
+            self.totals["audio_refills_untracked"] += 1
+        else:
+            pending: dict[int, int] = {}
+            for stream, tick, submitted in sorted(self.stream_changes):
+                if not submitted:
+                    if stream in pending:
+                        self.totals["audio_unpaired_drain"] += 1
+                    pending[stream] = tick
+                elif stream in pending:
+                    self.measure("audio_refill", tick - pending.pop(stream))
+                    self.totals["audio_refilled"] += 1
+            if pending:
+                self.totals["audio_no_refill_observed"] += len(pending)
         if self.waits:
             self.totals["wait_begin_only"] = len(self.waits)
             self.notable["wait without end"] = min(self.waits.values(), key=lambda r: r["tick"])

@@ -30,6 +30,31 @@ def sine(third: float) -> audio_level.Recording:
 
 
 class AudioRegressionTests(unittest.TestCase):
+    def test_quiet_streak_requires_consecutive_progress_after_sound(self) -> None:
+        audio = {
+            "recorded": True,
+            "duration_seconds": 9.9,
+            "second_levels": [
+                {"second": i, "rms_db": -20 if i in (2, 8) else -90} for i in range(10)
+            ],
+        }
+        run: dict[str, Any] = {
+            "settings": {
+                "audio_source": "process",
+                "audio_checks": {
+                    "min_present_seconds": 2,
+                    "max_quiet_present_seconds": 2,
+                },
+            },
+            "log": {"presents": {"count": 10}, "audio_present_bins": [0, 1, 2, 3, 4, 6, 7, 8, 9]},
+            "audio": audio,
+        }
+        self.assertEqual(audio_regression.check(run), ([], []))
+        run["log"]["audio_present_bins"].append(5)
+        self.assertEqual(audio_regression.check(run), ([], ["quiet during presentation for 5 s"]))
+        with self.assertRaises(ValueError):
+            audio_regression.validate({"max_quiet_present_seconds": 2})
+
     def test_only_active_seconds_with_present_progress_count(self) -> None:
         run: dict[str, Any] = {
             "settings": {"audio_source": "process", "audio_checks": {"min_present_seconds": 2}},

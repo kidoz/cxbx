@@ -24,6 +24,7 @@ type Row = dict[str, Any]
 PRESETS = {
     "gpu": ("d3d", "mmio", "nv2a"),
     "sound": ("audio", "media", "sync"),
+    "audio": ("audio",),
     "waits": ("sync", "d3d"),
 }
 CHANNELS = sorted(
@@ -550,6 +551,8 @@ def collect(path: Path, channels: set[str] | None = None, trigger: str | None = 
         k: data[k]
         for k in ("file", "status", "events", "dropped", "counts", "issues", "trigger", "lifetimes")
     }
+    if "audio_refill" in data["durations_us"]:
+        summary["audio_refill_us"] = data["durations_us"]["audio_refill"]
     try:
         destination = path.with_name("trace.html")
         save_html(data, destination)

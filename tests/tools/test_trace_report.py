@@ -370,6 +370,20 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(data["open_waits"][0]["objects"], [dict(index=0, type=2, address=0x81)])
         self.assertFalse(data["durations_us"])
 
+    def test_audio_refill_uses_generation_and_capture_clock(self) -> None:
+        self.path.write_bytes(
+            self.prefix
+            + attach(2, 7)
+            + event(2, 150, 1, "audio_submit", 7, 4, 1024, 1)
+            + event(1, 10, 1, "audio_underrun", 7, 128, 0, 0)
+            + event(1, 20, 2, "audio_submit", 8, 1, 128, 1)
+            + event(1, 30, 3, "audio_underrun", 8, 128, 0, 0)
+        )
+        result = tr.collect(self.path, {"audio"})
+        self.assertEqual(result["lifetimes"]["audio_refilled"], 1)
+        self.assertEqual(result["lifetimes"]["audio_no_refill_observed"], 1)
+        self.assertEqual(result["audio_refill_us"], {"count": 1, "total": 140, "maximum": 140})
+
     def test_audio_cross_thread_order_equal_sizes_and_reused_packet_numbers(self) -> None:
         self.path.write_bytes(
             self.prefix
