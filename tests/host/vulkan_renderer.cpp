@@ -843,6 +843,13 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "sampling") == 0)
     {
+        int opaqueKey = 0;
+        const std::uint16_t red = 0x7C00;
+        if(!vk::RendererSetTexture(0, &opaqueKey, &red, 2, 1, 1, 24) ||
+           !Draw(8, 8, 0xFFFFFFFFu) || !Pixel(16, 16, 0xFFFF0000u, true))
+        {
+            return false;
+        }
         int packedKey = 0;
         // A4R4G4B4 stores alpha in the most significant nibble.
         const std::uint16_t argb = 0x8E42;

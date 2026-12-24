@@ -5691,7 +5691,7 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
         format = XTL::D3DFMT_A8R8G8B8;
     }
     else if(format != XTL::D3DFMT_A8R8G8B8 && format != XTL::D3DFMT_X8R8G8B8 &&
-            format != XTL::D3DFMT_R5G6B5 && format != XTL::D3DFMT_A1R5G5B5 &&
+            format != XTL::D3DFMT_R5G6B5 && format != XTL::D3DFMT_A1R5G5B5 && format != XTL::D3DFMT_X1R5G5B5 &&
             format != XTL::D3DFMT_A4R4G4B4 && format != XTL::D3DFMT_L8 &&
             format != XTL::D3DFMT_A8)
         return false;
@@ -5747,13 +5747,13 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
                 row[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
             }
         }
-        else if(format == XTL::D3DFMT_A1R5G5B5)
+        else if(format == XTL::D3DFMT_A1R5G5B5 || format == XTL::D3DFMT_X1R5G5B5)
         {
             const WORD* pixels = reinterpret_cast<const WORD*>(source);
             for(DWORD x = 0; x < width; ++x)
             {
                 const WORD p = pixels[x];
-                const DWORD a = (p & 0x8000) != 0 ? 255 : 0;
+                const DWORD a = format == XTL::D3DFMT_X1R5G5B5 || (p & 0x8000) != 0 ? 255 : 0;
                 const DWORD r = ((p >> 10) & 0x1F) * 255 / 31;
                 const DWORD g = ((p >> 5) & 0x1F) * 255 / 31;
                 const DWORD b = (p & 0x1F) * 255 / 31;
@@ -6766,6 +6766,7 @@ static bool EmuXboxFormatIsSwizzled(DWORD XboxFormat, DWORD* pdwBPP)
         case 0x07: /* X8R8G8B8 */
             *pdwBPP = 4;
             return true;
+        case 0x03: /* X1R5G5B5 */
         case 0x04: /* A4R4G4B4 */
         case 0x05: /* R5G6B5 */
         case 0x28: /* G8B8 */
@@ -6785,6 +6786,7 @@ static bool EmuXboxFormatIsLinear(DWORD xboxFormat, DWORD* bytesPerPixel)
     switch(xboxFormat)
     {
         case 0x11: // LIN_R5G6B5
+        case 0x1C: // LIN_X1R5G5B5
         case 0x1D: // LIN_A4R4G4B4
         case 0x30: // LIN_D16
         case 0x17: // LIN_G8B8
@@ -8369,6 +8371,7 @@ static DWORD EmuHostFormatTexelBytes(XTL::D3DFORMAT format)
         case XTL::D3DFMT_X8R8G8B8:
             return 4;
         case XTL::D3DFMT_R5G6B5:
+        case XTL::D3DFMT_X1R5G5B5:
         case XTL::D3DFMT_A1R5G5B5:
         case XTL::D3DFMT_A4R4G4B4:
         case XTL::D3DFMT_A8L8:
@@ -11955,6 +11958,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     dwPitch = dwWidth * dwBPP;
                 }
                 else if(X_Format == 0x05 /* X_D3DFMT_R5G6B5 */ || X_Format == 0x04 /* X_D3DFMT_A4R4G4B4 */ ||
+                        X_Format == 0x03 /* X_D3DFMT_X1R5G5B5 */ ||
                         X_Format == 0x02 /* X_D3DFMT_A1R5G5B5 */ ||
                         X_Format == 0x28 /* X_D3DFMT_G8B8 */ || X_Format == 0x1A /* X_D3DFMT_A8L8 */)
                 {
@@ -11978,6 +11982,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     dwBPP = 4;
                 }
                 else if(X_Format == 0x11 /* D3DFMT_LIN_R5G6B5 */ ||
+                        X_Format == 0x1C /* D3DFMT_LIN_X1R5G5B5 */ ||
                         X_Format == 0x10 /* D3DFMT_LIN_A1R5G5B5 */ ||
                         X_Format == 0x1D /* D3DFMT_LIN_A4R4G4B4 */ ||
                         X_Format == 0x30 /* D3DFMT_LIN_D16 */ ||

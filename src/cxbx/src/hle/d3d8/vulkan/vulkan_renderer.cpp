@@ -1359,7 +1359,7 @@ VkComponentMapping TextureComponents(unsigned int hostFormat)
                  VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B };
     }
     VkComponentMapping components{};
-    if(hostFormat == 22)
+    if(hostFormat == 22 || hostFormat == 24)
     {
         components.a = VK_COMPONENT_SWIZZLE_ONE;
     }
@@ -1378,6 +1378,7 @@ unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
         case 23: // D3DFMT_R5G6B5
             *formatOut = VK_FORMAT_R5G6B5_UNORM_PACK16;
             return 2;
+        case 24: // D3DFMT_X1R5G5B5
         case 25: // D3DFMT_A1R5G5B5
             *formatOut = VK_FORMAT_A1R5G5B5_UNORM_PACK16;
             return 2;
