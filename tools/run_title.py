@@ -1169,6 +1169,8 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             audio["error"] = str(error)
         else:
             audio = {"recorded": True, "error": None, **recording.summary()}
+            if "min_present_seconds" in args.audio_checks:
+                audio["continuity"] = recording.continuity()
             if args.audio_tones:
                 audio["tone_checks"] = audio_level.check_tones(recording, args.expected_tones)
             if args.audio_wav:
@@ -1185,6 +1187,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
     if audio_start_ms is not None and audio.get("recorded"):
         audio["start_tick_ms"] = audio_start_ms
         audio.update(audio_regression.presentation_activity(audio, log_summary) or {})
+        progress = log_summary.get("presents", {})
+        onset = audio.get("continuity", {}).get("first_active_ms")
+        if onset is not None and "first" in progress and not progress.get("invalid"):
+            audio["onset_from_first_present_ms"] = audio_start_ms + onset - progress["first"]
     if args.audio_prime and not log_summary.get("capture_ready"):
         audio.update(
             recorded=False,

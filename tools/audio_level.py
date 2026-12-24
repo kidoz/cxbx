@@ -594,6 +594,36 @@ class Recording:
     def samples(self) -> array.array[float]:
         return decode_samples(self.pcm, self.format)
 
+    def continuity(self, threshold_db: float = DEFAULT_THRESHOLD_DB) -> dict[str, Any]:
+        """Measure internal quiet intervals in complete 10 ms process capture blocks."""
+        rate = self.format.sample_rate
+        channels = self.format.channels
+        data = self.samples()
+        minimum = round(MERGE_GAP_SECONDS * 100)
+        first = last = None
+        count = maximum = total = 0
+        for index in range(self.frames * 100 // rate):
+            start = index * rate // 100 * channels
+            end = (index + 1) * rate // 100 * channels
+            if (
+                end <= start
+                or db(math.sqrt(_sum_squares(data, start, end) / (end - start))) < threshold_db
+            ):
+                continue
+            if first is None:
+                first = index
+            if last is not None and (gap := index - last - 1) >= minimum:
+                count += 1
+                maximum = max(maximum, gap)
+                total += gap
+            last = index
+        return {
+            "first_active_ms": first * 10 if first is not None else None,
+            "quiet_intervals": count,
+            "longest_quiet_ms": maximum * 10 if first is not None else None,
+            "total_quiet_ms": total * 10 if first is not None else None,
+        }
+
     def second_levels(self) -> list[dict[str, Any]]:
         samples = self.samples()
         rate = self.format.sample_rate

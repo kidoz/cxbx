@@ -237,6 +237,20 @@ class ExpectationTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_continuity_excludes_edge_silence_and_short_pauses(self) -> None:
+        fmt = audio_level.AudioFormat(2, RATE, "h")
+        active = struct.pack("<hh", 5000, 0) * (RATE // 10)
+        data = silence16(0.25) + active + silence16(0.05) + active
+        data += silence16(0.06) + active + silence16(0.12) + active + silence16(0.3)
+        result = audio_level.Recording(fmt, data).continuity()
+        self.assertEqual(result["first_active_ms"], 250)
+        self.assertEqual(result["quiet_intervals"], 2)
+        self.assertEqual(result["longest_quiet_ms"], 120)
+        self.assertEqual(result["total_quiet_ms"], 180)
+        quiet = audio_level.Recording(fmt, silence16(0.1)).continuity()
+        self.assertIsNone(quiet["first_active_ms"])
+        self.assertIsNone(quiet["longest_quiet_ms"])
+
     def test_summary_counts_loud_seconds(self) -> None:
         fmt = audio_level.AudioFormat(2, RATE, "h")
         data = silence16(1.0) + pcm16_tone(440.0, 1.0, amplitude=0.5) + silence16(1.0)
