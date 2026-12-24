@@ -1,9 +1,12 @@
 #include "nv2a_gpu_trace.h"
+#include "core/nv2a_capture.h"
 
 #define POINTER_64 __ptr64
 #include <windows.h>
+#include <bit>
 #include <charconv>
 #include <cstdio>
+#include <vector>
 
 namespace cxbx::nv2a::trace
 {
@@ -11,6 +14,9 @@ namespace
 {
 FILE* file;
 Word lastFrame, scene;
+VertexBatch batch;
+std::vector<PgraphVertexProgramInput> program;
+std::vector<PgraphFixedFunctionVertexInput> fixed;
 std::uint64_t remaining = 4ull << 30u;
 
 void Close(bool complete)
@@ -86,6 +92,68 @@ void RecordClear(Target target, const Clear& clear)
     Write(clear);
 }
 
+VertexInputs BeginVertices(Word count, Word primitive, bool programmable, bool bakedViewport,
+                           bool sampled, Word depthFormat, Word textureProgram,
+                           const PgraphTransformState& transform, const PgraphRenderState& render)
+{
+    if(!count || count > MaxVertices)
+    {
+        Close(false);
+        return {};
+    }
+    batch = { count, primitive, programmable, bakedViewport, sampled, depthFormat,
+              textureProgram, 0, 0, 0, 0, render.fogEnable, render.fogMode, render.fogGenMode,
+              render.fogBias, render.fogScale, transform };
+    if(programmable)
+        program.resize(count);
+    else
+        fixed.assign(count, {});
+    return { batch.programmable ? program.data() : nullptr, batch.programmable ? nullptr : fixed.data() };
+}
+
+void Normalize(Word stage)
+{
+    batch.normalized |= 1u << stage;
+}
+
+void CenterResolve()
+{
+    batch.centerResolve = 1;
+}
+
+// Keep only registers differing from the default (0,0,0,1) in any lane.
+// This also retains constant attributes supplied without a vertex array.
+static void WriteInputs()
+{
+    if(!batch.programmable)
+    {
+        Write(batch);
+        Write(fixed.data(), fixed.size() * sizeof(fixed.front()));
+        return;
+    }
+    static std::vector<PgraphVertexComponents> packed;
+    packed.clear();
+    for(unsigned reg = 0; reg < PgraphVertexAttributeCount; ++reg)
+    {
+        const auto start = packed.size();
+        bool present = false;
+        for(const auto& input : program)
+        {
+            const auto* data = input.data() + reg * 4;
+            packed.push_back({ data[0], data[1], data[2], data[3] });
+            // Preserve negative zero and all non-default bit patterns.
+            using Bits = std::array<Word, 4>;
+            present = present || std::bit_cast<Bits>(packed.back()) != std::bit_cast<Bits>(PgraphDefaultVertexComponents);
+        }
+        if(present)
+            batch.registerMask |= 1u << reg;
+        else
+            packed.resize(start);
+    }
+    Write(batch);
+    Write(packed.data(), packed.size() * sizeof(PgraphVertexComponents));
+}
+
 void RecordDraw(Target target, const Draw& draw, const void* const* pixels,
                 const Vertex* vertices, std::span<const std::uint16_t> indices)
 {
@@ -108,7 +176,14 @@ void RecordDraw(Target target, const Draw& draw, const void* const* pixels,
     }
     if(draw.count > MaxVertices || draw.indices != indices.size())
         Close(false);
-    Write(vertices, draw.count * sizeof(Vertex));
+    if(!file || !batch.count)
+    {
+        Close(false);
+        return;
+    }
+    batch.vertexCrc = CaptureCrc32(vertices, draw.count * sizeof(Vertex));
+    WriteInputs();
+    batch.count = 0;
     Write(indices.data(), indices.size_bytes());
 }
 

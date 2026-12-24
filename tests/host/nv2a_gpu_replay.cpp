@@ -1,5 +1,6 @@
 // Production Vulkan replay for the raw dashboard's two-target render stream.
 #include "nv2a_gpu_trace.h"
+#include "nv2a_gpu_vertex.h"
 #include "vulkan/vulkan_backend.h"
 #include "vulkan/vulkan_renderer.h"
 #include "core/nv2a_capture.h"
@@ -15,6 +16,7 @@ namespace vk = cxbx::d3d8::vulkan;
 namespace
 {
 using namespace cxbx::nv2a::trace;
+using namespace cxbx::nv2a;
 
 void* Key(Word offset)
 {
@@ -28,6 +30,11 @@ struct Replay
     std::vector<Vertex> vertices;
     std::vector<std::uint16_t> indices;
     std::vector<unsigned char> texture;
+    bool legacy{};
+    Word programmed{}, fixed{};
+    std::vector<PgraphVertexProgramInput> inputs;
+    std::vector<PgraphVertexComponents> attribute;
+    std::vector<Vertex> transformed;
 
     template <class T>
     bool Read(T& value)
@@ -60,9 +67,128 @@ struct Replay
         }
         vk::RendererSetSamplerState(stage, 0, tex.address & 7u);
         vk::RendererSetSamplerState(stage, 1, (tex.address >> 8u) & 7u);
-        vk::RendererSetSamplerState(stage, 2, tex.filter);
-        vk::RendererSetSamplerState(stage, 3, tex.filter);
+        const auto mag = tex.filter & 0xFFFFu;
+        const auto minFilter = tex.filter >> 16u;
+        vk::RendererSetSamplerState(stage, 2, mag);
+        vk::RendererSetSamplerState(stage, 3, minFilter ? minFilter : mag);
         return true;
+    }
+
+    bool Transform(const Draw& draw)
+    {
+        VertexBatch batch{};
+        if(!Read(batch) || !batch.count || batch.count > MaxVertices ||
+           batch.registerMask > 0xFFFF || batch.normalized > 15 ||
+           batch.primitive < 5 || batch.primitive > 10 || batch.centerResolve > 1)
+            return false;
+        const auto& state = batch.transform;
+        const bool quads = batch.primitive == 8 || batch.primitive == 9;
+        const Word step = batch.primitive == 8 ? 4 : 2;
+        if(quads && (batch.count < 4 || draw.indices))
+            return false;
+        const auto count = quads ? (1 + (batch.count - 4) / step) * 6 : batch.count;
+        const auto type = quads || batch.primitive == 5 ? 4u : (batch.primitive == 6 ? 5u : 6u);
+        if(count != draw.count || type != draw.type)
+            return false;
+
+        PgraphRenderState render{};
+        render.fogEnable = batch.fogEnable != 0;
+        render.fogMode = batch.fogMode;
+        render.fogGenMode = batch.fogGenMode;
+        render.fogBias = batch.fogBias;
+        render.fogScale = batch.fogScale;
+        EmuNv2aTextureModes modes{};
+        for(unsigned stage = 0; stage < 4; ++stage)
+        {
+            modes[stage] = (batch.textureProgram >> (stage * 5)) & 31u;
+            if((batch.normalized & (1u << stage)) && !draw.textures[stage].Bytes())
+                return false;
+        }
+        transformed.resize(batch.count);
+        const auto pack = [&](Word index, const EmuNv2aRasterVertex& source)
+        {
+            auto& out = transformed[index];
+            EmuNv2aPackPosition(out, source.Position, batch.depthFormat, render);
+            out.Color = source.DiffuseColor;
+            out.Secondary = source.SecondaryColor;
+            const auto projected = EmuNv2aProjectRasterVertexTextures(source, modes);
+            for(unsigned stage = 0; stage < 4; ++stage)
+            {
+                auto uv = projected.Stages[stage];
+                if(stage == 0 && batch.centerResolve)
+                {
+                    uv.u -= 0.5f;
+                    uv.v -= 0.5f;
+                }
+                if(batch.normalized & (1u << stage))
+                {
+                    uv.u = NormalizeLinearTextureCoordinate(uv.u, draw.textures[stage].width);
+                    uv.v = NormalizeLinearTextureCoordinate(uv.v, draw.textures[stage].height);
+                }
+                out.Tex[stage][0] = uv.u;
+                out.Tex[stage][1] = uv.v;
+                out.Tex[stage][2] = 0;
+                out.Tex[stage][3] = 1;
+            }
+        };
+        if(batch.programmable)
+        {
+            if(state.programInstructionCount > PgraphTransformProgramInstructionCount ||
+               state.programStart >= state.programInstructionCount)
+                return false;
+            inputs.resize(batch.count);
+            attribute.resize(batch.count);
+            for(unsigned reg = 0; reg < PgraphVertexAttributeCount; ++reg)
+            {
+                const bool present = batch.registerMask & (1u << reg);
+                if(present && std::fread(attribute.data(), sizeof(attribute.front()), batch.count, file) != batch.count)
+                    return false;
+                for(Word i = 0; i < batch.count; ++i)
+                {
+                    const auto& value = present ? attribute[i] : PgraphDefaultVertexComponents;
+                    std::copy_n(value.data(), 4, inputs[i].data() + reg * 4);
+                }
+            }
+            const auto code = std::span(state.program).first(state.programInstructionCount * 4u);
+            for(Word i = 0; i < batch.count; i += 4)
+            {
+                const float* lanes[4];
+                XTL::VshDiagnostics::VertexShaderOutput output[4]{};
+                for(unsigned lane = 0; lane < 4; ++lane)
+                    lanes[lane] = inputs[i + lane < batch.count ? i + lane : i].data();
+                if(!XTL::VshDiagnostics::ExecuteRasterVertexGroup(
+                       code, state.programStart, state.constants.data(), lanes, output))
+                    return false;
+                for(unsigned lane = 0; lane < 4 && i + lane < batch.count; ++lane)
+                    pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], batch.sampled != 0));
+            }
+            programmed += batch.count;
+        }
+        else
+        {
+            for(Word i = 0; i < batch.count; ++i)
+            {
+                PgraphFixedFunctionVertexInput input;
+                if(!Read(input))
+                    return false;
+                pack(i, EmuNv2aBuildFixedFunctionRasterVertex(input, state, batch.bakedViewport != 0));
+            }
+            fixed += batch.count;
+        }
+        if(quads)
+        {
+            constexpr Word quad[]{ 0, 1, 2, 0, 2, 3 };
+            constexpr Word strip[]{ 0, 1, 3, 0, 3, 2 };
+            for(Word i = 0; i < draw.count; ++i)
+                vertices[i] = transformed[(i / 6) * step + (step == 4 ? quad[i % 6] : strip[i % 6])];
+        }
+        else
+            vertices.swap(transformed);
+        const auto crc = CaptureCrc32(vertices.data(), vertices.size() * sizeof(Vertex));
+        if(crc != batch.vertexCrc)
+            std::printf("vertex mismatch frame=%u draw=%u count=%u vp=%u expected=%08X got=%08X\n",
+                        frame, draws, batch.count, batch.programmable, batch.vertexCrc, crc);
+        return crc == batch.vertexCrc;
     }
 
     bool Submit()
@@ -82,7 +208,7 @@ struct Replay
                 return false;
 
         vertices.resize(draw.count);
-        if(std::fread(vertices.data(), sizeof(Vertex), draw.count, file) != draw.count)
+        if(legacy ? std::fread(vertices.data(), sizeof(Vertex), draw.count, file) != draw.count : !Transform(draw))
             return false;
         ++draws;
         if(!draw.indices)
@@ -103,11 +229,12 @@ struct Replay
     bool Run()
     {
         Word magic, last;
-        if(!Read(magic) || magic != Magic || !Read(last) || last > 3600 ||
+        if(!Read(magic) || (magic != Magic && magic != LegacyMagic) || !Read(last) || last > 3600 ||
            vk::RendererTargetWidth() != 640 || vk::RendererTargetHeight() != 480 ||
            !vk::RendererClear(1, 0, 1, 0))
             return false;
 
+        legacy = magic == LegacyMagic;
         std::vector<Word> pixels(640 * 480);
         while(frame <= last)
         {
@@ -165,6 +292,7 @@ struct Replay
             different += pixels[i] != reference[i];
         std::printf("frames=%u draws=%u indexed=%u clears=%u resolves=%u pixels=%zu differences=%u\n",
                     frame, draws, indexed, clears, resolves, pixels.size(), different);
+        std::printf("program_vertices=%u fixed_vertices=%u legacy=%u\n", programmed, fixed, unsigned(legacy));
         return different == 0;
     }
 };

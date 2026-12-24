@@ -1,17 +1,21 @@
 #pragma once
 
 #include "../d3d8/host_backend.h"
+#include "hw/nv2a_pgraph_render_state.h"
+#include "hw/nv2a_pgraph_transform_state.h"
+#include "hw/nv2a_pgraph_vertex_state.h"
 
 #include <cstdint>
 #include <span>
 
 namespace cxbx::nv2a::trace
 {
-// Local, little-endian post-transform trace. No host pointers on disk.
+// Local, little-endian trace. No host pointers on disk.
 // Scene textures reference the preceding render target by guest offset.
 using Word = std::uint32_t;
 using Vertex = d3d8::RawRasterVertex;
-constexpr Word Magic = 0x32555047; // GPU2
+constexpr Word LegacyMagic = 0x32555047; // GPU2, packed raster vertices
+constexpr Word Magic = 0x33555047;       // GPU3, vertex inputs
 constexpr Word MaxVertices = 262144;
 constexpr Word RasterStates[] = { 15, 24, 25, 27, 19, 20, 22, 72, 168, 171 };
 enum class Op : Word
@@ -58,6 +62,28 @@ struct Draw
     Texture textures[4];
 };
 static_assert(sizeof(Vertex) == 92 && sizeof(Draw) == 404 && sizeof(Clear) == 32);
+
+struct VertexBatch
+{
+    Word count, primitive, programmable, bakedViewport, sampled, depthFormat;
+    Word textureProgram, normalized, centerResolve, registerMask, vertexCrc;
+    Word fogEnable, fogMode, fogGenMode;
+    float fogBias, fogScale;
+    PgraphTransformState transform;
+};
+static_assert(sizeof(VertexBatch) == 5428 && sizeof(PgraphFixedFunctionVertexInput) == 84);
+
+// Each worker fills its own range between BeginVertices and RecordDraw.
+struct VertexInputs
+{
+    PgraphVertexProgramInput* program;
+    PgraphFixedFunctionVertexInput* fixed;
+};
+VertexInputs BeginVertices(Word count, Word primitive, bool programmable, bool bakedViewport,
+                           bool sampled, Word depthFormat, Word textureProgram,
+                           const PgraphTransformState& transform, const PgraphRenderState& render);
+void Normalize(Word stage);
+void CenterResolve();
 
 bool Active();
 void RecordClear(Target target, const Clear& clear);

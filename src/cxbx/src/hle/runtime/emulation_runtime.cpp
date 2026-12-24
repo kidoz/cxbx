@@ -58,6 +58,7 @@ namespace xboxkrnl
 #include "usb_ohci.h"
 #include "nv2a_presentation.h"
 #include "nv2a_gpu_trace.h"
+#include "nv2a_gpu_vertex.h"
 #include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
@@ -6794,154 +6795,6 @@ EmuNv2aCollectFixedFunctionAttributes(
     return Result;
 }
 
-static ULONG EmuNv2aClampByte(float v)
-{
-    if(v <= 0.0f) return 0;
-    if(v >= 255.0f) return 255;
-    return (ULONG)(v + 0.5f);
-}
-
-struct EmuNv2aRasterVertex
-{
-    cxbx::nv2a::PgraphVertexComponents Position =
-        cxbx::nv2a::PgraphDefaultVertexComponents;
-    cxbx::nv2a::PgraphVertexComponents HomogeneousPosition =
-        cxbx::nv2a::PgraphDefaultVertexComponents;
-    std::array<float, EmuNv2aTextureStageCount> TextureU{};
-    std::array<float, EmuNv2aTextureStageCount> TextureV{};
-    std::array<float, EmuNv2aTextureStageCount> TextureQ{};
-    float InverseW = 1.0f;
-    ULONG DiffuseColor = 0xFFFFFFFF;
-    ULONG SecondaryColor = 0;
-};
-
-static EmuNv2aRasterVertex
-EmuNv2aBuildVertexProgramRasterVertex(
-    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool AnySamplerReady)
-{
-    EmuNv2aRasterVertex Result{};
-    // Vertex-program output is screen space: Kelvin folds the viewport
-    // transform into the program's own composite-matrix constants (the XDK
-    // D3D8 driver's generated programs do exactly this, and nxdk's pbkit
-    // samples upload a viewport matrix as constants without ever touching the
-    // viewport registers). The NV2A viewport scale/offset registers apply to
-    // the fixed-function path only; xemu's hardware-faithful epilogue
-    // likewise rescales oPos by the surface size and never reads them. Do not
-    // transform programmable output again -- doing so pushed every draw
-    // thousands of pixels off-surface.
-    const float W = VertexProgram.position[3];
-    const bool DegenerateW = !(W > 1e-6f || W < -1e-6f);
-    Result.Position[0] = VertexProgram.position[0];
-    Result.Position[1] = VertexProgram.position[1];
-    Result.Position[2] = VertexProgram.position[2];
-    std::copy_n(VertexProgram.position, 4, Result.HomogeneousPosition.begin());
-    Result.InverseW = DegenerateW ? 1.0f : 1.0f / W;
-    // The rasterizer's homogeneous-w guard rejects primitives at or behind
-    // the camera plane; a degenerate w (2D overlays submit rhw = 0) becomes a
-    // neutral w so the primitive still rasterizes.
-    Result.Position[3] =
-        cxbx::nv2a::NeutralizeDegenerateScreenSpaceW(W);
-    const auto& Colors = VertexProgram.colors;
-    Result.DiffuseColor = (EmuNv2aClampByte(Colors[3] * 255.0f) << 24u) |
-                          (EmuNv2aClampByte(Colors[0] * 255.0f) << 16u) |
-                          (EmuNv2aClampByte(Colors[1] * 255.0f) << 8u) |
-                          EmuNv2aClampByte(Colors[2] * 255.0f);
-    if(AnySamplerReady && Result.DiffuseColor == 0xFF000000)
-    {
-        // XDK passthrough programs often leave oD0 unwritten because
-        // their combiner selects texture registers directly.
-        Result.DiffuseColor = 0xFFFFFFFF;
-    }
-    Result.SecondaryColor = (EmuNv2aClampByte(Colors[7] * 255.0f) << 24) |
-                            (EmuNv2aClampByte(Colors[4] * 255.0f) << 16) |
-                            (EmuNv2aClampByte(Colors[5] * 255.0f) << 8) |
-                            EmuNv2aClampByte(Colors[6] * 255.0f);
-    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-    {
-        const ULONG FirstComponent =
-            Stage *
-            cxbx::nv2a::PgraphVertexAttributeComponentCount;
-        Result.TextureU[Stage] =
-            VertexProgram.texCoords[FirstComponent];
-        Result.TextureV[Stage] =
-            VertexProgram.texCoords[FirstComponent + 1];
-        Result.TextureQ[Stage] =
-            VertexProgram.texCoords[FirstComponent + 3];
-    }
-    return Result;
-}
-
-static EmuNv2aRasterVertex
-EmuNv2aBuildFixedFunctionRasterVertex(
-    const cxbx::nv2a::PgraphFixedFunctionVertexInput& Input,
-    const cxbx::nv2a::PgraphTransformState& TransformState)
-{
-    const cxbx::nv2a::PgraphFixedFunctionTransformInput
-        TransformInput{ Input.position, cxbx::runtime::Current().profile.bakedViewport };
-    const cxbx::nv2a::PgraphFixedFunctionTransformResult Transform =
-        cxbx::nv2a::TransformPgraphFixedFunctionPosition(
-            TransformState, TransformInput);
-
-    EmuNv2aRasterVertex Result{};
-    Result.Position[0] = Transform.screenPosition[0];
-    Result.Position[1] = Transform.screenPosition[1];
-    Result.Position[2] = Transform.screenPosition[2];
-    Result.Position[3] = Transform.homogeneousPosition[3];
-    Result.HomogeneousPosition = Transform.homogeneousPosition;
-    Result.InverseW = Transform.inverseW;
-    Result.DiffuseColor = Input.diffuseColor;
-    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-    {
-        Result.TextureU[Stage] =
-            Input.textureCoordinates[Stage][0];
-        Result.TextureV[Stage] =
-            Input.textureCoordinates[Stage][1];
-        Result.TextureQ[Stage] =
-            Input.textureCoordinates[Stage][3];
-    }
-    return Result;
-}
-
-using EmuNv2aTextureModes =
-    std::array<ULONG, EmuNv2aTextureStageCount>;
-
-struct EmuNv2aRasterTextureProjection
-{
-    std::array<
-        cxbx::nv2a::ProjectedTextureCoordinates,
-        EmuNv2aTextureStageCount>
-        Stages{};
-};
-
-static EmuNv2aRasterTextureProjection
-EmuNv2aProjectRasterVertexTextures(
-    const EmuNv2aRasterVertex& Vertex,
-    const EmuNv2aTextureModes& TextureModes)
-{
-    EmuNv2aRasterTextureProjection Result{};
-    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-    {
-        if(TextureModes[Stage] == 1u)
-        {
-            Result.Stages[Stage] =
-                cxbx::nv2a::ProjectTexture2D(
-                    Vertex.TextureU[Stage],
-                    Vertex.TextureV[Stage],
-                    Vertex.TextureQ[Stage],
-                    Vertex.InverseW);
-        }
-        else
-        {
-            Result.Stages[Stage] = {
-                Vertex.TextureU[Stage],
-                Vertex.TextureV[Stage],
-                Vertex.InverseW
-            };
-        }
-    }
-    return Result;
-}
-
 struct EmuNv2aRasterVertexStorage
 {
     std::vector<float> X, Y, Z, W;
@@ -9038,19 +8891,10 @@ struct EmuNv2aProgramArrays
 };
 
 // The host vertex shader adds a half pixel and reconstructs W.
-static void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a::PgraphVertexComponents& Position, ULONG DepthFormat)
-{
-    const auto& [X, Y, Z, W] = Position;
-    V.X = X - 0.5f;
-    V.Y = Y - 0.5f;
-    V.Z = std::clamp(Z / (DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
-    V.Rhw = 1.0f / W;
-    V.Fog = cxbx::nv2a::PlanarFogFactor(g_EmuNv2aRenderState, W);
-}
-
 // Each worker owns a disjoint range and independent fetch scratch storage.
 struct EmuNv2aTransformChunk
 {
+    cxbx::nv2a::trace::VertexInputs Capture;
     EmuNv2aVertexAttributeMemoryContext AttributeMemory;
     EmuNv2aVertexAttributeScratchRow
         AttributeScratch[cxbx::nv2a::PgraphVertexAttributeCount] = {};
@@ -9123,7 +8967,8 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
 
     // Repeated indices in a draw reference the same inputs and constants.
     // Scope validity to this worker's range so later draws see guest writes.
-    const bool Reuse = Ctx->Indices && !Ctx->Unique && !Ctx->Inline &&
+    const auto Capture = Ctx->Capture;
+    const bool Reuse = !Capture.program && !Capture.fixed && Ctx->Indices && !Ctx->Unique && !Ctx->Inline &&
                        !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
     cxbx::nv2a::RasterVertexCache Cache;
     const int InstructionCount = static_cast<int>(TransformState.programInstructionCount);
@@ -9176,7 +9021,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             if(Ctx->GpuVertices)
             {
                 auto& V = Ctx->GpuVertices[To];
-                EmuNv2aPackPosition(V, Vertex.Position, Ctx->DepthFormat);
+                EmuNv2aPackPosition(V, Vertex.Position, Ctx->DepthFormat, g_EmuNv2aRenderState);
                 V.Color = Vertex.DiffuseColor;
                 V.Secondary = Vertex.SecondaryColor;
                 for(unsigned i = 0; i < 4; ++i)
@@ -9211,6 +9056,8 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
         if(Grouped && Ctx->ProgramArrays)
         {
             Ctx->ProgramArrays->Load(VertexFetchPlan, Index, Inputs[Pending]);
+            if(Capture.program)
+                Capture.program[i] = Inputs[Pending];
             Destinations[Pending++] = i;
             if(Pending == GroupSize)
                 FlushGroup();
@@ -9234,6 +9081,8 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                     static_cast<std::uint32_t>(Index));
             const auto Input = cxbx::nv2a::BuildPgraphVertexProgramInput(
                 VertexProgramAttributes.Values, VertexProgramAttributes.SuppliedAttributeMask);
+            if(Capture.program)
+                Capture.program[i] = Input;
             if(Grouped)
             {
                 Inputs[Pending] = Input;
@@ -9301,9 +9150,11 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                         FixedAttributes.Values, VertexFetchPlan,
                         FixedAttributes.SuppliedAttributeMask);
             RawPosition = FixedInput.position;
+            if(Capture.fixed)
+                Capture.fixed[i] = FixedInput;
             Vertex =
                 EmuNv2aBuildFixedFunctionRasterVertex(
-                    FixedInput, TransformState);
+                    FixedInput, TransformState, cxbx::runtime::Current().profile.bakedViewport);
         }
 
         const EmuNv2aRasterTextureProjection TextureProjection =
@@ -9718,7 +9569,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw, std::span<const std::ui
         constexpr ULONG Strip[6] = { 0, 1, 3, 0, 3, 2 };
         const ULONG Src = Quads ? (i / 6) * Step + (Step == 4 ? Quad[i % 6] : Strip[i % 6]) : i;
         auto& V = Vertices[i];
-        EmuNv2aPackPosition(V, { Draw.VX[Src], Draw.VY[Src], Draw.VZ[Src], Draw.VW[Src] }, T.DepthFormat);
+        EmuNv2aPackPosition(V, { Draw.VX[Src], Draw.VY[Src], Draw.VZ[Src], Draw.VW[Src] }, T.DepthFormat, g_EmuNv2aRenderState);
         V.Color = Draw.VC[Src];
         V.Secondary = T.SecondaryColor ? T.SecondaryColor[Src] : 0;
         for(int Stage = 0; Stage < 4; ++Stage)
@@ -10096,6 +9947,11 @@ static void EmuNv2aRasterizeDrawArrays(
                                  : 0;
     }
 
+    cxbx::nv2a::trace::VertexInputs CaptureInputs{};
+    if(GpuTarget && cxbx::nv2a::trace::Active())
+        CaptureInputs = cxbx::nv2a::trace::BeginVertices(Count, BeginOp, VpActive, cxbx::runtime::Current().profile.bakedViewport,
+                                                         AnySamplerReady, Target.DepthFormat, g_EmuNv2aCombinerState.shaderStageProgram,
+                                                         TransformState, g_EmuNv2aRenderState);
     EmuNv2aProgramArrays Arrays;
     const bool Dense = !Elements.empty() && VpActive &&
                        Arrays.Prepare(VertexFetchPlan, VertexBase, *std::max_element(Indices, Indices + Count));
@@ -10137,6 +9993,7 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.Indices = Indices;
             Chunk.Unique = !Elements.empty();
             Chunk.ProgramArrays = Dense ? &Arrays : nullptr;
+            Chunk.Capture = CaptureInputs;
             Chunk.GpuVertices = Direct ? Prepared.data() : nullptr;
             Chunk.DepthFormat = Target.DepthFormat;
             Chunk.Start = Start;
@@ -10171,6 +10028,7 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.Indices = Indices;
         Serial.Unique = !Elements.empty();
         Serial.ProgramArrays = Dense ? &Arrays : nullptr;
+        Serial.Capture = CaptureInputs;
         Serial.GpuVertices = Direct ? Prepared.data() : nullptr;
         Serial.DepthFormat = Target.DepthFormat;
         Serial.Start = Start;
@@ -10198,6 +10056,8 @@ static void EmuNv2aRasterizeDrawArrays(
         if(Sampler != nullptr && (Sampler->Kind == 6 ||
                                   ((GpuTarget || cxbx::runtime::Current().profile.soulCalibur) && !Sampler->Swizzled)))
         {
+            if(GpuTarget && cxbx::nv2a::trace::Active())
+                cxbx::nv2a::trace::Normalize(Stage);
             for(ULONG Index = 0; Index < Count; ++Index)
             {
                 VU[Stage][Index] = cxbx::nv2a::NormalizeLinearTextureCoordinate(
@@ -10256,6 +10116,8 @@ static void EmuNv2aRasterizeDrawArrays(
         SamplerReady[0] = Target.Sampler[0] != nullptr;
         if(SamplerReady[0])
         {
+            if(GpuTarget && cxbx::nv2a::trace::Active())
+                cxbx::nv2a::trace::Normalize(0);
             for(ULONG VertexIndex = 0; VertexIndex < Count; ++VertexIndex)
             {
                 VU[0][VertexIndex] =

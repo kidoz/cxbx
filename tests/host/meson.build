@@ -777,7 +777,8 @@ if not build_host_asan
     'nv2a_gpu_replay',
     'nv2a_gpu_replay.cpp',
     include_directories : include_directories('../../src/cxbx/src/hle/d3d8', '../../src/cxbx/src/hle/runtime'),
-    dependencies : [cxbx_hle_d3d8_vulkan_dep, cxbx_nv2a_capture_dep, meson.get_compiler('cpp').find_library('user32')],
+    dependencies : [cxbx_hle_d3d8_vulkan_dep, cxbx_nv2a_capture_dep, cxbx_vsh_host_dep,
+                    cxbx_nv2a_pgraph_state_dep, meson.get_compiler('cpp').find_library('user32')],
   )
   # Production GPU integration, opt-in through CXBX_TEST_VULKAN=1. No guest
   # runtime or D3D8 dependency; disabled runs report Meson's skip code 77.
