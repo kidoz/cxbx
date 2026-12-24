@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <chrono>
 
 namespace
 {
@@ -650,6 +653,33 @@ bool TestReset(ConsoleSettings& store)
                        "a reset store matches a fresh store");
 }
 
+bool TestPreferences()
+{
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("cxbx-settings-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if(!std::filesystem::create_directory(root))
+        return false;
+    const auto path = root / "dashboard.prefs";
+    ConsoleSettings writer, reader, fresh;
+    const std::uint8_t german[]{ 3u, 0u, 0u, 0u };
+    const bool saved = writer.AttachPreferences(root.string()) &&
+                       writer.Save(0xBu, german, 4) == SettingStatus::Success &&
+                       writer.Save(0x11u, german, 4) == SettingStatus::Success &&
+                       writer.Save(XcLanguage, german, 4) == SettingStatus::Success &&
+                       reader.AttachPreferences(root.string()) &&
+                       ExpectDwordSetting(reader, XcLanguage, 3, "persist language") &&
+                       ExpectDwordSetting(reader, 0x11u, 3, "persist dashboard flags") &&
+                       ExpectDwordSetting(reader, 0xBu, 0, "exclude parental code") &&
+                       ExpectDwordSetting(fresh, XcLanguage, 1, "keep defaults isolated");
+    std::fstream(path, std::ios::binary | std::ios::in | std::ios::out).seekp(4).put('x');
+    const bool corrupt = !fresh.AttachPreferences(root.string()) && ExpectDefaultConsole(fresh);
+    std::ofstream(path, std::ios::binary).put('x');
+    const bool truncated = !fresh.AttachPreferences(root.string()) && ExpectDefaultConsole(fresh);
+    std::filesystem::remove(path);
+    std::filesystem::remove(root);
+    return ExpectTrue(saved && corrupt && truncated, "dashboard preferences");
+}
+
 bool TestConsoleStore()
 {
     ConsoleSettings& store = cxbx::settings::ConsoleStore();
@@ -689,7 +719,7 @@ int main() noexcept
 
     // The save tests change the store; the reset test restores it.
     ConsoleSettings untouched{};
-    if(!TestSave(untouched, store) || !TestReset(store) || !TestConsoleStore() || !TestSmbus())
+    if(!TestSave(untouched, store) || !TestReset(store) || !TestConsoleStore() || !TestSmbus() || !TestPreferences())
     {
         return 1;
     }

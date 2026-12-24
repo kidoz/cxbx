@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <cstdio>
 #include <iterator>
 #include <optional>
 
@@ -74,6 +77,20 @@ constexpr SettingRecord UserRecords[]{
     { 0x012u, SettingType::Dword, 4u, 0x5Cu },               // XC_DVD_REGION
     { 0x0FFu, SettingType::Binary, UserSectionSize, 0x00u }, // XC_MAX_OS
 };
+
+// Only clock, language, display, sound and dashboard flags cross sessions.
+// Never serialize the EEPROM, parental controls or network configuration.
+constexpr std::array PreferenceIndexes{ 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 0x11u };
+constexpr std::uint32_t PreferenceVersion = 0x31505843u; // CXP1
+using Preferences = std::array<std::uint32_t, PreferenceIndexes.size() + 2>;
+
+constexpr std::uint32_t PreferenceChecksum(const Preferences& words)
+{
+    std::uint32_t hash = 2166136261u;
+    for(std::size_t i = 0; i + 1 < words.size(); ++i)
+        hash = (hash ^ words[i]) * 16777619u;
+    return hash;
+}
 
 struct ImageDword
 {
@@ -240,7 +257,52 @@ ConsoleSettings::ConsoleSettings() noexcept : image_(DefaultImage)
 void ConsoleSettings::Reset() noexcept
 {
     const std::lock_guard<std::mutex> lock(mutex_);
+    preferences_.clear();
     image_ = DefaultImage;
+}
+
+bool ConsoleSettings::AttachPreferences(const std::string& root)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    preferences_ = (std::filesystem::path(root) / "dashboard.prefs").string();
+    std::ifstream file(preferences_, std::ios::binary);
+    if(!file)
+    {
+        std::error_code error;
+        return !std::filesystem::exists(preferences_, error) && !error;
+    }
+    Preferences words{};
+    if(!file.read(reinterpret_cast<char*>(words.data()), sizeof(words)) || file.peek() != EOF ||
+       words.front() != PreferenceVersion || words.back() != PreferenceChecksum(words))
+        return false;
+
+    std::size_t slot = 1;
+    for(const auto index : PreferenceIndexes)
+        WriteDword(image_, UserSectionOffset + UserRecords[index].offset, words[slot++]);
+    RefreshChecksum(UserSectionOffset, UserSectionSize);
+    return true;
+}
+
+void ConsoleSettings::SavePreferences() const
+{
+    Preferences words{ PreferenceVersion };
+    std::size_t slot = 1;
+    for(const auto index : PreferenceIndexes)
+        words[slot++] = ReadDword(image_, UserSectionOffset + UserRecords[index].offset);
+    words.back() = PreferenceChecksum(words);
+
+    const auto temp = preferences_ + ".tmp";
+    std::ofstream file(temp, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(words.data()), sizeof(words));
+    file.close();
+    std::error_code error;
+    if(file)
+        std::filesystem::rename(temp, preferences_, error);
+    if(!file || error)
+    {
+        std::fprintf(stderr, "Could not save dashboard preferences to %s\n", preferences_.c_str());
+        std::filesystem::remove(temp, error);
+    }
 }
 
 std::uint16_t ConsoleSettings::ReadEeprom(std::uint8_t offset, bool word) const
@@ -352,6 +414,8 @@ SettingStatus ConsoleSettings::Save(std::uint32_t index,
         std::memcpy(image_.data() + slot, value, value_length);
     }
     RefreshChecksum(UserSectionOffset, UserSectionSize);
+    if(!preferences_.empty() && (index == 0xFFu || std::ranges::find(PreferenceIndexes, index) != PreferenceIndexes.end()))
+        SavePreferences();
     return SettingStatus::Success;
 }
 

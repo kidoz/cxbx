@@ -110,3 +110,16 @@ guest CPU execution, vertex fetching from guest memory and physical console
 comparisons. The separate `.nv2acap` checks cover PFIFO submission.
 Use the separate display-transfer check above for an independent calculation
 of the final sampling step.
+
+## Check dashboard preferences across launches
+
+Use the same writable `--data-root` for two dashboard launches. Change the
+language in Settings, exit, then reopen the dashboard without controller
+input. The selected language and notice flags should survive. A different
+empty data root should start with the defaults.
+
+The dashboard stores time zone, language, video, audio and miscellaneous
+flags in `dashboard.prefs` under the title data root. Other titles keep
+their in-memory defaults. The file excludes parental controls, network
+configuration and factory data. A failed write is reported to the host
+while the setting remains available for the current session.

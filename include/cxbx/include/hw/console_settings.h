@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string>
 
 namespace cxbx::settings
 {
@@ -32,7 +33,7 @@ enum class SettingStatus : std::uint8_t
 };
 
 // The console's settings as a title sees them. Each call is atomic, as it is
-// under the kernel's settings lock. Saves last for the life of the object.
+// under the kernel's settings lock. Defaults to memory-only storage.
 class ConsoleSettings final
 {
   public:
@@ -41,6 +42,10 @@ class ConsoleSettings final
 
     // Restores the default console.
     void Reset() noexcept;
+
+    // Load and persist dashboard preferences. A missing file starts fresh.
+    // A malformed file leaves the current settings intact.
+    [[nodiscard]] bool AttachPreferences(const std::string& root);
 
     // Raw SMBus transfers share the record store. The caller owns checksums
     // when writing individual bytes directly to the EEPROM.
@@ -61,6 +66,8 @@ class ConsoleSettings final
                                      std::uint32_t value_length);
 
   private:
+    void SavePreferences() const;
+    std::string preferences_;
     void RefreshChecksum(std::uint32_t offset, std::uint32_t size) noexcept;
 
     mutable std::mutex mutex_;

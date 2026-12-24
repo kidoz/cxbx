@@ -15485,6 +15485,9 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         {
             EmuCleanup("Could not map Xbox hard disk partitions");
         }
+        if(pCertificate->dwTitleId == 0xFFFE0000u &&
+           !cxbx::settings::ConsoleStore().AttachPreferences(szBuffer))
+            printf("Emu: Could not load dashboard preferences. Using defaults.\n");
 
         // Create TData Directory
         {
