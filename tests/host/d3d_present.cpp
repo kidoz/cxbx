@@ -5,6 +5,32 @@
 
 #include <cstdio>
 
+constexpr bool CheckXboxRamWindow()
+{
+    using Window = cxbx::XboxRamWindow;
+    constexpr auto page = Window::PageSize;
+    constexpr auto begin = Window::Begin;
+    bool pages[(begin + 0x100000) / page]{};
+    Window window(begin, 0x100000);
+    if(window.Find(pages, page, 0) != begin || !window.Shared(begin) || window.Shared(window.Limit()))
+    {
+        return false;
+    }
+    window.Commit(begin, page);
+    pages[begin / page] = true;
+    if(window.Find(pages, page, 4 * page) != begin + 4 * page)
+    {
+        return false;
+    }
+    window.Exhaust();
+    const auto hole = window.Find(pages, page, page);
+    Window fallback(0xFFFFF000u, 0x100000);
+    fallback.Exhaust();
+    return hole == begin + page && window.Reused(hole) && !window.Find(pages, 0x100000, page) &&
+           !fallback.Shared(begin) && !fallback.Find(pages, page, page);
+}
+static_assert(CheckXboxRamWindow());
+
 int main()
 {
     static_assert(cxbx::d3d::PaletteEntries(0x00030001u) == 256);

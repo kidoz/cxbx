@@ -4060,76 +4060,40 @@ static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
 // .data section spans past it), so the launcher reserves the largest free span
 // in the range and publishes it through shared state. Use fresh pages first,
 // then search the page index for holes before falling back to host memory.
-static const ULONG g_EmuXboxRamFallbackBase = 0x01000000;
-static const ULONG g_EmuXboxRamFallbackLimit = 0x04000000;
-static ULONG g_EmuXboxRamBase = 0;
-static ULONG g_EmuXboxRamNext = 0;
-static ULONG g_EmuXboxRamLimit = 0;
-
-static void EmuResolveXboxRamWindow()
+static cxbx::XboxRamWindow& EmuXboxRamWindow()
 {
-    if(g_EmuXboxRamLimit != 0)
-        return;
-
-    std::uint32_t Base = 0;
-    std::uint32_t Size = 0;
-    cxbx::platform::GetSharedContiguousWindow(Base, Size);
-
-    if(Base >= g_EmuXboxRamFallbackBase && Size >= 0x00100000 &&
-       Base + Size <= g_EmuXboxRamFallbackLimit)
+    static cxbx::XboxRamWindow window = []
     {
-        g_EmuXboxRamBase = Base;
-        g_EmuXboxRamNext = Base;
-        g_EmuXboxRamLimit = Base + Size;
-        return;
-    }
-
-    g_EmuXboxRamNext = g_EmuXboxRamFallbackBase;
-    g_EmuXboxRamLimit = g_EmuXboxRamFallbackLimit;
+        std::uint32_t base = 0, bytes = 0;
+        cxbx::platform::GetSharedContiguousWindow(base, bytes);
+        return cxbx::XboxRamWindow(base, bytes);
+    }();
+    return window;
 }
 
 static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
 {
-    EmuResolveXboxRamWindow();
-
-    if(Alignment < 0x1000)
-        Alignment = 0x1000;
-
-    ULONG Base = (g_EmuXboxRamNext + (Alignment - 1)) & ~(Alignment - 1);
-    if(Base < g_EmuXboxRamNext || Base >= g_EmuXboxRamLimit || Size > g_EmuXboxRamLimit - Base)
+    auto& window = EmuXboxRamWindow();
+    const auto Base = window.Find(g_EmuLowContiguousPages, Size, Alignment);
+    if(!Base)
     {
-        if(g_EmuXboxRamBase == 0)
-        {
-            return NULL;
-        }
-        const auto Page = cxbx::FindFreeXboxPages(
-            g_EmuLowContiguousPages, g_EmuXboxRamBase / EmuPageSize,
-            g_EmuXboxRamLimit / EmuPageSize, Size / EmuPageSize, Alignment / EmuPageSize);
-        Base = static_cast<ULONG>(Page * EmuPageSize);
-        if(Base >= g_EmuXboxRamLimit)
-        {
-            return NULL;
-        }
+        return nullptr;
     }
-
     void* p = VirtualAlloc((void*)(uintptr_t)Base, Size, MEM_COMMIT, PAGE_READWRITE);
     if(p == NULL)
     {
         // Ran past the launcher's reservation (or it was never made); stop trying.
-        g_EmuXboxRamNext = g_EmuXboxRamLimit;
+        window.Exhaust();
         return NULL;
     }
 
-    if(Base < g_EmuXboxRamNext)
+    if(window.Reused(Base))
     {
         // Free leaves pages committed for outstanding I/O. A new owner
         // must see the same zeroed contents as a fresh commit.
         memset(p, 0, Size);
     }
-    if(Base + Size > g_EmuXboxRamNext)
-    {
-        g_EmuXboxRamNext = Base + Size;
-    }
+    window.Commit(Base, Size);
     return p;
 }
 
@@ -4180,7 +4144,7 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
             if(VirtualQuery(Candidate, &Memory, sizeof(Memory)) != sizeof(Memory) ||
                Memory.State != MEM_RESERVE ||
                (Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase) &&
-                Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase + g_EmuXboxRamLimit)) ||
+                Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase + EmuXboxRamWindow().Limit())) ||
                Size > Memory.RegionSize - (Base - reinterpret_cast<ULONG>(Memory.BaseAddress)))
             {
                 continue;
@@ -4210,13 +4174,11 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
 // VirtualAlloc reservations.
 static bool EmuIsLowXboxRam(PVOID Address)
 {
-    EmuResolveXboxRamWindow();
-
     const ULONG Value = (ULONG)Address;
     // The lower bound stays at the fixed 0x01000000 line: image memory can
     // live between there and the reserved window (a title whose .data spans
     // past 0x01000000), and such pointers must never reach VirtualFree.
-    return Value >= g_EmuXboxRamFallbackBase && Value < g_EmuXboxRamLimit;
+    return Value >= cxbx::XboxRamWindow::Begin && Value < EmuXboxRamWindow().Limit();
 }
 
 // Allocate and register contiguous memory while the caller is already in host
@@ -9183,7 +9145,7 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
         if(pRet && (ProtectionType & PAGE_NOCACHE) && cxbx::usb::HidEnabled())
         {
             const auto base = reinterpret_cast<ULONG>(pRet);
-            if(g_EmuXboxRamBase && base >= g_EmuXboxRamBase && base < g_EmuXboxRamLimit)
+            if(EmuXboxRamWindow().Shared(base))
             {
                 pRet = reinterpret_cast<PVOID>(base | 0x80000000u);
             }

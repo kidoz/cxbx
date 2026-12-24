@@ -38,6 +38,72 @@ constexpr std::size_t FindFreeXboxPages(const Page (&pages)[N], std::size_t firs
     return limit;
 }
 
+// The launcher reserves the largest available part of the low arena.
+// The allocation lock protects the cursor. Only committed blocks advance it.
+class XboxRamWindow
+{
+  public:
+    static constexpr std::uint32_t Begin = 0x01000000;
+    static constexpr std::uint32_t End = 0x04000000;
+    static constexpr std::uint32_t PageSize = 4096;
+
+    constexpr XboxRamWindow(std::uint32_t base, std::uint32_t bytes)
+    {
+        if(base >= Begin && base < End && bytes >= 0x00100000 && bytes <= End - base)
+        {
+            base_ = next_ = base;
+            limit_ = base + bytes;
+        }
+    }
+
+    [[nodiscard]] constexpr std::uint32_t Limit() const { return limit_; }
+    [[nodiscard]] constexpr bool Shared(std::uint32_t address) const
+    {
+        return base_ && address >= base_ && address < limit_;
+    }
+
+    template <typename Page, std::size_t N>
+    [[nodiscard]] constexpr std::uint32_t Find(const Page (&pages)[N], std::uint32_t bytes,
+                                               std::uint32_t alignment) const
+    {
+        if(!bytes || bytes % PageSize)
+        {
+            return 0;
+        }
+        if(alignment < PageSize)
+        {
+            alignment = PageSize;
+        }
+        const auto padding = (alignment - next_ % alignment) % alignment;
+        if(padding < limit_ - next_ && bytes <= limit_ - next_ - padding)
+        {
+            return next_ + padding;
+        }
+        if(!base_ || alignment % PageSize)
+        {
+            return 0;
+        }
+        const auto limit = limit_ / PageSize;
+        const auto page = FindFreeXboxPages(pages, base_ / PageSize, limit, bytes / PageSize, alignment / PageSize);
+        return page < limit ? static_cast<std::uint32_t>(page * PageSize) : 0;
+    }
+
+    [[nodiscard]] constexpr bool Reused(std::uint32_t address) const { return address < next_; }
+    constexpr void Commit(std::uint32_t address, std::uint32_t bytes)
+    {
+        if(address + bytes > next_)
+        {
+            next_ = address + bytes;
+        }
+    }
+    constexpr void Exhaust() { next_ = limit_; }
+
+  private:
+    std::uint32_t base_ = 0;
+    std::uint32_t next_ = Begin;
+    std::uint32_t limit_ = End;
+};
+
 inline constexpr std::uint32_t XboxPhysicalAddress(std::uintptr_t address) noexcept
 {
     constexpr std::uint32_t XboxRamMask = (64u * 1024u * 1024u) - 1u;
