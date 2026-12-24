@@ -75,6 +75,7 @@ namespace NtDll
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
 #include "file_handles.h"
+#include "guest_object_name.h"
 #include "xbe_sections.h"
 #include "display_interrupt.h"
 #include "../runtime/contiguous_alias.h"
@@ -579,97 +580,11 @@ static bool EmuObjectStringToStdString(xboxkrnl::PSTRING ObjectName, std::string
     return true;
 }
 
-static bool EmuIsValidObjectName(const std::string& Name)
-{
-    if(Name.empty() || Name[0] != '\\')
-        return false;
-
-    if(Name.size() > 1 && Name[Name.size() - 1] == '\\')
-        return false;
-
-    for(size_t i = 0; i < Name.size(); i++)
-    {
-        if(Name[i] == ':')
-            return false;
-
-        if(Name[i] == '\\' && i + 1 < Name.size() && Name[i + 1] == '\\')
-            return false;
-    }
-
-    return true;
-}
-
-static bool EmuIsValidSymbolicLinkName(const std::string& Name)
-{
-    if(Name.size() == 6 && Name.compare(0, 4, "\\??\\") == 0 && Name[5] == ':')
-    {
-        return cxbx::kernel::IsAsciiLetter(Name[4]);
-    }
-
-    return EmuIsValidObjectName(Name);
-}
-
-static std::string EmuObjectParentPath(const std::string& Name)
-{
-    const size_t Slash = Name.find_last_of('\\');
-
-    if(Slash == 0)
-        return "\\";
-
-    if(Slash == std::string::npos)
-        return std::string();
-
-    return Name.substr(0, Slash);
-}
-
-static bool EmuIsKnownDeviceObject(const std::string& Name)
-{
-    return Name == "\\Device\\CdRom0" ||
-           Name == "\\Device\\Harddisk0\\Partition1" ||
-           Name == "\\Device\\Harddisk0\\Partition2" ||
-           Name == "\\Device\\Harddisk0\\Partition3" ||
-           Name == "\\Device\\Harddisk0\\Partition4" ||
-           Name == "\\Device\\Harddisk0\\Partition5" ||
-           Name == "\\Device\\Harddisk0\\Partition6" ||
-           Name == "\\Device\\Harddisk0\\Partition7";
-}
-
-static bool EmuIsKnownDirectoryObject(const std::string& Name)
-{
-    return Name == "\\" ||
-           Name == "\\??" ||
-           Name == "\\Device" ||
-           Name == "\\Device\\Harddisk0";
-}
-
 static bool EmuObjectNameExists(const std::string& Name)
 {
-    return EmuIsKnownDirectoryObject(Name) ||
-           EmuIsKnownDeviceObject(Name) ||
+    return cxbx::kernel::IsKnownDirectoryObject(Name) ||
+           cxbx::kernel::IsKnownDeviceObject(Name) ||
            g_EmuSymbolicLinks.find(Name) != g_EmuSymbolicLinks.end();
-}
-
-static bool EmuObjectNameIsBelowKnownDevice(const std::string& Name)
-{
-    static const char* Devices[] = {
-        "\\Device\\CdRom0",
-        "\\Device\\Harddisk0\\Partition1",
-        "\\Device\\Harddisk0\\Partition2",
-        "\\Device\\Harddisk0\\Partition3",
-        "\\Device\\Harddisk0\\Partition4",
-        "\\Device\\Harddisk0\\Partition5",
-        "\\Device\\Harddisk0\\Partition6",
-        "\\Device\\Harddisk0\\Partition7",
-    };
-
-    for(size_t i = 0; i < sizeof(Devices) / sizeof(Devices[0]); i++)
-    {
-        const size_t Length = strlen(Devices[i]);
-        if(Name.size() > Length && Name.compare(0, Length, Devices[i]) == 0 && Name[Length] == '\\')
-            return true;
-    }
-
-    return false;
 }
 
 static bool EmuIsValidHostThread(HANDLE ThreadHandle)
@@ -1196,7 +1111,7 @@ extern "C" NTSTATUS NTAPI EmuObInsertObject(
 
     if(HasName)
     {
-        if(!EmuIsValidObjectName(Name) && !EmuIsValidSymbolicLinkName(Name))
+        if(!cxbx::kernel::IsValidObjectName(Name) && !cxbx::kernel::IsValidSymbolicLinkName(Name))
         {
             EmuSwapFS(); // Xbox FS
             return EmuStatusObjectNameInvalid;
@@ -8028,11 +7943,11 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
                       cxbx::kernel::ApplyDriveTarget(TargetName.c_str(), target, prefix, sizeof(prefix));
         }
 
-        if(!EmuIsValidSymbolicLinkName(LinkName))
+        if(!cxbx::kernel::IsValidSymbolicLinkName(LinkName))
         {
             ret = EmuStatusObjectNameInvalid;
         }
-        else if(!EmuIsValidObjectName(TargetName))
+        else if(!cxbx::kernel::IsValidObjectName(TargetName))
         {
             ret = EmuStatusInvalidParameter;
         }
@@ -8042,9 +7957,9 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         }
         else if(!mounted && !EmuObjectNameExists(TargetName))
         {
-            ret = EmuObjectNameIsBelowKnownDevice(TargetName) ? STATUS_OBJECT_NAME_NOT_FOUND : EmuStatusObjectPathNotFound;
+            ret = cxbx::kernel::ObjectNameIsBelowKnownDevice(TargetName) ? STATUS_OBJECT_NAME_NOT_FOUND : EmuStatusObjectPathNotFound;
         }
-        else if(!mounted && !EmuIsKnownDeviceObject(TargetName))
+        else if(!mounted && !cxbx::kernel::IsKnownDeviceObject(TargetName))
         {
             ret = EmuStatusInvalidParameter;
         }
@@ -8052,7 +7967,7 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         {
             ret = STATUS_OBJECT_NAME_COLLISION;
         }
-        else if(EmuIsKnownDeviceObject(LinkName) || EmuIsKnownDirectoryObject(LinkName) || !EmuIsKnownDirectoryObject(EmuObjectParentPath(LinkName)))
+        else if(cxbx::kernel::IsKnownDeviceObject(LinkName) || cxbx::kernel::IsKnownDirectoryObject(LinkName) || !cxbx::kernel::IsKnownDirectoryObject(cxbx::kernel::ObjectParentPath(LinkName)))
         {
             ret = EmuStatusObjectPathNotFound;
         }
@@ -8103,7 +8018,7 @@ XBSYSAPI EXPORTNUM(69) NTSTATUS xboxkrnl::IoDeleteSymbolicLink(
     {
         ret = EmuStatusObjectNameInvalid;
     }
-    else if(!EmuIsValidSymbolicLinkName(LinkName))
+    else if(!cxbx::kernel::IsValidSymbolicLinkName(LinkName))
     {
         ret = EmuStatusObjectNameInvalid;
     }

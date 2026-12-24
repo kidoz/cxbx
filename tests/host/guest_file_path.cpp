@@ -1,4 +1,5 @@
 #include "guest_file_path.h"
+#include "guest_object_name.h"
 
 #include <cstddef>
 #include <cstring>
@@ -6,6 +7,16 @@
 
 namespace
 {
+using namespace cxbx::kernel;
+static_assert(IsValidObjectName("\\") && !IsValidObjectName("\\Device\\"));
+static_assert(!IsValidObjectName("\\A\\\\B") && !IsValidObjectName("Device"));
+static_assert(IsValidSymbolicLinkName("\\??\\D:") && !IsValidSymbolicLinkName("\\??\\1:"));
+static_assert(IsKnownDirectoryObject(ObjectParentPath("\\Device\\CdRom0")));
+static_assert(ObjectParentPath("\\Device") == "\\" && ObjectParentPath("name").empty());
+static_assert(IsKnownDeviceObject("\\Device\\Harddisk0\\Partition7"));
+static_assert(!ObjectNameIsBelowKnownDevice("\\Device\\Harddisk0\\Partition10\\file"));
+static_assert(ObjectNameIsBelowKnownDevice("\\Device\\Harddisk0\\Partition1\\file"));
+
 using cxbx::kernel::GuestFilePathCapacity;
 using cxbx::kernel::GuestFileRoot;
 using cxbx::kernel::GuestFilePathTranslation;
