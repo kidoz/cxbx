@@ -1230,7 +1230,7 @@ class OfflinePixelReplay:
             0x05: (2, 1, True),
             0x11: (2, 1, False),
             0x06: (4, 0, True),
-            0x07: (4, 0, True),
+            0x07: (4, 10, True),
             0x0B: (1, 5, True),
             0x0C: (0, 0, True),
             0x0E: (0, 0, True),
@@ -1374,6 +1374,8 @@ class OfflinePixelReplay:
         alpha = 0xFF
         if kind == 0:
             return raw
+        if kind == 10:
+            return raw | 0xFF000000
         if kind == 1:
             red = ((raw >> 11) & 0x1F) << 3
             green = ((raw >> 5) & 0x3F) << 2

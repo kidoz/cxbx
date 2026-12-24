@@ -26,8 +26,8 @@ constexpr TexelLayout DecodeTexelLayout(unsigned format)
         case 0x1D: return { 2, 3, false };
         case 0x05: return { 2, 1, true }; // R5G6B5
         case 0x11: return { 2, 1, false };
-        case 0x06:
-        case 0x07: return { 4, 0, true }; // ARGB / XRGB
+        case 0x06: return { 4, 0, true };  // A8R8G8B8
+        case 0x07: return { 4, 10, true }; // X8R8G8B8
         case 0x12:
         case 0x1E: return { 4, 0, false };
         case 0x0B: return { 1, 5, true }; // Palette index
@@ -45,6 +45,7 @@ constexpr std::uint32_t UnpackTexel(std::uint32_t raw, unsigned kind)
     switch(kind)
     {
         case 0: return raw;
+        case 10: return raw | 0xFF000000u;
         case 1:
             return 0xFF000000u | ((raw & 0xF800u) << 8) | ((raw & 0x07E0u) << 5) | ((raw & 31u) << 3);
         case 2:

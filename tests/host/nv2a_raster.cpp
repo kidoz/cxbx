@@ -24,6 +24,8 @@ static_assert(UnpackTexel(0xFFFF, DecodeTexelLayout(0x04).kind) == 0xFFFFFFFF);
 static_assert(DecodeTexelLayout(0x19).swizzled && DecodeTexelLayout(0x19).bytes == 1);
 static_assert(DecodeTexelLayout(0x1C).bytes == 2 && !DecodeTexelLayout(0x1C).swizzled);
 static_assert(UnpackTexel(0x80, DecodeTexelLayout(0x19).kind) == 0x80FFFFFF);
+static_assert(UnpackTexel(0x104080A0, DecodeTexelLayout(0x07).kind) == 0xFF4080A0);
+static_assert(UnpackTexel(0x104080A0, DecodeTexelLayout(0x06).kind) == 0x104080A0);
 static_assert(UnpackTexel(0x8090, DecodeTexelLayout(0x1A).kind) == 0x80909090);
 static_assert(!DecodeTexelLayout(0xFF).bytes);
 

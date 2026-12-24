@@ -556,6 +556,7 @@ class Nv2aCaptureTests(unittest.TestCase):
             (0x02, 0x7C00, 0x00F80000, (2, 2, True)),
             (0x10, 0xFC00, 0xFFF80000, (2, 2, False)),
             (0x03, 0x7C00, 0xFFF80000, (2, 7, True)),
+            (0x07, 0x104080A0, 0xFF4080A0, (4, 10, True)),
             (0x1D, 0x8E42, 0x88EE4422, (2, 3, False)),
             (0x19, 0x80, 0x80FFFFFF, (1, 8, True)),
             (0x20, 0x8090, 0x80909090, (2, 9, False)),
