@@ -5742,6 +5742,7 @@ static void EmuNv2aPresentColorSurface()
     // A native D3D surface can point directly into a tracked host allocation.
     // Masking that pointer as a PCRTC register aliases unrelated guest RAM.
     ULONG blockSize = 0;
+    const ULONG Previous = g_EmuNv2aScanoutAddress;
     g_EmuNv2aScanoutAddress = EmuContiguousBlockBase(Address, &blockSize) != 0
                                   ? Address
                                   : Address & 0x0FFFFFFF;
@@ -5749,7 +5750,12 @@ static void EmuNv2aPresentColorSurface()
     {
         g_EmuPresentation.Flush();
     }
-    EmuNv2aDumpScanout(g_EmuNv2aScanoutAddress);
+    // Beyond Good & Evil draws its filters and interface into the scanout
+    // after FLIP_STALL. The next stall exposes the completed front buffer.
+    const auto& Options = cxbx::runtime::Current();
+    const bool PresentPrevious = Options.profile.postProcessScanout && Options.gpu &&
+                                 Previous != 0 && !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame);
+    EmuNv2aDumpScanout(PresentPrevious ? Previous : g_EmuNv2aScanoutAddress);
 
     // Frame boundary for the draw-debug aids: next frame, draw indices restart.
     g_EmuNv2aDebugFrame++;

@@ -15,6 +15,7 @@ struct Profile
     bool nativeVblank = false;
     bool nativeGpu = false;
     bool nativeD3D = false;
+    bool postProcessScanout = false;
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
@@ -37,21 +38,26 @@ struct Profile
     // Shadow the Hedgehog reads disc data directly into the physical RAM
     // view. Host file I/O needs mapped pages even when D3D runs through HLE.
     const bool shadow = id == 0x53450086u;
+    // Beyond Good & Evil fills native D3D vertex buffers through the
+    // physical RAM view, including direct x87 stores.
+    const bool beyond = id == 0x55530018u;
     // The dashboard builds meshes directly in physical RAM. Its native
     // D3DX release path must own the buffers created by the D3D library.
     const bool dashboard = id == 0xFFFE0000u;
     const bool alias = whiteOut || burnout3 || soulCalibur;
     // Underground submits commands through native CDevice::KickOff.
-    const bool gpu = alias || id == 0x45410047u || dashboard;
+    const bool gpu = alias || id == 0x45410047u || dashboard || beyond;
     return {
-        .sharedRam = whiteOut || burnout3 || shadow || dashboard,
+        .sharedRam = whiteOut || burnout3 || shadow || dashboard || beyond,
         .contiguousAlias = alias,
-        // Dashboard fixed-function overlays already use pixel coordinates.
-        // The preceding vertex program leaves its viewport scale in Kelvin.
-        .bakedViewport = alias || dashboard,
+        // The dashboard overlays and Beyond Good & Evil's scene matrices
+        // already include pixel scaling. Kelvin retains the viewport scale
+        // from the preceding vertex program.
+        .bakedViewport = alias || dashboard || beyond,
         .nativeVblank = burnout3 || dashboard,
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
+        .postProcessScanout = beyond,
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
