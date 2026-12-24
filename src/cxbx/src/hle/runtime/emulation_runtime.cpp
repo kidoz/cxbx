@@ -9769,6 +9769,10 @@ static void EmuNv2aRasterizeDrawArrays(
                                   TextureMode[Stage] != 0;
         if(TextureBound && (VpActive || TexStride[Stage] != 0))
         {
+            if(GpuTarget && g_EmuPresentation.SnapshotForSampling(Texture.offset))
+            {
+                EmuNv2aInvalidateSampler(Stage);
+            }
             Target.Sampler[Stage] = EmuNv2aGetSampler(Stage);
             SamplerReady[Stage] = Target.Sampler[Stage] != nullptr;
             AnySamplerReady = AnySamplerReady || SamplerReady[Stage];

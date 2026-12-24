@@ -34,6 +34,25 @@ void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
     Flush();
 }
 
+// A pass may sample its own color surface without changing render targets.
+// Refresh guest memory once before gathering any sampler data for that draw.
+bool Presentation::SnapshotForSampling(Address offset)
+{
+    if(!offset || offset != target_.Offset || !target_.Host)
+    {
+        return false;
+    }
+    if(target_.colorDirty)
+    {
+        if(!ReadBack())
+        {
+            return false;
+        }
+        target_.colorDirty = false;
+    }
+    return true;
+}
+
 // Native push buffers can alternate between the display and smaller
 // render targets. Complete the old color image in guest memory before
 // resolving texture inputs for the next surface or presenting a flip.
@@ -46,8 +65,19 @@ void Presentation::Flush()
         previous_.mirrored = false;
         return;
     }
+    if(S.colorDirty)
+    {
+        S.mirrored = ReadBack() && !S.Rgb565;
+    }
+    previous_ = S;
+    S = {};
+}
+
+bool Presentation::ReadBack()
+{
+    const auto& S = target_;
     unsigned W = 0, H = 0;
-    if(S.colorDirty && cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
+    if(cxbx::d3d8::HostBackendCurrentTargetSize(&W, &H) &&
        W == static_cast<unsigned>(S.Width) && H == static_cast<unsigned>(S.Height) &&
        map_(S.Host, S.Pitch * H) == S.Host)
     {
@@ -60,15 +90,15 @@ void Presentation::Flush()
             {
                 std::transform(pixels_.begin(), pixels_.end(), reinterpret_cast<WORD*>(static_cast<std::uintptr_t>(S.Host)),
                                cxbx::nv2a::PackRgb565);
+                return true;
             }
         }
         else
         {
-            S.mirrored = cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
+            return cxbx::d3d8::HostBackendReadFrame(reinterpret_cast<void*>(static_cast<std::uintptr_t>(S.Host)), S.Pitch);
         }
     }
-    previous_ = S;
-    S = {};
+    return false;
 }
 
 bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Width, int Height)

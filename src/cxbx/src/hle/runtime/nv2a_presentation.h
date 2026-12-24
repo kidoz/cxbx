@@ -49,6 +49,7 @@ class Presentation
 
     Presentation(MapSpan map, BlockBase block) : map_(map), block_(block) {}
     bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height);
+    [[nodiscard]] bool SnapshotForSampling(Address offset);
     void Flush();
     void FlushBeforeOverwrite(Address destination, Address bytes);
     void WaitForFlip();
@@ -76,6 +77,7 @@ class Presentation
     }
 
   private:
+    [[nodiscard]] bool ReadBack();
     struct Target
     {
         Address Host;

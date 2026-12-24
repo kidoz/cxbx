@@ -20,6 +20,7 @@ unsigned binds = 0;
 unsigned readbacks = 0;
 std::uintptr_t key = 0;
 unsigned readPitch = 0;
+bool readSucceeds = true;
 
 Address Map(Address host, Address size)
 {
@@ -66,7 +67,7 @@ bool HostBackendReadFrame(void*, unsigned stride)
 {
     ++readbacks;
     readPitch = stride;
-    return true;
+    return readSucceeds;
 }
 } // namespace cxbx::d3d8
 
@@ -216,5 +217,36 @@ int main()
     aa[1280 * 479 + 639] = 456;
     if(MatchesResolvedRows(aa.data(), output.data()))
         return 20;
+    // Two stages sampling the current attachment need the same fresh
+    // pixels. A later draw must make that snapshot stale again.
+    const unsigned before = readbacks;
+    if(!presenter.Bind(surface, scene, 640, 480))
+    {
+        return 23;
+    }
+    presenter.MarkDraw(15);
+    if(presenter.SnapshotForSampling(base) || readbacks != before ||
+       !presenter.SnapshotForSampling(scene) || !presenter.SnapshotForSampling(scene) ||
+       presenter.Host() != scene || readbacks != before + 1)
+    {
+        return 24;
+    }
+    presenter.MarkDraw(1);
+    readSucceeds = false;
+    if(presenter.SnapshotForSampling(scene) || readbacks != before + 2)
+    {
+        return 25;
+    }
+    // A failed copy must leave the color dirty for the next sample.
+    readSucceeds = true;
+    if(!presenter.SnapshotForSampling(scene) || readbacks != before + 3)
+    {
+        return 26;
+    }
+    presenter.Flush();
+    if(readbacks != before + 3 || presenter.SnapshotForSampling(scene))
+    {
+        return 27;
+    }
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }
