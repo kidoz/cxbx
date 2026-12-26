@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <array>
 #include <map>
 #include <utility>
@@ -59,7 +60,7 @@ constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
 // Native NV2A titles can render at twice the scanout size on both axes.
 constexpr VkDeviceSize kReadbackSamples = 2 * 2;
-using PipelineKey = std::array<unsigned int, 14>;
+using PipelineKey = std::array<unsigned int, 15>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
 constexpr unsigned int kDefaultColorOp = 4;    // D3DTOP_MODULATE
@@ -596,6 +597,9 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = g_R.fragmentShader;
     stages[1].pName = "main";
+    const VkSpecializationMapEntry entry{0, 0, sizeof(key.back())};
+    const VkSpecializationInfo specialization{1, &entry, sizeof(key.back()), &key.back()};
+    stages[1].pSpecializationInfo = &specialization;
 
     VkDynamicState dynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
@@ -658,6 +662,111 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     return true;
 }
 
+// Match complete register programs, independent of title, textures and
+// constants. Keep the number of pipelines bounded by sharing variants.
+// The values correspond to constant_id 0 in combiner.frag.
+enum CombinerProgram : unsigned int
+{
+    General = 0,
+    Simple = 1,
+    Lit = 2,
+    LitDetail = 3,
+    Modulate2x = 4,
+};
+
+// Recognize diffuse modulation with optional detail and specular-alpha
+// weighting. Match the entire instruction sequence, including both output
+// routes, so a change to any live register falls back to the interpreter.
+bool IsModulate2xProgram()
+{
+    const auto& c = g_R.lastConfig;
+    const unsigned stages = c[96] & 15;
+    const bool textureAlpha = c[98] == 0x1C80;
+    if((c[97] != 0x200C0300 && c[97] != 0x130C0300) ||
+       (!textureAlpha && c[98] != 0x1180) || stages < 2 || stages > 7 ||
+       (stages & 1u) != textureAlpha)
+    {
+        return false;
+    }
+    const auto binds = c[104];
+    if((stages < 4 && binds != 1) || (stages >= 4 && stages < 6 && binds != 0x8001) ||
+       (stages >= 6 && binds != 0x8401))
+    {
+        return false;
+    }
+    for(unsigned i : { 0u, 2u, 3u })
+    {
+        if(((binds >> (5 * i)) & 31u) != 0 &&
+           (((g_R.stageCubeMask | g_R.stageVolumeMask) & (1u << i)) || g_R.stageDepthView[i]))
+        {
+            return false;
+        }
+    }
+    unsigned word = 32;
+    const auto match = [&](std::array<std::uint32_t, 4> op) {
+        const auto* stage = c + word;
+        word += 4;
+        return std::equal(op.begin(), op.end(), stage);
+    };
+    if(!match({ 0xC4200000, 0xD4301010, 0xD0, 0xD0 }) ||
+       (textureAlpha && !match({ 0, 0xD4D81010, 0, 0xC0 })))
+    {
+        return false;
+    }
+    if(stages >= 6 && (!match({ 0xCDA00000, 0xCDB01010, 0x90, 0x90 }) ||
+                       !match({ 0xCDCAC92A, 0xDDDAD93A, 0xD00, 0xD00 })))
+    {
+        return false;
+    }
+    if(stages >= 4 && (!match({ 0xCBD52035, 0xDBD53035, 0xB00, 0xB00 }) ||
+                       !match({ 0xCDCB0000, 0xDDDB1010, 0xD0, 0xD0 })))
+    {
+        return false;
+    }
+    return match({ 0xC8CD0000, textureAlpha ? 0xD1DC1010u : 0u, 0x100C0,
+                   textureAlpha ? 0xC0u : 0u });
+}
+
+CombinerProgram ClassifyCombiner()
+{
+    const auto& c = g_R.lastConfig;
+    if(g_R.useCombiner && IsModulate2xProgram())
+    {
+        return Modulate2x;
+    }
+    if(!g_R.useCombiner || c[98] != 0x1C80)
+        return General;
+
+    const unsigned int stages = c[96] & 15;
+    const unsigned int special = g_R.stageCubeMask | g_R.stageVolumeMask;
+    const bool plain = !(special & 1) && !g_R.stageDepthView[0];
+    if(stages == 1 && (c[97] == 12 || c[97] == 14))
+    {
+        // Pass r0 through, optionally adding secondary RGB in the final sum.
+        if(c[34] == 0xC00 && c[35] == 0xC00 &&
+           ((c[32] == 0x04200000 && c[33] == 0x14200000) ||
+            (plain && c[32] == 0x08200000 && c[33] == 0x14200000) ||
+            (plain && c[32] == 0x04080000 && c[33] == 0x14180000)))
+            return Simple;
+        if(plain && c[32] == 0x08040000 && c[33] == 0x18140000 &&
+           c[34] == 0x10C00 && c[35] == 0x10C00)
+            return Simple;
+    }
+    // Signed (v0*t0 + v1*t0)*2, optional t0.a*t1 + r0, then explicit fog.
+    if(stages == 2 && plain && c[97] == 0x130C0300 &&
+       c[32] == 0xC4C8C5C8 && c[33] == 0xD4D81010 && c[34] == 0x10C00 && c[35] == 0xC0 &&
+       c[37] == 0xDCD11010 && c[39] == 0xC0)
+    {
+        if(c[36] == 0 && c[38] == 0)
+            return Lit;
+        const unsigned int mode = (c[104] >> 5) & 31;
+        if(c[36] == 0xD8C920CC && c[38] == 0xC00 && !(special & 2) &&
+           !g_R.stageDepthView[1] && mode != 6 && mode != 7)
+            return LitDetail;
+    }
+    return General;
+}
+
 VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                        unsigned int diffuseOffset, unsigned int texCoordOffset,
                        unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
@@ -688,7 +797,8 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                               diffuseOffset, texCoordOffset, g_R.blendEnable ? 1u : 0u,
                               g_R.sourceBlend, g_R.destinationBlend, g_R.blendOp,
                               g_R.colorWriteMask, g_R.cullMode, texCoordSets,
-                              fogOffset, specularOffset, spriteSizeOffset };
+                              fogOffset, specularOffset, spriteSizeOffset,
+                              spriteSizeOffset == kNoSprite ? ClassifyCombiner() : General };
     auto found = g_R.pipelines.find(key);
     if(found != g_R.pipelines.end())
     {

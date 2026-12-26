@@ -451,6 +451,61 @@ bool Run(const char* scenario, HWND window)
         vk::RendererSetPixelShader(shader.data());
         if(!Draw(8, 80, 0x8080FF00) || !Pixel(16, 88, 0x40202000, true, 1))
             return false;
+        // Alternate specialized and interpreted draws with the same vertex
+        // layout. An extra stage with no destinations leaves r0 unchanged.
+        using Raw = cxbx::d3d8::RawRasterVertex;
+        Raw raw[6]{};
+        const auto quad = Quad(40, 80, 0x8080FF00);
+        for(unsigned int i = 0; i < 6; ++i)
+        {
+            raw[i].X = quad[i].x;
+            raw[i].Y = quad[i].y;
+            raw[i].Rhw = 1.0f;
+            raw[i].Color = quad[i].color;
+            raw[i].Secondary = 0xFF400080;
+            raw[i].Fog = 0.5f;
+        }
+        vk::RendererSetFogColor(Green);
+        vk::RendererSetFogState(1, 0, 0, 0x3F800000, 0x3F800000);
+        const auto checkProgram = [](auto def, auto& vertices, std::uint32_t expected)
+        {
+            for(unsigned int i = 0; i < 2; ++i, ++def[53])
+            {
+                vk::RendererClear(1, Blue, 1, 0);
+                vk::RendererSetPixelShader(def.data());
+                if(!vk::RendererDrawUP(4, 2, vertices, sizeof(Raw), offsetof(Raw, Color),
+                                       offsetof(Raw, Tex), 4, offsetof(Raw, Fog), offsetof(Raw, Secondary)) ||
+                   !Pixel(48, 88, expected, true, 1))
+                    return false;
+            }
+            return true;
+        };
+        auto program = shader;
+        program[8] = 14;
+        program[34] = 0x04200000;
+        program[0] = 0x14200000;
+        if(!checkProgram(program, raw, 0x8060FF40))
+            return false;
+        program[34] = 0x08040000;
+        program[0] = 0x18140000;
+        program[45] = program[26] = 0x10C00;
+        if(!checkProgram(program, raw, 0x8140A040))
+            return false;
+        program[53] = 0x11102;
+        program[8] = 0x130C0300;
+        program[34] = 0xC4C8C5C8;
+        program[0] = 0xD4D81010;
+        program[1] = 0xDCD11010;
+        program[26] = program[27] = 0xC0;
+        program[11] = 0x80000000;
+        if(!checkProgram(program, raw, 0x2030A008))
+            return false;
+        program[54] = 0x21;
+        program[35] = 0xD8C920CC;
+        program[46] = 0xC00;
+        if(!checkProgram(program, raw, 0x2034B010))
+            return false;
+        vk::RendererSetFogState(0, 0, 0, 0x3F800000, 0x3F800000);
         shader[53] = 3;
         shader[54] = 0x21;
         shader[10] = 0x80000000;
@@ -1606,7 +1661,8 @@ bool Run(const char* scenario, HWND window)
         // A 128x128 quad at (ox, oy). Corners run top-left, top-right,
         // bottom-left, bottom-right; uv[corner] is texcoord set 0.
         const auto quad = [&](float ox, float oy, float z,
-                              const float (&uv)[4][4], float fog, bool clockwise)
+                              const float (&uv)[4][4], float fog, bool clockwise,
+                              std::uint32_t diffuse = 0xFF000000u)
         {
             static constexpr int order[2][6] = {
                 { 0, 2, 1, 2, 3, 1 }, // counterclockwise
@@ -1622,7 +1678,7 @@ bool Run(const char* scenario, HWND window)
                 v.z = z;
                 v.rhw = 0.0016238f;
                 v.pointSize = 1.0f;
-                v.diffuse = 0xFF000000u; // r0 = t0 never reads it
+                v.diffuse = diffuse;
                 v.specular = 0x804080C0u;
                 for(std::uint32_t set = 0; set < 4; ++set)
                 {
@@ -1730,8 +1786,76 @@ bool Run(const char* scenario, HWND window)
         shader[9] = 0x0C081500;
         vk::RendererSetPixelShader(shader.data());
         vk::RendererSetFogState(1, 0, 0, 0x3F800000u, 0x3F800000u);
-        return quad(176, 176, 0.5f, whiteTexel, 0.25f, false) &&
-               Pixel(208, 208, 0x8010DF30u, true, 1);
+        if(!quad(176, 176, 0.5f, whiteTexel, 0.25f, false) ||
+           !Pixel(208, 208, 0x8010DF30u, true, 1))
+        {
+            return false;
+        }
+        // Compare two through seven stages against the register interpreter.
+        // Clearing the unused V1+R0 clamp bit forces the general path without
+        // changing any live operand. Test RGB, both alpha routes and fog.
+        const std::uint32_t samples[] = { 0x80604080, 0xFFC04080, 0xFF4090C0 };
+        int keys[3]{};
+        for(unsigned i = 0; i < 3; ++i)
+        {
+            if(!vk::RendererSetTexture(i == 0 ? 0 : i + 1, &keys[i], &samples[i], 4, 1, 1, 21))
+            {
+                return false;
+            }
+        }
+        std::vector<std::uint32_t> reference(Width * Height);
+        for(unsigned count = 2; count <= 7; ++count)
+        {
+            shader.fill(0);
+            unsigned stage = 0;
+            const auto emit = [&](unsigned rgb, unsigned alpha, unsigned rgbOut, unsigned alphaOut) {
+                shader[34 + stage] = rgb;
+                shader[stage] = alpha;
+                shader[45 + stage] = rgbOut;
+                shader[26 + stage] = alphaOut;
+                ++stage;
+            };
+            const bool texturedAlpha = count % 2 != 0;
+            emit(0xC4200000, 0xD4301010, 0xD0, 0xD0);
+            if(texturedAlpha)
+            {
+                emit(0, 0xD4D81010, 0, 0xC0);
+            }
+            if(count >= 6)
+            {
+                emit(0xCDA00000, 0xCDB01010, 0x90, 0x90);
+                emit(0xCDCAC92A, 0xDDDAD93A, 0xD00, 0xD00);
+            }
+            if(count >= 4)
+            {
+                emit(0xCBD52035, 0xDBD53035, 0xB00, 0xB00);
+                emit(0xCDCB0000, 0xDDDB1010, 0xD0, 0xD0);
+            }
+            emit(0xC8CD0000, texturedAlpha ? 0xD1DC1010 : 0, 0x100C0, texturedAlpha ? 0xC0 : 0);
+            shader[8] = count < 4 ? 0x200C0300 : 0x130C0300;
+            shader[9] = texturedAlpha ? 0x1C00 : 0x1100;
+            shader[10 + count - 1] = 0xC0000000;
+            shader[43] = 0x60000000;
+            shader[53] = 0x11100 | count;
+            shader[54] = count < 4 ? 1 : (count < 6 ? 0x8001 : 0x8401);
+            shader[57] = shader[59] = 0xFFFFFFFFu;
+            vk::RendererSetPixelShader(shader.data());
+            if(!quad(16, 320, 0.25f, quadrant, 0.75f, false, 0x804080C0) ||
+               !vk::RendererReadMainTarget(reference.data(), Width * 4))
+            {
+                return false;
+            }
+            shader[9] |= 0x80;
+            vk::RendererSetPixelShader(shader.data());
+            const auto expected = reference[352 * Width + 48];
+            if((expected >> 24) != (texturedAlpha ? 48u : 96u) ||
+               !quad(176, 320, 0.25f, quadrant, 0.75f, false, 0x804080C0) ||
+               !Pixel(208, 352, expected, true, 1))
+            {
+                return false;
+            }
+        }
+        return true;
     }
     return false;
 }

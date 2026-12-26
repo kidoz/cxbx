@@ -236,35 +236,88 @@ void applyFog(inout vec4 shade)
     }
 }
 
+// ClassifyCombiner guarantees that the selected inputs are ordinary 2D
+// samples. Specialization lets the driver drop the register interpreter.
+layout(constant_id = 0) const uint program = 0u;
+
+vec4 sample2D(uint stage)
+{
+    float q = texCoord[stage].w;
+    vec2 uv = texCoord[stage].xy / (abs(q) < 1.0e-6 ? 1.0 : q);
+    if((pc.extra.w & (32768u << stage)) != 0u)
+        uv /= vec2(textureSize(textures[stage], 0));
+    return texture(textures[stage], uv);
+}
+
 void main()
 {
-    // Single-stage materials that write both r0 portions and pass r0
-    // through the final combiner need at most one ordinary 2D sample.
-    if(pc.extra.x != 0u && (comb.meta.x & 15u) == 1u &&
-       comb.meta.y == 12u && comb.meta.z == 0x1C80u &&
-       all(equal(comb.stageA[0].zw, uvec2(0xC00u))))
+    if(program == 4u)
+    {
+        uint stages = comb.meta.x & 15u;
+        vec4 t0 = sample2D(0u);
+        vec3 r1 = clamp(color.rgb, -1.0, 1.0);
+        if(stages >= 6u)
+        {
+            vec3 t2 = sample2D(2u).rgb;
+            r1 = clamp(r1 * t2 + (r1 * 0.5) * (1.0 - max(t2, vec3(0))), -1.0, 1.0);
+        }
+        if(stages >= 4u)
+        {
+            vec3 t3 = sample2D(3u).rgb;
+            vec3 weight = clamp(t3 * specular.a + (1.0 - max(specular.a, 0.0)), -1.0, 1.0);
+            r1 = clamp(r1 * weight, -1.0, 1.0);
+        }
+        vec4 result = vec4(clamp((t0.rgb * r1) * 2.0, 0.0, 1.0), 0.0);
+        if(comb.meta.z == 0x1C80u)
+        {
+            uint slot = (comb.meta.x & 4096u) != 0u ? stages - 1u : 0u;
+            uint mapping = (comb.stageB[stages - 1u].z >> (4u * (stages - 1u))) & 15u;
+            float c0 = constantColor(comb.stageB[slot].x, mapping).a;
+            result.a = clamp(c0 * clamp(color.a * t0.a, -1.0, 1.0), 0.0, 1.0);
+        }
+        else
+        {
+            result.a = max(constantColor(comb.meta2.x, comb.meta.w & 15u).a, 0.0);
+        }
+        if(comb.meta.y == 0x130C0300u)
+        {
+            vec4 fog = fogRegister();
+            result.rgb = fog.a * result.rgb + (1.0 - fog.a) * fog.rgb;
+        }
+        else
+        {
+            applyFog(result);
+        }
+        writeColor(result);
+        return;
+    }
+    if(program == 1u)
     {
         uint rgb = comb.stageA[0].x;
-        uint alpha = comb.stageA[0].y;
-        bool primary = rgb == 0x04200000u && alpha == 0x14200000u;
-        bool resolve = rgb == 0x08200000u && alpha == 0x14200000u;
-        bool modulate = rgb == 0x04080000u && alpha == 0x14180000u;
-        if(primary || ((resolve || modulate) && (pc.extra.w & (1u | 16u | 2048u)) == 0u))
-        {
-            vec4 result = clamp(color, 0.0, 1.0);
-            if(!primary)
-            {
-                float q = texCoord[0].w;
-                vec2 uv = texCoord[0].xy / (abs(q) < 1.0e-6 ? 1.0 : q);
-                if((pc.extra.w & 32768u) != 0u)
-                    uv /= vec2(textureSize(textures[0], 0));
-                vec4 texel = texture(textures[0], uv);
-                result = resolve ? vec4(texel.rgb, result.a) : result * texel;
-            }
-            applyFog(result);
-            writeColor(result);
-            return;
-        }
+        vec4 result = max(color, vec4(0));
+        if(rgb == 0x08200000u)
+            result.rgb = sample2D(0u).rgb;
+        else if(rgb != 0x04200000u)
+            result *= max(sample2D(0u), vec4(0)) * (rgb == 0x08040000u ? 2.0 : 1.0);
+        result = clamp(result, 0.0, 1.0);
+        if(comb.meta.y == 14u)
+            result.rgb = clamp(specular.rgb + result.rgb, 0.0, 1.0);
+        applyFog(result);
+        writeColor(result);
+        return;
+    }
+    if(program == 2u || program == 3u)
+    {
+        vec4 t0 = sample2D(0u);
+        vec3 r0 = clamp((color.rgb * t0.rgb + specular.rgb * t0.rgb) * 2.0, -1.0, 1.0);
+        if(program == 3u)
+            r0 = clamp(t0.a * sample2D(1u).rgb + r0, -1.0, 1.0);
+        uint stage = (comb.meta.x & 4096u) != 0u ? 1u : 0u;
+        vec4 c0 = constantColor(comb.stageB[stage].x, (comb.stageB[1].z >> 4u) & 15u);
+        float alpha = clamp(color.a * t0.a, -1.0, 1.0) * c0.a;
+        vec4 fog = fogRegister();
+        writeColor(vec4(fog.a * max(r0, vec3(0)) + (1.0 - fog.a) * fog.rgb, alpha));
+        return;
     }
     // Stage i samples its own coordinate set with the D3D projective
     // divide (st / q, q in the set's w). Legacy single-vec2 layouts leave
