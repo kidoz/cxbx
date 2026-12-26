@@ -2,19 +2,22 @@
 
 [Explanation](README.md)
 
-The first target is a Linux host build that runs the same C++20 logic as
-the Windows emulator. The next target is one headless Xbox probe on Linux.
-Running a title also requires an execution backend, graphics, audio and input.
-Windows x86 provides the reference for guest-visible behavior throughout the port.
+The current priority is to replace Windows-specific host services with
+standard C++20 and cross-platform libraries. Keep OS calls at the boundary
+where the host owns a device, process or native handle. Windows x86 provides
+the reference for guest-visible behavior. Headless Linux execution follows
+the host service migrations.
 
 ## What builds today
 
 The [Linux build](../../README.md#portable-host-tests-on-linux) compiles the
 guest thread registry, virtual memory manager, PCM converter, Xbox ADPCM
-decoder and YUY2 converter as static libraries. Windows and Linux link their tests to the same production
-targets. Both builds also exercise the header implementations for thread
-suspension, dispatcher waits, synchronization handles, stream ownership,
-device requests, exception reporting, mapped ranges and reservation diagnostics.
+decoder, software mixer, playback buffers, APU output, voice model and YUY2
+converter.
+Windows and Linux link their tests to the same production targets. Both builds
+also exercise thread suspension, dispatcher waits, synchronization handles,
+audio polling, stream ownership, device requests, exception reporting, mapped
+ranges and reservation diagnostics.
 
 | Boundary | Shared behavior | Host responsibility |
 | --- | --- | --- |
@@ -24,7 +27,8 @@ device requests, exception reporting, mapped ranges and reservation diagnostics.
 | [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Supply region information from the owned page table or from VirtualQuery for other Windows mappings. |
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
-| Media | Convert PCM channels and YUY2 pixels, decode Xbox ADPCM and manage stream lifetimes. | Deliver samples, present frames and acquire devices. |
+| [Software audio](../../src/cxbx/src/core/null_audio.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. RtAudio delivers samples in the Windows runtime. |
+| Video | Convert YUY2 pixels. | Present frames and acquire devices. |
 
 The runtime owns one thread registry. Callers hold its mutex across a state
 change and the corresponding host operation. A self-suspending thread releases
@@ -91,6 +95,27 @@ Arbitrary NT virtual allocations, XBE image reloads, contiguous physical RAM
 and MMIO mappings still use Windows code. A headless Linux guest will need
 those mappings and a CPU execution backend.
 
+## Software audio
+
+The silent playback clock uses std::chrono::steady_clock in 100 ns units.
+Mixed voices use the output device's PCM timeline. Only committed buffer
+writes reach the mixer. The APU copies the current command list under a
+mutex and releases it before reading guest audio.
+
+The [audio poller](../../include/cxbx/include/core/audio_poller.h) shares one
+C++ worker among buffers at 10 ms and another among active streams at 5 ms.
+Removing an entry waits for an active pass to finish. A paused or drained
+stream leaves the list until playback restarts. A busy stream can skip a pass
+so other streams keep progressing. Guest callbacks stay on guest threads.
+The Windows DirectSound adapter owns each duplicated event handle while a
+notification is armed.
+
+Linux tests cover software mixing, cursor timing, notifications, concurrent
+registration and teardown without a sound device. The APU test supplies an
+in-memory sink and a guest page while the production mixer handles playback
+and concurrent command updates. Windows guest probes also
+exercise the DirectSound adapter, stream completion and captured output.
+
 ## Migration order
 
 | Work | Implementation and ownership | Completion check |
@@ -98,8 +123,9 @@ those mappings and a CPU execution backend.
 | Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. The Linux build stops after the portable tests. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
 | Synchronization and handles (shared core implemented) | Use the shared Ke dispatcher and guest synchronization IDs. Retain the Windows adapter for native objects and I/O delivery. | Run contention, timeout, cancellation and last-handle tests on both hosts. Compare the kernel threading, object concurrency and process statistics probes on Windows. |
 | Guest address space (system memory and kernel stacks implemented) | Use per-session reservations with explicit ownership. Extend the mapping model to NT allocations, the XBE image and hardware ranges as headless execution needs them. | Run live mapping tests on both hosts and the memory probe on Windows. |
+| Host services (in progress) | Prefer the standard library for clocks, workers, locks and file operations. Use existing cross-platform libraries for device I/O. Software audio buffers and polling are shared. Next isolate host file and directory operations from Windows handles. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
 | Headless guest execution | Separate XBE loading, kernel dispatch and session teardown from PE launch and window creation. Evaluate native 32-bit execution against a translated CPU backend using address placement, TLS, exceptions and callback re-entry as decision criteria. | A Linux process loads a small self-checking XBE, reaches a kernel export, writes a matching trace, exits and repeats with clean state. |
-| Host services and titles | Add file, clock, controller, audio and Vulkan presentation adapters behind the existing subsystem interfaces. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
+| Title integration | Connect the portable host services to guest execution. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
 
 ## Acceptance and rollback
 

@@ -151,7 +151,8 @@ under `src/` are covered automatically. Python tooling is managed with `uv`
 
 Linux builds cover guest thread state, dispatcher waits, synchronization handles,
 virtual memory, kernel stacks, memory-range checks, audio and video conversion,
-stream lifetimes, device requests and exception reporting. Use a host with
+software playback buffers, voice settings, notification timing, stream
+lifetimes, device requests and exception reporting. Use a host with
 4 KiB pages, C and C++20 compilers, Meson 1.11 or newer, and Ninja.
 Running Xbox titles still requires the Win32 x86 emulator.
 See the [cross-platform porting plan](docs/explanation/portability.md).
