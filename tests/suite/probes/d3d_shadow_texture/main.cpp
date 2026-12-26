@@ -6,8 +6,8 @@
 // The probe renders into a 64x64 render-target pair (colour + depth
 // texture, exactly as d3d_render_to_texture creates them), clears depth to
 // 0.5, then binds the DEPTH texture on stage 0 with
-// D3DRS_SHADOWFUNC=LESSEQUAL and draws two quads whose 4-float texcoords
-// carry the reference r: r=0.7 lights (0.5 <= 0.7) and r=0.3 stays dark.
+// D3DRS_SHADOWFUNC=LESSEQUAL and draws three quads whose 4-float texcoords
+// carry D24 references. A fractional value in raw units must stay dark.
 //
 // Readback discipline (see d3d_clear_present): all rendering first, one
 // LockRect readback at the end, no Present afterward.
@@ -35,13 +35,14 @@ static DWORD read_pixel(void* pBits, INT pitch, int x, int y)
 static void draw_shadow_quad(float x0, float y0, float ref)
 {
     const float mid = 128.0f;
+    const float edge = (float)RT_SIZE; // linear textures use texels
     VTX quad[6] = {
         { x0, y0, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 0.0f, ref, 1.0f },
-        { x0 + mid, y0, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 0.0f, ref, 1.0f },
-        { x0, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 1.0f, ref, 1.0f },
-        { x0 + mid, y0, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 0.0f, ref, 1.0f },
-        { x0 + mid, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, 1.0f, 1.0f, ref, 1.0f },
-        { x0, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, 1.0f, ref, 1.0f },
+        { x0 + mid, y0, 0.0f, 1.0f, 0xFFFFFFFF, edge, 0.0f, ref, 1.0f },
+        { x0, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, edge, ref, 1.0f },
+        { x0 + mid, y0, 0.0f, 1.0f, 0xFFFFFFFF, edge, 0.0f, ref, 1.0f },
+        { x0 + mid, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, edge, edge, ref, 1.0f },
+        { x0, y0 + mid, 0.0f, 1.0f, 0xFFFFFFFF, 0.0f, edge, ref, 1.0f },
     };
     D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, quad, sizeof(VTX));
 }
@@ -117,8 +118,10 @@ void __cdecl main()
     D3DDevice_SetTexture(0, pDSTex);
     D3DDevice_SetVertexShader(FVF_SHADOW);
 
-    draw_shadow_quad(0.0f, 0.0f, 0.7f);   // 0.5 <= 0.7 -> white
-    draw_shadow_quad(0.0f, 160.0f, 0.3f); // 0.5 <= 0.3 -> black
+    const float maxDepth = 16777215.0f;
+    draw_shadow_quad(0.0f, 0.0f, 0.7f * maxDepth);
+    draw_shadow_quad(0.0f, 160.0f, 0.3f * maxDepth);
+    draw_shadow_quad(160.0f, 0.0f, 0.7f);
 
     // -- Single readback at the end ----------------------------------------
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
@@ -135,6 +138,8 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 64, 64));
             xt_chk_u32("d3d.shadow_dark_black", 0x00000000,
                        read_pixel(lr.pBits, lr.Pitch, 64, 224));
+            xt_chk_u32("d3d.shadow_raw_fraction_black", 0x00000000,
+                       read_pixel(lr.pBits, lr.Pitch, 224, 64));
             // Untouched back-buffer background beyond the quads.
             xt_chk_u32("d3d.bb_clear", BB_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 500, 400));
