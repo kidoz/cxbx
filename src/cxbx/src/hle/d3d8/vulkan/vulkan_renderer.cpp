@@ -3263,6 +3263,66 @@ static unsigned int TexelCoordinateMask(const void* data, VkDeviceSize bytes,
     return 0;
 }
 
+// A null staging offset copies the main target directly on the GPU.
+static void RecordTextureCopy(RendererTexture* entry, const VkDeviceSize* stagingOffset)
+{
+    const auto width = entry->width;
+    const auto height = entry->height;
+    VkImageMemoryBarrier toDst = {};
+    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
+    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                      : VK_IMAGE_LAYOUT_UNDEFINED;
+    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toDst.image = entry->image;
+    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDst.subresourceRange.levelCount = 1;
+    toDst.subresourceRange.layerCount = 1;
+    vkCmdPipelineBarrier(g_R.commandBuffer,
+                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &toDst);
+    if(stagingOffset)
+    {
+        VkBufferImageCopy region = {};
+        region.bufferOffset = *stagingOffset;
+        region.bufferRowLength = 0;
+        region.bufferImageHeight = 0;
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = { width, height, 1 };
+        vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    else
+    {
+        VkImageCopy region{};
+        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.srcSubresource.layerCount = 1;
+        region.dstSubresource = region.srcSubresource;
+        region.extent = { width, height, 1 };
+        vkCmdCopyImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL,
+                       entry->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    }
+    VkImageMemoryBarrier toShader = toDst;
+    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // After a snapshot, also order the main image read before its next
+    // clear or color attachment write. The source remains in GENERAL.
+    VkPipelineStageFlags next = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    if(!stagingOffset)
+        next |= VkPipelineStageFlags{ VK_PIPELINE_STAGE_TRANSFER_BIT } |
+                VkPipelineStageFlags{ VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         next, 0, 0, nullptr,
+                         0, nullptr, 1, &toShader);
+}
 static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                             unsigned int uploadPitch, unsigned int bytesPerPixel,
                             const unsigned long* linearPalette = nullptr)
@@ -3354,41 +3414,7 @@ static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                static_cast<unsigned long long>(uploadOffset));
         fflush(stdout);
     }
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                      : VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = entry->image;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer,
-                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-    VkBufferImageCopy region = {};
-    region.bufferOffset = uploadOffset;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { width, height, 1 };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier toShader = toDst;
-    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                         0, nullptr, 1, &toShader);
+    RecordTextureCopy(entry, &uploadOffset);
     if(profile.enabled)
     {
         ++profile.costs.uploads;
@@ -4016,11 +4042,124 @@ static bool TextureBytesEqual(const std::uint8_t* cached, const void* pixels, si
     return size == 0 || std::memcmp(cached, source, size) == 0;
 }
 
+static bool EnsureTextureImage(RendererTexture* entry, unsigned int stage, void* key,
+                               unsigned int paletteKey, unsigned int width, unsigned int height,
+                               unsigned int hostFormat, VkFormat format)
+{
+    if(entry->image == VK_NULL_HANDLE)
+    {
+        entry->key = key;
+        entry->paletteKey = paletteKey;
+        entry->width = width;
+        entry->height = height;
+        entry->hostFormat = hostFormat;
+
+        const VkImageCreateInfo imageInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = format,
+            .extent = { width, height, 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_DST_BIT } |
+                     VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT },
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry->image) !=
+           VK_SUCCESS)
+        {
+            DestroyTextureEntry(entry);
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+        VkMemoryRequirements requirements = {};
+        vkGetImageMemoryRequirements(g_R.device, entry->image, &requirements);
+        if(!AllocateDeviceMemory(&entry->memory, requirements.size,
+                                 requirements.memoryTypeBits,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+           vkBindImageMemory(g_R.device, entry->image, entry->memory, 0) !=
+               VK_SUCCESS)
+        {
+            DestroyTextureEntry(entry);
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+        VkImageViewCreateInfo viewInfo = {};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = entry->image;
+        // The unused byte in X8R8G8B8 must sample as opaque.
+        viewInfo.components = TextureComponents(hostFormat);
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = format;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.layerCount = 1;
+        if(vkCreateImageView(g_R.device, &viewInfo, nullptr, &entry->view) !=
+           VK_SUCCESS)
+        {
+            DestroyTextureEntry(entry);
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+        {
+            char name[32];
+            snprintf(name, sizeof(name), "cxbx tex %p", key);
+            NameDebugObject(VK_OBJECT_TYPE_IMAGE,
+                            static_cast<std::uint64_t>(entry->image), name);
+        }
+        entry->lastUse = ++g_R.textureUseCounter;
+    }
+
+    return true;
+}
+
+bool RendererSetBackbufferTexture(unsigned int stage, bool opaque)
+{
+    RendererLockScope rendererLock;
+    if(!g_R.valid || stage >= 4)
+        return false;
+
+    // These private cache keys never depend on the lifetime of a transient
+    // guest texture header. XRGB and ARGB need different alpha swizzles.
+    static char keys[2];
+    void* key = &keys[opaque ? 1 : 0];
+    RendererTexture* entry = nullptr;
+    for(auto& texture : g_R.textures)
+    {
+        if(texture.key == key)
+        {
+            entry = &texture;
+            break;
+        }
+    }
+    if(!entry)
+        entry = AcquireTextureSlot(stage, static_cast<VkDeviceSize>(g_R.width) * g_R.height * 4);
+    if(!entry || !EnsureTextureImage(entry, stage, key, 0, g_R.width, g_R.height, opaque ? 22u : 21u, VK_FORMAT_B8G8R8A8_UNORM) ||
+       !OpenFrame())
+        return false;
+
+    CloseRendering();
+    BarrierAfterTargetWrite();
+    RecordTextureCopy(entry, nullptr);
+    entry->uploaded = true;
+    entry->linearLayout = true;
+    entry->lastUse = ++g_R.textureUseCounter;
+    g_R.stageTexture[stage] = entry;
+    g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
+    g_R.stageOverrideKey[stage] = nullptr;
+    g_R.stageDepthView[stage] = VK_NULL_HANDLE;
+    g_R.stageCubeMask &= ~(1u << stage);
+    g_R.stageVolumeMask &= ~(1u << stage);
+    return true;
+}
+
 bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int pitch, unsigned int width,
                         unsigned int height, unsigned int hostFormat,
                         const unsigned long* palette,
-                        const unsigned long* offsets, bool linearLayout)
+                        const unsigned long* offsets, bool linearLayout, unsigned int paletteKey)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.texture };
@@ -4273,70 +4412,8 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
             return false;
         }
     }
-    if(entry->image == VK_NULL_HANDLE)
-    {
-        entry->key = key;
-        entry->width = width;
-        entry->height = height;
-        entry->hostFormat = hostFormat;
-
-        VkImageCreateInfo imageInfo = {};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.format = format;
-        imageInfo.extent = { width, height, 1 };
-        imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = 1;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_SAMPLED_BIT;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry->image) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkMemoryRequirements requirements = {};
-        vkGetImageMemoryRequirements(g_R.device, entry->image, &requirements);
-        if(!AllocateDeviceMemory(&entry->memory, requirements.size,
-                                 requirements.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-           vkBindImageMemory(g_R.device, entry->image, entry->memory, 0) !=
-               VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkImageViewCreateInfo viewInfo = {};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = entry->image;
-        // The unused byte in X8R8G8B8 must sample as opaque.
-        viewInfo.components = TextureComponents(hostFormat);
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = format;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.layerCount = 1;
-        if(vkCreateImageView(g_R.device, &viewInfo, nullptr, &entry->view) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        {
-            char name[32];
-            snprintf(name, sizeof(name), "cxbx tex %p", key);
-            NameDebugObject(VK_OBJECT_TYPE_IMAGE,
-                            static_cast<std::uint64_t>(entry->image), name);
-        }
-        entry->lastUse = ++g_R.textureUseCounter;
-    }
-
+    if(!EnsureTextureImage(entry, stage, key, paletteKey, width, height, hostFormat, format))
+        return false;
     if(!UploadTexture2D(entry, uploadPixels, uploadPitch, bytesPerPixel, linearIndexed ? palette : nullptr))
     {
         g_R.stageTexture[stage] = nullptr;
@@ -4882,11 +4959,11 @@ bool RendererSetStageRenderTargetTexture(unsigned int stage, void* key)
     // (what SetTexture hands the HLE), not the RT surface identity.
     for(unsigned int i = 0; i < g_R.rtTargetCount; ++i)
     {
-        if(g_R.rtTargets[i].textureKey == key)
+        if(g_R.rtTargets[i].textureKey == key || g_R.rtTargets[i].key == key)
         {
             g_R.stageTexture[stage] = nullptr;
             g_R.stageOverrideView[stage] = g_R.rtTargets[i].view;
-            g_R.stageOverrideKey[stage] = key;
+            g_R.stageOverrideKey[stage] = g_R.rtTargets[i].key;
             g_R.stageCubeMask &= ~(1u << stage);
             g_R.stageVolumeMask &= ~(1u << stage);
             g_R.stageDepthView[stage] = VK_NULL_HANDLE;

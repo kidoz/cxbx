@@ -14,6 +14,7 @@ from pathlib import Path
 SCENARIOS = (
     "vertex",
     "index",
+    "backbuffer",
     "target",
     "target_write",
     "combiner",
@@ -73,6 +74,7 @@ def run_validation(layer: Path, output: Path) -> int:
             "-DVK_USE_64_BIT_PTR_DEFINES=0",
             "-Ithird_party/vulkan-headers/1.4.350",
             "-Ithird_party/volk/1.4.350",
+            "-Iinclude/cxbx/include",
             "-Isrc/cxbx/src/hle/d3d8",
             "tests/host/vulkan_renderer.cpp",
             "src/cxbx/src/hle/d3d8/vulkan/vulkan_backend.cpp",

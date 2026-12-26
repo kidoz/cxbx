@@ -217,6 +217,8 @@ void HostBackendStateBlockDelete(unsigned int token);
 bool HostBackendSetRenderTarget(void* key, unsigned int width,
                                 unsigned int height, void* depthKey,
                                 void* textureKey);
+// Snapshot the current main color image for linear texture sampling.
+bool HostBackendSetBackbufferTexture(unsigned int stage, bool opaque);
 bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key);
 
 // Shadow-map sampling: binds the depth image registered under depthKey (the

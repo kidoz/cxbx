@@ -119,6 +119,8 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
 // Binds a registered render target as a stage texture (render-to-texture
 // sampling): key is the OWNING TEXTURE's guest pointer (the entry's
 // textureKey). Returns false when no target is registered under it.
+// Snapshot the current main color image for linear texture sampling.
+bool RendererSetBackbufferTexture(unsigned int stage, bool opaque);
 bool RendererSetStageRenderTargetTexture(unsigned int stage, void* key);
 
 // Binds (or unbinds, key == nullptr) the stage texture. pixels are the

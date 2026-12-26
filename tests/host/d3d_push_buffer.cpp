@@ -183,6 +183,39 @@ int RunPushBufferTest()
             stderr);
         passed = false;
     }
+    constexpr auto blank = cxbx::d3d::CaptureRecordedTextureDescriptor(
+        textureType | 1u, 0, 0x00011229u, 0x271DF27Fu);
+    auto changed = blank;
+    changed.size ^= 1u << 24;
+    auto backed = blank;
+    backed.dataAddress = 0x01000000u;
+    auto swizzled = blank;
+    swizzled.format = dxt1_256x256;
+    static_assert(cxbx::d3d::CanReuseUnbackedLinearTexture(blank, blank));
+    if(cxbx::d3d::CanReuseUnbackedLinearTexture({}, blank) ||
+       cxbx::d3d::CanReuseUnbackedLinearTexture(blank, changed) ||
+       cxbx::d3d::CanReuseUnbackedLinearTexture(blank, backed) ||
+       cxbx::d3d::CanReuseUnbackedLinearTexture(backed, blank) ||
+       cxbx::d3d::CanReuseUnbackedLinearTexture(swizzled, swizzled))
+    {
+        std::fputs("blank texture reuse requires a matching unbacked linear layout\n", stderr);
+        passed = false;
+    }
+    constexpr auto alias = cxbx::d3d::CaptureRecordedTextureDescriptor(
+        textureType | 1u, 0x01000000u, 0x00011229u, 0x271DF27Fu);
+    using cxbx::d3d::IsBackbufferTexture;
+    static_assert(IsBackbufferTexture(alias, alias.dataAddress, 640, 480));
+    static_assert(!IsBackbufferTexture(blank, 0, 640, 480));
+    static_assert(!IsBackbufferTexture(alias, alias.dataAddress + 64, 640, 480));
+    static_assert(!IsBackbufferTexture(alias, alias.dataAddress, 640, 240));
+    changed.dataAddress = alias.dataAddress;
+    swizzled.dataAddress = alias.dataAddress;
+    if(IsBackbufferTexture(changed, alias.dataAddress, 640, 480) ||
+       IsBackbufferTexture(swizzled, alias.dataAddress, 640, 480))
+    {
+        std::fputs("backbuffer aliases require the original pitch and linear format\n", stderr);
+        passed = false;
+    }
     constexpr auto triangleStrip = cxbx::d3d::ClassifyIndexedBatch(6, 7);
     constexpr auto quadList = cxbx::d3d::ClassifyIndexedBatch(8, 8);
     constexpr auto incompleteTriangle = cxbx::d3d::ClassifyIndexedBatch(6, 2);

@@ -171,6 +171,59 @@ bool Run(const char* scenario, HWND window)
                                        NoAttribute, indices.data(), static_cast<unsigned int>(indices.size()), 0, 0, NoAttribute) &&
                Pixel(16, 16, Red) && Pixel(48, 16, Green);
     }
+    if(std::strcmp(scenario, "backbuffer") == 0)
+    {
+        // Copy both halves through a smaller target, then sample it with
+        // normalized coordinates. A stale snapshot swaps the second pass.
+        int key = 0;
+        constexpr float halfHeight = Height * 0.5f;
+        for(const auto top : { Red, Green })
+        {
+            const auto bottom = top == Red ? Green : Red;
+            vk::RendererSetTexture(0, nullptr, nullptr, 0, 0, 0, 0);
+            if(!Draw(8, 8, top) || !Draw(8, halfHeight + 8, bottom))
+                return false;
+            vk::RendererSetRenderTarget(&key, 64, 64, nullptr, &key);
+            vk::RendererSetViewport(0, 0, 64, 64);
+            vk::RendererClear(1, Blue, 1, 0);
+            if(!vk::RendererSetBackbufferTexture(0, false))
+                return false;
+            for(const auto row : { 0u, 1u })
+            {
+                auto quad = Quad(0, static_cast<float>(32 * row), 0xFFFFFFFFu);
+                for(auto& vertex : quad)
+                {
+                    vertex.u = 16.5f;
+                    vertex.v = 16.5f + static_cast<float>(row) * halfHeight;
+                }
+                if(!vk::RendererDrawUP(4, 2, quad.data(), sizeof(Vertex), offsetof(Vertex, color),
+                                       offsetof(Vertex, u), 0, NoAttribute))
+                    return false;
+            }
+            vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
+            vk::RendererSetViewport(0, 0, Width, Height);
+            const float x = top == Red ? 40.0f : 72.0f;
+            if(!vk::RendererSetStageRenderTargetTexture(0, &key) || !Draw(x, 8, 0xFFFFFFFFu))
+                return false;
+        }
+        // Delay the first readback until both captures have been recorded.
+        if(!Pixel(42, 10, Red) || !Pixel(42, 18, Green) || !Pixel(50, 10, Blue) ||
+           !Pixel(74, 10, Green) || !Pixel(74, 18, Red))
+            return false;
+        // A snapshot must survive a clear of its source before sampling.
+        if(!vk::RendererSetBackbufferTexture(0, true))
+            return false;
+        vk::RendererClear(1, Blue, 1, 0);
+        auto quad = Quad(8, 8, 0xFFFFFFFFu);
+        for(auto& vertex : quad)
+        {
+            vertex.u = 16.5f;
+            vertex.v = 16.5f;
+        }
+        return vk::RendererDrawUP(4, 2, quad.data(), sizeof(Vertex), offsetof(Vertex, color),
+                                  offsetof(Vertex, u), 0, NoAttribute) &&
+               Pixel(16, 16, Green, true) && Pixel(16, Height / 2 + 16, Blue);
+    }
     if(std::strcmp(scenario, "target") == 0)
     {
         if(!Draw(8, 8, Red))

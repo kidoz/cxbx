@@ -113,6 +113,7 @@ static DWORD EmuCheckAllocationSize(LPVOID);
 static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
 static void* EmuRenderTargetKey(XTL::X_D3DSurface* surface);
 static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport);
+static void EmuRememberHostResource(void* pHostResource);
 static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource);
 static void EmuAdjustPower2(UINT* dwWidth, UINT* dwHeight);
 static void EmuFlushTiledSurfaceLock(XTL::X_D3DResource* pResource);
@@ -573,7 +574,7 @@ static unsigned g_EmuVulkanShadowWidth = 0;
 static unsigned g_EmuVulkanShadowHeight = 0;
 static unsigned g_EmuVulkanShadowPitch = 0;
 
-static bool EmuVulkanSyncBackbufferShadow()
+static bool EmuEnsureBackbufferShadow()
 {
     unsigned width = 0;
     unsigned height = 0;
@@ -583,18 +584,28 @@ static bool EmuVulkanSyncBackbufferShadow()
         return false;
     }
     const unsigned pitch = width * 4;
-    if(g_EmuVulkanShadowWidth != width || g_EmuVulkanShadowHeight != height)
+    if(!g_EmuVulkanShadow || g_EmuVulkanShadowWidth != width || g_EmuVulkanShadowHeight != height)
     {
         delete[] g_EmuVulkanShadow;
-        g_EmuVulkanShadow = new(std::nothrow) unsigned char[pitch * height];
+        g_EmuVulkanShadow = new(std::nothrow) unsigned char[pitch * height]{};
         g_EmuVulkanShadowWidth = width;
         g_EmuVulkanShadowHeight = height;
         g_EmuVulkanShadowPitch = pitch;
     }
-    if(g_EmuVulkanShadow == nullptr)
-    {
+    return g_EmuVulkanShadow != nullptr;
+}
+static bool EmuIsBackbufferTexture(const cxbx::d3d::RecordedTextureDescriptor& texture)
+{
+    return cxbx::d3d::IsBackbufferTexture(texture, reinterpret_cast<DWORD>(g_EmuVulkanShadow),
+                                          g_EmuVulkanShadowWidth, g_EmuVulkanShadowHeight);
+}
+static bool EmuVulkanSyncBackbufferShadow()
+{
+    if(!EmuEnsureBackbufferShadow())
         return false;
-    }
+    const unsigned width = g_EmuVulkanShadowWidth;
+    const unsigned height = g_EmuVulkanShadowHeight;
+    const unsigned pitch = g_EmuVulkanShadowPitch;
     if(!cxbx::d3d8::HostBackendReadFrame(g_EmuVulkanShadow, pitch))
     {
         return false;
@@ -1918,6 +1929,7 @@ static HRESULT EmuLockYuy2Texture(EmuYuy2TextureInfo* pInfo,
 // * Cached Direct3D State Variable(s)
 // ******************************************************************
 static XTL::X_D3DSurface* g_pCachedRenderTarget = NULL;
+static XTL::X_D3DSurface* g_pBackBufferSurface = nullptr;
 static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
 static constexpr DWORD EmuXboxTextureStageCount = 4;
@@ -2995,6 +3007,15 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
                 g_pCachedRenderTarget = new XTL::X_D3DSurface();
                 EmuRememberOwnedGuestResource(g_pCachedRenderTarget);
                 g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
+                // The native device owns its main surface even while an
+                // offscreen target is bound. Both queries share one wrapper.
+                g_pBackBufferSurface = g_pCachedRenderTarget;
+                g_pBackBufferSurface->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
+                // The guest lock word aliases the host interface throughout this ABI.
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+                EmuRememberHostResource(g_pBackBufferSurface->EmuSurface8);
+                if(EmuEnsureBackbufferShadow())
+                    g_pBackBufferSurface->Data = reinterpret_cast<DWORD>(g_EmuVulkanShadow);
 
                 // A missing depth buffer must stay null. Returning a blank
                 // wrapper causes a later restore to register a phantom surface.
@@ -4670,25 +4691,18 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetBackBuffer2(
         g_pD3DDevice8->GetBackBuffer(BackBuffer, D3DBACKBUFFER_TYPE_MONO, &(pBackBuffer->EmuSurface8));
     */
 
-    X_D3DSurface* pBackBuffer = new X_D3DSurface();
-    EmuRememberOwnedGuestResource(pBackBuffer);
-
     if(BackBuffer == -1)
         BackBuffer = 0;
-
-    HRESULT hRet = g_pD3DDevice8->GetBackBuffer(BackBuffer, D3DBACKBUFFER_TYPE_MONO, &(pBackBuffer->EmuSurface8));
-
-    if(FAILED(hRet))
+    IDirect3DSurface8* surface = nullptr;
+    // GetBackBuffer supplies the caller's reference. Allocating a wrapper
+    // per query would leak it while the device holds its own reference.
+    if(FAILED(g_pD3DDevice8->GetBackBuffer(BackBuffer, D3DBACKBUFFER_TYPE_MONO, &surface)) ||
+       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+       !g_pBackBufferSurface || surface != g_pBackBufferSurface->EmuSurface8)
         EmuCleanup("Unable to retrieve back buffer");
-
-    // GetDesc validates host interfaces before using them. A backbuffer
-    // returned by the device is just as live as a texture level surface.
-    EmuRememberHostResource(pBackBuffer->EmuSurface8);
-    pBackBuffer->Common = X_D3DCOMMON_TYPE_SURFACE | 1;
-
     EmuSwapFS(); // Xbox FS
 
-    return pBackBuffer;
+    return g_pBackBufferSurface;
 }
 
 // ******************************************************************
@@ -7101,6 +7115,7 @@ struct EmuNativeTexture
     // lifetime) when known -- binds and releases resolve by it first, so a
     // recycled host pointer can never alias a live container.
     XTL::X_D3DResource* pGuestResource = nullptr;
+    cxbx::d3d::RecordedTextureDescriptor unbackedLayout{};
     std::vector<BYTE> Pixels; // level-0 texels, host-format byte layout
     std::vector<BYTE> PaletteIndices; // unswizzled P8, expanded with the bound stage palette
     UINT Pitch = 0;
@@ -7304,6 +7319,27 @@ static EmuNativeTexture* EmuNativeTextureFindForBind(
                                    : nullptr;
 }
 
+// Titles can rebuild a temporary linear header on the stack for each view,
+// clearing Lock without releasing the previous host texture. Keep one live
+// shell for the same guest and layout instead of allocating two images per bind.
+static XTL::IDirect3DBaseTexture8* EmuFindUnbackedTexture(
+    const XTL::X_D3DPixelContainer* texture)
+{
+    const auto layout = cxbx::d3d::CaptureRecordedTextureDescriptor(
+        texture->Common, texture->Data, texture->Format, texture->Size);
+    std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
+    for(const auto& entry : g_EmuNativeTextures)
+    {
+        if(entry.pGuestResource == texture &&
+           cxbx::d3d::CanReuseUnbackedLinearTexture(entry.unbackedLayout, layout) &&
+           entry.pHostTexture != nullptr && EmuIsKnownHostResource(entry.pHostTexture))
+        {
+            return entry.pHostTexture;
+        }
+    }
+    return nullptr;
+}
+
 // Attaches the guest identity to an existing container (Register-time).
 static void EmuNativeTextureAttachGuest(
     XTL::IDirect3DBaseTexture8* pHostTexture, XTL::X_D3DResource* pGuestResource)
@@ -7312,10 +7348,14 @@ static void EmuNativeTextureAttachGuest(
     {
         return;
     }
+    const auto layout = pGuestResource->Data == 0
+                            ? EmuCaptureRecordedTextureDescriptor(pGuestResource)
+                            : cxbx::d3d::RecordedTextureDescriptor{};
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
     if(EmuNativeTexture* entry = EmuNativeTextureFind(pHostTexture))
     {
         entry->pGuestResource = pGuestResource;
+        entry->unbackedLayout = layout;
     }
 }
 
@@ -8985,7 +9025,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         }
 
         if(SUCCEEDED(hRet))
+        {
+            if(bRenderResource)
+                (*ppTexture)->Common = DWORD{X_D3DCOMMON_TYPE_TEXTURE} | DWORD{X_D3DCOMMON_D3DCREATED} | 1u;
             EmuRememberHostResource((*ppTexture)->EmuTexture8);
+        }
 
         if(EmuD3DTexTraceEnabled())
         {
@@ -9828,11 +9872,69 @@ static bool EmuVulkanStageYuy2Upload(DWORD Stage, EmuYuy2TextureInfo* pInfo,
     return true;
 }
 
+struct EmuRtDataTargetKey
+{
+    DWORD surfaceData = 0;
+    void* targetKey = nullptr;
+};
+
+static EmuRtDataTargetKey g_EmuRtDataTargetKeys[128];
+static unsigned int g_EmuRtDataTargetNext = 0;
+
+static void EmuRememberRtTargetKeyForData(DWORD surfaceData, void* targetKey)
+{
+    if(surfaceData == 0 || targetKey == nullptr)
+    {
+        return;
+    }
+    unsigned int freeSlot = 128;
+    for(unsigned int i = 0; i < 128; ++i)
+    {
+        if(g_EmuRtDataTargetKeys[i].surfaceData == surfaceData)
+        {
+            g_EmuRtDataTargetKeys[i].targetKey = targetKey;
+            return;
+        }
+        if(freeSlot == 128 && g_EmuRtDataTargetKeys[i].surfaceData == 0)
+        {
+            freeSlot = i;
+        }
+    }
+    const unsigned int slot = freeSlot != 128 ? freeSlot
+                                              : g_EmuRtDataTargetNext++ % 128;
+    g_EmuRtDataTargetKeys[slot] = { surfaceData, targetKey };
+}
+
+static void* EmuFindRtTargetKeyForData(DWORD surfaceData)
+{
+    if(surfaceData == 0)
+    {
+        return nullptr;
+    }
+    for(unsigned int i = 0; i < 128; ++i)
+    {
+        if(g_EmuRtDataTargetKeys[i].surfaceData == surfaceData)
+        {
+            return g_EmuRtDataTargetKeys[i].targetKey;
+        }
+    }
+    return nullptr;
+}
+
 static void EmuVulkanStageTextureUpload(DWORD Stage,
                                         XTL::IDirect3DBaseTexture8* pBaseTexture8,
                                         void* pGuestKey)
 {
     EmuDrawTimer timer(g_FrameProfile.costs.stage);
+    if(Stage < EmuXboxTextureStageCount && pGuestKey &&
+       pGuestKey == g_EmuBoundGuestTextures[Stage] &&
+       EmuIsBackbufferTexture(g_EmuBoundGuestTextureDescriptors[Stage]))
+    {
+        const auto format = (g_EmuBoundGuestTextureDescriptors[Stage].format >> 8u) & 0xFFu;
+        if(!cxbx::d3d8::HostBackendSetBackbufferTexture(Stage, format == 0x1Eu))
+            cxbx::d3d8::HostBackendSetTexture(Stage, nullptr, nullptr, 0, 0, 0, 0);
+        return;
+    }
     // P8 YUY2: the guest key identifies the movie frame (fake high-bit
     // handle or registered guest resource); convert straight into the
     // backend upload without a host texture.
@@ -10113,6 +10215,19 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     {
         return;
     }
+    {
+        XTL::X_D3DPixelContainer header{};
+        if(EmuD3DReadGuest(reinterpret_cast<const XTL::X_D3DResource*>(pGuestKey),
+                           &header, sizeof(header), EmuReadKind::Texture))
+        {
+            void* rtTargetKey = EmuFindRtTargetKeyForData(header.Data);
+            if(rtTargetKey != nullptr &&
+               cxbx::d3d8::HostBackendSetStageRenderTargetTexture(Stage, rtTargetKey))
+            {
+                return;
+            }
+        }
+    }
     XTL::D3DLOCKED_RECT locked = {};
 
     const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
@@ -10298,7 +10413,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
         return D3DERR_INVALIDCALL;
     }
 
-    if(pTexture != NULL)
+    if(pTexture != NULL && !EmuIsBackbufferTexture(descriptor))
     {
         EmuYuy2TextureInfo* pInfo = EmuResolveYuy2Texture(pTexture, &descriptor);
         if(pInfo != NULL)
@@ -12008,6 +12123,14 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 X_D3DFORMAT X_Format = (X_D3DFORMAT)((pPixelContainer->Format & X_D3DFORMAT_FORMAT_MASK) >> X_D3DFORMAT_FORMAT_SHIFT);
                 const bool texture2D = dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
                     (pPixelContainer->Format & (DWORD{X_D3DFORMAT_CUBEMAP} | X_D3DFORMAT_PSIZE_MASK)) == 0;
+                if(texture2D && dwRegisterBase == 0 && dwDataOffset == 0)
+                {
+                    if(auto* existing = EmuFindUnbackedTexture(pPixelContainer))
+                    {
+                        pResource->EmuBaseTexture8 = existing;
+                        return D3D_OK;
+                    }
+                }
                 // Keep A8 in its native one-byte layout until upload so locks see the original bytes.
                 const bool alphaTexture = texture2D && X_Format == 0x19;
                 const bool byteTexture = texture2D && (X_Format == 0x00 || X_Format == 0x01 || X_Format == 0x0B);
@@ -16821,9 +16944,14 @@ static void EmuRestoreRecordedGuestTextures(const EmuRecordedPushBufferDraw& dra
                     }
                     continue;
                 }
-                if(EmuVerifyResourceIsRegistered(guestTexture))
-                    currentDescriptor = EmuCaptureRecordedTextureDescriptor(guestTexture);
-                hostTexture = guestTexture->EmuBaseTexture8;
+                if(!EmuIsBackbufferTexture(currentDescriptor))
+                {
+                    if(EmuVerifyResourceIsRegistered(guestTexture))
+                        currentDescriptor = EmuCaptureRecordedTextureDescriptor(guestTexture);
+                    // The guest lock word now holds the registered interface.
+                    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+                    hostTexture = guestTexture->EmuBaseTexture8;
+                }
             }
         }
 
@@ -20014,6 +20142,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
             cxbx::d3d8::HostBackendSetRenderTarget(
                 targetKey, RTDesc.Width, RTDesc.Height, pDepthKey,
                 pTextureKey);
+            XTL::X_D3DPixelContainer surfaceHeader{};
+            if(EmuD3DReadGuest(pRenderTarget, &surfaceHeader, sizeof(surfaceHeader),
+                              EmuReadKind::Texture))
+            {
+                EmuRememberRtTargetKeyForData(surfaceHeader.Data, targetKey);
+            }
             // The surface's pixels now live in that backend target; the
             // native device serves its copies and clears through it.
             cxbx::d3d8::native::SetSurfaceBackendTarget(pPCRenderTarget, targetKey);

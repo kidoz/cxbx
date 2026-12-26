@@ -190,6 +190,19 @@ inline constexpr bool IsRecordedLinearTextureFormat(
     }
 }
 
+// A transient header with no backing may reuse its existing blank level.
+// Unlike deferred uploads this requires exactly the same layout, including pitch.
+inline constexpr bool CanReuseUnbackedLinearTexture(
+    const RecordedTextureDescriptor& previous,
+    const RecordedTextureDescriptor& current) noexcept
+{
+    return previous.valid && current.valid &&
+           previous.resourceType == current.resourceType &&
+           previous.dataAddress == 0 && current.dataAddress == 0 &&
+           previous.format == current.format && previous.size == current.size &&
+           IsRecordedLinearTextureFormat((current.format >> 8) & 0xFFu);
+}
+
 inline constexpr RecordedTextureDimensions DecodeRecordedTextureDimensions(
     const RecordedTextureDescriptor& descriptor) noexcept
 {
@@ -208,6 +221,21 @@ inline constexpr RecordedTextureDimensions DecodeRecordedTextureDimensions(
         1u << ((descriptor.format & 0x00F00000u) >> 20),
         1u << ((descriptor.format & 0x0F000000u) >> 24),
     };
+}
+
+// A title can construct a linear texture by copying a surface's Data word.
+// Require a full-size, tightly pitched view of this particular backbuffer.
+inline constexpr bool IsBackbufferTexture(const RecordedTextureDescriptor& texture,
+                                          std::uint32_t address, std::uint32_t width,
+                                          std::uint32_t height) noexcept
+{
+    const auto format = (texture.format >> 8) & 0xFFu;
+    const auto dimensions = DecodeRecordedTextureDimensions(texture);
+    const auto pitch = ((texture.size >> 24) + 1u) * 64u;
+    return texture.valid && texture.resourceType == 0x00040000u &&
+           address != 0 && texture.dataAddress == address &&
+           (texture.format & 0xF4u) == 0x20u && (format == 0x12u || format == 0x1Eu) &&
+           dimensions.width == width && dimensions.height == height && pitch == width * 4u;
 }
 
 inline constexpr bool CanRefreshRecordedTexture(

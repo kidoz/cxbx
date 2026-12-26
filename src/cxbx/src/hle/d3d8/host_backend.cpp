@@ -628,6 +628,11 @@ void HostBackendSetShadowFunc(unsigned int func)
     }
 }
 
+bool HostBackendSetBackbufferTexture(unsigned int stage, bool opaque)
+{
+    return HostBackendRenders() && vulkan::RendererSetBackbufferTexture(stage, opaque);
+}
+
 bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key)
 {
     if(!HostBackendRenders())
