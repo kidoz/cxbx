@@ -60,6 +60,16 @@ else
   test('host-image-alias', host_image_alias_test)
 endif
 
+host_detached_thread_test = executable('host_detached_thread_test',
+  'detached_thread.cpp',
+  include_directories : cxbx_public_inc,
+  install : false)
+if build_host_asan
+  test('host-detached-thread', host_detached_thread_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-detached-thread', host_detached_thread_test)
+endif
+
 host_guest_thread_state_test = executable('host_guest_thread_state_test',
   'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),

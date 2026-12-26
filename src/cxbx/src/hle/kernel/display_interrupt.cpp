@@ -1,6 +1,7 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "display_interrupt.h"
+#include "detached_thread.h"
 #include "../runtime/runtime_options.h"
 
 #include <cstdio>
@@ -115,12 +116,10 @@ extern "C" void EmuStartVblankThread()
         return;
     }
 
-    HANDLE thread = CreateThread(nullptr, 0, EmuVblankThread, nullptr, 0, nullptr);
-    if(thread == nullptr)
+    if(!cxbx::platform::StartDetachedThread(EmuVblankThread))
     {
         EmuWarning("Could not start vertical blank delivery (error %lu)", GetLastError());
         return;
     }
-    CloseHandle(thread);
     g_EmuVblankThreadStarted = true;
 }

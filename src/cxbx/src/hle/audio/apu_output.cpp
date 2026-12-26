@@ -3,6 +3,7 @@
 #define POINTER_64 __ptr64
 #include <windows.h>
 #include <mmsystem.h>
+#include "detached_thread.h"
 #include <cstdio>
 
 extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes);
@@ -133,8 +134,8 @@ DWORD WINAPI OutputThread(void*)
 
 void StartApuOutput()
 {
-    if(HANDLE worker = CreateThread(nullptr, 0, OutputThread, nullptr, 0, nullptr))
-        CloseHandle(worker);
+    if(!cxbx::platform::StartDetachedThread(OutputThread))
+        printf("APU| could not start output (error %lu)\n", GetLastError());
 }
 
 void SetVoicePage(unsigned page, unsigned physical)

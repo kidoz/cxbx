@@ -1,6 +1,7 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "device_interrupt.h"
+#include "detached_thread.h"
 #include "../runtime/usb_ohci.h"
 #include "core/usb_options.h"
 
@@ -72,14 +73,12 @@ void EmuStartDeviceInterrupt(ULONG level)
         const std::lock_guard lock(startMutex);
         if(device.started)
             return;
-        HANDLE thread = CreateThread(nullptr, 0, Deliver, &device, 0, nullptr);
-        if(!thread)
+        if(!cxbx::platform::StartDetachedThread(Deliver, &device))
         {
             EmuWarning("Could not start %s delivery (error %lu)", device.option, GetLastError());
             return;
         }
         device.started = true;
-        CloseHandle(thread);
         printf("EmuKrnl: started %s delivery.\n", device.option);
         return;
     }

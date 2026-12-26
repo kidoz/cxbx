@@ -92,6 +92,7 @@ namespace NtDll
 #include "system_memory_reservation.h"
 #include "image_alias.h"
 #include "shared_runtime_state.h"
+#include "detached_thread.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
 {
@@ -5464,7 +5465,22 @@ XBSYSAPI EXPORTNUM(44) ULONG NTAPI xboxkrnl::HalGetInterruptVector(ULONG BusInte
 // loop until its audio ISR runs. This HLE has no APU DMA to raise it, so synthesize
 // it: once an audio-level interrupt is connected, fire its ServiceRoutine on a timer.
 static const ULONG EmuAudioInterruptLevels[2] = { 5, 6 };
-static volatile LONG g_EmuAudioThreadStarted = 0;
+
+static void EmuStartKernelWorker(volatile LONG& started, LPTHREAD_START_ROUTINE routine, const char* name)
+{
+    if(InterlockedCompareExchange(&started, 1, 0) != 0)
+        return;
+
+    if(!cxbx::platform::StartDetachedThread(routine))
+    {
+        const DWORD error = GetLastError();
+        InterlockedExchange(&started, 0);
+        EmuWarning("Could not start %s thread (error %lu)", name, error);
+        return;
+    }
+    printf("EmuKrnl (0x%lX): started %s thread.\n", GetCurrentThreadId(), name);
+    fflush(stdout);
+}
 
 extern "C" void EmuAciSignalAudioInterrupt(); // emulation_runtime.cpp: raise GLOB_STA PCM-out status
 
@@ -5511,7 +5527,6 @@ static DWORD WINAPI EmuAudioInterruptThread(LPVOID)
 // when the title actually programmed and ran a buffer queue, matching the
 // edge-driven hardware behavior.
 extern "C" int EmuAciDmaAdvance();
-static volatile LONG g_EmuAciDmaThreadStarted = 0;
 
 static DWORD WINAPI EmuAciDmaThread(LPVOID)
 {
@@ -5556,12 +5571,8 @@ extern "C" void EmuAciStartDmaThread()
         return;
     }
 
-    if(InterlockedExchange(&g_EmuAciDmaThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting AC97 DMA thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuAciDmaThread, NULL, 0, NULL);
-    }
+    static volatile LONG started = 0;
+    EmuStartKernelWorker(started, EmuAciDmaThread, "AC97 DMA");
 }
 
 // KeSetTimer historically dispatched the timer DPC once, immediately, and
@@ -5585,7 +5596,6 @@ struct EmuPendingTimerDpc
 static EmuPendingTimerDpc g_EmuPendingTimerDpcs[64];
 static CRITICAL_SECTION g_EmuPendingTimerDpcLock;
 static volatile LONG g_EmuPendingTimerDpcLockInit = 0;
-static volatile LONG g_EmuTimerDpcThreadStarted = 0;
 
 static void EmuPendingTimerDpcLock()
 {
@@ -5715,12 +5725,8 @@ static DWORD WINAPI EmuTimerDpcThread(LPVOID)
 
 extern "C" void EmuStartTimerDpcThread()
 {
-    if(InterlockedExchange(&g_EmuTimerDpcThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting timer DPC thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuTimerDpcThread, NULL, 0, NULL);
-    }
+    static volatile LONG started = 0;
+    EmuStartKernelWorker(started, EmuTimerDpcThread, "timer DPC");
 }
 
 // Minimal APU voice-event model. Real hardware's voice processor takes voices
@@ -5738,7 +5744,6 @@ extern "C" bool EmuApuRaiseIdleTrap(ULONG Voice);
 extern "C" ULONG EmuApuPendingVoices(ULONG Group);
 extern "C" ULONG EmuApuReadInterruptStatus();             // emulation_runtime.cpp (ISTS peek, diagnostics)
 extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice); // emulation_runtime.cpp (VP PIO capture)
-static volatile LONG g_EmuApuVoiceThreadStarted = 0;
 
 static DWORD WINAPI EmuApuVoiceThread(LPVOID)
 {
@@ -5991,12 +5996,8 @@ extern "C" void EmuApuStartVoiceThread(bool EnableByDefault)
         return;
     }
 
-    if(InterlockedExchange(&g_EmuApuVoiceThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting APU voice-event thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuApuVoiceThread, NULL, 0, NULL);
-    }
+    static volatile LONG started = 0;
+    EmuStartKernelWorker(started, EmuApuVoiceThread, "APU voice-event");
 }
 
 static void EmuStartAudioInterruptThread()
@@ -6009,12 +6010,8 @@ static void EmuStartAudioInterruptThread()
     if(GetEnvironmentVariableA("CXBX_APU_IRQ", enabled, sizeof(enabled)) == 0)
         return;
 
-    if(InterlockedExchange(&g_EmuAudioThreadStarted, 1) == 0)
-    {
-        printf("EmuKrnl (0x%lX): starting audio-interrupt delivery thread.\n", GetCurrentThreadId());
-        fflush(stdout);
-        CreateThread(NULL, 0, EmuAudioInterruptThread, NULL, 0, NULL);
-    }
+    static volatile LONG started = 0;
+    EmuStartKernelWorker(started, EmuAudioInterruptThread, "audio-interrupt delivery");
 }
 
 extern "C" volatile LONG g_EmuPhysTraceArmed;

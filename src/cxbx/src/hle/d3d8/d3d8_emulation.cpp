@@ -54,6 +54,7 @@ namespace xboxkrnl
 #include "xbox_video.h"
 #include "host_input_lifecycle.h"
 #include "shared_video_config.h"
+#include "detached_thread.h"
 #include "host_backend.h"
 #include "native_bridge.h"
 #include "resource_registry.h"
@@ -2347,41 +2348,18 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
     g_XbeHeader = XbeHeader;
     g_XbeHeaderSize = XbeHeaderSize;
 
-    // ******************************************************************
-    // * create a thread dedicated to timing
-    // ******************************************************************
-    {
-        DWORD dwThreadId;
+    if(!cxbx::platform::StartDetachedThread(EmuUpdateTickCount))
+        EmuCleanup("Could not start the timing thread (error %lu)", GetLastError());
+    if(!cxbx::platform::StartDetachedThread(EmuCreateDeviceProxy))
+        EmuCleanup("Could not start the device proxy (error %lu)", GetLastError());
 
-        CreateThread(NULL, NULL, EmuUpdateTickCount, NULL, NULL, &dwThreadId);
-    }
+    g_bRenderWindowActive.store(false, std::memory_order_relaxed);
+    if(!cxbx::platform::StartDetachedThread(EmuRenderWindow))
+        EmuCleanup("Could not start the render window (error %lu)", GetLastError());
 
-    // ******************************************************************
-    // * create a thread dedicated to creating devices
-    // ******************************************************************
-    {
-        DWORD dwThreadId;
-
-        CreateThread(NULL, NULL, EmuCreateDeviceProxy, NULL, NULL, &dwThreadId);
-    }
-
-    // ******************************************************************
-    // * spark up a new thread to handle window message processing
-    // ******************************************************************
-    {
-        DWORD dwThreadId;
-
-        g_bRenderWindowActive.store(false, std::memory_order_relaxed);
-
-        CreateThread(NULL, NULL, EmuRenderWindow, NULL, NULL, &dwThreadId);
-
-        while(!g_bRenderWindowActive.load(std::memory_order_acquire))
-        {
-            Sleep(10);
-        }
-
-        Sleep(50);
-    }
+    while(!g_bRenderWindowActive.load(std::memory_order_acquire))
+        Sleep(10);
+    Sleep(50);
 
     // ******************************************************************
     // * retrieve caps

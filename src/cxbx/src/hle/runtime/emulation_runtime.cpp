@@ -91,6 +91,7 @@ namespace xboxkrnl
 #include "hw/nv2a_pgraph_vertex_submission_state.h"
 #include "hw/nv2a_inline_strips.h"
 #include "shared_runtime_state.h"
+#include "detached_thread.h"
 #include "../../platform/win32/disc_image.h"
 
 // ******************************************************************
@@ -3875,7 +3876,11 @@ static void EmuNv2aBlitToWindow(const ULONG* Pixels, ULONG Width, ULONG Height)
     {
         ULONG WinH = Height > 480 ? 480 : Height; // pbkit hands over-tall buffers
         ULONG Packed = (Width << 16) | (WinH & 0xFFFF);
-        CreateThread(NULL, 0, EmuNv2aWindowThread, (LPVOID)(uintptr_t)Packed, 0, NULL);
+        if(!cxbx::platform::StartDetachedThread(EmuNv2aWindowThread, reinterpret_cast<void*>(Packed)))
+        {
+            EmuWarning("Could not start the NV2A window (error %lu)", GetLastError());
+            return;
+        }
         for(int i = 0; i < 200 && g_hEmuNv2aWindow == NULL; i++)
         {
             Sleep(2);
@@ -14035,7 +14040,11 @@ static DWORD WINAPI EmuThreadSamplerWatchdog(LPVOID)
             fflush(stdout);
 
             InterlockedIncrement(&g_EmuThreadSamplerGeneration);
-            CreateThread(NULL, 0, EmuThreadSamplerThread, NULL, 0, NULL);
+            if(!cxbx::platform::StartDetachedThread(EmuThreadSamplerThread))
+            {
+                EmuWarning("Could not restart the guest thread sampler (error %lu)", GetLastError());
+                return 0;
+            }
         }
         else
         {
@@ -14063,10 +14072,17 @@ static void EmuStartThreadSampler()
 
     if(InterlockedExchange(&g_EmuThreadSamplerStarted, 1) == 0)
     {
+        if(!cxbx::platform::StartDetachedThread(EmuThreadSamplerThread) ||
+           !cxbx::platform::StartDetachedThread(EmuThreadSamplerWatchdog))
+        {
+            const DWORD error = GetLastError();
+            // The sampler must not suspend guests without watchdog recovery.
+            InterlockedExchange(&g_EmuThreadSamplerDisabled, 1);
+            EmuWarning("Could not start the guest thread sampler (error %lu)", error);
+            return;
+        }
         printf("Emu (0x%lX): guest thread sampler started.\n", GetCurrentThreadId());
         fflush(stdout);
-        CreateThread(NULL, 0, EmuThreadSamplerThread, NULL, 0, NULL);
-        CreateThread(NULL, 0, EmuThreadSamplerWatchdog, NULL, 0, NULL);
     }
 }
 
@@ -14299,8 +14315,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // landscape can be read. Started here, before FS emulation touches this
     // thread -- a bare CreateThread after the FS content-swap is armed hangs
     // the boot (the loader reads TEB fields the swap has repurposed).
-    if(getenv("CXBX_FENCE_DUMP") != NULL)
-        CreateThread(NULL, 0, EmuThreadEipWatchdog, NULL, 0, NULL);
+    if(getenv("CXBX_FENCE_DUMP") != NULL && !cxbx::platform::StartDetachedThread(EmuThreadEipWatchdog))
+        EmuWarning("Could not start the EIP watchdog (error %lu)", GetLastError());
 
     // ******************************************************************
     // * debug trace
