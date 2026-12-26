@@ -65,6 +65,7 @@ namespace xboxkrnl
 // ******************************************************************
 #include "dsound_voice.h"
 #include "dsound_buffer.h"
+#include "dsound_stream.h"
 
 namespace XTL
 {
@@ -89,10 +90,6 @@ namespace
 constexpr DWORD kStreamBufferMinimumBytes = 64 * 1024;
 constexpr DWORD kStreamBufferMaximumBytes = 4 * 1024 * 1024;
 constexpr DWORD kStreamMaximumPackets = 1024;
-constexpr DWORD kXMediaPacketStatusPending = static_cast<DWORD>(E_PENDING);
-constexpr DWORD kXMediaPacketStatusSuccess = static_cast<DWORD>(S_OK);
-constexpr DWORD kXMediaPacketStatusFlushed = static_cast<DWORD>(E_ABORT);
-constexpr DWORD kXMediaPacketStatusFailure = static_cast<DWORD>(E_FAIL);
 constexpr DWORD kXmoStatusAcceptInput = 0x00000001;
 constexpr DWORD kDsStreamStatusPlaying = 0x00010000;
 constexpr DWORD kDsStreamStatusPaused = 0x00020000;
@@ -102,23 +99,13 @@ constexpr DWORD kDsStreamPausePause = 1;
 constexpr DWORD kDsStreamPauseSynchPlayback = 2;
 constexpr DWORD kDsStreamPauseNoActivate = 3;
 constexpr DWORD kStaticBufferWaveFormatCapacity = 64;
-constexpr WORD kWaveFormatXboxAdpcm = 0x0069;
+
 constexpr DWORD kDsoundNotificationLimit = 1024;
 // IDirectSoundBuffer::Play flags of the Xbox, by value; the host has
 // DSBPLAY_LOOPING only.
 constexpr DWORD kXbPlayFromStart = 0x00000002;
 constexpr DWORD kXbPlaySynchPlayback = 0x00000004;
 
-struct StreamPacket
-{
-    DWORD TraceId;
-    LPDWORD CompletedSize;
-    LPDWORD Status;
-    HANDLE CompletionEvent;
-    LPVOID Context;
-    DWORD Size;
-    uint64_t EndPosition;
-};
 } // namespace
 
 static bool CacheStaticBufferFormat(XTL::X_CDirectSoundBuffer* buffer,
@@ -145,7 +132,7 @@ static bool CacheStaticBufferFormat(XTL::X_CDirectSoundBuffer* buffer,
 static bool ConfigureAdpcmHostFormat(const WAVEFORMATEX* guestFormat,
                                      WAVEFORMATEX& hostFormat)
 {
-    if(guestFormat == NULL || guestFormat->wFormatTag != kWaveFormatXboxAdpcm)
+    if(guestFormat == NULL || guestFormat->wFormatTag != cxbx::dsound::kWaveFormatXboxAdpcm)
     {
         return false;
     }
@@ -185,7 +172,7 @@ const WAVEFORMATEX* GetStaticBufferFormat(
 bool IsStaticXboxAdpcmBuffer(const XTL::X_CDirectSoundBuffer* buffer)
 {
     const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    return format != NULL && format->wFormatTag == kWaveFormatXboxAdpcm;
+    return format != NULL && format->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm;
 }
 
 void RegisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
@@ -283,7 +270,7 @@ HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
                                     DWORD start, DWORD length, DWORD hostBytes)
 {
     const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    if(format == NULL || format->wFormatTag != kWaveFormatXboxAdpcm ||
+    if(format == NULL || format->wFormatTag != cxbx::dsound::kWaveFormatXboxAdpcm ||
        host == NULL ||
        buffer->EmuXboxAdpcmBuffer == NULL ||
        buffer->EmuXboxAdpcmDecodedBuffer == NULL)
@@ -396,33 +383,6 @@ DWORD StaticXboxAdpcmHostToGuestPosition(
         wrappedPosition, format->nChannels));
 }
 } // namespace
-
-struct XTL::X_DSoundStreamState
-{
-    DWORD TraceGeneration;
-    DWORD TraceSequence;
-    X_CDirectSoundStream* Owner;
-    IDirectSoundBuffer* HostBuffer;
-    WAVEFORMATEX Format;
-    WAVEFORMATEX HostFormat;
-    X_LPFNXMEDIAOBJECTCALLBACK Callback;
-    LPVOID CallbackContext;
-    StreamPacket* Packets;
-    DWORD PacketCapacity;
-    DWORD PacketHead;
-    DWORD PacketCount;
-    DWORD BufferBytes;
-    DWORD LastPlayCursor;
-    uint64_t PlayedBytes;
-    uint64_t WrittenBytes;
-    bool Playing;
-    bool Paused;
-    bool Synchronized;
-    bool DownmixPcmToStereo;
-    PTP_TIMER CompletionTimer;
-    CRITICAL_SECTION Lock;
-    X_DSoundStreamState* Next;
-};
 
 namespace
 {
@@ -850,29 +810,6 @@ XTL::X_CDirectSoundBuffer* OutputBufferOf(const XTL::X_DSMixBinState* pOutput)
     return candidate;
 }
 
-// CMcpxVoiceClient::ConnectVoice and DisconnectVoice: the voice joins, or
-// leaves, the list of the buffer it plays into.
-void ConnectVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_CDirectSoundBuffer* pOutput)
-{
-    pRoute->Next = pOutput->EmuSources;
-    pOutput->EmuSources = pRoute;
-}
-
-void DisconnectVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_CDirectSoundBuffer* pOutput)
-{
-    XTL::X_DSRoutedVoice** ppLink = &pOutput->EmuSources;
-    while(*ppLink != NULL)
-    {
-        if(*ppLink == pRoute)
-        {
-            *ppLink = pRoute->Next;
-            break;
-        }
-
-        ppLink = &((*ppLink)->Next);
-    }
-}
-
 // IDirectSoundBuffer::SetOutputBuffer and IDirectSoundStream::SetOutputBuffer
 // for a voice whose link is `pRoute`. CDirectSoundVoice::SetOutputBuffer
 // disconnects the voice from the buffer it played into, records the new one
@@ -882,226 +819,7 @@ void SetVoiceOutputBuffer(XTL::X_DSRoutedVoice* pRoute, XTL::X_DSMixBinState* pS
                           XTL::X_CDirectSoundBuffer* pOutput)
 {
     XTL::X_CDirectSoundBuffer* pPrevious = OutputBufferOf(pState->output);
-    if(pPrevious == pOutput)
-    {
-        return;
-    }
-
-    if(pPrevious != NULL)
-    {
-        DisconnectVoice(pRoute, pPrevious);
-    }
-
-    cxbx::audio::SetOutputBuffer(*pState, pOutput != NULL ? &pOutput->EmuMixBins : NULL);
-    if(pOutput != NULL)
-    {
-        ConnectVoice(pRoute, pOutput);
-    }
-}
-
-void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER);
-
-HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
-{
-    if(state->PacketCount == 0)
-    {
-        return DS_OK;
-    }
-
-    // A producer can wait exclusively on status words or events. Only those
-    // streams can use a host worker. Guest callbacks require a guest FS.
-    if(!state->Callback && !state->CompletionTimer)
-    {
-        state->CompletionTimer = CreateThreadpoolTimer(PollStreamPackets, state, nullptr);
-        if(!state->CompletionTimer)
-        {
-            return HRESULT_FROM_WIN32(GetLastError());
-        }
-    }
-
-    DWORD playCursor = 0;
-    DWORD writeCursor = 0;
-    state->HostBuffer->GetCurrentPosition(&playCursor, &writeCursor);
-    state->LastPlayCursor = playCursor;
-
-    const HRESULT result = state->HostBuffer->Play(0, 0, DSBPLAY_LOOPING);
-    state->Playing = SUCCEEDED(result);
-    if(state->Playing && state->CompletionTimer)
-    {
-        constexpr DWORD pollMs = 5;
-        FILETIME now{};
-        SetThreadpoolTimer(state->CompletionTimer, &now, pollMs, 0);
-    }
-    return result;
-}
-
-void ClearStreamBuffer(XTL::X_DSoundStreamState* state)
-{
-    LPVOID first = NULL;
-    LPVOID second = NULL;
-    DWORD firstSize = 0;
-    DWORD secondSize = 0;
-
-    const HRESULT result = state->HostBuffer->Lock(
-        0, state->BufferBytes, &first, &firstSize, &second, &secondSize, DSBLOCK_ENTIREBUFFER);
-    if(FAILED(result))
-    {
-        return;
-    }
-
-    const int silence = state->HostFormat.wBitsPerSample == 8 ? 0x80 : 0x00;
-    if(first != NULL)
-    {
-        std::memset(first, silence, firstSize);
-    }
-    if(second != NULL)
-    {
-        std::memset(second, silence, secondSize);
-    }
-
-    state->HostBuffer->Unlock(first, firstSize, second, secondSize);
-}
-
-void TraceStreamFinish(const XTL::X_DSoundStreamState* state,
-                       const StreamPacket& packet, DWORD status) noexcept
-{
-    if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-    {
-        cxbx::trace::RecordDetail(cxbx::trace::Event::AudioFinish, state->TraceGeneration,
-                                  packet.TraceId, packet.Size, status);
-    }
-}
-
-// Serialize status and event delivery with other pumps and Flush. Only a
-// guest callback needs to drop the lock to allow reentry.
-void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const StreamPacket& packet,
-                              DWORD status, bool invokeCallbacks)
-{
-    if(packet.CompletedSize != NULL)
-    {
-        *packet.CompletedSize = status == kXMediaPacketStatusSuccess ? packet.Size : 0;
-    }
-    if(packet.Status != NULL)
-    {
-        *packet.Status = status;
-    }
-
-    TraceStreamFinish(state, packet, status);
-    if(status == kXMediaPacketStatusSuccess &&
-       cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-    {
-        cxbx::trace::RecordBinary(cxbx::trace::Event::AudioPacketCompleted,
-                                  packet.Size);
-    }
-
-    if(state->Callback != NULL && invokeCallbacks)
-    {
-        LeaveCriticalSection(&state->Lock);
-        EmuSwapFS();
-        state->Callback(state->CallbackContext, packet.Context, status);
-        EmuSwapFS();
-        EnterCriticalSection(&state->Lock);
-    }
-    else if(packet.CompletionEvent != NULL)
-    {
-        SetEvent(packet.CompletionEvent);
-    }
-}
-
-void ResetStoppedStream(XTL::X_DSoundStreamState* state)
-{
-    if(state->CompletionTimer)
-    {
-        SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
-    }
-    state->HostBuffer->Stop();
-    state->HostBuffer->SetCurrentPosition(0);
-    state->LastPlayCursor = 0;
-    state->PlayedBytes = 0;
-    state->WrittenBytes = 0;
-    state->Playing = false;
-    ClearStreamBuffer(state);
-}
-
-void PumpStream(XTL::X_DSoundStreamState* state)
-{
-    for(;;)
-    {
-        StreamPacket completed = {};
-        bool hasCompletion = false;
-
-        EnterCriticalSection(&state->Lock);
-
-        if(state->Playing && !state->Paused)
-        {
-            DWORD playCursor = 0;
-            DWORD writeCursor = 0;
-            if(SUCCEEDED(state->HostBuffer->GetCurrentPosition(&playCursor, &writeCursor)))
-            {
-                const DWORD delta = playCursor >= state->LastPlayCursor
-                                        ? playCursor - state->LastPlayCursor
-                                        : state->BufferBytes - state->LastPlayCursor + playCursor;
-                state->PlayedBytes += delta;
-                state->LastPlayCursor = playCursor;
-            }
-        }
-
-        if(state->PacketCount != 0)
-        {
-            StreamPacket& front = state->Packets[state->PacketHead];
-            if(front.EndPosition <= state->PlayedBytes)
-            {
-                completed = front;
-                state->PacketHead = (state->PacketHead + 1) % state->PacketCapacity;
-                state->PacketCount--;
-                hasCompletion = true;
-            }
-        }
-
-        if(!hasCompletion && state->PacketCount == 0 && state->Playing && state->PlayedBytes >= state->WrittenBytes)
-        {
-            if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-            {
-                cxbx::trace::RecordDetail(cxbx::trace::Event::AudioUnderrun, state->TraceGeneration,
-                                          static_cast<DWORD>(state->PlayedBytes), 0, state->PacketCount);
-                cxbx::trace::RecordBinary(
-                    cxbx::trace::Event::AudioStarved,
-                    static_cast<std::uint32_t>(state->PlayedBytes));
-            }
-            ResetStoppedStream(state);
-        }
-
-        if(hasCompletion)
-        {
-            FinishStreamPacketLocked(state, completed, kXMediaPacketStatusSuccess, true);
-        }
-        LeaveCriticalSection(&state->Lock);
-        if(!hasCompletion)
-        {
-            break;
-        }
-    }
-}
-
-void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER)
-{
-    PumpStream(static_cast<XTL::X_DSoundStreamState*>(context));
-}
-
-void FlushStream(XTL::X_DSoundStreamState* state, bool invokeCallbacks)
-{
-    EnterCriticalSection(&state->Lock);
-    while(state->PacketCount != 0)
-    {
-        const StreamPacket flushed = state->Packets[state->PacketHead];
-        state->PacketHead = (state->PacketHead + 1) % state->PacketCapacity;
-        state->PacketCount--;
-        FinishStreamPacketLocked(state, flushed, kXMediaPacketStatusFlushed, invokeCallbacks);
-    }
-    ResetStoppedStream(state);
-    state->Paused = false;
-    state->Synchronized = false;
-    LeaveCriticalSection(&state->Lock);
+    cxbx::dsound::RouteVoice(pRoute, pState, pPrevious, pOutput);
 }
 
 void DestroyStream(XTL::X_CDirectSoundStream* stream)
@@ -1119,7 +837,7 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
         XTL::X_CDirectSoundBuffer* pOutput = OutputBufferOf(stream->EmuMixBins.output);
         if(pOutput != NULL)
         {
-            DisconnectVoice(&stream->EmuRoute, pOutput);
+            cxbx::dsound::DisconnectVoice(&stream->EmuRoute, pOutput);
         }
         stream->EmuMixBins.output = NULL;
         stream->EmuRoute.Next = NULL;
@@ -1134,7 +852,7 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
         CloseThreadpoolTimer(state->CompletionTimer);
         state->CompletionTimer = nullptr;
     }
-    FlushStream(state, false);
+    cxbx::dsound::FlushStream(state, false);
 
     if(state->HostBuffer != NULL)
     {
@@ -1176,7 +894,7 @@ HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state, DWORD flags,
     }
 
     WAVEFORMATEX hostFormat = *format;
-    const bool adpcm = format->wFormatTag == kWaveFormatXboxAdpcm;
+    const bool adpcm = format->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm;
     const bool downmix = format->wFormatTag == WAVE_FORMAT_PCM && format->nChannels > 2;
     if(adpcm)
     {
@@ -1236,7 +954,7 @@ HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state, DWORD flags,
     state->DownmixPcmToStereo = downmix;
     state->HostBuffer = replacement;
     state->BufferBytes = descriptor.dwBufferBytes;
-    ResetStoppedStream(state);
+    cxbx::dsound::ResetStoppedStream(state);
     return DS_OK;
 }
 
@@ -1271,7 +989,7 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
 
     XTL::X_CDirectSoundStream* stream = new(std::nothrow) XTL::X_CDirectSoundStream();
     XTL::X_DSoundStreamState* state = new(std::nothrow) XTL::X_DSoundStreamState();
-    StreamPacket* packets = new(std::nothrow) StreamPacket[packetCapacity];
+    XTL::StreamPacket* packets = new(std::nothrow) XTL::StreamPacket[packetCapacity];
     if(stream == NULL || state == NULL || packets == NULL)
     {
         delete stream;
@@ -1556,7 +1274,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
 
         DSBufferDesc.dwReserved = 0;
         DSBufferDesc.lpwfxFormat = pdsbd->lpwfxFormat;
-        if(pdsbd->lpwfxFormat != NULL && pdsbd->lpwfxFormat->wFormatTag == kWaveFormatXboxAdpcm)
+        if(pdsbd->lpwfxFormat != NULL && pdsbd->lpwfxFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm)
         {
             if(!ConfigureAdpcmHostFormat(pdsbd->lpwfxFormat, hostFormat))
             {
@@ -1900,84 +1618,6 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_Release(X_CDirectSoundStream* pThis)
     return count;
 }
 
-// Host cursor positions are decoded bytes. Guest packet sizes and completion
-// counts stay in the original encoding. The ring and each write start on a
-// complete block, so even a wrapping write splits at a block boundary.
-static HRESULT WriteStreamPacketLocked(XTL::X_DSoundStreamState* state,
-                                       const XTL::X_XMEDIAPACKET& packet,
-                                       DWORD& hostBytes)
-{
-    const auto& format = state->Format;
-    const bool adpcm = format.wFormatTag == kWaveFormatXboxAdpcm;
-    const DWORD guestBlock = format.nBlockAlign;
-    const DWORD hostBlock = adpcm ? cxbx::audio::XboxAdpcmDecodedBlockBytes(format.nChannels)
-                                  : state->HostFormat.nBlockAlign;
-    if(guestBlock == 0 || hostBlock == 0 || packet.dwMaxSize == 0 ||
-       packet.dwMaxSize % guestBlock != 0)
-    {
-        return E_INVALIDARG;
-    }
-
-    const uint64_t bytes = static_cast<uint64_t>(packet.dwMaxSize / guestBlock) * hostBlock;
-    const uint64_t bufferedBytes = state->WrittenBytes - state->PlayedBytes;
-    if(state->PacketCount >= state->PacketCapacity || bytes > state->BufferBytes ||
-       bufferedBytes + bytes > state->BufferBytes)
-    {
-        return DSERR_OUTOFMEMORY;
-    }
-
-    hostBytes = static_cast<DWORD>(bytes);
-    const DWORD offset = static_cast<DWORD>(state->WrittenBytes % state->BufferBytes);
-    LPVOID first = nullptr;
-    LPVOID second = nullptr;
-    DWORD firstSize = 0;
-    DWORD secondSize = 0;
-    const HRESULT result = state->HostBuffer->Lock(
-        offset, hostBytes, &first, &firstSize, &second, &secondSize, 0);
-    if(FAILED(result))
-    {
-        return result;
-    }
-
-    const auto* source = static_cast<const BYTE*>(packet.pvBuffer);
-    const auto writeRegion = [&](LPVOID region, DWORD size)
-    {
-        if(size == 0)
-        {
-            return true;
-        }
-        if(region == nullptr || size % hostBlock != 0)
-        {
-            return false;
-        }
-        auto* destination = static_cast<BYTE*>(region);
-        const DWORD blocks = size / hostBlock;
-        const DWORD sourceBytes = blocks * guestBlock;
-        if(adpcm)
-        {
-            if(!cxbx::audio::DecodeXboxAdpcm(source, sourceBytes, format.nChannels,
-                                             destination, size))
-            {
-                return false;
-            }
-        }
-        else if(state->DownmixPcmToStereo)
-        {
-            cxbx::audio::DownmixPcm16ToStereo(source, blocks, format.nChannels, destination);
-        }
-        else
-        {
-            std::memcpy(destination, source, size);
-        }
-        source += sourceBytes;
-        return true;
-    };
-    const bool written = firstSize <= hostBytes && secondSize == hostBytes - firstSize &&
-                         writeRegion(first, firstSize) && writeRegion(second, secondSize);
-    const HRESULT unlocked = state->HostBuffer->Unlock(first, firstSize, second, secondSize);
-    return written ? unlocked : DSERR_BADFORMAT;
-}
-
 // ******************************************************************
 // * func: EmuCDirectSoundStream_Process
 // ******************************************************************
@@ -2012,60 +1652,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
 
     InterlockedIncrement(&stream->EmuRefCount);
     X_DSoundStreamState* state = stream->EmuState;
-    PumpStream(state);
+    cxbx::dsound::PumpStream(state);
 
-    EnterCriticalSection(&state->Lock);
-    DWORD hostPacketBytes = 0;
-    HRESULT hRet = WriteStreamPacketLocked(state, *pInputBuffer, hostPacketBytes);
-    if(SUCCEEDED(hRet))
-    {
-        const DWORD packetIndex = (state->PacketHead + state->PacketCount) % state->PacketCapacity;
-        StreamPacket& packet = state->Packets[packetIndex];
-        packet.CompletedSize = pInputBuffer->pdwCompletedSize;
-        packet.Status = pInputBuffer->pdwStatus;
-        packet.CompletionEvent = state->Callback == NULL ? pInputBuffer->hCompletionEvent : NULL;
-        packet.Context = state->Callback != NULL ? pInputBuffer->pContext : NULL;
-        packet.TraceId = ++state->TraceSequence;
-        packet.Size = pInputBuffer->dwMaxSize;
-        state->WrittenBytes += hostPacketBytes;
-        packet.EndPosition = state->WrittenBytes;
-        state->PacketCount++;
-
-        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-        {
-            cxbx::trace::RecordDetail(cxbx::trace::Event::AudioSubmit, state->TraceGeneration,
-                                      packet.TraceId, packet.Size, state->PacketCount);
-            cxbx::trace::RecordBinary(cxbx::trace::Event::AudioPacketQueued,
-                                      pInputBuffer->dwMaxSize);
-        }
-
-        if(packet.CompletedSize != NULL)
-        {
-            *packet.CompletedSize = 0;
-        }
-        if(packet.Status != NULL)
-        {
-            *packet.Status = kXMediaPacketStatusPending;
-        }
-
-        if(!state->Playing && !state->Paused)
-        {
-            hRet = StartStreamPlaybackLocked(state);
-        }
-
-        if(FAILED(hRet))
-        {
-            state->PacketCount--;
-            state->WrittenBytes -= hostPacketBytes;
-            TraceStreamFinish(state, packet, kXMediaPacketStatusFailure);
-            if(packet.Status != NULL)
-            {
-                *packet.Status = kXMediaPacketStatusFailure;
-            }
-        }
-    }
-
-    LeaveCriticalSection(&state->Lock);
+    const HRESULT hRet = cxbx::dsound::SubmitStreamPacket(state, pInputBuffer);
     ReleaseStreamReference(stream);
 
     EmuSwapFS(); // XBox FS
@@ -2113,7 +1702,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_GetStatus(
 
     InterlockedIncrement(&stream->EmuRefCount);
     X_DSoundStreamState* state = stream->EmuState;
-    PumpStream(state);
+    cxbx::dsound::PumpStream(state);
 
     EnterCriticalSection(&state->Lock);
     DWORD status = 0;
@@ -2205,7 +1794,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
 
     InterlockedIncrement(&stream->EmuRefCount);
     X_DSoundStreamState* state = stream->EmuState;
-    PumpStream(state);
+    cxbx::dsound::PumpStream(state);
 
     EnterCriticalSection(&state->Lock);
     HRESULT hRet = DS_OK;
@@ -2229,7 +1818,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
         case kDsStreamPauseResume:
             state->Paused = false;
             state->Synchronized = false;
-            hRet = StartStreamPlaybackLocked(state);
+            hRet = cxbx::dsound::StartStreamPlaybackLocked(state);
             break;
     }
     LeaveCriticalSection(&state->Lock);
@@ -2338,7 +1927,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
             state->Synchronized = false;
             state->Paused = false;
 
-            const HRESULT streamResult = StartStreamPlaybackLocked(state);
+            const HRESULT streamResult = cxbx::dsound::StartStreamPlaybackLocked(state);
             if(FAILED(streamResult) && SUCCEEDED(hRet))
             {
                 hRet = streamResult;
@@ -3254,7 +2843,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     std::unique_ptr<std::uint8_t[]> decodedData;
     std::unique_ptr<std::uint8_t[]> encodedData;
 
-    if(guestFormat != NULL && guestFormat->wFormatTag == kWaveFormatXboxAdpcm)
+    if(guestFormat != NULL && guestFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm)
     {
         const std::size_t decodedBytes = cxbx::audio::XboxAdpcmDecodedBytes(
             dwBufferBytes, guestFormat->nChannels);
@@ -3330,7 +2919,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         return result;
     }
 
-    if(guestFormat && guestFormat->wFormatTag == kWaveFormatXboxAdpcm)
+    if(guestFormat && guestFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm)
     {
         InstallStaticXboxAdpcmState(pThis, dwBufferBytes, std::move(encodedData), std::move(decodedData), false);
     }
@@ -3366,39 +2955,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetNotificationPositions(
         return DSERR_INVALIDPARAM;
     }
 
-    std::unique_ptr<BufferNotifications> pending;
-    if(dwNotifyCount != 0)
-    {
-        pending.reset(new(std::nothrow) BufferNotifications());
-        if(!pending)
-        {
-            return E_OUTOFMEMORY;
-        }
-        pending->entries.reset(new(std::nothrow) DSBPOSITIONNOTIFY[dwNotifyCount]);
-        if(!pending->entries)
-        {
-            return E_OUTOFMEMORY;
-        }
-        for(DWORD i = 0; i < dwNotifyCount; ++i)
-        {
-            auto& entry = pending->entries[i];
-            entry.dwOffset = paNotifies[i].dwOffset;
-            if(!DuplicateHandle(GetCurrentProcess(), paNotifies[i].hEventNotify, GetCurrentProcess(),
-                                &entry.hEventNotify, 0, FALSE, DUPLICATE_SAME_ACCESS))
-            {
-                return DSERR_INVALIDPARAM;
-            }
-            ++pending->count;
-        }
-    }
-
-    const HRESULT result = cxbx::dsound::SetHostNotifications(pThis->EmuDirectSoundBuffer8, dwNotifyCount,
-                                                              pending ? pending->entries.get() : nullptr);
-    if(SUCCEEDED(result))
-    {
-        pThis->EmuNotifications = std::move(pending);
-    }
-    return result;
+    return cxbx::dsound::ReplaceNotifications(*pThis, dwNotifyCount, paNotifies);
 }
 
 // ******************************************************************
@@ -3811,7 +3368,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFormat(
     const bool retainedXboxAdpcmState =
         pThis != NULL && pThis->EmuXboxAdpcmBuffer != NULL &&
         pWaveFormat != NULL &&
-        pWaveFormat->wFormatTag == kWaveFormatXboxAdpcm &&
+        pWaveFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm &&
         pWaveFormat->nChannels == oldChannels;
     const HRESULT pendingResult = CommitStaticXboxAdpcmBuffer(pThis);
     if(FAILED(pendingResult) && pThis != NULL &&
@@ -4641,7 +4198,7 @@ VOID WINAPI XTL::EmuDirectSoundDoWork()
         ReleaseSRWLockShared(&g_DSoundStreamListLock);
 
         X_CDirectSoundStream* owner = state->Owner;
-        PumpStream(state);
+        cxbx::dsound::PumpStream(state);
         ReleaseStreamReference(owner);
         state = next;
     }
@@ -4668,7 +4225,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Flush(X_CDirectSoundStream* pThis)
     }
 
     InterlockedIncrement(&stream->EmuRefCount);
-    FlushStream(stream->EmuState, true);
+    cxbx::dsound::FlushStream(stream->EmuState, true);
     ReleaseStreamReference(stream);
 
     EmuSwapFS(); // XBox FS
@@ -4698,7 +4255,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_FlushEx(
     }
 
     InterlockedIncrement(&stream->EmuRefCount);
-    FlushStream(stream->EmuState, true);
+    cxbx::dsound::FlushStream(stream->EmuState, true);
     ReleaseStreamReference(stream);
 
     EmuSwapFS(); // XBox FS
@@ -5325,7 +4882,7 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
             XTL::X_CDirectSoundBuffer* pOutput = OutputBufferOf(pThis->EmuMixBins.output);
             if(pOutput != NULL)
             {
-                DisconnectVoice(&pThis->EmuRoute, pOutput);
+                cxbx::dsound::DisconnectVoice(&pThis->EmuRoute, pOutput);
             }
             pThis->EmuMixBins.output = NULL;
 

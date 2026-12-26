@@ -15,6 +15,43 @@ HRESULT SetHostNotifications(XTL::IDirectSoundBuffer* host, DWORD count, const X
     return result;
 }
 
+HRESULT ReplaceNotifications(XTL::X_CDirectSoundBuffer& buffer, DWORD dwNotifyCount, const XTL::DSBPOSITIONNOTIFY* paNotifies)
+{
+    std::unique_ptr<XTL::BufferNotifications> pending;
+    if(dwNotifyCount != 0)
+    {
+        pending.reset(new(std::nothrow) XTL::BufferNotifications());
+        if(!pending)
+        {
+            return E_OUTOFMEMORY;
+        }
+        pending->entries.reset(new(std::nothrow) XTL::DSBPOSITIONNOTIFY[dwNotifyCount]);
+        if(!pending->entries)
+        {
+            return E_OUTOFMEMORY;
+        }
+        for(DWORD i = 0; i < dwNotifyCount; ++i)
+        {
+            auto& entry = pending->entries[i];
+            entry.dwOffset = paNotifies[i].dwOffset;
+            if(!DuplicateHandle(GetCurrentProcess(), paNotifies[i].hEventNotify, GetCurrentProcess(),
+                                &entry.hEventNotify, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            {
+                return DSERR_INVALIDPARAM;
+            }
+            ++pending->count;
+        }
+    }
+
+    const HRESULT result = SetHostNotifications(buffer.EmuDirectSoundBuffer8, dwNotifyCount,
+                                                pending ? pending->entries.get() : nullptr);
+    if(SUCCEEDED(result))
+    {
+        buffer.EmuNotifications = std::move(pending);
+    }
+    return result;
+}
+
 HRESULT RestoreNotifications(XTL::IDirectSoundBuffer* host, const XTL::BufferNotifications& saved, DWORD size)
 {
     // Marks outside a shorter region remain registered on the voice. They

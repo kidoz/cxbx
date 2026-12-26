@@ -212,4 +212,46 @@ void ReadVoiceProperties(const XTL::X_DSMixBinState& state,
         pVoiceProperties->lI3DL2RoomVolume = state.spatial.room;
     }
 }
+// CMcpxVoiceClient::ConnectVoice and DisconnectVoice: the voice joins, or
+// leaves, the list of the buffer it plays into.
+static void ConnectVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_CDirectSoundBuffer* pOutput)
+{
+    pRoute->Next = pOutput->EmuSources;
+    pOutput->EmuSources = pRoute;
+}
+
+void DisconnectVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_CDirectSoundBuffer* pOutput)
+{
+    XTL::X_DSRoutedVoice** ppLink = &pOutput->EmuSources;
+    while(*ppLink != NULL)
+    {
+        if(*ppLink == pRoute)
+        {
+            *ppLink = pRoute->Next;
+            break;
+        }
+
+        ppLink = &((*ppLink)->Next);
+    }
+}
+
+void RouteVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_DSMixBinState* pState,
+                XTL::X_CDirectSoundBuffer* pPrevious, XTL::X_CDirectSoundBuffer* pOutput)
+{
+    if(pPrevious == pOutput)
+    {
+        return;
+    }
+
+    if(pPrevious != NULL)
+    {
+        DisconnectVoice(pRoute, pPrevious);
+    }
+
+    cxbx::audio::SetOutputBuffer(*pState, pOutput != NULL ? &pOutput->EmuMixBins : NULL);
+    if(pOutput != NULL)
+    {
+        ConnectVoice(pRoute, pOutput);
+    }
+}
 } // namespace cxbx::dsound

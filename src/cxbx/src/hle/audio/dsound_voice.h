@@ -34,4 +34,8 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
                      const XTL::X_DSMixBinState& state, WORD hostChannels);
 void ReadVoiceProperties(const XTL::X_DSMixBinState& state,
                          XTL::X_DSVOICEPROPS* pVoiceProperties);
+// Caller holds the routing lock and resolves both buffer identities.
+void DisconnectVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_CDirectSoundBuffer* pOutput);
+void RouteVoice(XTL::X_DSRoutedVoice* pRoute, XTL::X_DSMixBinState* pState,
+                XTL::X_CDirectSoundBuffer* pPrevious, XTL::X_CDirectSoundBuffer* pOutput);
 } // namespace cxbx::dsound

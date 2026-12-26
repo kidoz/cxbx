@@ -24,6 +24,7 @@ struct BufferNotifications
 namespace cxbx::dsound
 {
 HRESULT SetHostNotifications(XTL::IDirectSoundBuffer* host, DWORD count, const XTL::DSBPOSITIONNOTIFY* entries);
+HRESULT ReplaceNotifications(XTL::X_CDirectSoundBuffer& buffer, DWORD dwNotifyCount, const XTL::DSBPOSITIONNOTIFY* paNotifies);
 HRESULT RestoreNotifications(XTL::IDirectSoundBuffer* host, const XTL::BufferNotifications& saved, DWORD size);
 HRESULT ResumeBuffer(XTL::X_CDirectSoundBuffer& buffer);
 void EmuBufferUnlockPrevious(XTL::IDirectSoundBuffer* pBuffer);
