@@ -83,17 +83,22 @@ class Files:
                 )
                 if row[key] is None:
                     self.totals["malformed"] += 1
-        if op == "read" and keypair:
-            if begin := self.active.pop(keypair, None):
+        if op in ("read", "write") and keypair:
+            if op == "read" and (begin := self.active.pop(keypair, None)):
                 row["path"] = path = begin["path"]
                 row["caller"] = begin["caller"]
             # Level 2 logs completion inline before the same thread can submit again.
             self.pending.pop(keypair, None)
             if status == 0x103 and len(self.pending) < MAX_TRACKED:
                 self.pending[keypair] = row
-        if op == "read-completion":
+        if op in ("read-completion", "write-completion"):
             request = self.pending.pop(keypair, None) if keypair else None
-            if not request or number(data.get("wait")) != 0 or status == 0x103:
+            if (
+                not request
+                or request["op"] != op.removesuffix("-completion")
+                or number(data.get("wait")) != 0
+                or status == 0x103
+            ):
                 self.totals["unconfirmed_completion"] += 1
                 return None
             row.update(path=request["path"], len=request.get("len"), off=request.get("off"))
@@ -131,7 +136,7 @@ class Files:
                     self.totals["untracked"] += 1
         elif op == "close" and handle is not None and status == 0:
             self.handles.pop(handle, None)
-        elif op in ("read", "read-completion", "write") and status == 0:
+        elif op in ("read", "read-completion", "write", "write-completion") and status == 0:
             if op == "read":
                 label = path or "?"
                 if len(self.reads) < MAX_TRACKED or label in self.reads:
@@ -139,8 +144,7 @@ class Files:
                 else:
                     self.totals["untracked"] += 1
             actual = row.get("info")
-            if op == "read-completion":
-                op = "read"
+            op = op.removesuffix("-completion")
             if actual is not None and actual != 0xFFFFFFFF:
                 self.totals[op + "_bytes"] += actual
                 if status == 0 and "status" in data and path and path.upper().startswith("U:\\"):
@@ -232,6 +236,7 @@ def transfers(path: Path, audit: Files) -> Iterator[Row]:
                     "read",
                     "read-completion",
                     "write",
+                    "write-completion",
                     "seek",
                     "open",
                     "querydir",

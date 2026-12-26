@@ -12310,6 +12310,11 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
     // dwErrorCode (and Status as the byte count), so titles saw every
     // completed read as failed — Turok Evolution mapped that to its
     // dirty-disc screen.
+    // A title can submit overlapped file I/O with the dispatcher but
+    // without a completion callback. The host already updated the IOSB.
+    if(ApcContext == nullptr)
+        return;
+
     ULONG dwErrorCode = 0;
     ULONG dwBytes = 0;
 
@@ -12498,15 +12503,27 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
         printf("FIO| write tid=0x%lX handle=0x%lX len=0x%lX status=0x%08lX info=0x%lX elapsed_us=%llu\n",
                GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(FileHandle)),
                static_cast<uint32>(Length), static_cast<uint32>(ret), info, elapsed);
+        // Level 2 also observes asynchronous saves. As for reads, wait on
+        // the file so tracing never consumes a title's synchronization event.
+        if(ret == 0x103 && EmuFileIoTraceLevel() >= 2 && iosb)
+        {
+            const DWORD start = GetTickCount();
+            const DWORD wait = WaitForSingleObject(FileHandle, 2000);
+            if(wait == WAIT_OBJECT_0 && !IsBadReadPtr(iosb, sizeof(*iosb)))
+            {
+                printf("FIO| write-completion tid=0x%lX handle=0x%lX wait=0x%lX status=0x%08lX info=0x%lX waited=%lums\n",
+                       GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(FileHandle)),
+                       wait, static_cast<uint32>(iosb->u1.Status), reinterpret_cast<uint32>(iosb->Information),
+                       GetTickCount() - start);
+            }
+        }
     }
 
-    EmuSwapFS(); // Xbox FS
-
-    if(ApcRoutine != NULL)
-        EmuWarning("NtWriteFile has an ApcRoutine that is ignored!");
-
     if(FAILED(ret))
+    {
         EmuWarning("NtWriteFile Failed! (0x%.08X)", ret);
+    }
+    EmuSwapFS(); // Xbox FS
 
     return ret;
 }
