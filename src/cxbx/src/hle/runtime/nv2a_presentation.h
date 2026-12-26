@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cstdint>
 #include <vector>
+#include <type_traits>
 
 namespace cxbx::nv2a
 {
@@ -18,8 +19,11 @@ namespace cxbx::nv2a
            w[0] == 1 && w[1] == 1 && w[2] == 1;
 }
 
+// Keep the Win32 ULONG callback ABI and a four-byte stride on LP64 hosts.
+using GuestWord = std::conditional_t<sizeof(unsigned long) == 4, unsigned long, std::uint32_t>;
+
 // Only the first half of each double-pitch AA1 row contains color.
-inline bool MatchesResolvedRows(const unsigned long* source, const unsigned long* destination)
+inline bool MatchesResolvedRows(const GuestWord* source, const GuestWord* destination)
 {
     for(unsigned row = 0; row < 480; ++row)
     {
@@ -43,7 +47,7 @@ struct ScanoutGeometry
 class Presentation
 {
   public:
-    using Address = unsigned long; // Win32 ULONG, including on the x64 host tests
+    using Address = GuestWord;
     using MapSpan = Address (*)(Address, Address);
     using BlockBase = Address (*)(Address, Address*);
 

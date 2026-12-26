@@ -3,7 +3,7 @@
 #include "core/nv2a_raster.h"
 
 #include <algorithm>
-#include <windows.h>
+#include <thread>
 
 namespace cxbx::nv2a
 {
@@ -88,7 +88,7 @@ bool Presentation::ReadBack()
             pixels_.resize(W * H);
             if(cxbx::d3d8::HostBackendReadFrame(pixels_.data(), W * 4))
             {
-                std::transform(pixels_.begin(), pixels_.end(), reinterpret_cast<WORD*>(static_cast<std::uintptr_t>(S.Host)),
+                std::transform(pixels_.begin(), pixels_.end(), reinterpret_cast<std::uint16_t*>(static_cast<std::uintptr_t>(S.Host)),
                                cxbx::nv2a::PackRgb565);
                 return true;
             }
@@ -116,8 +116,8 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     // keep the guest row stride for the existing scanout resolve.
     const bool Rgb565 = ColorFormat == 3 && AaMode == 0;
     const bool Supported = (ColorFormat == 8 || ColorFormat == 4 || Rgb565) &&
-                           Surface.colorPitch == static_cast<ULONG>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u
-                                                                                                        : 4u);
+                           Surface.colorPitch == static_cast<Address>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u
+                                                                                                          : 4u);
     if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
        S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
     {
@@ -144,8 +144,8 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     // render target on each change would discard the preceding draws.
     if(Width == static_cast<int>(W) && Height < static_cast<int>(H))
     {
-        ULONG Size = 0;
-        const ULONG Base = block_(Host, &Size);
+        Address Size = 0;
+        const Address Base = block_(Host, &Size);
         if(Base && cxbx::nv2a::IsScanoutBuffer(Size, Host - Base, Surface.colorPitch, H))
         {
             Height = static_cast<int>(H);
@@ -193,8 +193,7 @@ void Presentation::WaitForFlip()
     const auto Now = Clock::now();
     if(Now < next_)
     {
-        const auto Delay = std::chrono::ceil<std::chrono::milliseconds>(next_ - Now);
-        Sleep(static_cast<DWORD>(Delay.count()));
+        std::this_thread::sleep_until(next_);
     }
     next_ = Now >= next_ + Period ? Now + Period : next_ + Period;
 }

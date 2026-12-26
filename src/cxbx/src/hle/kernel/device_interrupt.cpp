@@ -1,11 +1,13 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "device_interrupt.h"
-#include "detached_thread.h"
+#include "core/detached_thread.h"
 #include "../runtime/usb_ohci.h"
 #include "core/usb_options.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 namespace
@@ -43,7 +45,7 @@ DWORD WINAPI Deliver(void* context)
     EmuGenerateFS(g_pTLS, g_pTLSData);
     for(;;)
     {
-        Sleep(interval);
+        std::this_thread::sleep_for(std::chrono::milliseconds(interval));
         if(usb)
         {
             if(!EmuDeviceInterrupt(level))
@@ -68,14 +70,14 @@ void EmuStartDeviceInterrupt(ULONG level)
     static std::mutex startMutex;
     for(auto& device : devices)
     {
-        if(level != device.level || !GetEnvironmentVariableA(device.option, nullptr, 0))
+        if(level != device.level || !std::getenv(device.option))
             continue;
         const std::lock_guard lock(startMutex);
         if(device.started)
             return;
         if(!cxbx::platform::StartDetachedThread(Deliver, &device))
         {
-            EmuWarning("Could not start %s delivery (error %lu)", device.option, GetLastError());
+            EmuWarning("Could not start %s delivery", device.option);
             return;
         }
         device.started = true;

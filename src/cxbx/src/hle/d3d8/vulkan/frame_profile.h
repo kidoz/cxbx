@@ -2,6 +2,7 @@
 #pragma once
 
 // Included after volk.h. All access is serialized by QueueMutex.
+#include "renderer_options.h"
 #include <chrono>
 #include <vector>
 #include <cstdint>
@@ -34,9 +35,7 @@ struct FrameProfile
 
     void Initialize(VkPhysicalDevice physical, VkDevice device, unsigned family)
     {
-        char value[8] = {};
-        GetEnvironmentVariableA("CXBX_VK_PROFILE", value, sizeof(value));
-        enabled = value[0] == '1';
+        enabled = Enabled("CXBX_VK_PROFILE");
         if(!enabled)
         {
             return;

@@ -2,8 +2,7 @@
 
 #include <atomic>
 #include <cstdlib>
-#define POINTER_64 __ptr64
-#include <windows.h>
+#include <cstring>
 
 namespace cxbx::runtime
 {
@@ -17,12 +16,11 @@ const Options& Configure(std::uint32_t titleId)
 {
     static const Options selected = [titleId]
     {
-        const bool profiles = !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0);
-        char gpu[8]{};
-        const auto size = GetEnvironmentVariableA("CXBX_NV2A_GPU", gpu, sizeof(gpu));
-        if(size >= sizeof(gpu))
-            gpu[0] = '0';
-        return ResolveOptions(titleId, profiles, gpu[0]);
+        const bool profiles = !std::getenv("CXBX_NO_TITLE_PROFILE");
+        const auto* gpu = std::getenv("CXBX_NV2A_GPU");
+        const char mode = !gpu ? '\0' : std::strlen(gpu) < 8 ? gpu[0]
+                                                             : '0';
+        return ResolveOptions(titleId, profiles, mode);
     }();
     active.store(&selected, std::memory_order_release);
     return selected;
@@ -37,13 +35,14 @@ unsigned ScanoutDumpBudget()
 {
     static const unsigned budget = []
     {
-        char value[16]{};
-        const auto size = GetEnvironmentVariableA("CXBX_NV2A_SCANOUT_LOG", value, sizeof(value));
-        if(size && size < sizeof(value))
+        const auto* value = std::getenv("CXBX_NV2A_SCANOUT_LOG");
+        if(value && std::strlen(value) < 16 && !std::strchr(value, '-'))
         {
             const auto count = std::strtoul(value, nullptr, 0);
-            if(count > 0 && count <= LONG_MAX)
+            if(count > 0 && count <= INT32_MAX)
+            {
                 return static_cast<unsigned>(count);
+            }
         }
         return 16u;
     }();

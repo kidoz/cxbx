@@ -22,6 +22,7 @@
 #endif
 #include <volk.h>
 #include "frame_profile.h"
+#include "renderer_options.h"
 #include "texture_copy.h"
 #include "draw_resources.h"
 
@@ -1013,14 +1014,8 @@ static unsigned int s_VkDrawTraceThisFrame = 0;
 // VKOPEN|); cached at first use like the other opt-in switches.
 static bool VkDrawTraceEnabled()
 {
-    static int enabled = -1;
-    if(enabled < 0)
-    {
-        char value[8] = {};
-        GetEnvironmentVariableA("CXBX_VK_DRAW_TRACE", value, sizeof(value));
-        enabled = value[0] == '1' ? 1 : 0;
-    }
-    return enabled != 0;
+    static const bool enabled = Enabled("CXBX_VK_DRAW_TRACE");
+    return enabled;
 }
 
 struct TargetReadback
@@ -1213,12 +1208,10 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
         static unsigned int depthReadbackTarget = 0;
         if(depthReadbackTarget == 0)
         {
-            char value[16] = {};
-            depthReadbackTarget =
-                GetEnvironmentVariableA("CXBX_DEPTH_FRAME", value,
-                                        sizeof(value)) != 0
-                    ? static_cast<unsigned int>(strtoul(value, nullptr, 0))
-                    : 400u;
+            const auto* value = std::getenv("CXBX_DEPTH_FRAME");
+            depthReadbackTarget = value && std::strlen(value) < 16
+                                      ? static_cast<unsigned int>(std::strtoul(value, nullptr, 0))
+                                      : 400u;
             if(depthReadbackTarget == 0)
             {
                 depthReadbackTarget = 400u;
@@ -1725,16 +1718,8 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
 // the HLE-side TEX| mirror lines).
 bool TextureTraceEnabled()
 {
-    static int enabled = -1;
-    if(enabled < 0)
-    {
-        char value[8] = {};
-        const DWORD length =
-            GetEnvironmentVariableA("CXBX_TEX_TRACE", value, sizeof(value));
-        enabled = (length > 0 && length < sizeof(value) && value[0] == '1') ? 1
-                                                                            : 0;
-    }
-    return enabled == 1;
+    static const bool enabled = Enabled("CXBX_TEX_TRACE");
+    return enabled;
 }
 
 void ReleaseTextureStaging()
@@ -5131,15 +5116,9 @@ void RendererSetPixelShader(const std::uint32_t* def60)
     config[102] = g_R.lastConfig[102];       // runtime constant validity
     // CXBX_VK_PSH_DUMP=1: the first three mirrored combiner definitions.
     {
-        static int pshDumpEnabled = -1;
-        if(pshDumpEnabled < 0)
-        {
-            char value[8] = {};
-            GetEnvironmentVariableA("CXBX_VK_PSH_DUMP", value, sizeof(value));
-            pshDumpEnabled = value[0] == '1' ? 1 : 0;
-        }
+        static const bool pshDumpEnabled = Enabled("CXBX_VK_PSH_DUMP");
         static unsigned int pshDumps = 0;
-        if(pshDumpEnabled == 1 && pshDumps < 3)
+        if(pshDumpEnabled && pshDumps < 3)
         {
             ++pshDumps;
             for(unsigned int row = 0; row < 10; ++row)

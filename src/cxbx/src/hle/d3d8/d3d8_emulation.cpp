@@ -54,7 +54,8 @@ namespace xboxkrnl
 #include "xbox_video.h"
 #include "host_input_lifecycle.h"
 #include "shared_video_config.h"
-#include "detached_thread.h"
+#include "core/detached_thread.h"
+#include "core/display_clock.h"
 #include "host_backend.h"
 #include "vertical_blank.h"
 #include "device_request.h"
@@ -90,6 +91,9 @@ namespace XTL
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include "core/framebuffer_bitmap.h"
 #include <execution>
 #include <limits>
 #include <mutex>
@@ -156,8 +160,8 @@ static const BYTE* g_pOverlayFrameBgra = nullptr;
 static DWORD g_dwOverlayFrameW = 0, g_dwOverlayFrameH = 0;
 static std::atomic<std::uint32_t> g_OverlayFrameGeneration{ 0 };
 static std::atomic<bool> g_OverlayAwaitingSwap{ false };
-static LARGE_INTEGER g_NextOverlayUpdate = {};
-static LARGE_INTEGER g_NextSwapPresent = {};
+static std::int64_t g_NextOverlayUpdate = 0;
+static std::int64_t g_NextSwapPresent = 0;
 
 // State programs share NV2A instruction memory with ordinary vertex shaders.
 // Loading a shader copies its instructions, independent of handle lifetime.
@@ -223,8 +227,18 @@ static bool EmuD3DReadEnvironment(const char* Name, char* Value,
     }
 
     Value[0] = '\0';
-    const DWORD Length = GetEnvironmentVariableA(Name, Value, ValueCapacity);
-    return Length != 0 && Length < ValueCapacity;
+    const auto* text = std::getenv(Name);
+    if(!text || !*text)
+    {
+        return false;
+    }
+    const auto length = std::strlen(text);
+    if(length >= ValueCapacity)
+    {
+        return false;
+    }
+    std::memcpy(Value, text, length + 1);
+    return true;
 }
 
 static bool EmuD3DEnvironmentEnabled(const char* Name)
@@ -615,41 +629,21 @@ static bool EmuVulkanSyncBackbufferShadow()
         static LONG dumpsWritten = 0;
         char enabled[8] = {};
         if(dumpsWritten < 4 &&
-           GetEnvironmentVariableA("CXBX_VULKAN_DUMP_SHADOW", enabled,
-                                   sizeof(enabled)) != 0 &&
+           EmuD3DReadEnvironment("CXBX_VULKAN_DUMP_SHADOW", enabled, sizeof(enabled)) &&
            enabled[0] == '1')
         {
             ++dumpsWritten;
-            char directory[MAX_PATH];
-            directory[0] = '\0';
-            GetTempPathA(MAX_PATH, directory);
-            char path[MAX_PATH];
-            wsprintfA(path, "%scxbx_vulkan_shadow_%ld.bmp", directory,
-                      static_cast<long>(dumpsWritten));
-            // Minimal 32-bit BMP: file header + info header + bottom-up rows.
-            const unsigned size = pitch * height;
-            const unsigned fileSize = 54 + size;
-            unsigned char header[54] = {};
-            header[0] = 'B';
-            header[1] = 'M';
-            memcpy(header + 2, &fileSize, 4);
-            header[10] = 54;
-            header[14] = 40;
-            memcpy(header + 18, &width, 4);
-            memcpy(header + 22, &height, 4);
-            header[26] = 1;
-            header[28] = 32;
-            FILE* file = fopen(path, "wb");
-            if(file != nullptr)
+            std::error_code error;
+            const auto directory = std::filesystem::temp_directory_path(error);
+            if(error)
             {
-                fwrite(header, 1, 54, file);
-                for(int row = static_cast<int>(height) - 1; row >= 0; --row)
-                {
-                    fwrite(g_EmuVulkanShadow + static_cast<size_t>(row) * pitch,
-                           1, pitch, file);
-                }
-                fclose(file);
-                printf("VULKAN| shadow dump: %s\n", path);
+                return true;
+            }
+            const auto path = directory / ("cxbx_vulkan_shadow_" + std::to_string(dumpsWritten) + ".bmp");
+            if(cxbx::display::WriteBitmap(path, { g_EmuVulkanShadow, pitch * height }, width, height,
+                                          cxbx::display::RowOrder::BottomUp))
+            {
+                printf("VULKAN| shadow dump: %ls\n", path.c_str());
             }
         }
     }
@@ -714,7 +708,7 @@ extern "C" void EmuD3DVerticalBlankTick()
     const DWORD swap = g_CompletedSwaps.load(std::memory_order_relaxed);
     constexpr DWORD swapDone = 1;
     EmuVBlankData data = {
-        static_cast<DWORD>(GetTickCount64() * 60 / 1000),
+        static_cast<DWORD>(cxbx::display::FieldAt(cxbx::display::Clock::now()).count()),
         swap, swap != g_LastVBlankSwap ? swapDone : 0UL
     };
     g_LastVBlankSwap = swap;
@@ -2344,17 +2338,19 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
     g_XbeHeaderSize = XbeHeaderSize;
 
     if(!cxbx::platform::StartDetachedThread(EmuUpdateTickCount))
-        EmuCleanup("Could not start the timing thread (error %lu)", GetLastError());
+        EmuCleanup("Could not start the timing thread");
     if(!cxbx::platform::StartDetachedThread(EmuCreateDeviceProxy))
-        EmuCleanup("Could not start the device proxy (error %lu)", GetLastError());
+        EmuCleanup("Could not start the device proxy");
 
     g_bRenderWindowActive.store(false, std::memory_order_relaxed);
     if(!cxbx::platform::StartDetachedThread(EmuRenderWindow))
-        EmuCleanup("Could not start the render window (error %lu)", GetLastError());
+        EmuCleanup("Could not start the render window");
 
     while(!g_bRenderWindowActive.load(std::memory_order_acquire))
-        Sleep(10);
-    Sleep(50);
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     // ******************************************************************
     // * retrieve caps
@@ -2532,17 +2528,17 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
         ZeroMemory(&msg, sizeof(msg));
         g_bRenderWindowActive.store(true, std::memory_order_release);
 
-        DWORD NextResolvedBlit = 0;
+        cxbx::display::Clock::time_point NextResolvedBlit{};
         while(msg.message != WM_QUIT)
         {
             // Only raw GPU scanouts publish immediate frame notifications.
             // Preserve the polling cadence for software and HLE titles.
             const bool Gpu = cxbx::runtime::Current().gpu;
-            const DWORD Now = GetTickCount();
-            if(Gpu || static_cast<LONG>(Now - NextResolvedBlit) >= 0)
+            const auto Now = cxbx::display::Clock::now();
+            if(Gpu || Now >= NextResolvedBlit)
             {
                 EmuNv2aBlitResolvedFrame();
-                NextResolvedBlit = Now + 16;
+                NextResolvedBlit = Now + std::chrono::milliseconds(16);
             }
             if(PeekMessage(&msg, NULL, 0U, 0U, PM_REMOVE))
             {
@@ -2557,7 +2553,7 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
             }
             else
             {
-                Sleep(10);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
 
@@ -2640,7 +2636,7 @@ static DWORD WINAPI EmuUpdateTickCount(LPVOID)
     while(true)
     {
         xboxkrnl::KeTickCount = timeGetTime();
-        Sleep(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     timeEndPeriod(1);
@@ -6121,9 +6117,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePixelShader(
     if(s_PshTranslateEnabled < 0)
     {
         char value[16] = {};
-        const DWORD length = GetEnvironmentVariableA("CXBX_PSH_TRANSLATE", value,
-                                                     sizeof(value));
-        s_PshTranslateEnabled = (length == 0 || value[0] != '0') ? 1 : 0;
+        const bool present = EmuD3DReadEnvironment("CXBX_PSH_TRANSLATE", value, sizeof(value));
+        s_PshTranslateEnabled = (!present || value[0] != '0') ? 1 : 0;
     }
 
     const char* failureReason = "translate_disabled";
@@ -6982,9 +6977,7 @@ static bool EmuVkBindTraceEnabled()
     if(enabled < 0)
     {
         char value[8] = {};
-        enabled = GetEnvironmentVariableA("CXBX_VK_DRAW_TRACE", value,
-                                           sizeof(value)) != 0 &&
-                  value[0] == '1' ? 1 : 0;
+        enabled = EmuD3DReadEnvironment("CXBX_VK_DRAW_TRACE", value, sizeof(value)) && value[0] == '1' ? 1 : 0;
     }
     return enabled != 0;
 }
@@ -10329,7 +10322,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetDisplayFieldStatus(
     if(pFieldStatus != NULL)
     {
         pFieldStatus->Field = 3; // D3DFIELD_PROGRESSIVE
-        pFieldStatus->VBlankCount = static_cast<DWORD>(GetTickCount64() * 60 / 1000);
+        pFieldStatus->VBlankCount = static_cast<DWORD>(cxbx::display::FieldAt(cxbx::display::Clock::now()).count());
 
         static int s_FieldTraceEnabled = -1;
         static DWORD s_FieldTraceSequence = 0;
@@ -10686,53 +10679,19 @@ static void EmuComposeOverlay()
     }
 }
 
-static void EmuPacePresent(
-    LARGE_INTEGER& NextDeadline,
-    LONGLONG PeriodNumerator,
-    LONGLONG PeriodDenominator)
+static void EmuPacePresent(std::int64_t& nextDeadline, std::int64_t numerator, std::int64_t denominator)
 {
-    static LARGE_INTEGER Frequency = {};
-
-    if(Frequency.QuadPart == 0 && !QueryPerformanceFrequency(&Frequency))
+    using namespace std::chrono;
+    const auto now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    const auto interval = 1'000'000'000 * numerator / denominator;
+    if(now < nextDeadline)
     {
+        std::this_thread::sleep_until(time_point<steady_clock, nanoseconds>(nanoseconds(nextDeadline)));
+        nextDeadline += interval;
         return;
     }
-
-    LARGE_INTEGER Now = {};
-    QueryPerformanceCounter(&Now);
-    const LONGLONG Interval =
-        Frequency.QuadPart * PeriodNumerator / PeriodDenominator;
-    if(Interval <= 0)
-    {
-        return;
-    }
-
-    if(NextDeadline.QuadPart == 0 || Now.QuadPart >= NextDeadline.QuadPart)
-    {
-        // Skip periods that elapsed while the guest was decoding or blocked.
-        // Never issue a burst of catch-up updates or presents.
-        NextDeadline.QuadPart = cxbx::d3d::NextPresentDeadline(
-            Now.QuadPart, NextDeadline.QuadPart, Interval);
-        return;
-    }
-
-    const LONGLONG Target = NextDeadline.QuadPart;
-    do
-    {
-        const LONGLONG RemainingMilliseconds =
-            (Target - Now.QuadPart) * 1000 / Frequency.QuadPart;
-        if(RemainingMilliseconds > 1)
-        {
-            Sleep(static_cast<DWORD>(RemainingMilliseconds - 1));
-        }
-        else
-        {
-            SwitchToThread();
-        }
-        QueryPerformanceCounter(&Now);
-    } while(Now.QuadPart < Target);
-
-    NextDeadline.QuadPart = Target + Interval;
+    // Skip periods elapsed while decoding or blocked.
+    nextDeadline = cxbx::d3d::NextPresentDeadline(now, nextDeadline, interval);
 }
 
 // ******************************************************************
@@ -14132,8 +14091,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EnableOverlay(
         g_dwOverlayFrameH = 0;
         g_OverlayFrameGeneration.store(0, std::memory_order_relaxed);
         g_OverlayAwaitingSwap.store(false, std::memory_order_relaxed);
-        g_NextOverlayUpdate.QuadPart = 0;
-        g_NextSwapPresent.QuadPart = 0;
+        g_NextOverlayUpdate = 0;
+        g_NextSwapPresent = 0;
     }
 
     EmuSwapFS(); // XBox FS

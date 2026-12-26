@@ -1,8 +1,10 @@
 #define POINTER_64 __ptr64
 #include "framebuffer_dump.h"
-#include "detached_thread.h"
+#include "core/detached_thread.h"
 #include "../runtime/runtime_options.h"
 
+#include "core/framebuffer_bitmap.h"
+#include <windows.h>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -19,37 +21,15 @@ const void* surface = nullptr;
 bool running = false;
 unsigned nextDump = 0;
 
-bool WriteBitmap(const char* path, const unsigned char* pixels)
+void Dump(void*)
 {
-    FILE* file = nullptr;
-    if(fopen_s(&file, path, "wb") != 0)
-        return false;
-
-    BITMAPFILEHEADER header{};
-    BITMAPINFOHEADER info{};
-    header.bfType = 0x4D42;
-    header.bfOffBits = sizeof(header) + sizeof(info);
-    header.bfSize = header.bfOffBits + FramebufferBytes;
-    info.biSize = sizeof(info);
-    info.biWidth = FramebufferWidth;
-    info.biHeight = -FramebufferHeight;
-    info.biPlanes = 1;
-    info.biBitCount = 32;
-    const bool written = std::fwrite(&header, sizeof(header), 1, file) == 1 &&
-                         std::fwrite(&info, sizeof(info), 1, file) == 1 &&
-                         std::fwrite(pixels, FramebufferBytes, 1, file) == 1;
-    return std::fclose(file) == 0 && written;
-}
-
-DWORD WINAPI Dump(void*)
-{
-    char directory[MAX_PATH]{};
-    const DWORD length = GetTempPathA(sizeof(directory), directory);
+    std::error_code error;
+    const auto directory = std::filesystem::temp_directory_path(error);
     std::unique_ptr<unsigned char[]> pixels(new(std::nothrow) unsigned char[FramebufferBytes]);
     const unsigned budget = runtime::ScanoutDumpBudget();
-    while(length && length < sizeof(directory) && pixels)
+    while(!error && pixels)
     {
-        Sleep(3000);
+        std::this_thread::sleep_for(std::chrono::seconds(3));
         unsigned index;
         ULONG_PTR address;
         bool copied;
@@ -58,7 +38,7 @@ DWORD WINAPI Dump(void*)
             if(!surface)
             {
                 running = false;
-                return 0;
+                return;
             }
             address = reinterpret_cast<ULONG_PTR>(surface);
             index = nextDump++;
@@ -67,10 +47,11 @@ DWORD WINAPI Dump(void*)
         }
         if(copied)
         {
-            char path[MAX_PATH + 32];
-            std::snprintf(path, sizeof(path), "%scxbx_frame%u.bmp", directory, index);
-            if(WriteBitmap(path, pixels.get()))
-                std::printf("EmuKrnl: dumped framebuffer 0x%.08lX -> %s\n", static_cast<ULONG>(address), path);
+            const auto path = directory / ("cxbx_frame" + std::to_string(index) + ".bmp");
+            if(display::WriteBitmap(path, { pixels.get(), FramebufferBytes }, FramebufferWidth, FramebufferHeight, display::RowOrder::TopDown))
+            {
+                std::printf("EmuKrnl: dumped framebuffer 0x%.08lX -> %ls\n", static_cast<ULONG>(address), path.c_str());
+            }
         }
         if(index + 1 == budget)
             break;
@@ -78,7 +59,7 @@ DWORD WINAPI Dump(void*)
     const std::lock_guard lock(surfaceMutex);
     running = false;
     surface = nullptr;
-    return 0;
+    return;
 }
 } // namespace
 
@@ -91,7 +72,7 @@ void TrackFramebuffer(const void* address, unsigned bytes)
         return;
     if(!running && !platform::StartDetachedThread(Dump))
     {
-        std::printf("EmuKrnl: could not start framebuffer dump (error %lu)\n", GetLastError());
+        std::printf("EmuKrnl: could not start framebuffer dump\n");
         return;
     }
     running = true;

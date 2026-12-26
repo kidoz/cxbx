@@ -98,7 +98,7 @@ namespace NtDll
 #include "system_memory_reservation.h"
 #include "image_alias.h"
 #include "shared_runtime_state.h"
-#include "detached_thread.h"
+#include "core/detached_thread.h"
 #include "framebuffer_dump.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -4863,9 +4863,8 @@ static void EmuStartKernelWorker(volatile LONG& started, LPTHREAD_START_ROUTINE 
 
     if(!cxbx::platform::StartDetachedThread(routine))
     {
-        const DWORD error = GetLastError();
         InterlockedExchange(&started, 0);
-        EmuWarning("Could not start %s thread (error %lu)", name, error);
+        EmuWarning("Could not start %s thread", name);
         return;
     }
     printf("EmuKrnl (0x%lX): started %s thread.\n", GetCurrentThreadId(), name);

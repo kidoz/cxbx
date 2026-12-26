@@ -15,6 +15,9 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <string>
 #include <cwchar>
 #include <memory>
 #include <new>
@@ -92,16 +95,15 @@ struct PresentDpiScope
 // when a stalled title resumes between two log samples.
 void RecordPresentProgress()
 {
-    static const bool enabled = GetEnvironmentVariableA("CXBX_PRESENT_STATS", nullptr, 0) != 0;
+    static const bool enabled = std::getenv("CXBX_PRESENT_STATS") != nullptr;
     if(!enabled)
     {
         return;
     }
-    static ULONGLONG count = 0;
-    static ULONGLONG previous = 0;
-    static ULONGLONG lastReport = 0;
-    static ULONGLONG longest = 0;
-    const ULONGLONG now = GetTickCount64();
+    static unsigned long long count = 0, previous = 0, lastReport = 0, longest = 0;
+    const auto now = static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                         std::chrono::steady_clock::now().time_since_epoch())
+                                                         .count());
     if(count != 0 && now - previous > longest)
     {
         longest = now - previous;
@@ -127,15 +129,13 @@ void CaptureVisualFrame(const void* pixels, unsigned int width,
     const unsigned int current = frame++;
     HostInput::inputSwapClock.Publish(frame);
     RecordPresentProgress();
-    static char selection[768] = {};
-    static const DWORD length = GetEnvironmentVariableA(
-        "CXBX_VISUAL_FRAMES", selection, sizeof(selection));
-    if(length == 0 || length >= sizeof(selection))
+    static const std::string selection = []
     {
-        return;
-    }
-    static const char* next = selection;
-    const char* end = selection + length;
+        const auto* frames = std::getenv("CXBX_VISUAL_FRAMES");
+        return frames && std::strlen(frames) < 768 ? frames : "";
+    }();
+    static const char* next = selection.data();
+    const char* end = selection.data() + selection.size();
     if(next == end)
     {
         return;

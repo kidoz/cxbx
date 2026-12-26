@@ -1,10 +1,12 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "display_interrupt.h"
-#include "detached_thread.h"
+#include "core/detached_thread.h"
+#include "core/display_clock.h"
 #include "../runtime/runtime_options.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 
 // ---------------------------------------------------------------------------
@@ -26,10 +28,8 @@ static bool g_EmuVblankThreadStarted = false;
 
 bool EmuNativeVblankEnabled()
 {
-    char value[8] = {};
-    return GetEnvironmentVariableA("CXBX_ENABLE_VBLANK", value, sizeof(value)) != 0
-               ? value[0] != '0'
-               : cxbx::runtime::Current().profile.nativeVblank;
+    const auto* value = std::getenv("CXBX_ENABLE_VBLANK");
+    return value && *value ? *value != '0' : cxbx::runtime::Current().profile.nativeVblank;
 }
 
 extern "C" void EmuD3DVerticalBlankTick();
@@ -48,15 +48,7 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
     {
         // Align to the same 60 Hz clock as GetDisplayFieldStatus. If a
         // callback runs long, skip elapsed periods without a catch-up burst.
-        auto now = GetTickCount64();
-        const auto next = ((now * 60 / 1000 + 1) * 1000 + 59) / 60;
-        // Sleep can return before the tick counter reaches the boundary.
-        // A swap notification must arrive on a new display field.
-        do
-        {
-            Sleep(static_cast<DWORD>(next - now));
-            now = GetTickCount64();
-        } while(now < next);
+        std::this_thread::sleep_until(cxbx::display::NextField(cxbx::display::Clock::now()));
         EmuD3DVerticalBlankTick();
         if(!nativeInterrupts)
         {
@@ -118,7 +110,7 @@ extern "C" void EmuStartVblankThread()
 
     if(!cxbx::platform::StartDetachedThread(EmuVblankThread))
     {
-        EmuWarning("Could not start vertical blank delivery (error %lu)", GetLastError());
+        EmuWarning("Could not start vertical blank delivery");
         return;
     }
     g_EmuVblankThreadStarted = true;

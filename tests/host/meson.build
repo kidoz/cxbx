@@ -5,6 +5,18 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-detached-thread' : executable('host_detached_thread_test', 'detached_thread.cpp',
+    dependencies : thread_dep, include_directories : cxbx_public_inc),
+  'host-guest-file-path' : executable('host_guest_file_path_test', 'guest_file_path.cpp',
+    include_directories : kernel_inc),
+  'host-console-settings' : executable('host_console_settings_test', 'console_settings.cpp',
+    dependencies : cxbx_console_settings_dep),
+  'host-title-profiles' : executable('host_title_profiles_test', 'title_profiles.cpp',
+    dependencies : cxbx_runtime_options_dep),
+  'host-usb-gamepad' : executable('host_usb_gamepad', 'usb_gamepad.cpp', include_directories : cxbx_public_inc),
+  'host-nv2a-presentation' : executable('host_presentation_test', 'nv2a_presentation.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
+    dependencies : cxbx_nv2a_presentation_dep),
   'host-apu-output' : executable('host_apu_output_test', 'apu_output.cpp', dependencies : cxbx_apu_output_dep),
   'host-audio-poller' : executable('host_audio_poller_test', 'audio_poller.cpp',
     dependencies : thread_dep, include_directories : cxbx_public_inc),
@@ -123,18 +135,9 @@ else
   test('host-image-alias', host_image_alias_test)
 endif
 
-host_detached_thread_test = executable('host_detached_thread_test',
-  'detached_thread.cpp',
-  include_directories : cxbx_public_inc,
-  install : false)
-if build_host_asan
-  test('host-detached-thread', host_detached_thread_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-detached-thread', host_detached_thread_test)
-endif
-
 host_guest_drives_test = executable('host_guest_drives_test',
   'guest_drives.cpp', '../../src/cxbx/src/hle/kernel/file_handles.cpp',
+  dependencies : cxbx_guest_layout_dep,
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
   install : false)
 guest_drives_args = [files('run_guest_drives.py'), host_guest_drives_test]
@@ -153,34 +156,6 @@ if build_host_asan
   test('host-guest-thread-state', host_guest_thread_state_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
 else
   test('host-guest-thread-state', host_guest_thread_state_test)
-endif
-
-host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
-  include_directories : [cxbx_public_inc, include_directories('../../src/cxbx/src/hle/runtime')],
-  install : false)
-if build_host_asan
-  test('host-title-profiles', host_title_profiles_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-title-profiles', host_title_profiles_test)
-endif
-
-host_usb_gamepad = executable('host_usb_gamepad', 'usb_gamepad.cpp',
-  include_directories : cxbx_public_inc, install : false)
-if build_host_asan
-  test('host-usb-gamepad', host_usb_gamepad,
-    env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-usb-gamepad', host_usb_gamepad)
-endif
-
-host_presentation_test = executable('host_presentation_test', 'nv2a_presentation.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
-  dependencies : cxbx_nv2a_presentation_dep, install : false)
-if build_host_asan
-  test('host-nv2a-presentation', host_presentation_test,
-    env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-nv2a-presentation', host_presentation_test)
 endif
 
 host_nv2a_device_state_test = executable(
@@ -284,23 +259,6 @@ host_xbe_logo_test = executable(
   install : false,
 )
 
-# Guest file-path translation and containment for NtCreateFile.
-host_guest_file_path_test = executable(
-  'host_guest_file_path_test',
-  'guest_file_path.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
-  install : false,
-)
-
-# The console's non-volatile settings store behind ExQueryNonVolatileSetting
-# and ExSaveNonVolatileSetting.
-host_console_settings_test = executable(
-  'host_console_settings_test',
-  'console_settings.cpp',
-  dependencies : cxbx_console_settings_dep,
-  install : false,
-)
-
 # What the kernel reports about the console through XboxHardwareInfo.
 host_console_hardware_info_test = executable(
   'host_console_hardware_info_test',
@@ -329,20 +287,6 @@ if build_host_asan
   test(
     'host-pci-config-space',
     host_pci_config_space_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-guest-file-path',
-    host_guest_file_path_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-console-settings',
-    host_console_settings_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -589,9 +533,7 @@ if build_host_asan
 else
   test('host-d3d-native-device', host_native_device_test)
   test('host-pci-config-space', host_pci_config_space_test)
-  test('host-guest-file-path', host_guest_file_path_test)
   test('host-xbe-logo', host_xbe_logo_test)
-  test('host-console-settings', host_console_settings_test)
   test('host-console-hardware-info', host_console_hardware_info_test)
   test('host-nv2a-device-state', host_nv2a_device_state_test)
   test('host-nv2a-pfifo', host_nv2a_pfifo_test)

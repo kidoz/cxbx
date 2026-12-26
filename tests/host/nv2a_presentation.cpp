@@ -210,7 +210,7 @@ int main()
     presenter.RememberResolve(scene, base);
     if(presenter.TakeResolve(scene, base + 4) || presenter.TakeResolve(scene, base))
         return 18;
-    std::vector<unsigned long> aa(1280 * 480), output(640 * 480);
+    std::vector<Address> aa(1280 * 480), output(640 * 480);
     aa[640] = 123;
     if(!MatchesResolvedRows(aa.data(), output.data()))
         return 19;

@@ -105,6 +105,36 @@ cxbx_apu_output_dep = declare_dependency(
   dependencies : [cxbx_audio_buffers_dep, cxbx_xbox_adpcm_dep],
 )
 
+cxbx_console_settings = static_library(
+  'cxbx_console_settings',
+  'src/hw/console_settings.cpp',
+  'src/hw/console_smbus.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_console_settings_dep = declare_dependency(
+  link_with : cxbx_console_settings,
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_nv2a_presentation = static_library(
+  'cxbx_nv2a_presentation',
+  'src/hle/runtime/nv2a_presentation.cpp',
+  include_directories : cxbx_public_inc,
+)
+cxbx_nv2a_presentation_dep = declare_dependency(
+  link_with : cxbx_nv2a_presentation,
+  include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')],
+)
+
+cxbx_guest_layout = static_library('cxbx_guest_layout', 'src/hle/kernel/guest_drive_layout.cpp')
+cxbx_guest_layout_dep = declare_dependency(link_with : cxbx_guest_layout, include_directories : kernel_inc)
+
+cxbx_runtime_options = static_library('cxbx_runtime_options', 'src/hle/runtime/runtime_options.cpp',
+  include_directories : cxbx_public_inc)
+cxbx_runtime_options_dep = declare_dependency(link_with : cxbx_runtime_options,
+  include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')])
+
 if portable_host_only
   subdir_done()
 endif
@@ -153,18 +183,6 @@ cxbx_pci_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
-cxbx_console_settings = static_library(
-  'cxbx_console_settings',
-  'src/hw/console_settings.cpp',
-  'src/hw/console_smbus.cpp',
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_console_settings_dep = declare_dependency(
-  link_with : cxbx_console_settings,
-  include_directories : cxbx_public_inc,
-)
-
 # All PGRAPH method/state decoders share identical compile settings (cxbx_public_inc
 # only, no special args) and have no external-name collisions: helpers live in
 # anonymous namespaces and each file exposes uniquely-named cxbx::nv2a::Apply*
@@ -191,16 +209,6 @@ cxbx_nv2a_pgraph_state = static_library(
 cxbx_nv2a_pgraph_state_dep = declare_dependency(
   link_with : cxbx_nv2a_pgraph_state,
   include_directories : cxbx_public_inc,
-)
-
-cxbx_nv2a_presentation = static_library(
-  'cxbx_nv2a_presentation',
-  'src/hle/runtime/nv2a_presentation.cpp',
-  include_directories : cxbx_public_inc,
-)
-cxbx_nv2a_presentation_dep = declare_dependency(
-  link_with : cxbx_nv2a_presentation,
-  include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')],
 )
 
 cxbx_vsh_private_inc = include_directories('src/hw/nv2a/vsh')
@@ -548,7 +556,7 @@ cxbx_hle_kernel = static_library(
 )
 
 cxbx_hle_kernel_dep = declare_dependency(
-  link_whole : cxbx_hle_kernel,
+  link_whole : [cxbx_hle_kernel, cxbx_guest_layout],
   dependencies : [
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_pci_dep.partial_dependency(links : true),
@@ -791,7 +799,6 @@ cxbx_hle_runtime = static_library(
   'src/hle/runtime/x86_memory_operand.cpp',
   'src/hle/runtime/physical_map.cpp',
   'src/hle/runtime/nv2a_gpu_trace.cpp',
-  'src/hle/runtime/runtime_options.cpp',
   'src/hle/runtime/runtime_log.cpp',
   'src/hle/runtime/usb_ohci.cpp',
   include_directories : openxdk_inc,
@@ -814,7 +821,7 @@ cxbx_hle_runtime = static_library(
 )
 
 cxbx_hle_runtime_dep = declare_dependency(
-  link_whole : cxbx_hle_runtime,
+  link_whole : [cxbx_hle_runtime, cxbx_runtime_options],
   dependencies : [
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_d3d8_dep.partial_dependency(link_args : true, links : true),
