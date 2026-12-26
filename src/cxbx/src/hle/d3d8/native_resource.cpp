@@ -162,7 +162,7 @@ UINT ResolveLevelCount(UINT requestedLevels, UINT width, UINT height, UINT depth
 
 bool LevelImage::EnsureStorage()
 {
-    if(!bytes.empty())
+    if(!storage.empty())
     {
         return true;
     }
@@ -170,15 +170,20 @@ bool LevelImage::EnsureStorage()
     {
         return false;
     }
-    const std::size_t total =
-        static_cast<std::size_t>(slicePitch) * (depth == 0 ? 1 : depth);
+    const std::size_t slices = depth == 0 ? 1 : depth;
+    if(slicePitch <= 0 ||
+       static_cast<std::size_t>(slicePitch) > (std::numeric_limits<std::size_t>::max)() / slices)
+    {
+        return false;
+    }
+    const std::size_t total = static_cast<std::size_t>(slicePitch) * slices;
     try
     {
-        bytes.assign(total, 0);
+        storage.resize(1 + (total - 1) / sizeof(StorageBlock));
     }
     catch(...)
     {
-        bytes.clear();
+        storage.clear();
         return false;
     }
     return true;

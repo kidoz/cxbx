@@ -251,6 +251,8 @@ DWORD SurfaceTexel(IDirect3DSurface8* surface, UINT x, UINT y, bool write, DWORD
         Check(false, "surface LockRect");
         return 0xDEADBEEF;
     }
+    Check(reinterpret_cast<std::uintptr_t>(locked.pBits) % 16 == 0,
+          "full surface locks support aligned SIMD stores");
     void* address = static_cast<std::uint8_t*>(locked.pBits) + y * locked.Pitch + x * 4;
     if(write)
     {
@@ -591,6 +593,8 @@ void TestTextureLocks(Device* device)
     Check(description.Width == 32 && description.Height == 16, "level 1 is half size");
     CheckHr(texture->LockRect(1, &locked, nullptr, 0), D3D_OK, "LockRect level 1");
     Check(locked.Pitch == 128 && locked.pBits != base, "level 1 has its own storage");
+    Check(reinterpret_cast<std::uintptr_t>(locked.pBits) % 16 == 0,
+          "the 32 by 16 mip is aligned for streaming writes");
     texture->UnlockRect(1);
 
     // A level surface shares the level's storage and outlives its texture.
@@ -624,6 +628,13 @@ void TestTextureLocks(Device* device)
     {
         CheckHr(narrow->LockRect(0, &locked, nullptr, 0), D3D_OK, "LockRect L8");
         Check(locked.Pitch == 4, "a 3-wide 8-bit level locks with pitch 4");
+        auto* narrowBase = static_cast<std::uint8_t*>(locked.pBits);
+        Check(reinterpret_cast<std::uintptr_t>(narrowBase) % 16 == 0,
+              "small levels also have aligned storage");
+        narrow->UnlockRect(0);
+        const RECT pixel = { 1, 1, 2, 2 };
+        CheckHr(narrow->LockRect(0, &locked, &pixel, 0), D3D_OK, "LockRect L8 subrectangle");
+        Check(locked.pBits == narrowBase + 5, "a subrectangle keeps its exact byte offset");
         narrow->UnlockRect(0);
         narrow->Release();
     }

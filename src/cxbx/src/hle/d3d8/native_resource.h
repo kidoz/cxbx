@@ -122,7 +122,13 @@ struct LevelImage
     INT pitch = 0;      // bytes between rows
     INT slicePitch = 0; // bytes between slices (volumes)
     std::atomic<UINT> locks{ 0 };
-    std::vector<std::uint8_t> bytes;
+    // Guest code can issue MOVNTPS directly into a full level lock.
+    // Align the allocation, leaving row pitches and subrect offsets intact.
+    struct alignas(16) StorageBlock
+    {
+        std::uint8_t data[16];
+    };
+    std::vector<StorageBlock> storage;
 
     // Sizes and allocates the storage on the first call. False when the
     // format has no CPU layout.
@@ -133,7 +139,7 @@ struct LevelImage
 
     void* Bytes()
     {
-        return bytes.data();
+        return storage.data();
     }
 };
 
