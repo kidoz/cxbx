@@ -129,6 +129,18 @@ class InputReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compatibility.scenarios(self.plan, replay_input=self.batch)
 
+    def test_selected_replay_reads_only_selected_recording(self) -> None:
+        self.plan.write_text(
+            self.plan.read_text() + '[[scenario]]\nname="other"\nxbe="other.xbe"\n'
+        )
+        batch = json.loads(self.batch.read_bytes())
+        batch["attempts"].append({"name": "other", "attempt": 1, "status": "error"})
+        self.batch.write_text(json.dumps(batch))
+        plan = compatibility.read_plan(self.plan, ["game"])
+        (row,) = compatibility.scenarios(plan, replay_input=self.batch)
+        self.assertEqual(row["repeat"], 3)
+        self.assertEqual(row["polls"], [[0, 0], [1, 104], [2, 121]])
+
     def test_visual_replay_uses_the_same_swap_schedule(self) -> None:
         (timed,) = compatibility.scenarios(self.plan, swap_input=True)
         self.plan.write_text(

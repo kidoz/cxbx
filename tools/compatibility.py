@@ -66,24 +66,66 @@ def recorded_input(
     return recorded
 
 
+@dataclass
+class Plan:
+    path: Path
+    entries: list[Row]
+    omitted: tuple[str, ...]
+
+
+def read_plan(path: Path, only: list[str] | None = None) -> Plan:
+    """Resolve names before accessing any XBE, controller or saved run."""
+    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    if set(data) != {"scenario"} or not isinstance(data["scenario"], list) or not data["scenario"]:
+        raise ValueError("expected [[scenario]] entries")
+    names: set[str] = set()
+    entries = []
+    omitted = []
+    selected = set(only or [])
+    for entry in data["scenario"]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in names:
+            raise ValueError("scenario names must be nonempty and unique")
+        names.add(name)
+        if selected and name not in selected:
+            omitted.append(name)
+            continue
+        seconds = entry.setdefault("seconds", 30)
+        repeat = entry.setdefault("repeat", 1)
+        if (
+            type(seconds) not in (int, float)
+            or not math.isfinite(seconds)
+            or not 0 < seconds <= 86400
+            or type(repeat) is not int
+            or not 1 <= repeat <= 100
+        ):
+            raise ValueError(f"{name}: invalid seconds or repeat count")
+        entries.append(entry)
+    if unknown := selected - names:
+        raise ValueError(f"unknown scenarios: {sorted(unknown)}")
+    return Plan(path, entries, tuple(omitted))
+
+
 def scenarios(
-    path: Path,
+    path: Path | Plan,
     *,
     record_input: bool = False,
     replay_input: Path | None = None,
     swap_input: bool = False,
 ) -> list[Row]:
-    data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    if set(data) != {"scenario"} or not isinstance(data["scenario"], list) or not data["scenario"]:
-        raise ValueError("expected [[scenario]] entries")
+    plan = read_plan(path) if isinstance(path, Path) else path
     recordings = {}
     if replay_input:
         recordings = baseline_paths(
-            [{"name": s["name"], "repeat": 1} for s in data["scenario"]], replay_input, None
+            [{"name": s["name"], "repeat": 1} for s in plan.entries],
+            replay_input,
+            None,
+            omitted=plan.omitted,
         )
     rows: list[Row] = []
-    for s in data["scenario"]:
-        if not isinstance(s, dict) or set(s) - {
+    for entry in plan.entries:
+        s = entry.copy()
+        if set(s) - {
             "name",
             "xbe",
             "seconds",
@@ -116,9 +158,7 @@ def scenarios(
         }:
             raise ValueError("unknown scenario option")
         name = s["name"]
-        if not isinstance(name, str) or not name.strip() or any(name == r["name"] for r in rows):
-            raise ValueError("scenario names must be nonempty and unique")
-        xbe = (path.parent / s["xbe"]).resolve()
+        xbe = (plan.path.parent / s["xbe"]).resolve()
         if xbe.suffix.lower() != ".xbe" or not xbe.is_file():
             raise ValueError(f"{name}: missing XBE {xbe}")
         if "title_id" in s:
@@ -132,24 +172,13 @@ def scenarios(
         if "controller" in s:
             if "input" in s or "poll_input" in s:
                 raise ValueError("controller cannot be combined with inline input")
-            recording = path.parent / s["controller"]
-            pad = tomllib.loads(recording.read_text(encoding="utf-8-sig"))
-            if set(pad) != {"poll_input"}:
-                raise ValueError(f"{name}: expected a poll_input recording")
-            s["poll_input"] = pad["poll_input"]
-        seconds = s.get("seconds", 30)
+            recording = plan.path.parent / s["controller"]
+            s["poll_input"] = run_title.read_controller(recording)
+        seconds = s["seconds"]
         shots = s.get("shots", 0)
-        repeat = s.get("repeat", 1)
-        if (
-            type(seconds) not in (int, float)
-            or not math.isfinite(seconds)
-            or not 0 < seconds <= 86400
-            or type(shots) is not int
-            or not 0 <= shots <= 10000
-            or type(repeat) is not int
-            or not 1 <= repeat <= 100
-        ):
-            raise ValueError(f"{name}: invalid seconds, shots or repeat count")
+        repeat = s["repeat"]
+        if type(shots) is not int or not 0 <= shots <= 10000:
+            raise ValueError(f"{name}: invalid shots")
         for flag in ("performance", "no_title_profile", "compact_mmio", "record_pad"):
             if type(s.get(flag, False)) is not bool:
                 raise ValueError(f"{name}: {flag} must be a boolean")
@@ -171,6 +200,7 @@ def scenarios(
             for k, v in env.items()
         ):
             raise ValueError("env must be a table of uppercase CXBX_ strings")
+        env = env.copy()
         if {
             "CXBX_INPUT_STATE_SEQUENCE",
             "CXBX_INPUT_POLL_SEQUENCE",
@@ -287,7 +317,7 @@ def scenarios(
                 raise ValueError("use audio checks separately from performance or partial traces")
             for key, value in s["audio"].items():
                 if key == "tones":
-                    value = (path.parent / value).resolve()
+                    value = (plan.path.parent / value).resolve()
                     audio_regression.tones(value)
                 argv.extend(["--audio-" + key.replace("_", "-"), str(value)])
         if "CXBX_VISUAL_FRAMES" in env or "CXBX_RECORD_PAD" in env:
@@ -501,22 +531,28 @@ def aggregate(attempts: list[Row]) -> dict[str, Row]:
 
 
 def baseline_paths(
-    rows: list[Row], baseline: Path, fix_target: str | None, *, recoveries: set[str] | None = None
+    rows: list[Row],
+    baseline: Path,
+    fix_target: str | None,
+    *,
+    recoveries: set[str] | None = None,
+    omitted: tuple[str, ...] = (),
 ) -> dict[tuple[str, int], Path]:
     reference = json.loads(baseline.read_bytes())
     if reference.get("schema_version") != 1 or not isinstance(reference.get("attempts"), list):
         raise ValueError("invalid baseline batch")
     expected = {(r["name"], n) for r in rows for n in range(1, r["repeat"] + 1)}
+    attempts = [a for a in reference["attempts"] if a["name"] not in omitted]
     if recoveries is not None:
         # A mix of passing and failing baseline attempts cannot prove a recovery.
         eligible = {r["name"] for r in rows if r["checkpoints"] and not r["performance"]}
         recoveries.update(
             item["name"]
-            for item in reference["attempts"]
+            for item in attempts
             if item["status"] == "fail" and item["name"] in eligible
         )
     paths = {}
-    for item in reference["attempts"]:
+    for item in attempts:
         name, number = item["name"], item["attempt"]
         key = (name, number)
         if type(number) is not int or key not in expected or key in paths:
@@ -559,11 +595,16 @@ def execute(
     analyze: bool = False,
     dashboard: bool = False,
     report_changes: bool = False,
+    omitted: tuple[str, ...] = (),
 ) -> int:
     recovered_targets: set[str] = set()
     prior = (
         baseline_paths(
-            rows, baseline, fix_target, recoveries=recovered_targets if report_changes else None
+            rows,
+            baseline,
+            fix_target,
+            recoveries=recovered_targets if report_changes else None,
+            omitted=omitted,
         )
         if baseline
         else {}
@@ -571,6 +612,8 @@ def execute(
     if fix_target is not None:
         recovered_targets.add(fix_target)
     print(folder / "batch.json")
+    if omitted:
+        print(f"Focused run, scenarios omitted = {len(omitted)}")
     attempts: list[Row] = []
     for row in rows:
         reference: Row | None = None
@@ -729,6 +772,8 @@ def execute(
                 "attempts": attempts,
                 "scenarios": aggregate(attempts),
             }
+            if omitted:
+                batch["omitted_scenarios"] = omitted
             (folder / "batch.json").write_text(
                 json.dumps(batch, indent=2) + "\n",
                 encoding="utf-8",
@@ -752,7 +797,14 @@ def main() -> int:
     ap.add_argument("plan", type=Path)
     ap.add_argument("--out", type=Path, default=Path(__file__).parent / "run")
     ap.add_argument("--exe", type=Path)
-    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--only", action="append", metavar="NAME", help="select an exact scenario name (repeatable)"
+    )
+    preview = ap.add_mutually_exclusive_group()
+    preview.add_argument("--dry-run", action="store_true")
+    preview.add_argument(
+        "--list", action="store_true", help="list scheduled attempts and deadlines without assets"
+    )
     controller = ap.add_mutually_exclusive_group()
     controller.add_argument(
         "--swap-input",
@@ -789,8 +841,22 @@ def main() -> int:
     ap.add_argument("--max-slowdown", type=float, metavar="PERCENT")
     args = ap.parse_args()
     try:
+        plan = read_plan(args.plan.resolve(), args.only)
+        if args.list:
+            attempts = 0
+            seconds = 0.0
+            for entry in plan.entries:
+                repeat = 1 if args.record_input else entry["repeat"]
+                attempts += repeat
+                seconds += repeat * entry["seconds"]
+                print(f"{entry['name']}  {repeat} x {entry['seconds']:g}s")
+            print(
+                f"Attempts = {attempts}, scheduled = {seconds:g}s, "
+                f"scenarios omitted = {len(plan.omitted)}"
+            )
+            return 0
         rows = scenarios(
-            args.plan.resolve(),
+            plan,
             record_input=args.record_input,
             replay_input=args.replay_input,
             swap_input=args.swap_input,
@@ -828,6 +894,7 @@ def main() -> int:
                     args.baseline,
                     args.fix_target,
                     recoveries=set() if args.report_against else None,
+                    omitted=plan.omitted,
                 )
             root = tool_config.repo_root()
             sdk_env = os.environ.get("CXBX_XDK_ROOT") or os.environ.get("CXBX_XDK")
@@ -849,11 +916,10 @@ def main() -> int:
                     root / "build-xsdb/projects/cli/Release/XbSymbolDatabaseCLI.exe"
                 ).is_file(),
             }
-            print(
-                json.dumps(
-                    {"exe": str(exe), "capabilities": capabilities, "scenarios": rows}, indent=2
-                )
-            )
+            preview_data: Row = {"exe": str(exe), "capabilities": capabilities, "scenarios": rows}
+            if plan.omitted:
+                preview_data["omitted_scenarios"] = plan.omitted
+            print(json.dumps(preview_data, indent=2))
             return 0
         args.out.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix="batch-", dir=args.out))
@@ -867,6 +933,7 @@ def main() -> int:
             analyze=args.diagnose,
             dashboard=args.dashboard,
             report_changes=bool(args.report_against),
+            omitted=plan.omitted,
         )
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as exc:
         print(f"compatibility: {exc}", file=sys.stderr)

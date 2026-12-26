@@ -82,6 +82,57 @@ class CrossTitleTests(unittest.TestCase):
     def candidate(self) -> tuple[int, Path]:
         return self.batch("after", "--baseline", str(self.baseline), "--fix-target", "target")
 
+    def test_list_needs_only_plan_and_counts_selected_deadlines(self) -> None:
+        self.exe.unlink()
+        (self.root / "control.xbe").unlink()
+        with patch("builtins.print") as output:
+            self.assertEqual(self.batch("list", "--list", "--only", "control")[0], 0)
+            output.assert_any_call("control  2 x 30s")
+            output.assert_called_with("Attempts = 2, scheduled = 60s, scenarios omitted = 1")
+        self.assertEqual(self.launches, [])
+
+    def test_only_uses_full_baseline_and_marks_partial_coverage(self) -> None:
+        (self.root / "target.xbe").unlink()
+        code, batch = self.batch(
+            "focused", "--baseline", str(self.baseline), "--only", "control", "--dashboard"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.launches, ["control", "control"])
+        report = json.loads(batch.read_bytes())
+        self.assertEqual(report["omitted_scenarios"], ["target"])
+        self.assertEqual(report["scenarios"]["control"]["change"], "unchanged")
+        self.assertIn(
+            "Omitted target", batch.with_name("dashboard.html").read_text(encoding="utf-8")
+        )
+        self.launches.clear()
+        (self.root / "target.xbe").touch()
+        self.assertEqual(self.batch("full", "--baseline", str(batch))[0], 2)
+        self.assertEqual(self.launches, [])
+
+    def test_focus_preserves_plan_order_and_requires_fix_control(self) -> None:
+        self.plan.write_text(
+            self.plan.read_text() + '[[scenario]]\nname="other"\nxbe="other.xbe"\n'
+        )
+        args = ("--baseline", str(self.baseline), "--fix-target", "target", "--only", "target")
+        self.assertEqual(self.batch("alone", *args)[0], 2)
+        self.assertEqual(self.launches, [])
+        self.assertEqual(self.batch("pair", "--only", "control", *args)[0], 0)
+        self.assertEqual(self.launches, ["target", "target", "control", "control"])
+
+    def test_only_rejects_bad_names_and_incomplete_evidence_before_launch(self) -> None:
+        args = ("--only", "control")
+        self.assertEqual(self.batch("typo", *args, "--only", "missing")[0], 2)
+        baseline = json.loads(self.baseline.read_bytes())
+        attempts = baseline["attempts"]
+        other = dict(attempts[-1], name="other")
+        for invalid in (attempts[:-1], [*attempts, attempts[-1]], [*attempts, other]):
+            baseline["attempts"] = invalid
+            self.baseline.write_text(json.dumps(baseline))
+            self.assertEqual(self.batch("bad", *args, "--baseline", str(self.baseline))[0], 2)
+        self.plan.write_text(self.plan.read_text() + '[[scenario]]\nname="target"\n')
+        self.assertEqual(self.batch("duplicate", *args)[0], 2)
+        self.assertEqual(self.launches, [])
+
     def test_overlap_check_requires_process_audio(self) -> None:
         plan = (
             '[[scenario]]\nname="target"\nxbe="target.xbe"\nexpect="deadline"\n'

@@ -266,6 +266,9 @@ def write(folder: Path, batch: Row) -> None:
                 f"<li><strong>{escape(name)}</strong> · {escape(group['change'])}{detail}</li>"
             )
     overview = f"<h2>Changes by scenario</h2><ul>{changes}</ul>" if changes else ""
+    if omitted := batch.get("omitted_scenarios"):
+        skipped = ", ".join(escape(name) for name in omitted)
+        overview = f'<p class="warn">Focused run. Omitted {skipped}.</p>' + overview
     (folder / "dashboard.html").write_text(
         HEAD
         + f"""
