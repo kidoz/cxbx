@@ -1,0 +1,14 @@
+#suite xbox-conformance v1
+#probe kernel_hardware_info
+CHK hw.flags.kernel_file PASS
+CHK hw.flags.loader_byte_at_least_80 PASS
+CHK hw.flags.loader_byte_90 PASS
+CHK hw.flags.framebuffer_config PASS
+CHK hw.flags.no_usb_hub PASS
+CHK hw.flags.not_debug PASS
+CHK hw.flags PASS
+CHK hw.gpu_revision PASS
+CHK hw.mcp_revision PASS
+CHK hw.mcp_revision.matches_pci PASS
+CHK hw.reserved PASS
+CHK hw.stable PASS

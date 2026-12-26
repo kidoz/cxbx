@@ -71,6 +71,7 @@ namespace NtDll
 #include "core/trace.h"
 #include "core/xbox_memory.h"
 #include "core/system_memory_arena.h"
+#include "hw/console_hardware_info.h"
 #include "hw/console_settings.h"
 #include "hw/console_smbus.h"
 #include "hw/pci_config_space.h"
@@ -12943,9 +12944,12 @@ XBSYSAPI EXPORTNUM(308) xboxkrnl::NTSTATUS NTAPI xboxkrnl::RtlUnicodeStringToAns
 // ******************************************************************
 // * 0x0141 - XboxHardwareInfo
 // ******************************************************************
+// Filled the way the retail kernel fills it at boot; hw/console_hardware_info.h
+// holds the rule and the evidence behind each flag.
 XBSYSAPI EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
-    0,
-    0, 0, 0, 0
+    cxbx::hw::DefaultHardwareInfo().Flags,
+    cxbx::hw::DefaultHardwareInfo().GpuRevision,
+    cxbx::hw::DefaultHardwareInfo().McpRevision, 0, 0
 };
 
 // ******************************************************************

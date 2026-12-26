@@ -206,6 +206,14 @@ host_console_settings_test = executable(
   install : false,
 )
 
+# What the kernel reports about the console through XboxHardwareInfo.
+host_console_hardware_info_test = executable(
+  'host_console_hardware_info_test',
+  'console_hardware_info.cpp',
+  dependencies : cxbx_pci_dep,
+  install : false,
+)
+
 if build_host_asan
   test(
     'host-xbe-logo',
@@ -238,6 +246,13 @@ if build_host_asan
   test(
     'host-console-settings',
     host_console_settings_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
+
+  test(
+    'host-console-hardware-info',
+    host_console_hardware_info_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -528,6 +543,7 @@ else
   test('host-guest-file-path', host_guest_file_path_test)
   test('host-xbe-logo', host_xbe_logo_test)
   test('host-console-settings', host_console_settings_test)
+  test('host-console-hardware-info', host_console_hardware_info_test)
   test('host-nv2a-device-state', host_nv2a_device_state_test)
   test('host-nv2a-pfifo', host_nv2a_pfifo_test)
   test('host-nv2a-pgraph-surface', host_nv2a_pgraph_surface_test)
