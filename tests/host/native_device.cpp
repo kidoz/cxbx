@@ -919,6 +919,104 @@ IDirect3DSurface8* NewPatternSurface(Device* device, UINT width, UINT height, DW
     return surface;
 }
 
+void TestDxt1QuadrantCopy(Device* device)
+{
+    // d3d_registered_texture copies a 32x32 image into the top right of a
+    // 64x64 level. Each of the eight block rows occupies exactly 64 bytes.
+    IDirect3DSurface8* source = nullptr;
+    IDirect3DTexture8* texture = nullptr;
+    IDirect3DSurface8* level = nullptr;
+    CheckHr(device->CreateImageSurface(32, 32, D3DFMT_DXT1, &source), D3D_OK, "DXT1 image");
+    CheckHr(device->CreateTexture(64, 64, 1, 0, D3DFMT_DXT1, D3DPOOL_MANAGED, &texture),
+            D3D_OK, "DXT1 texture");
+    if(texture != nullptr)
+    {
+        CheckHr(texture->GetSurfaceLevel(0, &level), D3D_OK, "DXT1 level");
+    }
+    D3DLOCKED_RECT input = {};
+    if(source != nullptr && level != nullptr &&
+       CheckHr(source->LockRect(&input, nullptr, 0), D3D_OK, "lock DXT1 image"))
+    {
+        std::array<BYTE, 16 * 128> expected = {};
+        if(Check(input.Pitch == 64, "DXT1 image pitch"))
+        {
+            for(int row = 0; row < 8; ++row)
+            {
+                std::memset(static_cast<BYTE*>(input.pBits) + row * 64, row + 1, 64);
+                std::memset(expected.data() + row * 128 + 64, row + 1, 64);
+            }
+        }
+        source->UnlockRect();
+        const RECT rect = { 0, 0, 32, 32 };
+        const POINT offset = { 32, 0 };
+        CheckHr(device->CopyRects(source, &rect, 1, level, &offset), D3D_OK, "DXT1 quadrant copy");
+        D3DLOCKED_RECT output = {};
+        if(CheckHr(texture->LockRect(0, &output, nullptr, 0), D3D_OK, "lock DXT1 texture"))
+        {
+            Check(output.Pitch == 128 && std::memcmp(output.pBits, expected.data(), expected.size()) == 0,
+                  "only the top-right DXT1 quadrant changed, in block-row order");
+            texture->UnlockRect(0);
+        }
+    }
+    Release(level);
+    Release(texture);
+    Release(source);
+}
+
+void TestCompressedCopyRects(Device* device, D3DFORMAT format, UINT blockBytes)
+{
+    // A 10x6 source has three blocks per row and two rows. The last
+    // column and row are partial blocks at the image edge.
+    IDirect3DSurface8* source = nullptr;
+    IDirect3DSurface8* target = nullptr;
+    CheckHr(device->CreateImageSurface(10, 6, format, &source), D3D_OK, "compressed source");
+    CheckHr(device->CreateImageSurface(14, 10, format, &target), D3D_OK, "compressed target");
+    if(source != nullptr && target != nullptr)
+    {
+        D3DLOCKED_RECT input = {};
+        D3DLOCKED_RECT output = {};
+        if(CheckHr(source->LockRect(&input, nullptr, 0), D3D_OK, "lock compressed source"))
+        {
+            auto* src = static_cast<BYTE*>(input.pBits);
+            for(UINT block = 0; block < 6; ++block)
+            {
+                std::memset(src + block * blockBytes, block + 1, blockBytes);
+            }
+            source->UnlockRect();
+        }
+        const POINT offset = { 4, 4 };
+        CheckHr(device->CopyRects(source, nullptr, 0, target, &offset), D3D_OK, "copy compressed mip edge");
+        const RECT aligned = { 4, 0, 8, 4 };
+        CheckHr(device->CopyRects(source, &aligned, 1, target, nullptr), D3D_OK, "copy one compressed block");
+
+        const RECT partial = { 4, 4, 8, 6 };
+        CheckHr(device->CopyRects(source, &partial, 1, target, nullptr), D3DERR_INVALIDCALL,
+                "partial block cannot overwrite an interior row");
+        const POINT unaligned = { 1, 0 };
+        CheckHr(device->CopyRects(source, &aligned, 1, target, &unaligned), D3DERR_INVALIDCALL,
+                "compressed destination must start on a block boundary");
+        const RECT batch[] = { { 0, 0, 4, 4 }, { 1, 0, 5, 4 } };
+        CheckHr(device->CopyRects(source, batch, 2, target, nullptr), D3DERR_INVALIDCALL,
+                "unaligned compressed source rejects the whole batch");
+
+        if(CheckHr(target->LockRect(&output, nullptr, 0), D3D_OK, "lock compressed target"))
+        {
+            const auto* dst = static_cast<const BYTE*>(output.pBits);
+            constexpr std::array<BYTE, 12> expected = { 2, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6 };
+            for(std::size_t i = 0; i < expected.size() * blockBytes; ++i)
+            {
+                if(!Check(dst[i] == expected[i / blockBytes], "compressed block contents and neighbors"))
+                {
+                    break;
+                }
+            }
+            target->UnlockRect();
+        }
+    }
+    Release(source);
+    Release(target);
+}
+
 void TestCpuCopyRects(Device* device)
 {
     IDirect3DSurface8* source = NewPatternSurface(device, 4, 2, 0xA0000000u);
@@ -1834,6 +1932,9 @@ int main()
         TestCubeAndVolume(device);
         TestBuffersAndSurfaces(device);
         TestCpuCopyRects(device);
+        TestDxt1QuadrantCopy(device);
+        TestCompressedCopyRects(device, D3DFMT_DXT1, 8);
+        TestCompressedCopyRects(device, D3DFMT_DXT5, 16);
         TestStateRoundTrip(device);
         TestBindingsAndForgetting(device);
         TestStateBlocks(device);

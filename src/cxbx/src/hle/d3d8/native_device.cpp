@@ -74,11 +74,20 @@ bool IsTextureKind(D3DRESOURCETYPE type)
            type == D3DRTYPE_VOLUMETEXTURE;
 }
 
-bool RectInside(const RECT* rect, UINT width, UINT height)
+// A partial last block is safe only when it ends at both image edges.
+bool ValidCopyRange(LONG first, LONG last, LONG destination, UINT sourceExtent,
+                    UINT destinationExtent, UINT blockSize)
 {
-    return rect->left >= 0 && rect->top >= 0 && rect->right > rect->left &&
-           rect->bottom > rect->top && static_cast<UINT>(rect->right) <= width &&
-           static_cast<UINT>(rect->bottom) <= height;
+    if(first < 0 || last <= first || static_cast<UINT>(last) > sourceExtent ||
+       destination < 0 || static_cast<UINT>(destination) >= destinationExtent)
+    {
+        return false;
+    }
+    const UINT length = static_cast<UINT>(last - first);
+    const UINT available = destinationExtent - static_cast<UINT>(destination);
+    return length <= available && static_cast<UINT>(first) % blockSize == 0 &&
+           static_cast<UINT>(destination) % blockSize == 0 &&
+           (length % blockSize == 0 || (static_cast<UINT>(last) == sourceExtent && length == available));
 }
 
 struct IndexBinding
@@ -122,16 +131,24 @@ constexpr std::size_t BytesPerItem(StateKind kind)
     return sizeof(DWORD);
 }
 
+// Staging rows are tightly packed. A row spans one block in height.
+struct CopyShape
+{
+    UINT rowBytes;
+    UINT rowCount;
+    bool backendCompatible;
+};
+
 // Writes `rowCount` tightly packed rows of `rowBytes` bytes into a region
 // at the top-left corner of `rect` of a CPU image.
 void CopyRowsToImage(LevelImage& image, const RECT& rect, UINT rowCount, UINT rowBytes,
                      const std::uint8_t* rows)
 {
-    std::uint8_t* bytes = static_cast<std::uint8_t*>(image.Bytes());
+    const auto offset = image.OffsetOf(static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0);
+    auto* bytes = static_cast<std::uint8_t*>(image.Bytes()) + offset;
     for(UINT row = 0; row < rowCount; ++row)
     {
-        std::memcpy(bytes + image.OffsetOf(static_cast<UINT>(rect.left),
-                                           static_cast<UINT>(rect.top + row), 0),
+        std::memcpy(bytes + static_cast<std::size_t>(row) * image.pitch,
                     rows + static_cast<std::size_t>(row) * rowBytes, rowBytes);
     }
 }
@@ -218,30 +235,31 @@ bool WriteBackendRect(const BackendHooks& hooks, Surface& surface, const RECT& r
 // `backendMissed` is set when the surface is a backend target the backend
 // could not serve, so the rows came from (possibly stale) CPU storage.
 bool ReadSurfaceRect(const BackendHooks& hooks, Surface& surface, const RECT& rect,
-                     UINT texelBytes, std::uint8_t* rows, bool* backendMissed)
+                     CopyShape shape, std::uint8_t* rows, bool* backendMissed)
 {
-    const UINT rowBytes = static_cast<UINT>(rect.right - rect.left) * texelBytes;
-    const UINT rowCount = static_cast<UINT>(rect.bottom - rect.top);
-    *backendMissed = false;
-    if(texelBytes == 4)
+    const auto [rowBytes, rowCount, backendCompatible] = shape;
+    if(backendCompatible)
     {
         if(ReadBackendRect(hooks, surface, rect, rowBytes, rowCount, rows))
         {
             return true;
         }
-        *backendMissed = surface.IsBackendTarget();
+        if(surface.IsBackendTarget())
+        {
+            *backendMissed = true;
+        }
     }
     LevelImage* image = surface.Image();
     if(image == nullptr)
     {
         return false;
     }
-    const std::uint8_t* bytes = static_cast<const std::uint8_t*>(image->Bytes());
+    const auto offset = image->OffsetOf(static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0);
+    const auto* bytes = static_cast<const std::uint8_t*>(image->Bytes()) + offset;
     for(UINT row = 0; row < rowCount; ++row)
     {
         std::memcpy(rows + static_cast<std::size_t>(row) * rowBytes,
-                    bytes + image->OffsetOf(static_cast<UINT>(rect.left),
-                                            static_cast<UINT>(rect.top + row), 0),
+                    bytes + static_cast<std::size_t>(row) * image->pitch,
                     rowBytes);
     }
     return true;
@@ -254,12 +272,10 @@ bool ReadSurfaceRect(const BackendHooks& hooks, Surface& surface, const RECT& re
 // `backendMissed` is set when the surface is a backend target the backend
 // could not serve, so the rows only reached CPU storage.
 bool WriteSurfaceRect(const BackendHooks& hooks, Surface& surface, const RECT& rect,
-                      UINT texelBytes, const std::uint8_t* rows, bool* backendMissed)
+                      CopyShape shape, const std::uint8_t* rows, bool* backendMissed)
 {
-    const UINT rowBytes = static_cast<UINT>(rect.right - rect.left) * texelBytes;
-    const UINT rowCount = static_cast<UINT>(rect.bottom - rect.top);
-    *backendMissed = false;
-    if(texelBytes == 4)
+    const auto [rowBytes, rowCount, backendCompatible] = shape;
+    if(backendCompatible)
     {
         if(WriteBackendRect(hooks, surface, rect, rowBytes, rowCount, rows))
         {
@@ -271,7 +287,10 @@ bool WriteSurfaceRect(const BackendHooks& hooks, Surface& surface, const RECT& r
             }
             return true;
         }
-        *backendMissed = surface.IsBackendTarget();
+        if(surface.IsBackendTarget())
+        {
+            *backendMissed = true;
+        }
     }
     LevelImage* image = surface.Image();
     if(image == nullptr)
@@ -1517,7 +1536,8 @@ HRESULT STDMETHODCALLTYPE Device::CopyRects(::IDirect3DSurface8* sourceSurface,
         LogOnce("CopyRects refused: the surfaces must share a texel layout");
         return D3DERR_INVALIDCALL;
     }
-    const UINT texelBytes = sourceLayout.blockBytes;
+    const UINT blockWidth = sourceLayout.blockWidth;
+    const UINT blockHeight = sourceLayout.blockHeight;
 
     struct Copy
     {
@@ -1554,12 +1574,10 @@ HRESULT STDMETHODCALLTYPE Device::CopyRects(::IDirect3DSurface8* sourceSurface,
         // Everything is validated before anything is copied.
         for(const Copy& copy : copies)
         {
-            const UINT width = static_cast<UINT>(copy.source.right - copy.source.left);
-            const UINT height = static_cast<UINT>(copy.source.bottom - copy.source.top);
-            if(!RectInside(&copy.source, sourceDescription.Width, sourceDescription.Height) ||
-               copy.x < 0 || copy.y < 0 ||
-               static_cast<UINT>(copy.x) + width > destinationDescription.Width ||
-               static_cast<UINT>(copy.y) + height > destinationDescription.Height)
+            if(!ValidCopyRange(copy.source.left, copy.source.right, copy.x, sourceDescription.Width,
+                               destinationDescription.Width, blockWidth) ||
+               !ValidCopyRange(copy.source.top, copy.source.bottom, copy.y, sourceDescription.Height,
+                               destinationDescription.Height, blockHeight))
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -1571,12 +1589,17 @@ HRESULT STDMETHODCALLTYPE Device::CopyRects(::IDirect3DSurface8* sourceSurface,
         {
             const UINT width = static_cast<UINT>(copy.source.right - copy.source.left);
             const UINT height = static_cast<UINT>(copy.source.bottom - copy.source.top);
-            rows.assign(static_cast<std::size_t>(width) * texelBytes * height, 0);
+            const CopyShape shape{
+                ((width + blockWidth - 1) / blockWidth) * sourceLayout.blockBytes,
+                (height + blockHeight - 1) / blockHeight,
+                sourceLayout.texelBytes == 4
+            };
+            rows.resize(static_cast<std::size_t>(shape.rowBytes) * shape.rowCount);
             RECT target = { copy.x, copy.y, copy.x + static_cast<LONG>(width),
                             copy.y + static_cast<LONG>(height) };
-            if(!ReadSurfaceRect(m_hooks, *source, copy.source, texelBytes, rows.data(),
+            if(!ReadSurfaceRect(m_hooks, *source, copy.source, shape, rows.data(),
                                 &readMissed) ||
-               !WriteSurfaceRect(m_hooks, *destination, target, texelBytes, rows.data(),
+               !WriteSurfaceRect(m_hooks, *destination, target, shape, rows.data(),
                                  &writeMissed))
             {
                 return D3DERR_INVALIDCALL;
