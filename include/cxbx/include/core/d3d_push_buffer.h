@@ -40,6 +40,78 @@ void ApplyInlineTransformConstants(std::span<const Word> words, Write&& write)
     }
 }
 
+// Walk an arbitrary push packet span (inline BeginState/EndState or native
+// ring bytes) and apply SET_TRANSFORM_CONSTANT uploads. Non-constant methods
+// and control packets reset the open constant load cursor.
+template <typename Word, typename Write>
+void ApplyPushStreamTransformConstants(std::span<const Word> words, Write&& write)
+{
+    using Method = nv2a::PgraphTransformMethod;
+    constexpr std::uint32_t invalidCursor =
+        nv2a::PgraphTransformConstantComponentCount;
+    constexpr std::uint32_t uploadBase = Method::SetTransformConstant0;
+    constexpr std::uint32_t uploadEnd =
+        uploadBase + 4u * nv2a::TransformUploadMethodCount;
+    std::uint32_t componentCursor = invalidCursor;
+
+    std::size_t i = 0;
+    while(i < words.size())
+    {
+        const std::uint32_t header = static_cast<std::uint32_t>(words[i]);
+        if(header == 0x00020000u)
+        {
+            componentCursor = invalidCursor;
+            i += 1;
+            continue;
+        }
+        if((header & 3u) != 0 || (header & 0x20000000u) != 0)
+            return;
+
+        const std::uint32_t count = (header >> 18) & 0x7FFu;
+        if(count == 0 || count > words.size() - i - 1)
+            return;
+        const std::uint32_t method = header & 0x1FFFu;
+
+        if(method == Method::SetTransformConstantLoad && count == 1)
+        {
+            componentCursor =
+                words[i + 1] < nv2a::PgraphTransformConstantCount
+                    ? static_cast<std::uint32_t>(words[i + 1]) * 4u
+                    : invalidCursor;
+        }
+        else if(method >= uploadBase && method < uploadEnd &&
+                (method - uploadBase) % 4u == 0u)
+        {
+            const std::uint32_t methodOffset = (method - uploadBase) / 4u;
+            if(componentCursor < invalidCursor && count % 4u == 0u &&
+               methodOffset <= invalidCursor - componentCursor &&
+               count <= invalidCursor - componentCursor - methodOffset)
+            {
+                for(std::uint32_t d = 0; d < count; d += 4)
+                {
+                    const std::uint32_t component =
+                        componentCursor + d + methodOffset;
+                    std::array<float, 4> value;
+                    for(unsigned lane = 0; lane < 4; ++lane)
+                        value[lane] = std::bit_cast<float>(
+                            static_cast<std::uint32_t>(words[i + 1 + d + lane]));
+                    write(component / 4u, value);
+                }
+                componentCursor += count;
+            }
+            else
+            {
+                componentCursor = invalidCursor;
+            }
+        }
+        else
+        {
+            componentCursor = invalidCursor;
+        }
+        i += count + 1u;
+    }
+}
+
 inline constexpr std::array<std::uint32_t, 2> DecodeArrayElement16(
     std::uint32_t packedIndices) noexcept
 {

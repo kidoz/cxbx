@@ -94,9 +94,49 @@ bool CheckInlineConstants()
     return true;
 }
 
+bool CheckPushStreamConstants()
+{
+    constexpr std::uint32_t load = 0x00041EA4u, upload = 0x00100B80u;
+    constexpr std::uint32_t one = 0x3F800000u, two = 0x40000000u;
+    const auto decode = [](const std::vector<std::uint32_t>& words) {
+        std::vector<std::pair<unsigned, std::array<float, 4>>> result;
+        cxbx::d3d::ApplyPushStreamTransformConstants(
+            std::span<const std::uint32_t>(words),
+            [&](unsigned index, const std::array<float, 4>& value) {
+                result.emplace_back(index, value);
+            });
+        return result;
+    };
+    // Non-constant methods are skipped, break the open load cursor, and
+    // subchannel bits in method headers are ignored.
+    const auto mixed = decode({
+        load, 10, upload, one, 0, 0, one,
+        (1u << 18) | 0x0400u, 0xDEADBEEFu, // unrelated state method
+        upload, 2, 2, 2, two,              // dropped: cursor invalidated above
+        0x00043EA4u, 11,                   // load with subchannel bit set
+        upload, one, one, one, two,
+    });
+    if(mixed.size() != 2 || mixed[0].first != 10 || mixed[1].first != 11 ||
+       mixed[1].second != std::array<float, 4>{1, 1, 1, 2})
+    {
+        std::fprintf(stderr, "push stream mixed packet mismatch\n");
+        return false;
+    }
+    const auto outOfRange = decode({load, 191, 0x00200B80u, 1, 2, 3, 4, 5, 6, 7, 8});
+    if(!outOfRange.empty() ||
+       !decode({load, 1, (1u << 18) | 0x0400u, 0, 0}).empty() ||
+       !decode({0x20000000u | 0x1000u, load, 1}).empty())
+    {
+        std::fprintf(stderr, "push stream bounds check mismatch\n");
+        return false;
+    }
+    return true;
+}
+
 int RunPushBufferTest()
 {
     bool passed = CheckInlineConstants();
+    passed &= CheckPushStreamConstants();
     constexpr std::uint32_t textureType = 0x00040000u;
     constexpr std::uint32_t dxt1_256x256 =
         0x00000C00u | (8u << 20) | (8u << 24);

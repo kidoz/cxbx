@@ -5388,11 +5388,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
     return D3D_OK;
 }
 
-static const DWORD* g_InlinePushCursor = nullptr;
+static DWORD* g_InlinePushCursor = nullptr;
 alignas(64) static thread_local std::array<DWORD, 16 * 1024> g_PushScratch{};
-static thread_local bool g_PushReserved = false;
+static thread_local DWORD g_LastScratchPut = 0;
 
-extern "C" void EmuD3DSetPushCursor(const DWORD* cursor)
+extern "C" void EmuD3DSetPushCursor(DWORD* cursor)
 {
     g_InlinePushCursor = cursor;
 }
@@ -5403,19 +5403,69 @@ static void EmuSetTransformConstant(DWORD index, std::span<const float, 4> value
     EmuNv2aSetTransformConstant(index, value.data());
 }
 
+// Inline D3DDevice_BeginState/EndState writes packets directly into the
+// current push span at D3D__Device[D3DDEVICE_PUT] without calling MakeSpace.
+// Consume only the newly appended span on each flush: native guest ring bytes
+// go through EmuD3DReadGuest while MakeSpace scratch reservations are host
+// memory. Incremental cursors prevent re-applying earlier uploads.
 static void EmuFlushInlineConstants()
 {
-    if(!g_PushReserved || !g_InlinePushCursor)
+    if(g_InlinePushCursor == nullptr)
         return;
-    // EndPush publishes the end address. Never follow it into guest memory
-    // or interpret commands from another thread's reservation.
-    const auto bytes = *g_InlinePushCursor - reinterpret_cast<DWORD>(g_PushScratch.data());
-    if(bytes == 0 || bytes > sizeof(g_PushScratch) || bytes % sizeof(DWORD))
+    static std::mutex flushMutex;
+    std::lock_guard<std::mutex> lock(flushMutex);
+
+    const DWORD cursorAddr = reinterpret_cast<DWORD>(g_InlinePushCursor);
+    DWORD put = 0;
+    if(!EmuD3DReadGuest(reinterpret_cast<const void*>(cursorAddr), &put,
+                        sizeof(put), EmuReadKind::Range))
+    {
         return;
-    g_PushReserved = false;
-    cxbx::d3d::ApplyInlineTransformConstants(
-        std::span<const DWORD>{ g_PushScratch.data(), bytes / sizeof(DWORD) },
-        EmuSetTransformConstant);
+    }
+
+    const DWORD scratchBegin = reinterpret_cast<DWORD>(g_PushScratch.data());
+    const DWORD scratchEnd = scratchBegin + sizeof(g_PushScratch);
+    if(put >= scratchBegin && put <= scratchEnd)
+    {
+        const DWORD start =
+            (g_LastScratchPut >= scratchBegin && g_LastScratchPut <= put)
+                ? g_LastScratchPut
+                : scratchBegin;
+        g_LastScratchPut = put;
+        if(put > start)
+        {
+            const auto* words = reinterpret_cast<const DWORD*>(start);
+            const size_t wordCount = (put - start) / sizeof(DWORD);
+            cxbx::d3d::ApplyPushStreamTransformConstants(
+                std::span<const DWORD>{ words, wordCount },
+                EmuSetTransformConstant);
+        }
+        return;
+    }
+
+    if(put < 0x01000000u || put >= 0x40000000u)
+        return;
+    static DWORD lastRingPut = 0;
+    static bool ringInitialized = false;
+    if(!ringInitialized || put < lastRingPut || put - lastRingPut > 256 * 1024 ||
+       (put - lastRingPut) % sizeof(DWORD) != 0)
+    {
+        lastRingPut = put;
+        ringInitialized = true;
+        return;
+    }
+    const DWORD bytes = put - lastRingPut;
+    lastRingPut = put;
+    if(bytes == 0)
+        return;
+    std::vector<DWORD> words(bytes / sizeof(DWORD), 0);
+    if(!EmuD3DReadGuest(reinterpret_cast<const void*>(put - bytes),
+                        words.data(), bytes, EmuReadKind::Texture))
+    {
+        return;
+    }
+    cxbx::d3d::ApplyPushStreamTransformConstants(
+        std::span<const DWORD>{ words }, EmuSetTransformConstant);
 }
 
 // ******************************************************************
@@ -11154,8 +11204,13 @@ DWORD* WINAPI XTL::EmuIDirect3DDevice8_MakeSpace()
     // Consume the preceding reservation before reusing its storage.
     EmuFlushInlineConstants();
     g_PushScratch[0] = 0;
-    g_PushReserved = g_InlinePushCursor != nullptr;
     DWORD* const pushBuffer = g_PushScratch.data();
+    if(g_InlinePushCursor != nullptr)
+    {
+        g_LastScratchPut = reinterpret_cast<DWORD>(pushBuffer);
+        *g_InlinePushCursor = reinterpret_cast<DWORD>(pushBuffer);
+        g_InlinePushCursor[1] = reinterpret_cast<DWORD>(pushBuffer + g_PushScratch.size());
+    }
 
     EmuSwapFS(); // XBox FS
 

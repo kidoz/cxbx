@@ -17985,23 +17985,51 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
 
 extern SOOVPA<8> XInputOpen_1_0_5849;
 extern SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849;
-extern "C" void EmuD3DSetPushCursor(const DWORD* cursor);
+extern SOOVPA<6> IDirect3DDevice8_SetVertexShaderConstant4_1_0_5849;
+extern "C" void EmuD3DSetPushCursor(DWORD* cursor);
 
-// The inlined StartPush/EndPush pair accesses the static device directly.
-// Recover its PUT word from the matched library routine before redirecting it.
+// Inline push writers load PUT then compare against THRESHOLD (PUT + 4) via
+// absolute mov/cmp. Recover that pair from a matched library routine before
+// redirecting it.
 static void EmuLocatePushCursor(uint32 address, uint32 lower, uint32 upper)
 {
     const auto* code = reinterpret_cast<const uint08*>(address);
-    if(upper - address < 20 || !EmuIsReadableRange(address, 20) ||
-       code[2] != 0x8B || code[3] != 0x3D || // mov edi,[put]
-       code[14] != 0x3B || code[15] != 0x3D) // cmp edi,[threshold]
+    if(address < lower || upper - address < 32 || !EmuIsReadableRange(address, 32))
         return;
-    uint32 put, threshold;
-    memcpy(&put, code + 4, sizeof(put));
-    memcpy(&threshold, code + 16, sizeof(threshold));
-    if(put >= lower && put < upper && upper - put >= 8 && !(put & 3) &&
-       threshold == put + 4 && EmuIsReadableRange(put, 8))
-        EmuD3DSetPushCursor(reinterpret_cast<const DWORD*>(put));
+    for(uint32 offset = 0; offset + 6 <= 28; ++offset)
+    {
+        uint32 put = 0;
+        uint32 cmpStart = 0;
+        if(code[offset] == 0xA1) // mov eax,[put]
+        {
+            memcpy(&put, code + offset + 1, sizeof(put));
+            cmpStart = offset + 5;
+        }
+        else if(code[offset] == 0x8B && code[offset + 1] == 0x3D) // mov edi,[put]
+        {
+            memcpy(&put, code + offset + 2, sizeof(put));
+            cmpStart = offset + 6;
+        }
+        else
+        {
+            continue;
+        }
+
+        for(uint32 cmpAt = cmpStart; cmpAt + 6 <= 32; ++cmpAt)
+        {
+            if(code[cmpAt] != 0x3B ||
+               (code[cmpAt + 1] != 0x05 && code[cmpAt + 1] != 0x3D))
+                continue;
+            uint32 threshold = 0;
+            memcpy(&threshold, code + cmpAt + 2, sizeof(threshold));
+            if(threshold == put + 4 && put >= lower && put < upper &&
+               !(put & 3) && EmuIsReadableRange(put, 8))
+            {
+                EmuD3DSetPushCursor(reinterpret_cast<DWORD*>(put));
+                return;
+            }
+        }
+    }
 }
 
 // In the 5849 XInputOpen body the first call looks up the XPP device
@@ -18107,7 +18135,8 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
             {
                 EmuLocateGamepadType(reinterpret_cast<uint32>(pFunc), lower, upper);
             }
-            if(Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849))
+            if(Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849) ||
+               Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstant4_1_0_5849))
                 EmuLocatePushCursor(reinterpret_cast<uint32>(pFunc), lower, upper);
             if(OovpaTable[a].lpRedirect == 0)
                 EmuInstallWrapper(pFunc, EmuXRefFailure);
