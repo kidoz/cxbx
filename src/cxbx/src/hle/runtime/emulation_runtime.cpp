@@ -49,6 +49,7 @@ namespace xboxkrnl
 #include "seh_chain_policy.h"
 #include "nv2a_logging.h"
 #include "core/apu_voice.h"
+#include "core/ac97.h"
 #include "../audio/apu_output.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_texture.h"
@@ -248,16 +249,6 @@ static const ULONG EmuAciMmioBase = 0xFEC00000;
 static const ULONG EmuAciMmioEnd = EmuAciMmioBase + 0x00000FFF;
 static const ULONG EmuNvnetMmioBase = 0xFEF00000;
 static const ULONG EmuNvnetMmioEnd = EmuNvnetMmioBase + 0x00000FFF;
-static const ULONG EmuAciBusMasterBase = 0x00000100;
-static const ULONG EmuAciGlobCnt = EmuAciBusMasterBase + 0x0000002C;
-static const ULONG EmuAciGlobSta = EmuAciBusMasterBase + 0x00000030;
-static const ULONG EmuAciCas = EmuAciBusMasterBase + 0x00000034;
-static const ULONG EmuAciGlobStaCodec0Ready = 0x00000100;
-static const ULONG EmuAciStatusDmaHalted = 0x00000001;
-static const ULONG EmuAciBusMasterStatusOffset = 0x00000006;
-static const ULONG EmuAciBusMasterControlOffset = 0x0000000B;
-static const ULONG EmuAciBusMasterControlRun = 0x00000001;
-static const ULONG EmuAciBusMasterControlReset = 0x00000002;
 
 static cxbx::nv2a::DeviceState g_EmuNv2aDeviceState{};
 static cxbx::nv2a::PgraphDrawState g_EmuNv2aDrawState{};
@@ -354,18 +345,6 @@ static ULONG EmuApuCachedRegister(ULONG Address, ULONG DefaultValue)
     return Value;
 }
 
-static ULONG EmuAciOffset(ULONG Address)
-{
-    return Address - EmuAciMmioBase;
-}
-
-static ULONG EmuAciCachedRegister(ULONG Address, ULONG DefaultValue)
-{
-    ULONG Value = DefaultValue;
-    EmuLookupMmioRegister(Address, &Value);
-    return Value;
-}
-
 // Per-access NVNET MMIO trace, opt-in (CXBX_NVNET_MMIO_TRACE=1). Default off:
 // once the synthesized NIC ISR fires on its timer, every fire runs the title's
 // handler mask -> status-read -> unmask cycle forever, which is steady state
@@ -408,38 +387,6 @@ void EmuNvnetWriteRegister32(ULONG Address, ULONG Value)
                GetCurrentThreadId(), Address, Value);
         fflush(stdout);
     }
-}
-
-static bool EmuAciIsBusMasterStatus(ULONG Offset)
-{
-    if(Offset < EmuAciBusMasterBase)
-        return false;
-
-    ULONG BusMasterOffset = Offset - EmuAciBusMasterBase;
-    ULONG RegisterOffset = BusMasterOffset & 0x0F;
-
-    return RegisterOffset == EmuAciBusMasterStatusOffset;
-}
-
-static void EmuAciClearCas()
-{
-    EmuStoreMmioRegister(EmuAciMmioBase + EmuAciCas, 0);
-}
-
-static void EmuAciStorePartialRegister(ULONG Address, ULONG Size, ULONG Value)
-{
-    ULONG AlignedAddress = Address & ~3;
-    ULONG OldValue = EmuAciCachedRegister(AlignedAddress, 0);
-    ULONG Shift = (Address & 3) * 8;
-    ULONG Mask = (Size == 1 ? 0xFF : 0xFFFF) << Shift;
-
-    EmuStoreMmioRegister(AlignedAddress,
-                         (OldValue & ~Mask) | ((Value & (Size == 1 ? 0xFF : 0xFFFF)) << Shift));
-}
-
-static void EmuAciSetBusMasterStatus(ULONG StreamBase, ULONG Status)
-{
-    EmuAciStorePartialRegister(EmuAciMmioBase + StreamBase + EmuAciBusMasterStatusOffset, 2, Status);
 }
 
 static const ULONG EmuApuVpVoiceSelect = 0x000202F8;
@@ -794,293 +741,35 @@ extern "C" ULONG EmuApuReadInterruptStatus()
     return Status;
 }
 
-static void EmuAciDmaSync(); // time-based DMA state-machine catch-up (defined below)
+static cxbx::audio::Ac97 g_EmuAc97;
 
 ULONG EmuAciReadRegister32(ULONG Address)
 {
-    ULONG Offset = EmuAciOffset(Address);
-    ULONG Value = 0;
-
-    // Bring the bus-master DMA state machine up to date before the guest reads a
-    // channel/status register. Advancement is otherwise driven by a background
-    // thread; making a read observe current state removes the dependency on that
-    // thread being scheduled within the guest's poll window (which starves under
-    // heavy host load and left CIV/SR/GLOB_STA reading stale-zero).
-    if(Offset >= EmuAciBusMasterBase)
-        EmuAciDmaSync();
-
-    switch(Offset)
-    {
-        case EmuAciGlobSta:
-            Value = EmuAciCachedRegister(Address, 0) | EmuAciGlobStaCodec0Ready;
-            break;
-
-        case EmuAciCas:
-            // Codec Access Semaphore: bit 0 = "codec access in progress"; on real
-            // hardware it is set for the (microsecond-scale) duration of a codec
-            // register access and cleared by hardware the moment it completes. Model
-            // that completion as immediate -- return the current value then auto-clear
-            // -- so a guest that spin-polls the semaphore waiting for it to read free
-            // (e.g. the FCEUltra DSOUND ISR looping on `test [0xFEC00134],1`) sees it
-            // free instead of latched busy forever.
-            Value = EmuAciCachedRegister(Address, 0);
-            EmuStoreMmioRegister(Address, 0);
-            break;
-
-        default:
-            if(Offset < EmuAciBusMasterBase)
-                EmuAciClearCas();
-
-            Value = EmuAciCachedRegister(Address,
-                                         EmuAciIsBusMasterStatus(Offset) ? EmuAciStatusDmaHalted : 0);
-            break;
-    }
-
+    const ULONG Value = g_EmuAc97.Read(Address - EmuAciMmioBase);
     printf("Emu (0x%lX): ACI MMIO read 0x%.08lX = 0x%.08lX.\n",
            GetCurrentThreadId(), Address, Value);
     fflush(stdout);
-
     return Value;
-}
-
-static void EmuAciWriteRegister32(ULONG Address, ULONG Value)
-{
-    ULONG Offset = EmuAciOffset(Address);
-
-    if(Offset == EmuAciGlobCnt)
-    {
-        if((Value & 0x00000006) == 0)
-            EmuStoreMmioRegister(Address, Value & 0x0000003F);
-    }
-    else if(Offset == EmuAciGlobSta)
-    {
-        ULONG Current = EmuAciReadRegister32(Address);
-        EmuStoreMmioRegister(Address, (Current & ~Value) | EmuAciGlobStaCodec0Ready);
-    }
-    else if(Offset == EmuAciCas)
-    {
-        EmuStoreMmioRegister(Address, Value);
-    }
-    else if(Offset < EmuAciBusMasterBase)
-    {
-        EmuAciClearCas();
-        EmuStoreMmioRegister(Address, Value);
-    }
-    else
-    {
-        EmuStoreMmioRegister(Address, Value);
-    }
-
-    printf("Emu (0x%lX): ACI MMIO write 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Address, Value);
-    fflush(stdout);
-}
-
-// Raise an AC97 PCM-out buffer-completion status in GLOB_STA. The audio ISR reads
-// GLOB_STA & 0x51 to decide whether a real interrupt is pending; with only the
-// Codec0Ready bit set it treats every synthesized interrupt as spurious and never
-// services audio. Set bit 0x40 (a masked status bit) so the ISR processes; the
-// guest clears it write-1-to-clear afterwards. Called from the audio delivery
-// thread (kernel_emulation.cpp) just before it fires the ISR.
-extern "C" void EmuAciSignalAudioInterrupt()
-{
-    ULONG Address = EmuAciMmioBase + EmuAciGlobSta;
-    EmuStoreMmioRegister(Address, EmuAciCachedRegister(Address, 0) | 0x40);
-}
-
-// ---------------------------------------------------------------------------
-// AC97 bus-master DMA engine
-//
-// A title programs a channel by writing a buffer-descriptor-list base (BDBAR),
-// a last-valid index (LVI) and then setting the channel Control run bit; real
-// hardware then consumes descriptors, advancing the current index (CIV) and
-// raising buffer-completion statuses/interrupts the title's audio path blocks
-// on. Model that state machine: each tick consumes the current buffer of every
-// running channel -- PICB drains, CIV advances, SR latches BCIS (and
-// CELV/LVBCI + halt on the last valid buffer), GLOB_STA latches the channel's
-// interrupt status. Buffer CONTENT is not consumed (no host audio device);
-// every completion is treated as interrupt-on-completion since the descriptor
-// entries hold guest-physical addresses this HLE cannot translate back.
-// ---------------------------------------------------------------------------
-static const ULONG EmuAciDmaChannels[3] = { 0x100, 0x110, 0x170 }; // PCM-in, PCM-out, SPDIF
-static const ULONG EmuAciDmaGlobStaBits[3] = { 0x10, 0x40, 0x01 }; // ISR mask GLOB_STA & 0x51
-static const ULONG EmuAciStatusCelv = 0x02;                        // current equals last valid
-static const ULONG EmuAciStatusLvbci = 0x04;                       // last valid buffer completed
-static const ULONG EmuAciStatusBcis = 0x08;                        // buffer completion status
-static const ULONG EmuAciControlIoce = 0x10;                       // interrupt-on-completion enable
-
-// The DMA state machine advances at a fixed buffer cadence. It is stepped from
-// two places -- the background delivery thread and, lazily, a guest register
-// read -- so both share one monotonic time base guarded by a lock, and whoever
-// runs first consumes the elapsed buffer periods (the other then sees none).
-// This makes the observable register state (CIV/SR/GLOB_STA) a pure function of
-// elapsed wall time, independent of host thread scheduling.
-static const DWORD EmuAciDmaPeriodMs = 5;    // ~200 Hz buffer cadence
-static const DWORD EmuAciDmaMaxCatchup = 64; // cap a backlog burst after a long stall
-
-static CRITICAL_SECTION g_EmuAciDmaLock;
-static DWORD g_EmuAciDmaLastMs = 0;
-static volatile LONG g_EmuAciDmaPendingIrq = 0;
-static volatile LONG g_EmuAciDmaInitState = 0; // 0=uninit, 1=initializing, 2=ready
-
-// Race-safe one-time init of the lock + time base without depending on Vista's
-// InitOnce (this tree targets the XP-era SDK). The winner initializes; any
-// concurrent caller briefly spins until the lock is constructed.
-static void EmuAciDmaEnsureInit()
-{
-    if(g_EmuAciDmaInitState == 2)
-        return;
-
-    if(InterlockedCompareExchange(&g_EmuAciDmaInitState, 1, 0) == 0)
-    {
-        InitializeCriticalSection(&g_EmuAciDmaLock);
-        g_EmuAciDmaLastMs = GetTickCount();
-        InterlockedExchange(&g_EmuAciDmaInitState, 2);
-    }
-    else
-    {
-        while(g_EmuAciDmaInitState != 2)
-            Sleep(0);
-    }
-}
-
-// Advance every running channel by one buffer. Returns the number of
-// completions that want an interrupt delivered (caller fires the audio ISR).
-static int EmuAciDmaAdvanceOnce()
-{
-    int Fired = 0;
-
-    for(int i = 0; i < 3; i++)
-    {
-        ULONG Channel = EmuAciMmioBase + EmuAciDmaChannels[i];
-
-        ULONG Control = (EmuAciCachedRegister(Channel + 0x08, 0) >> 24) & 0xFF; // CR at +0x0B
-        if((Control & EmuAciBusMasterControlRun) == 0)
-            continue;
-
-        ULONG IndexWord = EmuAciCachedRegister(Channel + 0x04, 0);
-        ULONG Civ = IndexWord & 0x1F;              // CIV at +0x04
-        ULONG Lvi = (IndexWord >> 8) & 0x1F;       // LVI at +0x05
-        ULONG Status = (IndexWord >> 16) & 0xFFFF; // SR at +0x06
-
-        if((Status & EmuAciStatusDmaHalted) != 0)
-        {
-            // Halted on the last valid buffer; resume only once the title
-            // moves LVI ahead again.
-            if(Civ == Lvi)
-                continue;
-            Status &= ~(EmuAciStatusDmaHalted | EmuAciStatusCelv);
-        }
-
-        // Current buffer consumed: drain PICB.
-        EmuAciStorePartialRegister(Channel + 0x08, 2, 0);
-
-        if(Civ == Lvi)
-        {
-            // Last valid buffer completed: latch and halt until LVI advances.
-            Status |= EmuAciStatusLvbci | EmuAciStatusCelv | EmuAciStatusDmaHalted;
-        }
-        else
-        {
-            Civ = (Civ + 1) & 0x1F;
-            EmuAciStorePartialRegister(Channel + 0x04, 1, Civ);
-            EmuAciStorePartialRegister(Channel + 0x0A, 1, (Civ + 1) & 0x1F); // prefetch index
-        }
-
-        Status |= EmuAciStatusBcis;
-        EmuAciStorePartialRegister(Channel + 0x06, 2, Status);
-
-        ULONG GlobStaAddress = EmuAciMmioBase + EmuAciGlobSta;
-        EmuStoreMmioRegister(GlobStaAddress,
-                             EmuAciCachedRegister(GlobStaAddress, 0) | EmuAciDmaGlobStaBits[i]);
-
-        if((Control & EmuAciControlIoce) != 0)
-            Fired++;
-    }
-
-    return Fired;
-}
-
-// Step the DMA model forward by however many buffer periods have elapsed since
-// the last catch-up. Idempotent and safe to call from either the delivery
-// thread or a guest read: the lock serializes the two, and a caller that finds
-// no whole period elapsed does nothing. Completions that want an interrupt are
-// accumulated for the delivery thread to fire (a read never delivers an ISR).
-static void EmuAciDmaSync()
-{
-    EmuAciDmaEnsureInit();
-    EnterCriticalSection(&g_EmuAciDmaLock);
-
-    DWORD Now = GetTickCount();
-    DWORD Elapsed = Now - g_EmuAciDmaLastMs; // unsigned: correct across a single wrap
-    DWORD Steps = Elapsed / EmuAciDmaPeriodMs;
-
-    if(Steps > 0)
-    {
-        if(Steps > EmuAciDmaMaxCatchup)
-        {
-            Steps = EmuAciDmaMaxCatchup;
-            g_EmuAciDmaLastMs = Now; // collapse a large backlog
-        }
-        else
-        {
-            g_EmuAciDmaLastMs += Steps * EmuAciDmaPeriodMs; // keep the sub-period remainder
-        }
-
-        for(DWORD k = 0; k < Steps; k++)
-        {
-            int Fired = EmuAciDmaAdvanceOnce();
-            if(Fired > 0)
-                InterlockedExchangeAdd(&g_EmuAciDmaPendingIrq, Fired);
-        }
-    }
-
-    LeaveCriticalSection(&g_EmuAciDmaLock);
-}
-
-// Background delivery-thread entry point: bring the model up to date and report
-// whether a buffer completion is pending an interrupt (delivered by the caller).
-extern "C" int EmuAciDmaAdvance()
-{
-    EmuAciDmaSync();
-    return (int)InterlockedExchange(&g_EmuAciDmaPendingIrq, 0);
 }
 
 void EmuAciWriteRegister(ULONG Address, ULONG Size, ULONG Value)
 {
-    if(Size == 4)
-    {
-        EmuAciWriteRegister32(Address, Value);
-        return;
-    }
-
-    ULONG Offset = EmuAciOffset(Address);
-    if(Offset < EmuAciBusMasterBase)
-    {
-        EmuAciClearCas();
-        EmuAciStorePartialRegister(Address, Size, Value);
-    }
-    else if(Size == 1 && ((Offset - EmuAciBusMasterBase) & 0x0F) == EmuAciBusMasterControlOffset)
-    {
-        ULONG StreamBase = Offset & ~0x0F;
-        ULONG Control = Value & 0x1F;
-
-        if((Control & EmuAciBusMasterControlReset) != 0)
-            Control = 0;
-
-        EmuAciStorePartialRegister(Address, 1, Control);
-
-        if((Control & EmuAciBusMasterControlRun) == 0)
-            EmuAciSetBusMasterStatus(StreamBase, EmuAciStatusDmaHalted);
-    }
-    else
-    {
-        EmuAciStorePartialRegister(Address, Size, Value);
-    }
-
-    printf("Emu (0x%lX): ACI MMIO %s write 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Size == 1 ? "byte" : "word", Address, Value);
+    g_EmuAc97.Write(Address - EmuAciMmioBase, Size, Value);
+    printf("Emu (0x%lX): ACI MMIO %swrite 0x%.08lX = 0x%.08lX.\n",
+           GetCurrentThreadId(), Size == 1 ? "byte " : Size == 2 ? "word "
+                                                                 : "",
+           Address, Value);
     fflush(stdout);
+}
+
+extern "C" void EmuAciSignalAudioInterrupt()
+{
+    g_EmuAc97.Signal();
+}
+
+extern "C" int EmuAciDmaAdvance()
+{
+    return g_EmuAc97.Advance();
 }
 
 static ULONG EmuNv2aReadRamin32(ULONG Offset)

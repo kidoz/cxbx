@@ -5,6 +5,8 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-ac97' : executable('host_ac97_test', 'ac97.cpp', include_directories : cxbx_public_inc,
+    dependencies : thread_dep),
   'host-portable-guest' : executable('host_portable_guest_test', 'portable_guest.cpp',
     dependencies : [cxbx_portable_guest_dep, cxbx_launch_files_dep]),
   'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
