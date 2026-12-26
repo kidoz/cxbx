@@ -14,6 +14,17 @@ static_assert(cxbx::nv2a::MinFilter(0x01060000, 1) == 2);
 static_assert(cxbx::nv2a::MinFilter(0x02030000, 2) == 1);
 static_assert(cxbx::nv2a::MinFilter(0x04074000, 1) == 1);
 
+using cxbx::nv2a::ApplyStencilOp;
+using cxbx::nv2a::BlendPixel;
+using cxbx::nv2a::CompareFragment;
+static_assert(BlendPixel(0x80204060, 0xFFFFFFFF, 1, 0, 0x8006) == 0x80204060);
+static_assert(BlendPixel(0x80204060, 0xFF103080, 1, 1, 0x800B) == 0x7F000020);
+static_assert(BlendPixel(0x80FFFFFF, 0, 0x0302, 0, 0x8006) == 0x40808080);
+static_assert(!CompareFragment(0x201, 7, 7) && CompareFragment(0x203, 7, 7));
+static_assert(ApplyStencilOp(0x1E02, 255, 0) == 255);
+static_assert(ApplyStencilOp(0x8507, 255, 0) == 0);
+static_assert(ApplyStencilOp(0x8508, 0, 0) == 255);
+
 using cxbx::nv2a::DecodeTexelLayout;
 using cxbx::nv2a::UnpackTexel;
 static_assert(UnpackTexel(0x7C00, DecodeTexelLayout(0x02).kind) == 0x00F80000);

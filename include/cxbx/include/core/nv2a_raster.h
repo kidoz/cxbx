@@ -504,6 +504,111 @@ inline constexpr std::uint32_t BlendSourceAlpha(
     return output;
 }
 
+namespace detail
+{
+// The blend factor for one channel (all normalized 0..1). SRC/DST_COLOR use the
+// channel's own value; SRC/DST_ALPHA use the alpha; the CONSTANT_* factors are
+// approximated as ONE (blend color is rarely used by titles).
+inline constexpr float BlendFactor(std::uint32_t factor, float src, float dst, float sourceAlpha, float destinationAlpha) noexcept
+{
+    switch(factor)
+    {
+        case 0x0000: return 0.0f;                    // ZERO
+        case 0x0001: return 1.0f;                    // ONE
+        case 0x0300: return src;                     // SRC_COLOR
+        case 0x0301: return 1.0f - src;              // ONE_MINUS_SRC_COLOR
+        case 0x0302: return sourceAlpha;             // SRC_ALPHA
+        case 0x0303: return 1.0f - sourceAlpha;      // ONE_MINUS_SRC_ALPHA
+        case 0x0304: return destinationAlpha;        // DST_ALPHA
+        case 0x0305: return 1.0f - destinationAlpha; // ONE_MINUS_DST_ALPHA
+        case 0x0306: return dst;                     // DST_COLOR
+        case 0x0307: return 1.0f - dst;              // ONE_MINUS_DST_COLOR
+        case 0x0308:
+        {
+            return sourceAlpha < 1.0f - destinationAlpha ? sourceAlpha : 1.0f - destinationAlpha;
+        } // SRC_ALPHA_SATURATE
+        default: return 1.0f;
+    }
+}
+
+inline constexpr std::uint32_t BlendChannel(std::uint32_t equation, float src, float dst) noexcept
+{
+    float result = 0.0f;
+    switch(equation)
+    {
+        case 0x800A: result = src - dst; break;             // FUNC_SUBTRACT
+        case 0x800B: result = dst - src; break;             // FUNC_REVERSE_SUBTRACT
+        case 0x8007: result = src < dst ? src : dst; break; // MIN (of the pre-factored terms)
+        case 0x8008: result = src > dst ? src : dst; break; // MAX
+        default: result = src + dst; break;                 // FUNC_ADD
+    }
+    if(result <= 0.0f)
+    {
+        return 0;
+    }
+    if(result >= 1.0f)
+    {
+        return 255;
+    }
+    return static_cast<std::uint32_t>(result * 255.0f + 0.5f);
+}
+
+} // namespace detail
+
+inline constexpr std::uint32_t BlendPixel(
+    std::uint32_t source, std::uint32_t destination, std::uint32_t sourceFactor,
+    std::uint32_t destinationFactor, std::uint32_t equation) noexcept
+{
+    if(sourceFactor == 0x0302 && destinationFactor == 0x0303 && equation == 0x8006)
+    {
+        return BlendSourceAlpha(source, destination);
+    }
+
+    const float sourceAlpha = (source >> 24) / 255.0f;
+    const float destinationAlpha = (destination >> 24) / 255.0f;
+    std::uint32_t output = 0;
+    for(int shift = 0; shift < 32; shift += 8)
+    {
+        const float src = ((source >> shift) & 0xFFu) / 255.0f;
+        const float dst = ((destination >> shift) & 0xFFu) / 255.0f;
+        const float sf = detail::BlendFactor(sourceFactor, src, dst, sourceAlpha, destinationAlpha);
+        const float df = detail::BlendFactor(destinationFactor, src, dst, sourceAlpha, destinationAlpha);
+        output |= detail::BlendChannel(equation, src * sf, dst * df) << shift;
+    }
+    return output;
+}
+
+inline constexpr bool CompareFragment(std::uint32_t func, std::uint32_t src, std::uint32_t dst) noexcept
+{
+    switch(func)
+    {
+        case 0x200: return false;      // NEVER
+        case 0x201: return src < dst;  // LESS
+        case 0x202: return src == dst; // EQUAL
+        case 0x203: return src <= dst; // LEQUAL
+        case 0x204: return src > dst;  // GREATER
+        case 0x205: return src != dst; // NOTEQUAL
+        case 0x206: return src >= dst; // GEQUAL
+        default: return true;          // ALWAYS
+    }
+}
+
+// Apply a stencil operation to the current 8-bit stencil value.
+inline constexpr std::uint32_t ApplyStencilOp(std::uint32_t op, std::uint32_t value, std::uint32_t reference) noexcept
+{
+    switch(op)
+    {
+        case 0x0000: return 0;                               // ZERO
+        case 0x1E01: return reference & 0xFF;                // REPLACE
+        case 0x1E02: return value < 0xFF ? value + 1 : 0xFF; // INCR (saturate)
+        case 0x1E03: return value > 0 ? value - 1 : 0;       // DECR (saturate)
+        case 0x150A: return (~value) & 0xFF;                 // INVERT
+        case 0x8507: return (value + 1) & 0xFF;              // INCR_WRAP
+        case 0x8508: return (value - 1) & 0xFF;              // DECR_WRAP
+        default: return value;                               // KEEP
+    }
+}
+
 inline void StretchSurfaceRowsNearest(
     const std::uint32_t* source, std::size_t sourcePitchPixels,
     std::size_t sourceWidth, std::size_t sourceHeight,

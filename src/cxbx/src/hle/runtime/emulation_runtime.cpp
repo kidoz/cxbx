@@ -6156,72 +6156,6 @@ enum EmuNv2aCombinerMode : ULONG
     EmuNv2aCombinerMaskedModulate,
 };
 
-// The blend factor for one channel (all normalized 0..1). SRC/DST_COLOR use the
-// channel's own value; SRC/DST_ALPHA use the alpha; the CONSTANT_* factors are
-// approximated as ONE (blend color is rarely used by titles).
-static float EmuNv2aBlendFactor(ULONG Factor, float ChanSrc, float ChanDst, float Sa, float Da)
-{
-    switch(Factor)
-    {
-        case 0x0000: return 0.0f;           // ZERO
-        case 0x0001: return 1.0f;           // ONE
-        case 0x0300: return ChanSrc;        // SRC_COLOR
-        case 0x0301: return 1.0f - ChanSrc; // ONE_MINUS_SRC_COLOR
-        case 0x0302: return Sa;             // SRC_ALPHA
-        case 0x0303: return 1.0f - Sa;      // ONE_MINUS_SRC_ALPHA
-        case 0x0304: return Da;             // DST_ALPHA
-        case 0x0305: return 1.0f - Da;      // ONE_MINUS_DST_ALPHA
-        case 0x0306: return ChanDst;        // DST_COLOR
-        case 0x0307: return 1.0f - ChanDst; // ONE_MINUS_DST_COLOR
-        case 0x0308:
-        {
-            float m = Sa < 1.0f - Da ? Sa : 1.0f - Da;
-            return m;
-        } // SRC_ALPHA_SATURATE
-        default: return 1.0f;
-    }
-}
-
-static ULONG EmuNv2aBlendChannel(ULONG Eq, float S, float D)
-{
-    float R;
-    switch(Eq)
-    {
-        case 0x800A: R = S - D; break;         // FUNC_SUBTRACT
-        case 0x800B: R = D - S; break;         // FUNC_REVERSE_SUBTRACT
-        case 0x8007: R = S < D ? S : D; break; // MIN (of the pre-factored terms)
-        case 0x8008: R = S > D ? S : D; break; // MAX
-        default: R = S + D; break;             // FUNC_ADD
-    }
-    if(R <= 0.0f) return 0;
-    if(R >= 1.0f) return 255;
-    return (ULONG)(R * 255.0f + 0.5f);
-}
-
-// Blend a source pixel over the destination per the programmed factors/equation.
-static ULONG EmuNv2aBlend(ULONG Src, ULONG Dst, ULONG Sf, ULONG Df, ULONG Eq)
-{
-    if(Sf == 0x0302 && Df == 0x0303 && Eq == 0x8006)
-    {
-        return cxbx::nv2a::BlendSourceAlpha(Src, Dst);
-    }
-
-    float sa = ((Src >> 24) & 0xFF) / 255.0f, sr = ((Src >> 16) & 0xFF) / 255.0f;
-    float sg = ((Src >> 8) & 0xFF) / 255.0f, sb = (Src & 0xFF) / 255.0f;
-    float da = ((Dst >> 24) & 0xFF) / 255.0f, dr = ((Dst >> 16) & 0xFF) / 255.0f;
-    float dg = ((Dst >> 8) & 0xFF) / 255.0f, db = (Dst & 0xFF) / 255.0f;
-
-    ULONG A = EmuNv2aBlendChannel(Eq, sa * EmuNv2aBlendFactor(Sf, sa, da, sa, da),
-                                  da * EmuNv2aBlendFactor(Df, sa, da, sa, da));
-    ULONG R = EmuNv2aBlendChannel(Eq, sr * EmuNv2aBlendFactor(Sf, sr, dr, sa, da),
-                                  dr * EmuNv2aBlendFactor(Df, sr, dr, sa, da));
-    ULONG G = EmuNv2aBlendChannel(Eq, sg * EmuNv2aBlendFactor(Sf, sg, dg, sa, da),
-                                  dg * EmuNv2aBlendFactor(Df, sg, dg, sa, da));
-    ULONG B = EmuNv2aBlendChannel(Eq, sb * EmuNv2aBlendFactor(Sf, sb, db, sa, da),
-                                  db * EmuNv2aBlendFactor(Df, sb, db, sa, da));
-    return (A << 24) | (R << 16) | (G << 8) | B;
-}
-
 static int EmuNv2aCombinerSource(ULONG Input, int Component, bool Alpha,
                                  ULONG Diffuse, const ULONG* Textures,
                                  ULONG Factor0, ULONG Factor1, ULONG R0)
@@ -6413,37 +6347,6 @@ static ULONG EmuNv2aClassifyCombiner(const EmuNv2aRasterTarget* Target)
     return EmuNv2aCombinerGeneric;
 }
 
-static bool EmuNv2aDepthPass(ULONG Func, ULONG Src, ULONG Dst)
-{
-    switch(Func)
-    {
-        case 0x200: return false;      // NEVER
-        case 0x201: return Src < Dst;  // LESS
-        case 0x202: return Src == Dst; // EQUAL
-        case 0x203: return Src <= Dst; // LEQUAL
-        case 0x204: return Src > Dst;  // GREATER
-        case 0x205: return Src != Dst; // NOTEQUAL
-        case 0x206: return Src >= Dst; // GEQUAL
-        default: return true;          // ALWAYS
-    }
-}
-
-// Apply a stencil operation to the current 8-bit stencil value.
-static ULONG EmuNv2aStencilOp(ULONG Op, ULONG Value, ULONG Ref)
-{
-    switch(Op)
-    {
-        case 0x0000: return 0;                               // ZERO
-        case 0x1E01: return Ref & 0xFF;                      // REPLACE
-        case 0x1E02: return Value < 0xFF ? Value + 1 : 0xFF; // INCR (saturate)
-        case 0x1E03: return Value > 0 ? Value - 1 : 0;       // DECR (saturate)
-        case 0x150A: return (~Value) & 0xFF;                 // INVERT
-        case 0x8507: return (Value + 1) & 0xFF;              // INCR_WRAP
-        case 0x8508: return (Value - 1) & 0xFF;              // DECR_WRAP
-        default: return Value;                               // KEEP
-    }
-}
-
 // Per-draw pixel accounting (CXBX_NV2A_PIXEL_STATS=1). A black frame whose
 // geometry, texture and surface all check out leaves only the shading
 // pipeline, and the one-sample-per-draw raster line cannot say which stage
@@ -6509,7 +6412,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         const auto* Row = static_cast<const BYTE*>(Target->Depth) + Y * Target->DepthPitchB;
         const ULONG Dest = Depth24 ? reinterpret_cast<const ULONG*>(Row)[X] >> 8
                                    : reinterpret_cast<const unsigned short*>(Row)[X];
-        if(!EmuNv2aDepthPass(Target->DepthFunc, Source, Dest))
+        if(!cxbx::nv2a::CompareFragment(Target->DepthFunc, Source, Dest))
         {
             return;
         }
@@ -6585,8 +6488,8 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     }
 
     if(Target->AlphaTest &&
-       !EmuNv2aDepthPass(Target->AlphaFunc, (Color >> 24) & 0xFFu,
-                         Target->AlphaRef))
+       !cxbx::nv2a::CompareFragment(Target->AlphaFunc, (Color >> 24) & 0xFFu,
+                                    Target->AlphaRef))
     {
         if(Stats)
         {
@@ -6620,11 +6523,11 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
             const ULONG DestinationDepth = Stored >> 8;
             ULONG Stencil = Stored & 0xFFu;
             const bool StencilPass = !Target->StencilTest ||
-                                     EmuNv2aDepthPass(Target->StencilFunc,
-                                                      Target->StencilRef & Target->StencilFuncMask,
-                                                      Stencil & Target->StencilFuncMask);
+                                     cxbx::nv2a::CompareFragment(Target->StencilFunc,
+                                                                 Target->StencilRef & Target->StencilFuncMask,
+                                                                 Stencil & Target->StencilFuncMask);
             const bool DepthPass = !Target->DepthTest ||
-                                   EmuNv2aDepthPass(Target->DepthFunc, SourceDepth, DestinationDepth);
+                                   cxbx::nv2a::CompareFragment(Target->DepthFunc, SourceDepth, DestinationDepth);
 
             if(Target->StencilTest)
             {
@@ -6632,8 +6535,8 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
                                             ? Target->StencilOpFail
                                             : (!DepthPass ? Target->StencilOpZFail
                                                           : Target->StencilOpZPass);
-                const ULONG NewStencil = EmuNv2aStencilOp(Operation, Stencil,
-                                                          Target->StencilRef);
+                const ULONG NewStencil = cxbx::nv2a::ApplyStencilOp(Operation, Stencil,
+                                                                    Target->StencilRef);
                 Stencil = (NewStencil & Target->StencilMask) |
                           (Stencil & ~Target->StencilMask);
             }
@@ -6657,7 +6560,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
                          Y * DepthPitchElements + X;
             const ULONG DestinationDepth = *Slot;
             if(Target->DepthTest &&
-               !EmuNv2aDepthPass(Target->DepthFunc, SourceDepth, DestinationDepth))
+               !cxbx::nv2a::CompareFragment(Target->DepthFunc, SourceDepth, DestinationDepth))
             {
                 if(Stats)
                 {
@@ -6675,8 +6578,8 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     ULONG* Destination = &Target->Color[Y * Target->PitchPx + X];
     if(Target->BlendEnable)
     {
-        Color = EmuNv2aBlend(Color, *Destination, Target->BlendSFactor,
-                             Target->BlendDFactor, Target->BlendEquation);
+        Color = cxbx::nv2a::BlendPixel(Color, *Destination, Target->BlendSFactor,
+                                       Target->BlendDFactor, Target->BlendEquation);
     }
     ++Target->ShadedPixels;
     if(Stats)
