@@ -133,7 +133,33 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "index") == 0)
     {
+        // The two draws share geometry but have independent surface clips.
+        // An ordinary draw immediately after them must cover the whole quad.
+        const auto left = Quad(100, 8, Red);
+        const auto right = Quad(100, 8, Green);
+        const int a[] = { -5, 12, 108, 20 };
+        const int b[] = { 108, 12, 900, 20 };
+        const std::uint16_t all[] = { 0, 1, 2, 3, 4, 5 };
+        if(!vk::RendererDrawUP(4, 2, left.data(), sizeof(Vertex), offsetof(Vertex, color),
+                               NoAttribute, 0, NoAttribute, NoAttribute, NoAttribute, a) ||
+           !vk::RendererDrawIndexed(4, 2, right.data(), 6, sizeof(Vertex), offsetof(Vertex, color),
+                                    NoAttribute, all, 6, 0, 0, NoAttribute, NoAttribute, b) ||
+           !Draw(128, 8, Green) || !Pixel(107, 12, Red) || !Pixel(108, 19, Green) ||
+           !Pixel(107, 11, Blue) || !Pixel(108, 20, Blue) || !Pixel(132, 10, Green))
+            return false;
+
         // The raw indexed path must deliver the lighting program's oD1.
+        // Degenerate connectors between independent strips cannot fill the gap.
+        const auto first = Quad(160, 8, Red);
+        const auto second = Quad(200, 8, Green);
+        const Vertex pair[] = { first[0], first[1], first[2], first[4],
+                                second[0], second[1], second[2], second[4] };
+        const std::uint16_t connected[] = { 0, 1, 2, 3, 3, 4, 4, 5, 6, 7 };
+        if(!vk::RendererDrawIndexed(5, 8, pair, 8, sizeof(Vertex), offsetof(Vertex, color),
+                                    NoAttribute, connected, 10, 0, 0, NoAttribute) ||
+           !Pixel(168, 16, Red) || !Pixel(188, 16, Blue) || !Pixel(208, 16, Green))
+            return false;
+
         auto lit = Quad(72, 8, Red);
         std::array<std::uint32_t, 60> shader{};
         shader[53] = 1;

@@ -470,13 +470,14 @@ void HostBackendDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                        unsigned int diffuseOffset,
                        unsigned int texCoordOffset,
                        unsigned int texCoordSets,
-                       unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
+                       unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset,
+                       const int* clip)
 {
     if(HostBackendRenders())
     {
         vulkan::RendererDrawUP(primitiveType, primitiveCount, data, stride,
                                diffuseOffset, texCoordOffset, texCoordSets,
-                               fogOffset, specularOffset, spriteSizeOffset);
+                               fogOffset, specularOffset, spriteSizeOffset, clip);
     }
 }
 
@@ -488,14 +489,14 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
                             const void* indexData, unsigned int indexCount,
                             int vertexOffset, unsigned int texCoordSets,
                             unsigned int fogOffset,
-                            unsigned int specularOffset)
+                            unsigned int specularOffset, const int* clip)
 {
     if(HostBackendRenders())
     {
         vulkan::RendererDrawIndexed(primitiveType, primitiveCount, vertexData,
                                     vertexCount, stride, diffuseOffset,
                                     texCoordOffset, indexData, indexCount,
-                                    vertexOffset, texCoordSets, fogOffset, specularOffset);
+                                    vertexOffset, texCoordSets, fogOffset, specularOffset, clip);
     }
 }
 

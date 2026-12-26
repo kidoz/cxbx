@@ -80,11 +80,13 @@ void RendererSetRasterState(unsigned int state, unsigned int value);
 // program shaders write; the fragment samples stage i from set i).
 // specularOffset selects the secondary D3DCOLOR. spriteSizeOffset selects
 // a screen-space float diameter for stage-3 point sprites. Both are optional.
+// Optional draw clip in target pixels, with exclusive right and bottom edges.
 bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     const void* data, unsigned int stride,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
                     unsigned int texCoordSets, unsigned int fogOffset,
-                    unsigned int specularOffset = 0xFFFFFFFFu, unsigned int spriteSizeOffset = 0xFFFFFFFFu);
+                    unsigned int specularOffset = 0xFFFFFFFFu, unsigned int spriteSizeOffset = 0xFFFFFFFFu,
+                    const int* clip = nullptr);
 
 // Draws indexed vertices from a caller-pulled staging block: vertexData
 // holds vertexCount vertices (same layout rules as RendererDrawUP),
@@ -98,7 +100,7 @@ bool RendererDrawIndexed(unsigned int primitiveType, unsigned int primitiveCount
                          unsigned int texCoordOffset, const void* indexData,
                          unsigned int indexCount, int vertexOffset,
                          unsigned int texCoordSets, unsigned int fogOffset,
-                         unsigned int specularOffset = 0xFFFFFFFFu);
+                         unsigned int specularOffset = 0xFFFFFFFFu, const int* clip = nullptr);
 
 // Target dimensions for callers that stage readback shadows.
 unsigned int RendererTargetWidth();

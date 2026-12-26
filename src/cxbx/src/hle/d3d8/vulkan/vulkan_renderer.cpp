@@ -3581,7 +3581,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
                             unsigned int texCoordOffset, unsigned int texCoordSets,
                             unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset,
                             const void* data, VkDeviceSize bytes,
-                            VkDeviceSize* outOffset)
+                            VkDeviceSize* outOffset, const int* clip)
 {
     if(stride < 16 || (diffuseOffset != kNoDiffuse && diffuseOffset > stride - 4) ||
        (specularOffset != kNoSpecular && specularOffset > stride - 4) ||
@@ -3748,6 +3748,14 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     VkViewport viewport = { g_R.viewport[0], g_R.viewport[1], g_R.viewport[2],
                             g_R.viewport[3], 0.0f, 1.0f };
     VkRect2D scissor = { { 0, 0 }, { targetWidth, targetHeight } };
+    if(clip)
+    {
+        const auto x = std::clamp(clip[0], 0, static_cast<int>(targetWidth));
+        const auto y = std::clamp(clip[1], 0, static_cast<int>(targetHeight));
+        const auto right = std::clamp(clip[2], x, static_cast<int>(targetWidth));
+        const auto bottom = std::clamp(clip[3], y, static_cast<int>(targetHeight));
+        scissor = { { x, y }, { unsigned(right - x), unsigned(bottom - y) } };
+    }
     vkCmdSetViewport(g_R.commandBuffer, 0, 1, &viewport);
     vkCmdSetScissor(g_R.commandBuffer, 0, 1, &scissor);
     // d3d8 D3DRS_BLENDCOLOR for the constant blend factors.
@@ -3924,7 +3932,8 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
 bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     const void* data, unsigned int stride,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
+                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset,
+                    const int* clip)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.draw };
@@ -3959,7 +3968,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
                         texCoordSets, fogOffset, specularOffset, spriteSizeOffset, data,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
-                        &offset))
+                        &offset, clip))
     {
         return false;
     }
@@ -4053,7 +4062,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
                          unsigned int texCoordOffset, const void* indexData,
                          unsigned int indexCount, int vertexOffset,
                          unsigned int texCoordSets, unsigned int fogOffset,
-                         unsigned int specularOffset)
+                         unsigned int specularOffset, const int* clip)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.draw };
@@ -4097,7 +4106,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     if(!RecordDrawState(primitiveType, stride, diffuseOffset, texCoordOffset,
                         texCoordSets, fogOffset, specularOffset, kNoSprite, vertexData,
                         static_cast<VkDeviceSize>(stride) * vertexCount,
-                        &offset))
+                        &offset, clip))
     {
         return false;
     }

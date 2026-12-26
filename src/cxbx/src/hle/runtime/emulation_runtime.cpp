@@ -9383,6 +9383,12 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     trace::Draw StateDraw{};
     const void* TextureData[4]{};
     HostBackendSetViewport(0, 0, T.Width, T.Height);
+    // Surface pitch can include unused columns, and the same image can
+    // host several clipped passes. Keep pretransformed positions unchanged.
+    StateDraw.clip[0] = T.ClipMinX;
+    StateDraw.clip[1] = T.ClipMinY;
+    StateDraw.clip[2] = T.ClipMaxX;
+    StateDraw.clip[3] = T.ClipMaxY;
     StateDraw.depth[0] = T.Depth && T.DepthTest;
     StateDraw.depth[1] = T.DepthWrite;
     StateDraw.depth[2] = (T.DepthFunc & 7u) + 1u;
@@ -9489,20 +9495,20 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     {
         HostBackendDrawUP(Type, Count, Data, sizeof(Vertex), offsetof(Vertex, Color),
                           offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog),
-                          offsetof(Vertex, Secondary), EmuNv2aSpriteSizeOffset);
+                          offsetof(Vertex, Secondary), EmuNv2aSpriteSizeOffset, StateDraw.clip);
     }
     else if(!Elements.empty())
     {
-        HostBackendDrawIndexed(Type, Elements.size() / 3, Data, Count,
+        HostBackendDrawIndexed(Type, Type == 4 ? Elements.size() / 3 : Elements.size() - 2, Data, Count,
                                sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex),
                                Elements.data(), Elements.size(), 0, 4,
-                               offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+                               offsetof(Vertex, Fog), offsetof(Vertex, Secondary), StateDraw.clip);
     }
     else
     {
         HostBackendDrawUP(Type, Type == 4 ? Count / 3 : Count - 2, Data,
                           sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
-                          offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+                          offsetof(Vertex, Fog), offsetof(Vertex, Secondary), 0xFFFFFFFFu, StateDraw.clip);
     }
     EmuNv2aDrawPost("gpu", BeginOp, Submitted, 0, T.Width * 4,
                     T.Width, T.Height, Data, T.Sampler[0]);

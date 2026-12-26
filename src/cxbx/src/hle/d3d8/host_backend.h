@@ -86,13 +86,15 @@ struct RawRasterVertex
 // primitiveType uses the host D3DPRIMITIVETYPE enumeration and
 // primitiveCount follows DrawPrimitiveUP semantics. Unsupported layouts are
 // dropped with a one-time warning.
+// Optional draw clip in target pixels, with exclusive right and bottom edges.
 void HostBackendDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                        const void* data, unsigned int stride,
                        unsigned int diffuseOffset,
                        unsigned int texCoordOffset,
                        unsigned int texCoordSets,
                        unsigned int fogOffset,
-                       unsigned int specularOffset = 0xFFFFFFFFu, unsigned int spriteSizeOffset = 0xFFFFFFFFu);
+                       unsigned int specularOffset = 0xFFFFFFFFu, unsigned int spriteSizeOffset = 0xFFFFFFFFu,
+                       const int* clip = nullptr);
 
 // Draws indexed CPU vertices: same vertex layout rules as
 // HostBackendDrawUP with vertexCount vertices in the block, indexCount
@@ -108,7 +110,7 @@ void HostBackendDrawIndexed(unsigned int primitiveType,
                             const void* indexData, unsigned int indexCount,
                             int vertexOffset, unsigned int texCoordSets,
                             unsigned int fogOffset,
-                            unsigned int specularOffset = 0xFFFFFFFFu);
+                            unsigned int specularOffset = 0xFFFFFFFFu, const int* clip = nullptr);
 
 // Render target dimensions; false when the render path is not active.
 bool HostBackendTargetSize(unsigned int* width, unsigned int* height);
