@@ -23,6 +23,7 @@
 #include <volk.h>
 #include "frame_profile.h"
 #include "texture_copy.h"
+#include "draw_resources.h"
 
 namespace cxbx
 {
@@ -56,12 +57,10 @@ constexpr unsigned int kSmallTextureBytes = 64 * 1024;
 constexpr unsigned int kMediumTextureBytes = 256 * 1024;
 constexpr unsigned int kMediumTextureEnd = kGeneralTextureSlots + 256;
 constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
-constexpr unsigned int kMaxDescriptorSets = 1536;
 constexpr unsigned int kCombinerSlotSize = 512;
-constexpr unsigned int kCombinerSlotCount = kMaxDescriptorSets;
+constexpr unsigned int kCombinerSlotCount = DrawDescriptors::Capacity;
 // Native NV2A titles can render at twice the scanout size on both axes.
 constexpr VkDeviceSize kReadbackSamples = 2 * 2;
-using PipelineKey = std::array<unsigned int, 15>;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
 constexpr unsigned int kDefaultColorOp = 4;    // D3DTOP_MODULATE
@@ -263,7 +262,7 @@ struct RendererState
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    std::map<PipelineKey, VkPipeline> pipelines;
+    GraphicsPipelines pipelines;
 
     // Texture mirror (P3): guest textures pulled at bind time.
     RendererTexture textures[kMaxTextures] = {};
@@ -299,9 +298,7 @@ struct RendererState
     // texcoord's xyz.
     unsigned int stageVolumeMask = 0;
     std::map<unsigned long long, VkSampler> samplers;
-    VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
-    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-    unsigned int descriptorSetCount = 0;
+    DrawDescriptors descriptors;
 
     // P4 register-combiner config, mirrored into a persistent UBO. The
     // layout matches the CombinConfig block in shader_spirv.h (std140):
@@ -438,10 +435,10 @@ VkBlendFactor BlendFactor(unsigned int value)
     }
 }
 
-bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
-                    unsigned int stride, bool hasDiffuse,
-                    unsigned int diffuseOffset, unsigned int texCoordOffset,
-                    unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
+VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
+                          unsigned int stride, bool hasDiffuse,
+                          unsigned int diffuseOffset, unsigned int texCoordOffset,
+                          unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
 {
     VkVertexInputBindingDescription binding = {};
     binding.binding = 0;
@@ -663,10 +660,9 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
                "result=%d)\n",
                static_cast<unsigned>(topology), stride,
                static_cast<int>(created));
-        return false;
+        return VK_NULL_HANDLE;
     }
-    g_R.pipelines[key] = pipeline;
-    return true;
+    return pipeline;
 }
 
 // Match complete register programs, independent of title, textures and
@@ -806,16 +802,10 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
                               g_R.colorWriteMask, g_R.cullMode, texCoordSets,
                               fogOffset, specularOffset, spriteSizeOffset,
                               spriteSizeOffset == kNoSprite ? ClassifyCombiner() : General };
-    auto found = g_R.pipelines.find(key);
-    if(found != g_R.pipelines.end())
-    {
-        return found->second;
-    }
-    return CreatePipeline(key, topology, stride, diffuseOffset != kNoDiffuse,
-                          diffuseOffset, texCoordOffset, texCoordSets,
-                          fogOffset, specularOffset, spriteSizeOffset)
-               ? g_R.pipelines[key]
-               : VK_NULL_HANDLE;
+    return g_R.pipelines.Get(key, [&]
+                             { return CreatePipeline(key, topology, stride, diffuseOffset != kNoDiffuse,
+                                                     diffuseOffset, texCoordOffset, texCoordSets,
+                                                     fogOffset, specularOffset, spriteSizeOffset); });
 }
 
 void CloseRendering()
@@ -1288,8 +1278,10 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     g_R.textureCursor = 0;
     // Draws recorded this frame referenced descriptor sets from the pool;
     // the batch fence now permits recycling the pool.
-    vkResetDescriptorPool(g_R.device, g_R.descriptorPool, 0);
-    g_R.descriptorSetCount = 0;
+    if(!g_R.descriptors.ResetAfterFence(g_R.device))
+    {
+        return false;
+    }
     g_R.combinerWriteSlot = 0;
     g_R.combinerActiveSlot = 0;
     // Preserve emulated shader state across implicit submits. Its next draw
@@ -1824,18 +1816,7 @@ void DestroyTextureEntry(RendererTexture* texture, bool unbind = true)
             }
         }
     }
-    if(texture->view != VK_NULL_HANDLE)
-    {
-        vkDestroyImageView(g_R.device, texture->view, nullptr);
-    }
-    if(texture->image != VK_NULL_HANDLE)
-    {
-        vkDestroyImage(g_R.device, texture->image, nullptr);
-    }
-    if(texture->memory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, texture->memory, nullptr);
-    }
+    DestroyImageStorage(g_R.device, texture->view, texture->image, texture->memory);
     *texture = {};
 }
 
@@ -1897,18 +1878,7 @@ void DestroyRenderTargetEntry(RTEntry& entry)
     {
         g_R.readbackImage = VK_NULL_HANDLE;
     }
-    if(entry.view != VK_NULL_HANDLE)
-    {
-        vkDestroyImageView(g_R.device, entry.view, nullptr);
-    }
-    if(entry.image != VK_NULL_HANDLE)
-    {
-        vkDestroyImage(g_R.device, entry.image, nullptr);
-    }
-    if(entry.memory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, entry.memory, nullptr);
-    }
+    DestroyImageStorage(g_R.device, entry.view, entry.image, entry.memory);
     if(entry.sampledDepth != VK_NULL_HANDLE)
     {
         for(auto& view : g_R.stageDepthView)
@@ -1920,18 +1890,7 @@ void DestroyRenderTargetEntry(RTEntry& entry)
         }
         vkDestroyImageView(g_R.device, entry.sampledDepth, nullptr);
     }
-    if(entry.depthView != VK_NULL_HANDLE)
-    {
-        vkDestroyImageView(g_R.device, entry.depthView, nullptr);
-    }
-    if(entry.depthImage != VK_NULL_HANDLE)
-    {
-        vkDestroyImage(g_R.device, entry.depthImage, nullptr);
-    }
-    if(entry.depthMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, entry.depthMemory, nullptr);
-    }
+    DestroyImageStorage(g_R.device, entry.depthView, entry.depthImage, entry.depthMemory);
     entry = {};
 }
 
@@ -2354,51 +2313,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     pushRanges[1].offset = 0;
     pushRanges[1].size = 96;
 
-    VkDescriptorSetLayoutBinding bindings[4] = {};
-    bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[0].descriptorCount = 4;
-    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[1].binding = 1;
-    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    // Cube stages: a CUBE view cannot ride binding 0 (view-type mismatch),
-    // so every set also carries four cube samplers; stages without the
-    // cube mask bind the white 1x1 cube dummy.
-    bindings[2].binding = 2;
-    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[2].descriptorCount = 4;
-    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    // Volume stages likewise need 3D views on their own binding.
-    bindings[3].binding = 3;
-    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[3].descriptorCount = 4;
-    bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    VkDescriptorSetLayoutCreateInfo layoutCreateInfo = {};
-    layoutCreateInfo.sType =
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutCreateInfo.bindingCount = 4;
-    layoutCreateInfo.pBindings = bindings;
-    if(vkCreateDescriptorSetLayout(device, &layoutCreateInfo, nullptr,
-                                   &g_R.descriptorLayout) != VK_SUCCESS)
-    {
-        RendererShutdown();
-        return false;
-    }
-
-    VkDescriptorPoolSize poolSizes[2] = {};
-    poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[0].descriptorCount = 12 * kMaxDescriptorSets;
-    poolSizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    poolSizes[1].descriptorCount = kMaxDescriptorSets;
-    VkDescriptorPoolCreateInfo poolCreateInfo = {};
-    poolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolCreateInfo.maxSets = kMaxDescriptorSets;
-    poolCreateInfo.poolSizeCount = 2;
-    poolCreateInfo.pPoolSizes = poolSizes;
-    if(vkCreateDescriptorPool(device, &poolCreateInfo, nullptr,
-                              &g_R.descriptorPool) != VK_SUCCESS)
+    if(!g_R.descriptors.Create(device))
     {
         RendererShutdown();
         return false;
@@ -2407,7 +2322,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     VkPipelineLayoutCreateInfo layoutInfo = {};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &g_R.descriptorLayout;
+    layoutInfo.pSetLayouts = &g_R.descriptors.layout;
     layoutInfo.pushConstantRangeCount = 2;
     layoutInfo.pPushConstantRanges = pushRanges;
     if(vkCreatePipelineLayout(device, &layoutInfo, nullptr,
@@ -2956,17 +2871,7 @@ void RendererShutdown()
     {
         g_R.stageTexture[stage] = nullptr;
     }
-    if(g_R.descriptorPool != VK_NULL_HANDLE)
-    {
-        vkDestroyDescriptorPool(g_R.device, g_R.descriptorPool, nullptr);
-        g_R.descriptorPool = VK_NULL_HANDLE;
-    }
-    if(g_R.descriptorLayout != VK_NULL_HANDLE)
-    {
-        vkDestroyDescriptorSetLayout(g_R.device, g_R.descriptorLayout,
-                                     nullptr);
-        g_R.descriptorLayout = VK_NULL_HANDLE;
-    }
+    g_R.descriptors.Destroy(g_R.device);
     if(g_R.combinerMapped != nullptr)
     {
         vkUnmapMemory(g_R.device, g_R.combinerMemory);
@@ -2982,11 +2887,7 @@ void RendererShutdown()
         vkFreeMemory(g_R.device, g_R.combinerMemory, nullptr);
         g_R.combinerMemory = VK_NULL_HANDLE;
     }
-    for(auto& entry : g_R.pipelines)
-    {
-        vkDestroyPipeline(g_R.device, entry.second, nullptr);
-    }
-    g_R.pipelines.clear();
+    g_R.pipelines.Destroy(g_R.device);
     if(g_R.pipelineLayout != VK_NULL_HANDLE)
     {
         vkDestroyPipelineLayout(g_R.device, g_R.pipelineLayout, nullptr);
@@ -3609,33 +3510,15 @@ static bool FlushTextureUpdate()
 
 static bool BindDrawDescriptors()
 {
-    // Fresh descriptor set per draw (pool resets after each frame submit):
-    // the four stage textures plus the combiner-config UBO slot.
-    VkDescriptorSetAllocateInfo allocateInfo = {};
-    allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocateInfo.descriptorPool = g_R.descriptorPool;
-    allocateInfo.descriptorSetCount = 1;
-    allocateInfo.pSetLayouts = &g_R.descriptorLayout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if(vkAllocateDescriptorSets(g_R.device, &allocateInfo, &set) != VK_SUCCESS)
-    {
-        printf("VULKAN| descriptor set allocation failed\n");
-        return false;
-    }
-    ++g_R.descriptorSetCount;
-    VkDescriptorImageInfo imageInfos[4] = {};
-    VkDescriptorImageInfo cubeInfos[4] = {};
-    VkDescriptorImageInfo volumeInfos[4] = {};
-    VkDescriptorBufferInfo bufferInfo = {};
-    VkWriteDescriptorSet writes[7] = {};
+    DrawImages images{};
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
         RendererTexture* texture = g_R.stageTexture[stage];
-        imageInfos[stage].sampler = SamplerFor(stage);
+        images.flat[stage].sampler = SamplerFor(stage);
         // Cube and volume entries route to their own bindings through the
         // stage masks; the 2D binding never samples them, so it keeps the
         // 2D dummy (a CUBE/3D view here would mismatch the sampler2D type).
-        imageInfos[stage].imageView =
+        images.flat[stage].imageView =
             g_R.stageDepthView[stage] != VK_NULL_HANDLE
                 ? g_R.stageDepthView[stage]
             : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
@@ -3643,71 +3526,33 @@ static bool BindDrawDescriptors()
                 : (texture != nullptr && !texture->cube && !texture->volume
                        ? texture->view
                        : g_R.dummyView);
-        imageInfos[stage].imageLayout =
+        images.flat[stage].imageLayout =
             g_R.stageDepthView[stage] != VK_NULL_HANDLE
                 ? VK_IMAGE_LAYOUT_GENERAL
             : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
                 ? VK_IMAGE_LAYOUT_GENERAL
                 : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        writes[stage].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[stage].dstSet = set;
-        writes[stage].dstBinding = 0;
-        writes[stage].dstArrayElement = stage;
-        writes[stage].descriptorCount = 1;
-        writes[stage].descriptorType =
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[stage].pImageInfo = &imageInfos[stage];
-
         // Cube samplers: one binding-wide write below covers all four
         // slots; stages without a bound cube entry sample the white dummy.
-        cubeInfos[stage].sampler = imageInfos[stage].sampler;
-        cubeInfos[stage].imageView =
+        images.cube[stage].sampler = images.flat[stage].sampler;
+        images.cube[stage].imageView =
             texture != nullptr && texture->cube
                 ? texture->view
                 : g_R.dummyCubeView;
-        cubeInfos[stage].imageLayout =
+        images.cube[stage].imageLayout =
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-        volumeInfos[stage].sampler = imageInfos[stage].sampler;
-        volumeInfos[stage].imageView =
+        images.volume[stage].sampler = images.flat[stage].sampler;
+        images.volume[stage].imageView =
             texture != nullptr && texture->volume
                 ? texture->view
                 : g_R.dummyVolumeView;
-        volumeInfos[stage].imageLayout =
+        images.volume[stage].imageLayout =
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
-    bufferInfo.buffer = g_R.combinerBuffer;
-    bufferInfo.offset = 0;
-    bufferInfo.range = kCombinerSlotSize;
-    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[4].dstSet = set;
-    writes[4].dstBinding = 1;
-    writes[4].descriptorCount = 1;
-    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    writes[4].pBufferInfo = &bufferInfo;
-    // One binding-wide write for the four cube-sampler slots.
-    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[5].dstSet = set;
-    writes[5].dstBinding = 2;
-    writes[5].dstArrayElement = 0;
-    writes[5].descriptorCount = 4;
-    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[5].pImageInfo = cubeInfos;
-    // And one for the four volume-sampler slots.
-    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[6].dstSet = set;
-    writes[6].dstBinding = 3;
-    writes[6].dstArrayElement = 0;
-    writes[6].descriptorCount = 4;
-    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[6].pImageInfo = volumeInfos;
-    vkUpdateDescriptorSets(g_R.device, 7, writes, 0, nullptr);
-    const uint32_t combinerDynamicOffset =
-        static_cast<uint32_t>(g_R.combinerActiveSlot * kCombinerSlotSize);
-    vkCmdBindDescriptorSets(g_R.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            g_R.pipelineLayout, 0, 1, &set, 1,
-                            &combinerDynamicOffset);
-    return true;
+    const VkDescriptorBufferInfo combiner{ g_R.combinerBuffer, 0, kCombinerSlotSize };
+    return g_R.descriptors.Bind(g_R.device, g_R.commandBuffer, g_R.pipelineLayout, images,
+                                combiner, g_R.combinerActiveSlot * kCombinerSlotSize);
 }
 
 // Shared recording tail for both draw kinds: validates the vertex layout,
@@ -3749,7 +3594,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     }
 
     // Submit before recording this draw when its descriptor pool is full.
-    if(g_R.descriptorSetCount == kMaxDescriptorSets && !SubmitFrame())
+    if(g_R.descriptors.Full() && !SubmitFrame())
     {
         g_R.valid = false;
         return false;

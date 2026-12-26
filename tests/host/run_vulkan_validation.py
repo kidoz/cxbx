@@ -80,6 +80,7 @@ def run_validation(layer: Path, output: Path) -> int:
             "src/cxbx/src/hle/d3d8/vulkan/vulkan_backend.cpp",
             "src/cxbx/src/hle/d3d8/vulkan/vulkan_renderer.cpp",
             "src/cxbx/src/hle/d3d8/vulkan/texture_copy.cpp",
+            "src/cxbx/src/hle/d3d8/vulkan/draw_resources.cpp",
             str(volk),
             "-luser32",
             "-o",

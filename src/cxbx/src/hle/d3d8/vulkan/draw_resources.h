@@ -1,0 +1,73 @@
+#pragma once
+
+#include <volk.h>
+#include <array>
+#include <map>
+#include <new>
+
+namespace cxbx::d3d8::vulkan
+{
+using PipelineKey = std::array<unsigned int, 15>;
+
+// Owned by one renderer device. Reserve a slot before creating the Vulkan
+// object so a failed allocation cannot orphan a live pipeline.
+class GraphicsPipelines
+{
+  public:
+    template <class Factory>
+    VkPipeline Get(const PipelineKey& key, Factory create)
+    {
+        try
+        {
+            auto [entry, added] = pipelines.try_emplace(key, VK_NULL_HANDLE);
+            if(added)
+            {
+                entry->second = create();
+                if(!entry->second)
+                {
+                    pipelines.erase(entry);
+                    return VK_NULL_HANDLE;
+                }
+            }
+            return entry->second;
+        }
+        catch(const std::bad_alloc&)
+        {
+            return VK_NULL_HANDLE;
+        }
+    }
+
+    void Destroy(VkDevice device);
+
+  private:
+    std::map<PipelineKey, VkPipeline> pipelines;
+};
+
+struct DrawImages
+{
+    VkDescriptorImageInfo flat[4];
+    VkDescriptorImageInfo cube[4];
+    VkDescriptorImageInfo volume[4];
+};
+
+class DrawDescriptors
+{
+  public:
+    static constexpr unsigned Capacity = 1536;
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+
+    bool Create(VkDevice device);
+    bool Full() const { return used >= Capacity; }
+    bool Bind(VkDevice device, VkCommandBuffer commands, VkPipelineLayout pipeline,
+              const DrawImages& images, const VkDescriptorBufferInfo& combiner, uint32_t offset);
+    bool ResetAfterFence(VkDevice device);
+    void Destroy(VkDevice device);
+
+  private:
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    unsigned used = 0;
+};
+
+// The caller detaches stage references and waits for submitted users first.
+void DestroyImageStorage(VkDevice device, VkImageView view, VkImage image, VkDeviceMemory memory);
+} // namespace cxbx::d3d8::vulkan
