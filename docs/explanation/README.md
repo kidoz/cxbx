@@ -5,6 +5,7 @@
 Understand the reasoning behind the emulator's structure and subsystem boundaries.
 
 - [Development and OpenXDK](development.md): build and source-layout background.
+- [Cross-platform porting plan](portability.md) covers shared code, host adapters and the route to a Linux guest run.
 - [Trust model](trust-model.md)
 - [Launcher architecture](launcher.md): GUI, runtime, and rendering ownership.
 - [Vulkan host backend](vulkan-backend.md): how Direct3D HLE calls become

@@ -147,9 +147,10 @@ under `src/` are covered automatically. Python tooling is managed with `uv`
 
 ### Portable host tests on Linux
 
-Linux builds cover thread suspension, audio stream lifetimes, device requests,
-and exception reporting. Use a C++20 compiler, Meson 1.11 or newer, and Ninja.
-Running Xbox titles still requires the Win32 x86 emulator.
+Linux builds cover guest thread state, memory-range checks, audio and video
+conversion, stream lifetimes, device requests and exception reporting. Use
+C and C++20 compilers, Meson 1.11 or newer, and Ninja. Running Xbox titles
+still requires the Win32 x86 emulator. See the [cross-platform porting plan](docs/explanation/portability.md).
 
 ```sh
 meson setup build-linux
