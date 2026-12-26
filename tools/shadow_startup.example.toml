@@ -1,0 +1,20 @@
+# Run with --swap-input. This shorter route checks loading before Westopolis.
+[[scenario]]
+name = "shadow-startup"
+review_goal = "Inspect the transition from the title screen into the opening movie."
+title_id = "53450086"
+xbe = "games/shadow/default.xbe"
+seconds = 50
+shots = 0
+repeat = 2
+expect = "deadline"
+env = { CXBX_KEYBOARD_PAD = "1" }
+visual_frames = [800, 1020, 1200, 1700, 2300]
+visual_min_mean_rgb = [1, 1, 1, 10, 10]
+checkpoints = ["timed input injection active", "input frame=16 "]
+input = [
+    [0, 0], [9500, 16], [9800, 0], [11400, 0, 255], [11700, 0],
+    [13300, 16], [13600, 0], [15200, 0, 255], [15500, 0], [17100, 16],
+    [17400, 0], [19000, 0, 255], [19300, 0], [20900, 0, 255], [21200, 0],
+    [22800, 0, 255], [23100, 0],
+]
