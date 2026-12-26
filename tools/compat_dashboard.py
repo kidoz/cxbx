@@ -60,6 +60,12 @@ def compare_images(folder: Path, old: Row, new: Row, frame: int) -> None:
 
 def details(run: Row, report: Row) -> Row:
     findings = []
+    if "input_release" in run.get("log", {}):
+        release = run["log"]["input_release"]
+        if release >= 0:
+            findings.append(f"Live input after poll {release:,}")
+        if run["log"].get("live_pad_overflow"):
+            findings.append("Live input filled the recorder. Full recording unavailable.")
     if sample := run.get("thread_sample"):
         findings.append(f"Threads at {sample['reason']} · {sample['status']}")
     gpu = report.get("gpu", {})

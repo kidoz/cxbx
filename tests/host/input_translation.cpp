@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 namespace
 {
@@ -233,6 +234,17 @@ int main()
           static_cast<std::size_t>(3));
     Check("failed parse preserves state", sequence.StateAt(200).buttons,
           static_cast<std::uint16_t>(0x0010));
+
+    std::string recording;
+    for(unsigned i = 0; i < 1024; ++i)
+    {
+        if(i)
+            recording += ';';
+        recording += std::to_string(i) + (i % 2 ? "@0,255" : "@0");
+    }
+    Check("replay a long fight", sequence.Parse(recording), true);
+    Check("reject recording overflow", sequence.Parse(recording + ";1024@0"), false);
+    Check("last analog button survives overflow", sequence.StateAt(1023).analogButtons[0], 255);
 
     Check("host input initially stopped", HostInput::IsInitialized(), false);
     Check("host input initialize", HostInput::Initialize(), true);

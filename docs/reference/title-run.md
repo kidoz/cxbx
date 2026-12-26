@@ -18,6 +18,23 @@ state, selected effective CXBX options, scenario settings, ordered checkpoints
 and 128-swap timing windows when enabled. Checkout state describes the
 workspace at launch. Binary hashes identify the actual files selected.
 
+Pass `--controller PATH` to play a TOML file containing only `poll_input`,
+such as the `controller.toml` written by `--record-pad`. The runner rejects
+competing injected input, records delivered states and checks the poll
+indices and values. An incomplete or different replay records
+`replay_error` and exits with status 2. A matching replay verifies input
+delivery only. Use screenshots or checkpoints to verify game progress.
+
+With `CXBX_INPUT_POLL_SEQUENCE`, the last state normally stays active.
+Set `CXBX_INPUT_RELEASE_AFTER_POLL=1` to deliver it once and resume host
+input on the next successful port-zero read. Timed and swap sequences
+are unaffected. The summary records the final poll as `log.input_release`.
+The runner checks the returned states through that poll and labels a
+successful handoff `observed`. Live play excludes the run from baseline
+comparisons. If later live input fills the recorder, `live_pad_overflow`
+allows verification of the completed prefix. The full recording still
+has `pad_overflow` and cannot be exported.
+
 `--isolated-data` starts with a fresh temporary save and cache directory.
 `--data-root PATH` reuses a writable directory across launches and records
 its resolved path in `settings.data_root`. The two options are mutually
@@ -90,6 +107,15 @@ separately. The first presentation starts the clock. The report shows the
 median, 95th and 99th percentiles and counts intervals of at most 16.667 ms
 as a 60 Hz reference. This includes menus and loading. A title can target a
 lower rate.
+
+To isolate combat from menus and loading, run
+`uv run python tools/frame_profile.py RUN_DIRECTORY --frames 3600 4099`.
+The inclusive range uses `VULKAN| profile` frame numbers starting at one.
+It prints JSON with interval percentiles, median draw count, mean costs
+and GPU sample count. It leaves the full report intact and rejects
+resets, malformed records or missing intervals in the requested range.
+Check the scene visually in each run. Equal frame numbers can cover
+different opponents, camera angles and draw counts.
 
 For a live guest, `summary.json` also includes a `process_profile` snapshot
 taken just before cleanup. `user_ms` and `kernel_ms` count cumulative CPU
@@ -195,6 +221,11 @@ exceeds the threshold and the 500 ms reporting allowance, the runner saves
 the latest 64 KiB of the log in `stall.log` once. The sample must still be
 in that log window. The full log supplies the eventual regression verdict.
 Presentation can continue even when the game repeats a frozen image.
+
+The Soul Calibur 2 profile mixes supported MCPX buffer voices to 48 kHz
+stereo through Windows waveOut. Set `--env CXBX_APU_MUTE=1` to disable
+this output while keeping guest voice processing active. The effective
+option is recorded in `settings.options`.
 
 With `--audio-source process --audio-min-present-seconds 10`, the runner
 enables both capture and presentation monitoring. `audio.start_tick_ms`

@@ -67,7 +67,7 @@ class KeyboardPad
 void SetKeyboardKey(std::uint32_t key, bool pressed);
 void ReleaseKeyboardKeys();
 
-constexpr std::size_t MaxInjectedGamepadFrames = 256;
+constexpr std::size_t MaxInjectedGamepadFrames = 1024;
 
 bool ParseInjectedGamepadState(std::string_view text, GamepadState& state);
 

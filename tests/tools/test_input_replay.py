@@ -17,6 +17,47 @@ import run_title
 
 
 class InputReplayTests(unittest.TestCase):
+    def test_controller_file_replay(self) -> None:
+        path = self.root / "controller.toml"
+        path.write_text("poll_input = [[0,0],[44,16],[49,0]]", encoding="utf-8-sig")
+        env = {"CXBX_INPUT_RELEASE_AFTER_POLL": "1"}
+        run_title.apply_controller(path, env, 2)
+        self.assertEqual(env["CXBX_INPUT_POLL_SEQUENCE"], "0@0;44@16;49@0")
+        for key in ("CXBX_INPUT_POLL_SEQUENCE", "cxbx_input_state", "CXBX_INPUT_SWAP_SEQUENCE"):
+            with self.assertRaisesRegex(ValueError, "conflicts"):
+                run_title.apply_controller(path, {key: "1"}, 2)
+        for invalid in ("poll_input = [[5,0]]", "poll_input = [[0,0]]\ninput=[]", "input=[]"):
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                run_title.apply_controller(path, {}, 2)
+
+    def test_extra_arcade_recording(self) -> None:
+        env: dict[str, str] = {}
+        path = Path(run_title.__file__).with_name("soul_calibur_extra.controller.toml")
+        run_title.apply_controller(path, env, 100)
+        sequence = env["CXBX_INPUT_POLL_SEQUENCE"].split(";")
+        self.assertEqual((len(sequence), sequence[0], sequence[-1]), (155, "0@0", "3353@0"))
+
+    def test_practice_recording(self) -> None:
+        env: dict[str, str] = {}
+        path = Path(run_title.__file__).with_name("soul_calibur_practice.controller.toml")
+        run_title.apply_controller(path, env, 107)
+        sequence = env["CXBX_INPUT_POLL_SEQUENCE"].split(";")
+        self.assertEqual((len(sequence), sequence[0], sequence[-1]), (19, "0@0", "3479@0"))
+        self.assertEqual(sequence[-4:], ["3098@1", "3112@0", "3465@0,255", "3479@0"])
+        combo = path.with_name("soul_calibur_combo.controller.toml")
+        attacks = run_title.controller_sequence(run_title.read_controller(combo), 128, by_poll=True)
+        states = attacks.split(";")
+        self.assertEqual(states[: len(sequence)], sequence)
+        self.assertEqual((len(states), states[19], states[-1]), (33, "5551@8", "5631@0"))
+        quick = path.with_name("soul_calibur_quick_practice.controller.toml")
+        replay = run_title.controller_sequence(run_title.read_controller(quick), 74, by_poll=True)
+        self.assertEqual(replay.split(";")[-1], "1984@0")
+        self.assertEqual(
+            [state.split("@")[1] for state in replay.split(";")],
+            [state.split("@")[1] for state in sequence],
+        )
+
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -148,6 +189,65 @@ class InputReplayTests(unittest.TestCase):
             compare_runs.replay_issue({**run, "log": run_title.summarize_log(log)}),
             "invalid swap origin",
         )
+
+    def test_live_handoff_checks_only_the_recorded_prefix(self) -> None:
+        path = self.root / "run.log"
+        zero = ",".join(["0"] * 13)
+        path.write_text(
+            "EmuXapi: poll input frame=0 poll=0 buttons=0x0000\n"
+            f"EmuXapi: recorded poll=0 state={zero}\n"
+            "EmuXapi: poll input released after poll=0\n"
+            f"EmuXapi: recorded poll=1 state=16,{zero[2:]}\n"
+        )
+        log = run_title.summarize_log(path)
+        options = {"CXBX_INPUT_POLL_SEQUENCE": "0@0", "CXBX_INPUT_RELEASE_AFTER_POLL": "1"}
+        run = {"settings": {"verify_pad": True, "options": options}, "log": log}
+        self.assertIsNone(compare_runs.replay_issue(run))
+        self.assertIn("live input after poll replay", compare_runs.input_mismatches(run, run))
+        for invalid in ([], [0] * 14, ["1"] * 14):
+            log["recorded_pad"].append(invalid)
+            self.assertEqual(compare_runs.replay_issue(run), "invalid controller recording")
+            log["recorded_pad"].pop()
+        path.write_text(
+            path.read_text()
+            + "".join(
+                f"EmuXapi: recorded poll={i} state={i % 2},{zero[2:]}\n"
+                for i in range(2, run_title.MAX_PAD_FRAMES)
+            )
+            + "EmuXapi: recording overflow\n"
+        )
+        capped = run_title.summarize_log(path)
+        self.assertTrue(capped["pad_overflow"])
+        self.assertIsNone(compare_runs.replay_issue({**run, "log": capped}))
+        capped.pop("live_pad_overflow")
+        self.assertTrue(compare_runs.replay_issue({**run, "log": capped}))
+        log["recorded_pad"][0][1] = 4
+        self.assertEqual(compare_runs.replay_issue(run), "controller states differ from replay")
+        log["input_release"] = 1
+        self.assertEqual(compare_runs.replay_issue(run), "missing or mistimed controller handoff")
+        options.pop("CXBX_INPUT_RELEASE_AFTER_POLL")
+        self.assertEqual(compare_runs.replay_issue(run), "unexpected controller handoff")
+
+    def test_long_recording_retains_last_transition(self) -> None:
+        frames = [[n, 0, 255 * (n % 2)] + [0] * 11 for n in range(1024)]
+        encoded = run_title.controller_sequence(frames, 1, by_poll=True)
+        self.assertLess(len(encoded), 16384)
+        log = self.root / "run.log"
+        lines = []
+        for n, frame in enumerate(frames):
+            lines.append(f"EmuXapi: swap input frame={n} swap={n} poll={n} buttons=0x0000")
+            lines.append(f"EmuXapi: recorded poll={n} state=" + ",".join(map(str, frame[1:])))
+        log.write_text("\n".join(lines))
+        summary = run_title.summarize_log(log)
+        settings = {"verify_pad": True, "options": {"CXBX_INPUT_SWAP_SEQUENCE": encoded}}
+        self.assertIsNone(compare_runs.replay_issue({"settings": settings, "log": summary}))
+        self.assertEqual(summary["recorded_pad"], frames)
+        with self.assertRaises(ValueError):
+            run_title.controller_sequence([*frames, [1024, 0]], 1, by_poll=True)
+        with self.assertRaisesRegex(ValueError, "buffer"):
+            run_title.controller_sequence(
+                [[n, 0] + [255] * 8 for n in range(1024)], 1, by_poll=True
+            )
 
     def test_swap_evidence_checks_values_and_positions(self) -> None:
         log = self.root / "run.log"

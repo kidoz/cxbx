@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -455,9 +456,34 @@ FRAME_TIME = re.compile(
 BATCH_EXIT = re.compile(r"batch process exited with code (-?\d+)")
 
 
+MAX_PAD_FRAMES = 1024  # HostInput::MaxInjectedGamepadFrames
+
+
+def read_controller(path: Path) -> list[list[int]]:
+    pad = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    if set(pad) != {"poll_input"} or not isinstance(pad["poll_input"], list):
+        raise ValueError(f"{path}: expected a poll_input recording")
+    return pad["poll_input"]
+
+
+def apply_controller(path: Path, env: dict[str, str], seconds: float) -> None:
+    for key, value in env.items():
+        if value and key.upper() in {
+            "CXBX_INPUT_STATE",
+            "CXBX_INPUT_STATE_SEQUENCE",
+            "CXBX_INPUT_MASK_SEQUENCE",
+            "CXBX_INPUT_SWAP_SEQUENCE",
+            "CXBX_INPUT_POLL_SEQUENCE",
+        }:
+            raise ValueError(f"--controller conflicts with {key}")
+    env["CXBX_INPUT_POLL_SEQUENCE"] = controller_sequence(
+        read_controller(path), seconds, by_poll=True
+    )
+
+
 def controller_sequence(frames: list[list[int]], seconds: float, *, by_poll: bool = False) -> str:
-    if not isinstance(frames, list) or not 1 <= len(frames) <= 256:
-        raise ValueError("input requires 1..256 frames")
+    if not isinstance(frames, list) or not 1 <= len(frames) <= MAX_PAD_FRAMES:
+        raise ValueError(f"input requires 1..{MAX_PAD_FRAMES} frames")
     previous = -1
     result = []
     for frame in frames:
@@ -486,8 +512,104 @@ def controller_sequence(frames: list[list[int]], seconds: float, *, by_poll: boo
         previous = position
     encoded = ";".join(result)
     if len(encoded) >= 16384:
+        # The runtime zero-fills omitted trailing controls. Keep the original
+        # encoding whenever it fits so old baseline comparisons remain valid.
+        encoded = ";".join(re.sub(r"(?:,0)+$", "", item) for item in result)
+    if len(encoded) >= 16384:
         raise ValueError("input sequence exceeds the runtime buffer")
     return encoded
+
+
+def replay_issue(run: dict[str, Any]) -> str | None:
+    """Verify both the poll schedule and the pad values delivered to the guest."""
+    settings = run.get("settings", {})
+    options = settings.get("options", {})
+    swaps = options.get("CXBX_INPUT_SWAP_SEQUENCE")
+    polls = options.get("CXBX_INPUT_POLL_SEQUENCE")
+    if swaps and polls:
+        return "ambiguous controller replay"
+    replay = swaps or polls
+    if not replay:
+        return "missing controller sequence" if settings.get("verify_pad") else None
+    expected_polls = []
+    transitions: list[list[int]] = []
+    log = run["log"]
+    events = log.get("input_swaps", [])
+    if swaps:
+        if not settings.get("verify_pad") or not isinstance(events, list):
+            return "incomplete swap replay"
+        if len(events) > len(replay.split(";")):
+            return "extra swap input events"
+        if "swap_origin" in log:
+            origin = log["swap_origin"]
+            if type(origin) is not int or not 0 <= origin <= 0xFFFFFFFF:
+                return "invalid swap origin"
+    previous = -1
+    for index, item in enumerate(replay.split(";")):
+        position, _, values = item.partition("@")
+        poll = int(position)
+        if swaps:
+            expected = f"expected controller state {index} at swap {poll}"
+            if index >= len(events):
+                return f"incomplete swap replay, {expected}"
+            event = events[index]
+            if (
+                not isinstance(event, list)
+                or len(event) != 3
+                or any(type(v) is not int for v in event)
+            ):
+                return expected
+            if event[:2] != [index, poll]:
+                observed = f"observed state {event[0]} at swap {event[1]} on poll {event[2]}"
+                prior = log.get("swap_previous", [])
+                if (
+                    isinstance(prior, list)
+                    and len(prior) == len(events)
+                    and type(prior[index]) is int
+                ):
+                    if 0 <= prior[index] < poll < event[1]:
+                        observed += (
+                            f" (no reads at swaps {prior[index] + 1} through {event[1] - 1})"
+                        )
+                return f"{expected}, {observed}"
+            poll = event[2]
+            if poll <= previous or (index == 0 and poll != 0):
+                return "unordered swap replay"
+            previous = poll
+        else:
+            expected_polls.append([index, poll])
+        state = [int(value, 0) for value in values.split(",")]
+        state += [0] * (13 - len(state))
+        if not transitions or transitions[-1][1:] != state:
+            transitions.append([poll, *state])
+    if not swaps and log.get("input_polls") != expected_polls:
+        return "incomplete controller replay"
+    recorded = log.get("recorded_pad")
+    overflow = log.get("pad_overflow")
+    if polls and options.get("CXBX_INPUT_RELEASE_AFTER_POLL") == "1":
+        release = log.get("input_release")
+        if type(release) is not int or release != expected_polls[-1][1]:
+            return "missing or mistimed controller handoff"
+        if not settings.get("verify_pad") or not isinstance(recorded, list):
+            return "missing controller states before handoff"
+        previous = -1
+        for state in recorded:
+            if (
+                not isinstance(state, list)
+                or len(state) != 14
+                or any(type(value) is not int for value in state)
+                or state[0] <= previous
+            ):
+                return "invalid controller recording"
+            previous = state[0]
+        if log.get("live_pad_overflow") and len(recorded) == MAX_PAD_FRAMES:
+            overflow = False
+        recorded = [state for state in recorded if state[0] <= release]
+    elif "input_release" in log:
+        return "unexpected controller handoff"
+    if settings.get("verify_pad") and (overflow or recorded != transitions):
+        return "controller states differ from replay"
+    return None
 
 
 def summarize_log(
@@ -555,16 +677,20 @@ def summarize_log(
             if origin := re.fullmatch(r"EmuXapi: swap input origin=(\d{1,10})", line.strip()):
                 summary["swap_origin"] = int(origin[1]) if "swap_origin" not in summary else -1
             if event := re.match(
-                r"EmuXapi: swap input frame=(\d{1,3}) swap=(\d{1,10}) poll=(\d{1,10}) ", line
+                r"EmuXapi: swap input frame=(\d{1,4}) swap=(\d{1,10}) poll=(\d{1,10}) ", line
             ):
                 swaps = summary.setdefault("input_swaps", [])
-                if len(swaps) <= 256:
+                if len(swaps) <= MAX_PAD_FRAMES:
                     swaps.append(list(map(int, event.groups())))
                     if prior := re.search(r" previous=(\d{1,10})\s*$", line):
                         summary.setdefault("swap_previous", []).append(int(prior[1]))
             if event := re.search(r"EmuXapi: poll input frame=(\d+) poll=(\d+)", line):
-                if len(summary["input_polls"]) <= 256:
+                if len(summary["input_polls"]) <= MAX_PAD_FRAMES:
                     summary["input_polls"].append([int(event[1]), int(event[2])])
+            if release := re.fullmatch(
+                r"EmuXapi: poll input released after poll=(\d{1,10})", line.strip()
+            ):
+                summary["input_release"] = int(release[1]) if "input_release" not in summary else -1
             if line.startswith("EmuDSound: the host cannot play sound"):
                 summary["silent_audio"] = line.strip()
             if line.startswith("VULKAN| progress "):
@@ -586,7 +712,7 @@ def summarize_log(
                 )
                 if (
                     match_pad
-                    and len(recorded) < 256
+                    and len(recorded) < MAX_PAD_FRAMES
                     and (
                         int(match_pad[1]) > recorded[-1][0] if recorded else int(match_pad[1]) == 0
                     )
@@ -594,7 +720,18 @@ def summarize_log(
                     recorded.append([int(match_pad[1]), *map(int, match_pad[2].split(","))])
                 else:
                     summary["pad_overflow"] = True
+                    summary.pop("live_pad_overflow", None)
             if line.startswith("EmuXapi: recording overflow"):
+                # The full recording is unusable, but a completed poll replay
+                # can still be checked if only later live input filled the cap.
+                frames = summary.get("recorded_pad", [])
+                if (
+                    not summary.get("pad_overflow")
+                    and len(frames) == MAX_PAD_FRAMES
+                    and "input_release" in summary
+                    and frames[-1][0] >= summary["input_release"]
+                ):
+                    summary["live_pad_overflow"] = True
                 summary["pad_overflow"] = True
             if "Skipped (native D3D submission)" in line:
                 summary["native_d3d"] = True
@@ -763,6 +900,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--present-max-slowdown-percent", type=float)
     ap.add_argument("--scenario", default="", help="name of the scenario being measured")
     ap.add_argument("--record-pad", action="store_true", help="save port-zero transitions by poll")
+    ap.add_argument("--controller", type=Path, help="replay and verify controller.toml by poll")
     ap.add_argument("--visual-tolerance", type=int, nargs=2, metavar=("DELTA", "PIXELS"))
     ap.add_argument(
         "--visual-frame",
@@ -926,6 +1064,11 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
         k, v = kv.split("=", 1)
         env[k] = v
         env_overrides[k] = v
+    if args.controller:
+        try:
+            apply_controller(args.controller, env, args.seconds)
+        except (OSError, ValueError) as error:
+            die(str(error))
     if args.frame_profile:
         env["CXBX_VK_PROFILE"] = "1"
         env["CXBX_FRAME_PROFILE"] = "1"
@@ -977,13 +1120,16 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "CXBX_NO_TITLE_PROFILE",
             "CXBX_HLE_SKIP",
             "CXBX_NV2A_GPU",
+            "CXBX_NV2A_NO_STRIP_BATCH",
             "CXBX_NV2A_RASTER",
             "CXBX_FRAME_PROFILE",
             "CXBX_VK_PROFILE",
             "CXBX_KEYBOARD_PAD",
+            "CXBX_APU_MUTE",
             "CXBX_INPUT_STATE",
             "CXBX_INPUT_STATE_SEQUENCE",
             "CXBX_INPUT_POLL_SEQUENCE",
+            "CXBX_INPUT_RELEASE_AFTER_POLL",
             "CXBX_INPUT_SWAP_SEQUENCE",
             "CXBX_INPUT_MASK_SEQUENCE",
             "CXBX_KERNEL_SKIP_INIT",
@@ -1310,6 +1456,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             summary["frame_profile"] = {"error": str(exc)}
             print(f"  frames   : {exc}")
     recording_failed = False
+    if args.controller and (issue := replay_issue(summary)):
+        recording_failed = True
+        summary["replay_error"] = issue
+        print(f"  pad      : {issue}")
     if env.get("CXBX_D3D_DUMP_BOUND_TEXTURE"):
         summary["bound_textures"] = collect_bound_textures(outdir, temp)
         print(f"  bound textures saved in run directory: {len(summary['bound_textures'])}")

@@ -1049,12 +1049,14 @@ DWORD WINAPI XTL::EmuXInputGetCapabilities(
 // Timed format (milliseconds relative to the first XInputGetState call):
 //   CXBX_INPUT_STATE_SEQUENCE="0@0x0;8000@0x10;8200@0x0"
 // CXBX_INPUT_POLL_SEQUENCE uses connected port-zero reads starting at zero.
+// CXBX_INPUT_RELEASE_AFTER_POLL=1 returns to the host after the final poll.
 // CXBX_INPUT_SWAP_SEQUENCE counts successful swapchain presentations since the first read.
 static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
 {
     static std::mutex injectionMutex;
     const std::lock_guard lock(injectionMutex);
     static bool byPoll = false;
+    static bool releaseAfterPoll = false;
     static bool bySwap = false;
     static DWORD previousSwap = 0;
     static DWORD poll = 0;
@@ -1076,6 +1078,10 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     {
         char sequenceText[16384] = {};
         byPoll = GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", nullptr, 0) != 0;
+        char release[2]{};
+        releaseAfterPoll = byPoll &&
+                           GetEnvironmentVariableA("CXBX_INPUT_RELEASE_AFTER_POLL", release, sizeof(release)) == 1 &&
+                           release[0] == '1';
         bySwap = !byPoll && GetEnvironmentVariableA("CXBX_INPUT_SWAP_SEQUENCE", nullptr, 0) != 0;
         const char* variable = byPoll ? "CXBX_INPUT_POLL_SEQUENCE" : bySwap ? "CXBX_INPUT_SWAP_SEQUENCE"
                                                                             : "CXBX_INPUT_STATE_SEQUENCE";
@@ -1153,6 +1159,14 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
         {
             ++poll;
         }
+        // Deliver the final state exactly once, including a final button-up.
+        // On the next call XInputGetState resumes the normal input path.
+        if(releaseAfterPoll && frame == sequence.Size() - 1)
+        {
+            mode = InjectionMode::Off;
+            printf("EmuXapi: poll input released after poll=%lu\n", position);
+            fflush(stdout);
+        }
     }
     if(frame != lastFrame)
     {
@@ -1187,7 +1201,7 @@ static void RecordPortZeroState(const XTL::XINPUT_STATE& state)
     static unsigned int changes = 0;
     static XTL::XINPUT_GAMEPAD previous{};
     const auto& pad = state.Gamepad;
-    if(changes > 256)
+    if(changes > HostInput::MaxInjectedGamepadFrames)
     {
         return;
     }
@@ -1196,7 +1210,7 @@ static void RecordPortZeroState(const XTL::XINPUT_STATE& state)
     {
         return;
     }
-    if(++changes > 256)
+    if(++changes > HostInput::MaxInjectedGamepadFrames)
     {
         printf("EmuXapi: recording overflow\n");
     }

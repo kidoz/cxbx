@@ -1,0 +1,10 @@
+# Soul Calibur 2 (4E4D0003), saved profile with Extra Arcade unlocked.
+# Same fighters and arena as Practice, with shorter menu pauses.
+# Compare idle combat over Vulkan intervals 2650 through 3649.
+poll_input = [
+    [0,0], [733,16], [742,0], [831,16], [842,0],
+    [1407,0,255], [1421,0], [1440,1], [1455,0],
+    [1501,0,255], [1514,0], [1630,0,255], [1644,0],
+    [1727,0,255], [1741,0], [1920,1], [1934,0],
+    [1970,0,255], [1984,0],
+]

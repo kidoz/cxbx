@@ -431,7 +431,9 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
         "status"
     ) != "ok":
         return "inconclusive"
-    return "pass" if row["checkpoints"] else "observed"
+    if "input_release" in log:
+        return "observed"
+    return "pass" if row["checkpoints"] or row.get("scene_checks") else "observed"
 
 
 def change_label(attempt: Row) -> str:

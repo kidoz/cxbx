@@ -1,0 +1,10 @@
+# Soul Calibur 2 (4E4D0003), saved profile with Extra Arcade unlocked.
+# Original > Practice, Talim vs Raphael, stage immediately above Random.
+# Leave both fighters idle to measure the same scene across builds.
+poll_input = [
+    [0,0], [733,16], [742,0], [831,16], [842,0],
+    [1407,0,255], [1421,0], [1440,1], [1455,0],
+    [1721,0,255], [1737,0], [2088,0,255], [2102,0],
+    [2447,0,255], [2462,0], [3098,1], [3112,0],
+    [3465,0,255], [3479,0],
+]
