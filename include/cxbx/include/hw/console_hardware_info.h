@@ -120,9 +120,9 @@ struct HardwareFacts final
 }
 
 static_assert(DefaultHardwareInfo().Flags ==
-                  hardware_flags::KernelFile200 |
-              hardware_flags::LoaderByteAtLeast80 |
-              hardware_flags::FramebufferConfig0 | hardware_flags::LoaderByte90);
+              (hardware_flags::KernelFile200 |
+               hardware_flags::LoaderByteAtLeast80 |
+               hardware_flags::FramebufferConfig0 | hardware_flags::LoaderByte90));
 static_assert(DefaultHardwareInfo().GpuRevision == 0xA1u);
 static_assert(DefaultHardwareInfo().McpRevision == 0xD1u);
 
