@@ -29,7 +29,6 @@ HRESULT ResetMixBinsForFormat(XTL::X_DSMixBinState* pState,
                               const WAVEFORMATEX* pWaveFormat);
 HRESULT SetMixBinVolumes(XTL::X_DSMixBinState* pState,
                          const XTL::X_DSMIXBINS* pMixBins);
-bool CanSpatialize(DWORD flags, WORD channels);
 void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
                      const XTL::X_DSMixBinState& state, WORD hostChannels);
 void ReadVoiceProperties(const XTL::X_DSMixBinState& state,

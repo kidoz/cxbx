@@ -58,7 +58,8 @@ namespace xboxkrnl
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
 #include "core/trace.h"
-#include "emulation_window_access.h"
+#include "win32/null_audio.h"
+#include "../../platform/rtaudio_output.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -76,14 +77,12 @@ namespace XTL
 #include "runtime_resource_ids.gen.h"
 #include "static_buffer_upload.h"
 
-#include <process.h>
 #include <clocale>
 
 // ******************************************************************
 // * Static Variable(s)
 // ******************************************************************
 static XTL::LPDIRECTSOUND8 g_pDSound8 = NULL;
-static std::atomic_bool g_virtualizationUnavailable = false;
 
 
 namespace
@@ -293,13 +292,12 @@ HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
         return DSERR_BADFORMAT;
     }
 
-    cxbx::dsound::EmuBufferUnlockPrevious(host);
     return UploadPcmRegion(host, buffer->EmuXboxAdpcmDecodedBuffer, hostBytes);
 }
 
 // Streaming voices refill their guest-owned ring directly between cursor
 // polls. Mirror the next complete quarter beyond the host write cursor,
-// once per crossing, without touching the part DirectSound is mixing.
+// once per crossing, without touching the part already queued for output.
 void RefreshPcmRing(XTL::X_CDirectSoundBuffer* buffer, DWORD play, DWORD write)
 {
     const DWORD size = buffer->EmuBufferBytes;
@@ -387,56 +385,12 @@ DWORD StaticXboxAdpcmHostToGuestPosition(
 
 namespace
 {
-HRESULT CreateVoiceBuffer(const XTL::DSBUFFERDESC& descriptor, DWORD flags,
-                          XTL::IDirectSoundBuffer** buffer)
-{
-    if(!g_virtualizationUnavailable && descriptor.lpwfxFormat && cxbx::dsound::CanSpatialize(flags, descriptor.lpwfxFormat->nChannels))
-    {
-        auto spatial = descriptor;
-        spatial.dwFlags &= ~DSBCAPS_CTRLPAN;
-        spatial.dwFlags |= DSBCAPS_CTRL3D | DSBCAPS_LOCSOFTWARE;
-        spatial.guid3DAlgorithm = XTL::DS3DALG_HRTF_FULL;
-        XTL::IDirectSoundBuffer* candidate = nullptr;
-        const HRESULT result = g_pDSound8->CreateSoundBuffer(&spatial, &candidate, nullptr);
-        XTL::IDirectSound3DBuffer* control = nullptr;
-        bool ready = false;
-        if(result == DS_OK && candidate != nullptr &&
-           SUCCEEDED(candidate->QueryInterface(XTL::IID_IDirectSound3DBuffer,
-                                               reinterpret_cast<void**>(&control))))
-        {
-            ready = SUCCEEDED(control->SetMode(DS3DMODE_HEADRELATIVE, DS3D_IMMEDIATE)) &&
-                    SUCCEEDED(control->SetPosition(0, 0, 1, DS3D_IMMEDIATE));
-            control->Release();
-        }
-        if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio))
-        {
-            printf("AUDIO| spatial-backend mode=%s create=0x%08lX\n",
-                   ready ? "hrtf" : "pan", static_cast<DWORD>(result));
-        }
-        if(result == DS_NO_VIRTUALIZATION)
-        {
-            // Avoid allocating two buffers for every sound on this device.
-            g_virtualizationUnavailable = true;
-        }
-        if(ready)
-        {
-            *buffer = candidate;
-            return DS_OK;
-        }
-        if(candidate != nullptr)
-        {
-            candidate->Release();
-        }
-    }
-    return g_pDSound8->CreateSoundBuffer(&descriptor, buffer, nullptr);
-}
-
 template <typename Upload>
 HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFERDESC& descriptor,
                            WORD channels, Upload upload)
 {
     XTL::IDirectSoundBuffer* candidate = nullptr;
-    HRESULT result = CreateVoiceBuffer(descriptor, voice.EmuMixBins.flags, &candidate);
+    HRESULT result = g_pDSound8->CreateSoundBuffer(&descriptor, &candidate, nullptr);
     if(FAILED(result))
     {
         return result;
@@ -456,7 +410,6 @@ HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFER
     cxbx::dsound::ApplyVoiceState(candidate, voice.EmuMixBins, channels);
     if(auto* previous = voice.EmuDirectSoundBuffer8)
     {
-        cxbx::dsound::EmuBufferUnlockPrevious(previous);
         previous->Release();
     }
     voice.EmuDirectSoundBuffer8 = replacement.release();
@@ -577,160 +530,28 @@ XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
     return result;
 }
 
-// Whether the device just made plays: a buffer of silence is started and
-// stopped at once. On a host whose audio endpoint is gone the device and
-// its buffers are made without complaint, and playing them is what fails.
-HRESULT StartDirectSoundSilence(XTL::LPDIRECTSOUND8 device)
-{
-    WAVEFORMATEX format = {};
-    format.wFormatTag = WAVE_FORMAT_PCM;
-    format.nChannels = 1;
-    format.nSamplesPerSec = 48000;
-    format.wBitsPerSample = 16;
-    format.nBlockAlign = 2;
-    format.nAvgBytesPerSec = 48000 * 2;
-
-    // With the flags of the buffers made here, and ten milliseconds long.
-    XTL::DSBUFFERDESC descriptor = {};
-    descriptor.dwSize = sizeof(descriptor);
-    descriptor.dwFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN | DSBCAPS_CTRLFREQUENCY |
-                         DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_GETCURRENTPOSITION2 |
-                         DSBCAPS_GLOBALFOCUS;
-    static constexpr BYTE silence[960]{};
-    descriptor.dwBufferBytes = sizeof(silence);
-    descriptor.lpwfxFormat = &format;
-
-    XTL::IDirectSoundBuffer* pSilence = NULL;
-    HRESULT result = device->CreateSoundBuffer(&descriptor, &pSilence, NULL);
-    if(FAILED(result) || pSilence == NULL)
-    {
-        return FAILED(result) ? result : static_cast<HRESULT>(E_FAIL);
-    }
-
-    result = UploadPcmRegion(pSilence, silence, sizeof(silence));
-    if(SUCCEEDED(result))
-    {
-        result = pSilence->Play(0, 0, 0);
-        if(SUCCEEDED(result))
-            result = pSilence->Stop();
-    }
-    pSilence->Release();
-    return result;
-}
-
-// Endpoint activation can block inside the Windows audio service indefinitely.
-// Keep the candidate private until it has passed the playback check. A late
-// completion must release its device without touching the guest's replacement.
-struct DirectSoundOpen
-{
-    HWND window = nullptr;
-    XTL::LPDIRECTSOUND8 device = nullptr;
-    HRESULT result = E_FAIL;
-    std::atomic_uint owners{ 2 };
-
-    void Release()
-    {
-        if(owners.fetch_sub(1) == 1)
-        {
-            if(device != nullptr)
-            {
-                device->Release();
-            }
-            delete this;
-        }
-    }
-};
-
-static std::atomic_bool g_openingDirectSound = false;
-
-unsigned __stdcall OpenDirectSoundWorker(void* context)
-{
-    auto* open = static_cast<DirectSoundOpen*>(context);
-    open->result = DirectSoundCreate8(nullptr, &open->device, nullptr);
-    if(SUCCEEDED(open->result) && open->device != nullptr)
-    {
-        open->result = open->device->SetCooperativeLevel(open->window, DSSCL_PRIORITY);
-        if(SUCCEEDED(open->result))
-        {
-            open->result = StartDirectSoundSilence(open->device);
-        }
-    }
-    open->Release();
-    g_openingDirectSound = false;
-    return 0;
-}
-
-HRESULT TryOpenDirectSound()
-{
-    if(g_openingDirectSound.exchange(true))
-    {
-        return HRESULT_FROM_WIN32(ERROR_BUSY);
-    }
-    auto* open = new(std::nothrow) DirectSoundOpen;
-    if(open == nullptr)
-    {
-        g_openingDirectSound = false;
-        return DSERR_OUTOFMEMORY;
-    }
-    open->window = static_cast<HWND>(cxbx::platform::GetEmulationWindow());
-    HANDLE worker = reinterpret_cast<HANDLE>(
-        _beginthreadex(nullptr, 0, OpenDirectSoundWorker, open, 0, nullptr));
-    if(worker == nullptr)
-    {
-        delete open;
-        g_openingDirectSound = false;
-        return E_FAIL;
-    }
-    const DWORD wait = WaitForSingleObject(worker, 3000);
-    CloseHandle(worker);
-    HRESULT result = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
-    if(wait == WAIT_OBJECT_0)
-    {
-        result = open->result;
-        if(SUCCEEDED(result))
-        {
-            g_pDSound8 = std::exchange(open->device, nullptr);
-        }
-    }
-    open->Release();
-    return result;
-}
-
 HRESULT EnsureDirectSoundDevice()
 {
-    if(g_pDSound8 != NULL)
+    if(g_pDSound8 != nullptr)
     {
         return DS_OK;
     }
 
-    g_virtualizationUnavailable = false;
-    const HRESULT result = TryOpenDirectSound();
-
-    if(SUCCEEDED(result) && g_pDSound8 != NULL)
+    using namespace cxbx::audio;
+    if(StartAudioOutput(NullAudioBuffer::MixAll))
     {
-        return result;
+        g_pDSound8 = XTL::CreateSoftwareHostDevice(PlaybackTicks);
     }
-
-    // A host that cannot play sound: a title's audio logic must still run.
-    // The device is replaced by one whose buffers are silent and keep time;
-    // it lasts until the title lets the device go, and the next one made is
-    // the host's again if the host can play by then.
-    g_virtualizationUnavailable = true;
-    g_pDSound8 = XTL::CreateNullHostDevice();
-    if(g_pDSound8 == NULL)
+    else
     {
-        return DSERR_OUTOFMEMORY;
+        g_pDSound8 = XTL::CreateNullHostDevice();
+        static std::atomic_bool notified{};
+        if(!notified.exchange(true))
+        {
+            printf("EmuDSound: the host cannot play sound (RtAudio unavailable); sounds are not played\n");
+        }
     }
-
-    static bool s_NotifiedSilentAudio = false;
-    if(!s_NotifiedSilentAudio)
-    {
-        s_NotifiedSilentAudio = true;
-        printf("EmuDSound: the host cannot play sound (0x%.08lX); sounds are not played\n",
-               static_cast<unsigned long>(result));
-    }
-
-    return DS_OK;
+    return g_pDSound8 ? DS_OK : DSERR_OUTOFMEMORY;
 }
 
 XTL::X_CDirectSoundStream* ResolveStream(const void* streamPointer)
@@ -832,7 +653,7 @@ ULONG ReleaseStreamReference(XTL::X_CDirectSoundStream* stream)
 // stream and selects the wave bank format later, often while paused. Keep
 // the old buffer until its replacement is ready and never reinterpret
 // packets that are still in flight.
-HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state, DWORD flags,
+HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state,
                               const WAVEFORMATEX* format)
 {
     if(state->PacketCount != 0)
@@ -890,7 +711,7 @@ HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state, DWORD flags,
     // Pass the full extension to DirectSound for unconverted formats.
     descriptor.lpwfxFormat = adpcm || downmix ? &hostFormat : const_cast<WAVEFORMATEX*>(format);
     XTL::IDirectSoundBuffer* replacement = nullptr;
-    const HRESULT result = CreateVoiceBuffer(descriptor, flags, &replacement);
+    const HRESULT result = g_pDSound8->CreateSoundBuffer(&descriptor, &replacement, nullptr);
     if(FAILED(result))
     {
         return result;
@@ -962,7 +783,7 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     state->CallbackContext = descriptor->lpvContext;
     state->Packets = packets;
     state->PacketCapacity = packetCapacity;
-    result = ConfigureStreamBuffer(state, descriptor->dwFlags, descriptor->lpwfxFormat);
+    result = ConfigureStreamBuffer(state, descriptor->lpwfxFormat);
     if(FAILED(result))
     {
         delete stream;
@@ -1288,7 +1109,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     {
         return hRet;
     }
-    hRet = CreateVoiceBuffer(DSBufferDesc, pdsbd->dwFlags, &buffer->EmuDirectSoundBuffer8);
+    hRet = g_pDSound8->CreateSoundBuffer(&DSBufferDesc, &buffer->EmuDirectSoundBuffer8, nullptr);
 
     if(FAILED(hRet))
     {
@@ -4346,7 +4167,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
             EnterCriticalSection(&state->Lock);
-            hRet = ConfigureStreamBuffer(state, stream->EmuMixBins.flags, pWaveFormat);
+            hRet = ConfigureStreamBuffer(state, pWaveFormat);
             if(SUCCEEDED(hRet))
             {
                 hRet = cxbx::dsound::ResetMixBinsForFormat(&stream->EmuMixBins, pWaveFormat);
@@ -4539,10 +4360,6 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
         return DS_OK;
     }
 
-    // Release the previous host lock on this buffer (guest Unlock is an
-    // un-hookable no-op; see dsound_buffer.cpp).
-    cxbx::dsound::EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
-
     // The Xbox and PC lock semantics line up (offset/bytes -> up to two
     // wrap-around regions); flags pass through (FROMWRITECURSOR/ENTIREBUFFER
     // share values).
@@ -4561,13 +4378,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
                pdwAudioBytes2 != NULL ? *pdwAudioBytes2 : 0);
     }
 
-    if(SUCCEEDED(hRet))
-        cxbx::dsound::EmuBufferRecordLock(pThis->EmuDirectSoundBuffer8,
-                                          *ppvAudioPtr1, *pdwAudioBytes1,
-                                          ppvAudioPtr2 ? *ppvAudioPtr2 : 0,
-                                          pdwAudioBytes2 ? *pdwAudioBytes2 : 0);
-    else
+    if(FAILED(hRet))
+    {
         EmuWarning("Buffer Lock FAILED");
+    }
 
     return hRet;
 }
@@ -4798,7 +4612,6 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
         if(pThis->EmuDirectSoundBuffer8 != NULL)
         {
             CommitStaticXboxAdpcmBuffer(pThis);
-            cxbx::dsound::EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
             uRet = pThis->EmuDirectSoundBuffer8->Release();
 
             if(uRet == 0)

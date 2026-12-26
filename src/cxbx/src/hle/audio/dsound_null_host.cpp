@@ -1,4 +1,4 @@
-// A DirectSound device that plays nothing (dsound_null_host.h).
+// DirectSound-compatible software buffers for RtAudio and silent playback.
 #define _XBOXKRNL_LOCAL_
 
 #include "emulation_runtime.h"
@@ -21,6 +21,7 @@ namespace XTL
 namespace
 {
 using NullAudioBuffer = ::cxbx::audio::NullAudioBuffer;
+using PlaybackClock = ::cxbx::audio::NullAudioClock;
 
 // The reference count of a COM object: one from the creation.
 class ReferenceCounted
@@ -48,10 +49,7 @@ class ReferenceCounted
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmicrosoft-exception-spec"
 
-// IDirectSoundBuffer and IDirectSoundNotify over a buffer that plays
-// nothing. The volume and the pan are kept and reported; the frequency is,
-// and scales the cursor, as it does on the host.
-class NullHostBuffer final : public ReferenceCounted,
+class SoftwareBuffer final : public ReferenceCounted,
                              public IDirectSoundBuffer,
                              public IDirectSoundNotify
 {
@@ -59,7 +57,7 @@ class NullHostBuffer final : public ReferenceCounted,
     // What IDirectSound8::CreateSoundBuffer makes of a descriptor: the
     // arguments are refused as the host refuses them, and the buffer comes
     // with one reference.
-    static HRESULT Create(const DSBUFFERDESC* descriptor, IDirectSoundBuffer** buffer) noexcept
+    static HRESULT Create(const DSBUFFERDESC* descriptor, IDirectSoundBuffer** buffer, PlaybackClock clock) noexcept
     {
         if(buffer == nullptr)
         {
@@ -93,16 +91,33 @@ class NullHostBuffer final : public ReferenceCounted,
         std::memcpy(formatStorage.get(), format, formatSize);
         const WAVEFORMATEX soundFormat = *format;
 
+        const ::cxbx::audio::PcmVoice voice{ soundFormat.nChannels, soundFormat.wBitsPerSample,
+                                             soundFormat.nSamplesPerSec };
+        if(clock)
+        {
+            // The HLE decodes Xbox ADPCM before upload. Extensible integer
+            // PCM uses the same interleaved samples as WAVE_FORMAT_PCM.
+            constexpr GUID pcm = { 1, 0, 0x10, { 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71 } };
+            const bool extended = soundFormat.wFormatTag == 0xFFFE && soundFormat.cbSize >= 22 &&
+                                  std::memcmp(formatStorage.get() + 24, &pcm, sizeof(pcm)) == 0;
+            if((soundFormat.wFormatTag != WAVE_FORMAT_PCM && !extended) ||
+               !voice.Valid() || soundFormat.nBlockAlign != voice.channels * (voice.bits / 8) ||
+               soundFormat.nAvgBytesPerSec != static_cast<std::uint64_t>(voice.frequency) * soundFormat.nBlockAlign)
+            {
+                return DSERR_BADFORMAT;
+            }
+        }
+
         std::unique_ptr<NullAudioBuffer> audio =
             NullAudioBuffer::Create(descriptor->dwBufferBytes, soundFormat.nAvgBytesPerSec,
                                     soundFormat.nBlockAlign);
-        if(audio == nullptr)
+        if(audio == nullptr || (clock && !audio->EnableMixing(voice, clock)))
         {
             return DSERR_OUTOFMEMORY;
         }
 
-        NullHostBuffer* created = new(std::nothrow)
-            NullHostBuffer(std::move(audio), std::move(formatStorage), formatSize,
+        SoftwareBuffer* created = new(std::nothrow)
+            SoftwareBuffer(std::move(audio), std::move(formatStorage), formatSize,
                            soundFormat, descriptor->dwFlags);
         if(created == nullptr)
         {
@@ -113,7 +128,7 @@ class NullHostBuffer final : public ReferenceCounted,
         return DS_OK;
     }
 
-    ~NullHostBuffer() = default;
+    ~SoftwareBuffer() = default;
 
     // IUnknown, for either interface.
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
@@ -298,12 +313,14 @@ class NullHostBuffer final : public ReferenceCounted,
             *secondBytes = 0;
         }
 
+        PublishPending();
         if(!audio->Lock(offset, bytes, lockFlags, firstPart, firstPartBytes, secondPart,
                         secondPartBytes))
         {
             return DSERR_INVALIDPARAM;
         }
 
+        pending = { firstPart, firstPartBytes, secondPart, secondPartBytes };
         *first = firstPart;
         *firstBytes = firstPartBytes;
         if(second != nullptr)
@@ -328,6 +345,7 @@ class NullHostBuffer final : public ReferenceCounted,
         }
 
         looping = (playFlags & DSBPLAY_LOOPING) != 0;
+        PublishPending();
         audio->Play(looping);
         return DS_OK;
     }
@@ -357,6 +375,7 @@ class NullHostBuffer final : public ReferenceCounted,
         }
 
         volume = newVolume;
+        audio->SetGain(volume, pan);
         return DS_OK;
     }
 
@@ -373,6 +392,7 @@ class NullHostBuffer final : public ReferenceCounted,
         }
 
         pan = newPan;
+        audio->SetGain(volume, pan);
         return DS_OK;
     }
 
@@ -403,10 +423,12 @@ class NullHostBuffer final : public ReferenceCounted,
     HRESULT STDMETHODCALLTYPE Unlock(LPVOID first, DWORD firstBytes, LPVOID second,
                                      DWORD secondBytes) override
     {
-        (void)firstBytes;
-        (void)second;
-        (void)secondBytes;
-        return first == nullptr ? DSERR_INVALIDPARAM : DS_OK;
+        if(!audio->Commit(first, firstBytes, second, secondBytes))
+        {
+            return DSERR_INVALIDPARAM;
+        }
+        pending = {};
+        return DS_OK;
     }
 
     HRESULT STDMETHODCALLTYPE Restore() override
@@ -446,13 +468,32 @@ class NullHostBuffer final : public ReferenceCounted,
     }
 
   private:
-    NullHostBuffer(std::unique_ptr<NullAudioBuffer> sound,
+    SoftwareBuffer(std::unique_ptr<NullAudioBuffer> sound,
                    std::unique_ptr<std::uint8_t[]> formatBytes, std::uint32_t bytes,
                    const WAVEFORMATEX& soundFormat, DWORD caps) noexcept
         : audio(std::move(sound)), formatStorage(std::move(formatBytes)),
           formatSize(bytes), format(soundFormat), flags(caps),
           frequency(soundFormat.nSamplesPerSec)
     {
+    }
+
+    // Some Xbox Unlock implementations are call-free no-ops. Keep one
+    // pending region per buffer and publish it on the next Lock or Play.
+    struct PendingLock
+    {
+        void* first;
+        DWORD firstBytes;
+        void* second;
+        DWORD secondBytes;
+    } pending{};
+
+    void PublishPending() noexcept
+    {
+        if(pending.first)
+        {
+            audio->Commit(pending.first, pending.firstBytes, pending.second, pending.secondBytes);
+            pending = {};
+        }
     }
 
     std::unique_ptr<NullAudioBuffer> audio;
@@ -466,10 +507,13 @@ class NullHostBuffer final : public ReferenceCounted,
     bool looping = false;
 };
 
-// IDirectSound8 whose buffers all play nothing.
-class NullHostDevice final : public ReferenceCounted, public IDirectSound8
+class SoftwareDevice final : public ReferenceCounted, public IDirectSound8
 {
+    PlaybackClock clock;
+
   public:
+    explicit SoftwareDevice(PlaybackClock playbackClock) noexcept : clock(playbackClock) {}
+
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
     {
@@ -529,7 +573,7 @@ class NullHostDevice final : public ReferenceCounted, public IDirectSound8
         }
 
         *buffer = nullptr;
-        return outer != nullptr ? DSERR_INVALIDPARAM : NullHostBuffer::Create(descriptor, buffer);
+        return outer != nullptr ? DSERR_INVALIDPARAM : SoftwareBuffer::Create(descriptor, buffer, clock);
     }
 
     HRESULT STDMETHODCALLTYPE GetCaps(LPDSCAPS caps) override
@@ -609,8 +653,13 @@ class NullHostDevice final : public ReferenceCounted, public IDirectSound8
 #pragma clang diagnostic pop
 } // namespace
 
+IDirectSound8* CreateSoftwareHostDevice(PlaybackClock clock) noexcept
+{
+    return new(std::nothrow) SoftwareDevice(clock);
+}
+
 IDirectSound8* CreateNullHostDevice() noexcept
 {
-    return new(std::nothrow) NullHostDevice();
+    return CreateSoftwareHostDevice(nullptr);
 }
 } // namespace XTL

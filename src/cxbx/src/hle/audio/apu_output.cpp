@@ -2,8 +2,8 @@
 
 #define POINTER_64 __ptr64
 #include <windows.h>
-#include <mmsystem.h>
-#include "detached_thread.h"
+#include "win32/null_audio.h"
+#include "../../platform/rtaudio_output.h"
 #include <cstdio>
 
 extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes);
@@ -28,9 +28,6 @@ struct MixerState
 SRWLOCK lock = SRWLOCK_INIT;
 MixerState state;
 
-constexpr unsigned Frames = 480;
-using Block = std::array<short, Frames * 2>;
-
 struct Mixer
 {
     struct Playback
@@ -41,7 +38,7 @@ struct Mixer
     };
     std::array<Playback, 256> voices{};
 
-    void Render(Block& block)
+    void Render(MixBlock& block)
     {
         // MMIO updates only publish commands. Never access guest pointers
         // or call the output device while holding the command lock.
@@ -56,7 +53,7 @@ struct Mixer
                     return EmuCopyLockedAudioBytes(physical, dest.data(), static_cast<ULONG>(dest.size()));
                 });
         };
-        std::array<StereoSample, Frames> output{};
+        std::array<StereoSample, BlockFrames> output{};
         for(unsigned i = 0; i < voices.size(); ++i)
         {
             const auto& cmd = snapshot.commands[i];
@@ -66,76 +63,32 @@ struct Mixer
             if(v.playing)
                 v.playing = MixVoice(cmd.buffer, v.cursor, output, read);
         }
-        const auto sample = [](float value)
+        // Keep the existing half-scale APU headroom in normalized float PCM.
+        for(unsigned i = 0; i < BlockFrames; ++i)
         {
-            return static_cast<short>(std::clamp(value * 0.5f, -32768.0f, 32767.0f));
-        };
-        for(unsigned i = 0; i < Frames; ++i)
-        {
-            block[2 * i] = sample(output[i].left);
-            block[2 * i + 1] = sample(output[i].right);
+            block[2 * i] += output[i].left / 65536.0f;
+            block[2 * i + 1] += output[i].right / 65536.0f;
         }
     }
 };
 
-// The emulator launches each guest in its own process. This worker owns
-// its device and all queued blocks for the lifetime of that guest.
-DWORD WINAPI OutputThread(void*)
+void RenderApu(MixBlock& block, std::uint64_t)
 {
-    HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if(!ready)
-        return 1;
-    WAVEFORMATEX format{ WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0 };
-    HWAVEOUT device{};
-    auto result = waveOutOpen(&device, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(ready), 0, CALLBACK_EVENT);
-    if(result != MMSYSERR_NOERROR)
-    {
-        printf("APU| waveOutOpen failed code=%u\n", result);
-        CloseHandle(ready);
-        return 1;
-    }
-    Mixer mixer{};
-    std::array<Block, 4> blocks{};
-    WAVEHDR headers[4]{};
-    unsigned index = 0;
-    for(auto& header : headers)
-    {
-        header.lpData = reinterpret_cast<char*>(blocks[index++].data());
-        header.dwBufferLength = sizeof(Block);
-        result = waveOutPrepareHeader(device, &header, sizeof(header));
-        if(result != MMSYSERR_NOERROR)
-            break;
-    }
-    printf("APU| host stereo output 48000 Hz\n");
-    index = 0;
-    while(result == MMSYSERR_NOERROR)
-    {
-        auto& header = headers[index];
-        if(header.dwFlags & WHDR_INQUEUE)
-        {
-            if(WaitForSingleObject(ready, 1000) != WAIT_OBJECT_0)
-                break;
-            continue;
-        }
-        mixer.Render(blocks[index]);
-        result = waveOutWrite(device, &header, sizeof(header));
-        index = (index + 1) % blocks.size();
-    }
-    printf("APU| output stopped code=%u\n", result);
-    waveOutReset(device);
-    for(auto& header : headers)
-        if(header.dwFlags & WHDR_PREPARED)
-            waveOutUnprepareHeader(device, &header, sizeof(header));
-    waveOutClose(device);
-    CloseHandle(ready);
-    return 0;
+    static Mixer mixer;
+    mixer.Render(block);
 }
 } // namespace
 
 void StartApuOutput()
 {
-    if(!cxbx::platform::StartDetachedThread(OutputThread))
-        printf("APU| could not start output (error %lu)\n", GetLastError());
+    if(StartAudioOutput(NullAudioBuffer::MixAll, RenderApu))
+    {
+        printf("APU| host stereo output 48000 Hz\n");
+    }
+    else
+    {
+        printf("APU| RtAudio unavailable, output disabled\n");
+    }
 }
 
 void SetVoicePage(unsigned page, unsigned physical)

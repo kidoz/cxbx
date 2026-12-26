@@ -85,6 +85,65 @@ XTL::DSBUFFERDESC MakeDescriptor(WAVEFORMATEX* format, DWORD bytes)
     descriptor.lpwfxFormat = format;
     return descriptor;
 }
+
+void CheckMixedPlayback()
+{
+    using namespace cxbx::audio;
+    static std::uint64_t ticks = 0;
+    auto* device = XTL::CreateSoftwareHostDevice([] { return ticks; });
+    require(device != nullptr, "software device creation");
+    WAVEFORMATEX format{ WAVE_FORMAT_PCM, 1, OutputRate, OutputRate, 1, 8, 0 };
+    auto descriptor = MakeDescriptor(&format, 4);
+    XTL::IDirectSoundBuffer* buffer = nullptr;
+    require(device->CreateSoundBuffer(&descriptor, &buffer, nullptr) == DS_OK, "software buffer");
+    device->Release();
+
+    void* first = nullptr;
+    void* second = nullptr;
+    DWORD head = 0;
+    DWORD tail = 0;
+    require(buffer->Play(0, 0, DSBPLAY_LOOPING) == DS_OK, "mixed play");
+    require(buffer->Lock(2, 4, &first, &head, &second, &tail, 0) == DS_OK &&
+                head == 2 && tail == 2,
+            "wrapping lock");
+    std::memset(first, 192, head);
+    std::memset(second, 64, tail);
+    MixBlock block{};
+    NullAudioBuffer::MixAll(block, 100000);
+    require(block[0] == 0 && block[4] == 0, "locked writes are private");
+    require(buffer->Unlock(first, head + 1, second, tail) == DSERR_INVALIDPARAM, "invalid unlock");
+    require(buffer->Unlock(first, head, second, tail) == DS_OK, "publish wrapping lock");
+    require(buffer->SetPan(10000) == DS_OK && buffer->SetFrequency(24000) == DS_OK, "mix controls");
+    require(buffer->SetCurrentPosition(2) == DS_OK, "seek before next block");
+    NullAudioBuffer::MixAll(block, 200000);
+    require(block[0] == 0 && block[1] == 0.5f && block[9] == -0.5f, "seek and pitch");
+    DWORD cursor = 0;
+    require(buffer->GetCurrentPosition(&cursor, nullptr) == DS_OK && cursor == 2,
+            "render ahead does not advance the playback cursor");
+    ticks = 100500;
+    require(buffer->GetCurrentPosition(&cursor, nullptr) == DS_OK && cursor == 3,
+            "consumption advances the cursor");
+    require(buffer->Release() == 0, "release playing voice");
+    block.fill(0);
+    NullAudioBuffer::MixAll(block, 300000);
+    require(block[1] == 0, "released buffer leaves mixer");
+
+    device = XTL::CreateSoftwareHostDevice([] { return ticks; });
+    require(device && device->CreateSoundBuffer(&descriptor, &buffer, nullptr) == DS_OK,
+            "new buffer with queued audio");
+    require(buffer->Lock(0, 4, &first, &head, nullptr, nullptr, 0) == DS_OK, "one-shot lock");
+    std::memset(first, 192, head);
+    require(buffer->Play(0, 0, 0) == DS_OK, "play without explicit guest unlock");
+    ticks = 300000;
+    DWORD status = 0;
+    require(buffer->GetStatus(&status) == DS_OK && status != 0, "queued silence delays completion");
+    NullAudioBuffer::MixAll(block, 400000);
+    require(block[0] == 0.5f && block[7] == 0.5f && block[8] == 0, "short one-shot");
+    ticks += 1000;
+    require(buffer->GetStatus(&status) == DS_OK && status == 0, "one-shot completed");
+    buffer->Release();
+    device->Release();
+}
 } // namespace
 
 int main()
@@ -92,6 +151,7 @@ int main()
     try
     {
         CheckBufferUpload();
+        CheckMixedPlayback();
         XTL::IDirectSound8* device = XTL::CreateNullHostDevice();
         require(device != nullptr, "null host device creation");
 

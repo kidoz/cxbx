@@ -438,6 +438,16 @@ cxbx_trace_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+# Keep the host SDK and RtAudio headers outside the legacy DirectX includes.
+rtaudio_project = subproject('rtaudio')
+rtaudio_dep = rtaudio_project.get_variable('rtaudio_dep')
+configure_file(input : rtaudio_project.get_variable('rtaudio_license'), output : 'RtAudio-LICENSE.txt', copy : true)
+cxbx_audio_output = static_library(
+  'cxbx_audio_output',
+  'src/platform/rtaudio_output.cpp',
+  dependencies : [cxbx_audio_mixer_dep, rtaudio_dep, thread_dep],
+)
+
 cxbx_hle_audio = static_library(
   'cxbx_hle_audio',
   'src/hle/audio/apu_output.cpp',
@@ -479,7 +489,7 @@ cxbx_hle_audio_dep = declare_dependency(
     cxbx_null_audio_dep.partial_dependency(links : true),
     cxbx_dsound_null_host_dep.partial_dependency(links : true, link_args : true),
   ],
-  link_args : '-ldsound',
+  link_with : cxbx_audio_output,
 )
 
 # Keep the disc reader available even when the standalone xiso tool is disabled.

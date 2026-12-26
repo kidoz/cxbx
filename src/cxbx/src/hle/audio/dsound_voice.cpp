@@ -141,16 +141,6 @@ HRESULT SetMixBinVolumes(XTL::X_DSMixBinState* pState,
     return DS_OK;
 }
 
-// A 3D host buffer cannot also use CTRLPAN. Accept the virtualizer only
-// when the device supplies the interface and accepts a head-relative source.
-// Other drivers (and the null device) keep the ordinary pan-capable buffer.
-bool CanSpatialize(DWORD flags, WORD channels)
-{
-    using namespace cxbx::audio;
-    return channels == 1 && (flags & (VoiceCtrl3D | VoiceInternal3D | VoiceExternalData)) != 0 &&
-           (flags & (VoiceMixIn | VoiceFxIn | VoiceFxIn2)) == 0;
-}
-
 // Puts a host buffer in the state of the Xbox voice it plays: the volume and
 // the pan of its mixbins (straight to the speakers, or through the mix-in
 // buffer it plays into) and the rate of its pitch.
@@ -173,17 +163,7 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
                state.spatial.distance, state.spatial.cone, state.output != nullptr ? 1u : 0u);
     }
     pHostBuffer->SetVolume(lVolume);
-    XTL::IDirectSound3DBuffer* control = nullptr;
-    if(FAILED(pHostBuffer->SetPan(lPan)) && CanSpatialize(state.flags, hostChannels) &&
-       SUCCEEDED(pHostBuffer->QueryInterface(XTL::IID_IDirectSound3DBuffer,
-                                             reinterpret_cast<void**>(&control))))
-    {
-        // The guest already controls distance and Doppler. Send a direction
-        // at unit distance and no velocity to avoid applying either twice.
-        const auto position = cxbx::audio::HostVoiceDirection(state, lPan);
-        control->SetPosition(position.x, position.y, position.z, DS3D_IMMEDIATE);
-        control->Release();
-    }
+    pHostBuffer->SetPan(lPan);
     pHostBuffer->SetFrequency(PitchToFrequency(cxbx::audio::EffectivePitch(state)));
 }
 

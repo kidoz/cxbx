@@ -27,6 +27,4 @@ HRESULT SetHostNotifications(XTL::IDirectSoundBuffer* host, DWORD count, const X
 HRESULT ReplaceNotifications(XTL::X_CDirectSoundBuffer& buffer, DWORD dwNotifyCount, const XTL::DSBPOSITIONNOTIFY* paNotifies);
 HRESULT RestoreNotifications(XTL::IDirectSoundBuffer* host, const XTL::BufferNotifications& saved, DWORD size);
 HRESULT ResumeBuffer(XTL::X_CDirectSoundBuffer& buffer);
-void EmuBufferUnlockPrevious(XTL::IDirectSoundBuffer* pBuffer);
-void EmuBufferRecordLock(XTL::IDirectSoundBuffer* pBuffer, PVOID pv1, DWORD cb1, PVOID pv2, DWORD cb2);
 } // namespace cxbx::dsound

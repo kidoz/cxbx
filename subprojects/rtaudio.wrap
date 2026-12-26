@@ -1,0 +1,6 @@
+[wrap-git]
+# Includes the WASAPI event wait fixes merged after 6.0.1.
+url = https://github.com/thestk/rtaudio.git
+revision = d43b60e5eb61a518294a2453b19c8f55629c108a
+depth = 1
+patch_directory = rtaudio
