@@ -82,7 +82,9 @@ namespace xboxkrnl
 #include "hw/nv2a_pgraph_texture_state.h"
 #include "hw/nv2a_pgraph_transform_state.h"
 #include "hw/nv2a_pgraph_vertex_state.h"
+#include "hw/nv2a_fixed_vertex_streams.h"
 #include "hw/nv2a_pgraph_vertex_submission_state.h"
+#include "hw/nv2a_inline_strips.h"
 #include "shared_runtime_state.h"
 #include "../../platform/win32/disc_image.h"
 
@@ -6692,7 +6694,7 @@ EmuNv2aCollectFixedFunctionAttributes(
 
 struct EmuNv2aRasterVertexStorage
 {
-    std::vector<float> X, Y, Z, W;
+    std::vector<float> X, Y, Z, W, Fog;
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureU;
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureV;
     std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureInverseW;
@@ -6709,6 +6711,7 @@ struct EmuNv2aRasterVertexStorage
         Y.resize(Count);
         Z.resize(Count);
         W.resize(Count);
+        Fog.resize(Count);
         DiffuseColor.resize(Count);
         SecondaryColor.resize(Count);
         for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
@@ -6728,6 +6731,7 @@ static void EmuNv2aCommitRasterVertex(
     const EmuNv2aRasterTextureProjection& TextureProjection)
 {
     Storage.W[Index] = Vertex.Position[3];
+    Storage.Fog[Index] = Vertex.Fog;
     Storage.X[Index] = Vertex.Position[0];
     Storage.Y[Index] = Vertex.Position[1];
     Storage.Z[Index] = Vertex.Position[2];
@@ -8814,6 +8818,7 @@ struct EmuNv2aTransformChunk
     const char* DrawKind;
     const std::uint32_t* Indices;
     const EmuNv2aProgramArrays* ProgramArrays;
+    const cxbx::nv2a::FixedVertexStreams* FixedStreams;
     cxbx::d3d8::RawRasterVertex* GpuVertices;
     ULONG DepthFormat;
     bool Unique;
@@ -8855,6 +8860,7 @@ static void EmuNv2aCopyRasterVertex(ULONG To, ULONG From)
     V.Y[To] = V.Y[From];
     V.Z[To] = V.Z[From];
     V.W[To] = V.W[From];
+    V.Fog[To] = V.Fog[From];
     V.DiffuseColor[To] = V.DiffuseColor[From];
     V.SecondaryColor[To] = V.SecondaryColor[From];
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
@@ -8862,6 +8868,21 @@ static void EmuNv2aCopyRasterVertex(ULONG To, ULONG From)
         V.TextureU[Stage][To] = V.TextureU[Stage][From];
         V.TextureV[Stage][To] = V.TextureV[Stage][From];
         V.TextureInverseW[Stage][To] = V.TextureInverseW[Stage][From];
+    }
+}
+
+static void EmuNv2aPackGpuVertex(cxbx::d3d8::RawRasterVertex& V, const EmuNv2aRasterVertex& Vertex,
+                                 const EmuNv2aRasterTextureProjection& Projection, ULONG DepthFormat)
+{
+    EmuNv2aPackPosition(V, Vertex.Position, DepthFormat, Vertex.Fog);
+    V.Color = Vertex.DiffuseColor;
+    V.Secondary = Vertex.SecondaryColor;
+    for(unsigned i = 0; i < 4; ++i)
+    {
+        V.Tex[i][0] = Projection.Stages[i].u;
+        V.Tex[i][1] = Projection.Stages[i].v;
+        V.Tex[i][2] = 0;
+        V.Tex[i][3] = 1;
     }
 }
 
@@ -8928,21 +8949,13 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                                            TransformState.constants.data(), Lanes[Lane],
                                            Output.position, Output.colors, Output.texCoords);
             }
-            const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(Output, Ctx->DefaultDiffuseToWhite);
+            const auto Vertex = EmuNv2aBuildVertexProgramRasterVertex(
+                Output, Ctx->DefaultDiffuseToWhite, g_EmuNv2aRenderState);
             const auto Projection = EmuNv2aProjectRasterVertexTextures(Vertex, TextureMode);
             if(Ctx->GpuVertices)
             {
                 auto& V = Ctx->GpuVertices[To];
-                EmuNv2aPackPosition(V, Vertex.Position, Ctx->DepthFormat, g_EmuNv2aRenderState);
-                V.Color = Vertex.DiffuseColor;
-                V.Secondary = Vertex.SecondaryColor;
-                for(unsigned i = 0; i < 4; ++i)
-                {
-                    V.Tex[i][0] = Projection.Stages[i].u;
-                    V.Tex[i][1] = Projection.Stages[i].v;
-                    V.Tex[i][2] = 0;
-                    V.Tex[i][3] = 1;
-                }
+                EmuNv2aPackGpuVertex(V, Vertex, Projection, Ctx->DepthFormat);
                 if(Ctx->PointSprites)
                 {
                     EmuNv2aPackSpriteSize(V, Output.raster);
@@ -9047,35 +9060,55 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 fflush(stdout);
             }
             Vertex =
-                EmuNv2aBuildVertexProgramRasterVertex(VertexProgram, Ctx->DefaultDiffuseToWhite);
+                EmuNv2aBuildVertexProgramRasterVertex(
+                    VertexProgram, Ctx->DefaultDiffuseToWhite, g_EmuNv2aRenderState);
         }
         else
         {
-            const auto FixedAttributes =
-                EmuNv2aCollectFixedFunctionAttributes(
-                    AttributeMemory, VertexFetchPlan,
-                    static_cast<std::uint32_t>(Index));
-            if(!FixedAttributes.PositionValid)
+            const auto& Lighting = g_EmuNv2aRenderState.lighting;
+            cxbx::nv2a::PgraphFixedFunctionVertexInput FixedInput;
+            cxbx::nv2a::PgraphVertexComponents Normal{};
+            bool Lit = Lighting.UsesDirectionalLights();
+            if(!Ctx->FixedStreams || !Ctx->FixedStreams->Read(Index, FixedInput, Normal))
             {
-                continue;
+                const auto FixedAttributes = EmuNv2aCollectFixedFunctionAttributes(
+                    AttributeMemory, VertexFetchPlan, Index);
+                if(!FixedAttributes.PositionValid)
+                    continue;
+                FixedInput = cxbx::nv2a::BuildPgraphFixedFunctionVertexInput(
+                    FixedAttributes.Values, VertexFetchPlan, FixedAttributes.SuppliedAttributeMask);
+                constexpr auto Attribute = cxbx::nv2a::PgraphVertexNormalAttribute;
+                const auto& Fetch = VertexFetchPlan.attributes[Attribute];
+                Lit = Lit && Fetch.type == 2u && Fetch.componentCount == 3u;
+                if(Lit)
+                {
+                    const auto Request = cxbx::nv2a::BuildPgraphVertexAttributeFetchRequest(
+                        Fetch, Index, cxbx::nv2a::PgraphVertexAttributeReadPurpose::FixedPosition);
+                    const auto Read = EmuNv2aReadVertexAttribute(AttributeMemory, Attribute, Request);
+                    Lit = Read.Valid;
+                    if(Lit)
+                        Normal = cxbx::nv2a::DecodePgraphFloatVertexAttribute(Read.Bytes, 3).components;
+                }
             }
-
-            const cxbx::nv2a::PgraphFixedFunctionVertexInput
-                FixedInput =
-                    cxbx::nv2a::BuildPgraphFixedFunctionVertexInput(
-                        FixedAttributes.Values, VertexFetchPlan,
-                        FixedAttributes.SuppliedAttributeMask);
+            if(Lit)
+                FixedInput.diffuseColor = Lighting.Shade(Normal, FixedInput.diffuseColor);
             RawPosition = FixedInput.position;
             if(Capture.fixed)
                 Capture.fixed[i] = FixedInput;
             Vertex =
                 EmuNv2aBuildFixedFunctionRasterVertex(
-                    FixedInput, TransformState, cxbx::runtime::Current().profile.bakedViewport);
+                    FixedInput, TransformState, cxbx::runtime::Current().profile.bakedViewport,
+                    g_EmuNv2aRenderState);
         }
 
         const EmuNv2aRasterTextureProjection TextureProjection =
             EmuNv2aProjectRasterVertexTextures(
                 Vertex, TextureMode);
+        if(Ctx->GpuVertices)
+        {
+            EmuNv2aPackGpuVertex(Ctx->GpuVertices[i], Vertex, TextureProjection, Ctx->DepthFormat);
+            continue;
+        }
         EmuNv2aCommitRasterVertex(
             RasterVertices, static_cast<std::size_t>(i),
             Vertex, TextureProjection);
@@ -9497,7 +9530,7 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw, std::span<const std::ui
         constexpr ULONG Strip[6] = { 0, 1, 3, 0, 3, 2 };
         const ULONG Src = Quads ? (i / 6) * Step + (Step == 4 ? Quad[i % 6] : Strip[i % 6]) : i;
         auto& V = Vertices[i];
-        EmuNv2aPackPosition(V, { Draw.VX[Src], Draw.VY[Src], Draw.VZ[Src], Draw.VW[Src] }, T.DepthFormat, g_EmuNv2aRenderState);
+        EmuNv2aPackPosition(V, { Draw.VX[Src], Draw.VY[Src], Draw.VZ[Src], Draw.VW[Src] }, T.DepthFormat, RasterVertices.Fog[Src]);
         V.Color = Draw.VC[Src];
         V.Secondary = T.SecondaryColor ? T.SecondaryColor[Src] : 0;
         for(int Stage = 0; Stage < 4; ++Stage)
@@ -9893,6 +9926,19 @@ static void EmuNv2aRasterizeDrawArrays(
                                                          AnySamplerReady, Target.DepthFormat, g_EmuNv2aCombinerState.shaderStageProgram,
                                                          TransformState, g_EmuNv2aRenderState);
     EmuNv2aProgramArrays Arrays;
+    cxbx::nv2a::FixedVertexStreams FixedStreams;
+    bool FixedReady = false;
+    if(!VpActive && Indices && !Inline && (Count >= 12 || !Elements.empty()) &&
+       !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
+    {
+        const auto [First, Last] = std::minmax_element(Indices, Indices + Count);
+        FixedReady = FixedStreams.Prepare(
+            VertexFetchPlan, VertexBase, *First, *Last, g_EmuNv2aRenderState.lighting.UsesDirectionalLights(),
+            [](ULONG address, ULONG bytes)
+            {
+                return reinterpret_cast<const BYTE*>(EmuNv2aPushHostSpan(address, bytes));
+            });
+    }
     // A black oD0 can be intentional, e.g. a texture plus diffuse pass.
     const bool DefaultDiffuseToWhite = VpActive && AnySamplerReady &&
                                        !XTL::VshDiagnostics::RasterProgramWritesDiffuseRgb(
@@ -9907,8 +9953,15 @@ static void EmuNv2aRasterizeDrawArrays(
     // vertex output directly, including batches smaller than a triangle.
     const bool PointSprites = BeginOp == 1 && GpuTarget && VpActive && SamplerReady[3] &&
                               g_EmuNv2aCombinerState.shaderStageProgram == 0x8000;
-    const bool Direct = (PointSprites || (Dense && !AnySamplerReady && Count >= 128)) &&
-                        TransformState.programStart < TransformState.programInstructionCount;
+    // Compacted fixed-function strips have one output per unique index.
+    // Workers can pack them directly unless a linear texture needs UV conversion.
+    const bool FixedStrip = BeginOp == 6 && FixedReady && !Elements.empty() &&
+                            std::none_of(std::begin(Target.Sampler), std::end(Target.Sampler),
+                                [](const auto* sampler) {
+                                    return sampler && (!sampler->Swizzled || sampler->Kind == 6);
+                                });
+    const bool Direct = FixedStrip || ((PointSprites || (Dense && !AnySamplerReady && Count >= 128)) &&
+                                       TransformState.programStart < TransformState.programInstructionCount);
     if(BeginOp == 1 && !Direct)
     {
         return;
@@ -9946,6 +9999,7 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.Indices = Indices;
             Chunk.Unique = !Elements.empty();
             Chunk.ProgramArrays = Dense ? &Arrays : nullptr;
+            Chunk.FixedStreams = FixedReady ? &FixedStreams : nullptr;
             Chunk.Capture = CaptureInputs;
             Chunk.PointSprites = PointSprites;
             Chunk.GpuVertices = Direct ? Prepared.data() : nullptr;
@@ -9982,6 +10036,7 @@ static void EmuNv2aRasterizeDrawArrays(
         Serial.Indices = Indices;
         Serial.Unique = !Elements.empty();
         Serial.ProgramArrays = Dense ? &Arrays : nullptr;
+        Serial.FixedStreams = FixedReady ? &FixedStreams : nullptr;
         Serial.Capture = CaptureInputs;
         Serial.PointSprites = PointSprites;
         Serial.GpuVertices = Direct ? Prepared.data() : nullptr;

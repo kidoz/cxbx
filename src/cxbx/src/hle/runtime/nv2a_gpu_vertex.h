@@ -27,13 +27,15 @@ struct EmuNv2aRasterVertex
     std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureV{};
     std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureQ{};
     float InverseW = 1.0f;
+    float Fog = 0.0f;
     std::uint32_t DiffuseColor = 0xFFFFFFFF;
     std::uint32_t SecondaryColor = 0;
 };
 
 inline EmuNv2aRasterVertex
 EmuNv2aBuildVertexProgramRasterVertex(
-    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool DefaultDiffuseToWhite)
+    const XTL::VshDiagnostics::VertexShaderOutput& VertexProgram, bool DefaultDiffuseToWhite,
+    const cxbx::nv2a::PgraphRenderState& render)
 {
     EmuNv2aRasterVertex Result{};
     // Vertex-program output is screen space: Kelvin folds the viewport
@@ -57,6 +59,10 @@ EmuNv2aBuildVertexProgramRasterVertex(
     // neutral w so the primitive still rasterizes.
     Result.Position[3] =
         cxbx::nv2a::NeutralizeDegenerateScreenSpaceW(W);
+    // Keep the programmable path's existing planar approximation. It
+    // does not supply a fixed-function model-view position.
+    if(render.fogEnable && render.fogGenMode == 2u)
+        Result.Fog = cxbx::nv2a::LinearFogFactor(render, Result.Position[3]);
     const auto& Colors = VertexProgram.colors;
     Result.DiffuseColor = (EmuNv2aClampByte(Colors[3] * 255.0f) << 24u) |
                           (EmuNv2aClampByte(Colors[0] * 255.0f) << 16u) |
@@ -90,7 +96,8 @@ EmuNv2aBuildVertexProgramRasterVertex(
 inline EmuNv2aRasterVertex
 EmuNv2aBuildFixedFunctionRasterVertex(
     const cxbx::nv2a::PgraphFixedFunctionVertexInput& Input,
-    const cxbx::nv2a::PgraphTransformState& TransformState, bool bakedViewport)
+    const cxbx::nv2a::PgraphTransformState& TransformState, bool bakedViewport,
+    const cxbx::nv2a::PgraphRenderState& render)
 {
     const cxbx::nv2a::PgraphFixedFunctionTransformInput
         TransformInput{ Input.position, bakedViewport };
@@ -105,6 +112,10 @@ EmuNv2aBuildFixedFunctionRasterVertex(
     Result.Position[3] = Transform.homogeneousPosition[3];
     Result.HomogeneousPosition = Transform.homogeneousPosition;
     Result.InverseW = Transform.inverseW;
+    const float distance = render.fogEnable && render.fogGenMode == 1u
+        ? cxbx::nv2a::PgraphRadialFogDistance(TransformState, Input.position)
+        : Result.Position[3];
+    Result.Fog = cxbx::nv2a::LinearFogFactor(render, distance);
     Result.DiffuseColor = Input.diffuseColor;
     for(std::uint32_t Stage = 0; Stage < cxbx::nv2a::PgraphFixedFunctionTextureCount; ++Stage)
     {
@@ -171,12 +182,12 @@ inline void EmuNv2aPackSpriteSize(cxbx::d3d8::RawRasterVertex& vertex,
         1.0f, 64.0f);
 }
 
-inline void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a::PgraphVertexComponents& Position, std::uint32_t DepthFormat, const cxbx::nv2a::PgraphRenderState& state)
+inline void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a::PgraphVertexComponents& Position, std::uint32_t DepthFormat, float fog)
 {
     const auto& [X, Y, Z, W] = Position;
     V.X = X - 0.5f;
     V.Y = Y - 0.5f;
     V.Z = std::clamp(Z / (DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
     V.Rhw = 1.0f / W;
-    V.Fog = cxbx::nv2a::PlanarFogFactor(state, W);
+    V.Fog = fog;
 }

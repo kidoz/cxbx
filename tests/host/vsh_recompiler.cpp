@@ -3686,7 +3686,7 @@ int RunTests()
         black.colors[3] = 1.0f;
         const auto color = [&](unsigned start)
         {
-            return EmuNv2aBuildVertexProgramRasterVertex(black, !RasterProgramWritesDiffuseRgb(program, start)).DiffuseColor;
+            return EmuNv2aBuildVertexProgramRasterVertex(black, !RasterProgramWritesDiffuseRgb(program, start), {}).DiffuseColor;
         };
         Check(color(1) == 0xFF000000u && color(0) == 0xFFFFFFFFu,
               "textured raster draws preserve explicit black and default only unwritten RGB to white");

@@ -10,6 +10,7 @@ namespace cxbx::nv2a
 inline constexpr std::uint32_t PgraphVertexAttributeCount = 16;
 inline constexpr std::uint32_t PgraphVertexAttributeComponentCount = 4;
 inline constexpr std::uint32_t PgraphVertexPositionAttribute = 0;
+inline constexpr std::uint32_t PgraphVertexNormalAttribute = 2;
 inline constexpr std::uint32_t PgraphVertexDiffuseAttribute = 3;
 inline constexpr std::uint32_t PgraphVertexTexcoord0Attribute = 9;
 inline constexpr std::uint32_t PgraphFixedFunctionTextureCount = 4;

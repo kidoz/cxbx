@@ -2,6 +2,7 @@
 // deliberately bypasses guest boot and D3D8. Opt in with CXBX_TEST_VULKAN=1;
 // an enabled run requires a working Windows Vulkan device (no silent fallback).
 #include "host_backend.h"
+#include "hw/nv2a_pgraph_render_state.h"
 #include "vulkan/vulkan_backend.h"
 #include "vulkan/vulkan_renderer.h"
 
@@ -721,7 +722,7 @@ bool Run(const char* scenario, HWND window)
             return false;
         }
         // Raw NV2A: FOG.a * C0 + (1 - FOG.a) * R0, with R0 = primary
-        // and C0 black. The raw layout must supply a zero fog factor.
+        // and C0 black. An explicit zero factor must still pass through.
         using Raw = cxbx::d3d8::RawRasterVertex;
         Raw raw[6]{};
         const auto quad = Quad(264, 8, Red);
@@ -754,6 +755,25 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // Fixed-function geometry uses FOG.a to mix R0 with FOG.rgb.
+        program[34] = 0x04200000;
+        program[8] = 0x130C0300;
+        cxbx::nv2a::PgraphRenderState render{};
+        const auto fixedFog = [&]()
+        {
+            for(auto& vertex : raw)
+                vertex.Fog = cxbx::nv2a::LinearFogFactor(render, 2.0f);
+            return drawRaw();
+        };
+        if(!fixedFog() || !Pixel(272, 16, Red))
+            return false;
+        render.fogEnable = true;
+        render.fogMode = 0x2601;
+        render.fogGenMode = 1;
+        render.fogBias = 2.0f;
+        render.fogScale = -0.25f;
+        if(!fixedFog() || !Pixel(272, 16, 0x808000u, false, 1))
+            return false;
         vk::RendererSetPixelShader(shader.data());
         // An explicit final combiner owns the blend even with fog enabled.
         vk::RendererSetFogState(1, 0, 0u, 0x3F800000u, 0x3F800000u);

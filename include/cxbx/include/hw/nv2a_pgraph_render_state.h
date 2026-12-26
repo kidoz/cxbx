@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 namespace cxbx::nv2a
@@ -8,6 +9,16 @@ namespace cxbx::nv2a
 
 struct PgraphRenderStateMethod final
 {
+    static constexpr std::uint32_t SetColorMaterial = 0x0298u;
+    static constexpr std::uint32_t SetLightingEnable = 0x0314u;
+    static constexpr std::uint32_t SetNormalizationEnable = 0x03A4u;
+    static constexpr std::uint32_t SetMaterialEmission = 0x03A8u;
+    static constexpr std::uint32_t SetLightEnableMask = 0x03BCu;
+    static constexpr std::uint32_t SetInverseModelViewMatrix0 = 0x0580u;
+    static constexpr std::uint32_t SetSceneAmbientColor = 0x0A10u;
+    static constexpr std::uint32_t SetLightAmbientColor = 0x1000u;
+    static constexpr std::uint32_t SetLightDiffuseColor = 0x100Cu;
+    static constexpr std::uint32_t SetLightInfiniteDirection = 0x1034u;
     static constexpr std::uint32_t SetFogMode = 0x029Cu;
     static constexpr std::uint32_t SetFogGenMode = 0x02A0u;
     static constexpr std::uint32_t SetFogEnable = 0x02A4u;
@@ -43,8 +54,35 @@ struct PgraphRenderStateMethod final
     static constexpr std::uint32_t SetColorClearValue = 0x1D90u;
 };
 
+struct PgraphLightingState
+{
+    using Vector = std::array<float, 3>;
+    struct Light
+    {
+        Vector ambient{}, diffuse{}, direction{}, unitDirection{};
+    };
+    bool enabled = false;
+    bool normalize = false;
+    std::uint32_t mask = 0;
+    std::uint32_t colorMaterial = 0;
+    Vector ambient{}, emission{};
+    std::array<float, 12> inverseModelView{};
+    std::array<Light, 8> lights{};
+
+    // Both ambient and diffuse come from vertex color. Leave other
+    // material sources and local/spot lights on the unlit path.
+    bool UsesDirectionalLights() const noexcept
+    {
+        return enabled && (colorMaterial & 0x3Fu) == 0x14u &&
+               (mask & 0x5555u) != 0 && (mask & 0xAAAAu) == 0;
+    }
+
+    std::uint32_t Shade(const std::array<float, 4>& normal, std::uint32_t color) const noexcept;
+};
+
 struct PgraphRenderState
 {
+    PgraphLightingState lighting{};
     bool fogEnable = false;
     std::uint32_t fogMode = 0;
     std::uint32_t fogGenMode = 0;
@@ -80,11 +118,15 @@ struct PgraphRenderState
     std::uint32_t colorClearValue = 0;
 };
 
-// Kelvin's linear fog bias includes an extra unit. Preserve the raw
-// rasterizer's zero register for unimplemented coordinate sources.
-inline float PlanarFogFactor(const PgraphRenderState& state, float distance)
+// The final combiner can read FOG.a even when distance fog is off.
+// In that case the interpolated color must retain its full weight.
+inline float LinearFogFactor(const PgraphRenderState& state, float distance)
 {
-    if(!state.fogEnable || state.fogMode != 0x2601u || state.fogGenMode != 2u)
+    if(!state.fogEnable)
+    {
+        return 1.0f;
+    }
+    if(state.fogMode != 0x2601u || (state.fogGenMode != 1u && state.fogGenMode != 2u))
     {
         return 0.0f;
     }

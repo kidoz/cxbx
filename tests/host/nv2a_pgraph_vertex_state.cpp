@@ -1,4 +1,5 @@
 #include "hw/nv2a_pgraph_vertex_state.h"
+#include "hw/nv2a_fixed_vertex_streams.h"
 
 #include <array>
 #include <bit>
@@ -70,6 +71,45 @@ void WriteAttributeFloat(
 
 int main() noexcept
 {
+    {
+        using namespace cxbx::nv2a;
+        // A nonzero starting index, packed color and independent UV stream.
+        std::array<std::uint8_t, 128> storage{};
+        const auto resolve = [&](std::uint32_t address, std::uint32_t size) -> const std::uint8_t*
+        {
+            if(address < 100 || address - 100 >= storage.size() || size > storage.size() - (address - 100))
+                return nullptr;
+            return storage.data() + (address - 100);
+        };
+        PgraphVertexFetchPlan plan{};
+        constexpr auto source = PgraphVertexFetchSource::VertexArray;
+        plan.attributes[0] = { source, 0, 28, 0, 2, 3 };
+        plan.attributes[2] = { source, 12, 28, 0, 2, 3 };
+        plan.attributes[3] = { source, 24, 28, 0, 0, 4 };
+        plan.attributes[9] = { source, 104, 8, 0, 2, 2 };
+        const std::array<float, 6> data{ 3, 5, 7, 0, 1, 0 };
+        const std::array<float, 2> uv{ 0.25f, 0.75f };
+        const std::uint32_t color = 0x7F314161u;
+        std::memcpy(storage.data() + 56, data.data(), sizeof(data));
+        std::memcpy(storage.data() + 80, &color, sizeof(color));
+        std::memcpy(storage.data() + 120, uv.data(), sizeof(uv));
+        FixedVertexStreams streams;
+        PgraphFixedFunctionVertexInput vertex;
+        PgraphVertexComponents normal{};
+        if(!Expect(streams.Prepare(plan, 100, 1, 2, true, resolve), "mapped streams") ||
+           !Expect(!streams.Read(0, vertex, normal) && !streams.Read(3, vertex, normal), "outside index interval") ||
+           !Expect(streams.Read(2, vertex, normal), "last mapped vertex") ||
+           !Expect(vertex.position == PgraphVertexComponents{ 3, 5, 7, 1 } && normal[1] == 1, "position and normal") ||
+           !ExpectEqual(vertex.diffuseColor, color, "packed stream color") ||
+           !Expect(vertex.textureCoordinates[0] == PgraphVertexComponents{ 0.25f, 0.75f, 0, 1 }, "texture stream") ||
+           !Expect(!streams.Prepare(plan, 100, 1, 3, true, resolve), "truncated texture stream") ||
+           !Expect(!streams.Read(2, vertex, normal), "discard previous mappings on failure") ||
+           !Expect(!streams.Prepare(plan, UINT32_MAX, 0, 2, false, resolve), "address overflow"))
+            return 1;
+        plan.attributes[9].componentCount = 4;
+        if(!Expect(!streams.Prepare(plan, 100, 1, 2, false, resolve), "projective coordinates use scalar path"))
+            return 1;
+    }
     {
         std::array<std::uint8_t, 20> batch{};
         batch[4] = 0x11;

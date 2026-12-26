@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 
 namespace cxbx::nv2a
 {
@@ -10,6 +11,9 @@ namespace
 {
 
 constexpr std::uint32_t TransformMethodStride = 4u;
+// XF vectors 8..11 hold model-view matrix 0. Each subsequent bank
+// starts eight vectors later, after the corresponding inverse matrix.
+constexpr std::uint32_t ModelViewBase = 8u * PgraphTransformVectorComponentCount;
 // The viewport methods address the same XF context vectors used by
 // programmable vertex shaders for their final scale and offset.
 constexpr std::uint32_t ViewportScaleBase = 0x3Au * PgraphTransformVectorComponentCount;
@@ -95,6 +99,14 @@ bool ApplyPgraphTransformMethod(
         return true;
     }
     if(DecodeTransformElement(
+           method, PgraphTransformMethod::SetModelViewMatrix0,
+           4 * PgraphTransformMatrixElementCount, element))
+    {
+        const auto bank = element / PgraphTransformMatrixElementCount;
+        StoreFloat(state.constants, ModelViewBase + bank * PgraphTransformMatrixElementCount + element, data);
+        return true;
+    }
+    if(DecodeTransformElement(
            method, PgraphTransformMethod::SetCompositeMatrix0,
            PgraphTransformMatrixElementCount, element))
     {
@@ -119,6 +131,22 @@ bool ApplyPgraphTransformMethod(
     }
 
     return false;
+}
+
+float PgraphRadialFogDistance(
+    const PgraphTransformState& state,
+    const std::array<float, PgraphTransformVectorComponentCount>& position) noexcept
+{
+    const float* matrix = state.constants.data() + ModelViewBase;
+    float squared = 0.0f;
+    for(unsigned i = 0; i < 3; ++i)
+    {
+        const float* column = matrix + i * PgraphTransformVectorComponentCount;
+        const float component = position[0] * column[0] + position[1] * column[1] +
+                                position[2] * column[2] + position[3] * column[3];
+        squared += component * component;
+    }
+    return std::sqrt(squared);
 }
 
 PgraphFixedFunctionTransformResult TransformPgraphFixedFunctionPosition(

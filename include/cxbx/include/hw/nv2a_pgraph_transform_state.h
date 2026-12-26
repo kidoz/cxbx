@@ -22,6 +22,7 @@ inline constexpr std::uint32_t TransformUploadMethodCount = 32u;
 
 struct PgraphTransformMethod final
 {
+    static constexpr std::uint32_t SetModelViewMatrix0 = 0x0480u;
     static constexpr std::uint32_t SetCompositeMatrix0 = 0x0680u;
     static constexpr std::uint32_t SetViewportOffset0 = 0x0A20u;
     static constexpr std::uint32_t SetViewportScale0 = 0x0AF0u;
@@ -72,6 +73,10 @@ struct PgraphFixedFunctionTransformResult
 [[nodiscard]] bool ApplyPgraphTransformMethod(
     PgraphTransformState& state, std::uint32_t method,
     std::uint32_t data) noexcept;
+
+[[nodiscard]] float PgraphRadialFogDistance(
+    const PgraphTransformState& state,
+    const std::array<float, PgraphTransformVectorComponentCount>& position) noexcept;
 
 [[nodiscard]] PgraphFixedFunctionTransformResult
 TransformPgraphFixedFunctionPosition(

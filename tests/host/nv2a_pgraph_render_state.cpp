@@ -216,18 +216,46 @@ int main() noexcept
 
     // Linear planar fog with a bias of 2 and a scale of -1/4.
     using cxbx::nv2a::ApplyPgraphRenderStateMethod;
-    using cxbx::nv2a::PlanarFogFactor;
+    using cxbx::nv2a::LinearFogFactor;
     if(!ApplyPgraphRenderStateMethod(state, 0x029Cu, 0x2601u) ||
        !ApplyPgraphRenderStateMethod(state, 0x02A0u, 2u) ||
        !ApplyPgraphRenderStateMethod(state, 0x02A8u, 0xFF123456u) ||
        !ApplyPgraphRenderStateMethod(state, 0x09C0u, 0x40000000u) ||
        !ApplyPgraphRenderStateMethod(state, 0x09C4u, 0xBE800000u) ||
        !ExpectEqual(state.fogColor, 0x563412u, "fog color") ||
-       !Expect(PlanarFogFactor(state, 2.0f) == 0.0f, "disabled fog") ||
+       !Expect(LinearFogFactor(state, 2.0f) == 1.0f, "disabled fog preserves the fragment") ||
        !ApplyPgraphRenderStateMethod(state, 0x02A4u, 1u) ||
-       !Expect(PlanarFogFactor(state, -1.0f) == 1.0f, "near fog clamp") ||
-       !Expect(PlanarFogFactor(state, 2.0f) == 0.5f, "linear fog") ||
-       !Expect(PlanarFogFactor(state, 8.0f) == 0.0f, "far fog clamp"))
+       !Expect(LinearFogFactor(state, -1.0f) == 1.0f, "near fog clamp") ||
+       !Expect(LinearFogFactor(state, 2.0f) == 0.5f, "linear fog") ||
+       !Expect(LinearFogFactor(state, 8.0f) == 0.0f, "far fog clamp") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02A0u, 1u) ||
+       !Expect(LinearFogFactor(state, 1.0f) == 0.75f, "radial linear fog") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02A4u, 0u) ||
+       !Expect(LinearFogFactor(state, 8.0f) == 1.0f, "disabling fog ignores stale parameters"))
+    {
+        return 1;
+    }
+
+    // Directional light 1 along +Y. The inverse model-view maps X to Y.
+    const auto& lighting = state.lighting;
+    if(!ApplyPgraphRenderStateMethod(state, 0x0314, 1) ||
+       !ApplyPgraphRenderStateMethod(state, 0x0298, 0x14) ||
+       !ApplyPgraphRenderStateMethod(state, 0x03BC, 4) ||
+       !ApplyPgraphRenderStateMethod(state, 0x03A4, 1) ||
+       !ApplyPgraphRenderStateMethod(state, 0x0590, 0x40000000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x10B8, 0x40800000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x108C, 0x3F000000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x1084, 0x3E800000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x0A18, 0x3E800000u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x03B0, 0x3F000000u) ||
+       !Expect(lighting.UsesDirectionalLights(), "directional vertex material") ||
+       !ExpectEqual(lighting.Shade({ 1, 0, 0, 0 }, 0x7F808040u), 0x7F402060u, "lit vertex") ||
+       !ExpectEqual(lighting.Shade({ -1, 0, 0, 0 }, 0x7F808040u), 0x7F002060u, "back-facing vertex") ||
+       !ApplyPgraphRenderStateMethod(state, 0x03BC, 6) ||
+       !Expect(!lighting.UsesDirectionalLights(), "mixed local and directional lights") ||
+       !ApplyPgraphRenderStateMethod(state, 0x03BC, 4) ||
+       !ApplyPgraphRenderStateMethod(state, 0x0314, 0) ||
+       !Expect(!lighting.UsesDirectionalLights(), "disabled lighting"))
     {
         return 1;
     }

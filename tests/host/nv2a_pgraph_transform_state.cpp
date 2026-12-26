@@ -68,7 +68,18 @@ int main() noexcept
     using cxbx::nv2a::PgraphTransformMethod;
     using cxbx::nv2a::PgraphTransformState;
 
-    if(!CheckViewportScaleAppliedOnce())
+    PgraphTransformState camera{};
+    // Translate (1, 0, 0) to (3, 4, 0). Radial fog sees five units
+    // even though the projected W is one and eye-space Z is zero.
+    constexpr float modelView[] = { 1, 0, 0, 2, 0, 1, 0, 4, 0, 0, 1, 0, 0, 0, 0, 1 };
+    for(unsigned i = 0; i < 16; ++i)
+        if(!ApplyPgraphTransformMethod(camera, 0x0480u + i * 4, std::bit_cast<std::uint32_t>(modelView[i])))
+            return 1;
+    if(!ApplyPgraphTransformMethod(camera, 0x04C0u, 0x40800000u) ||
+       !ExpectFloatBits(camera.constants[16 * 4], 0x40800000u, "second model-view bank") ||
+       !ExpectFloatBits(PgraphRadialFogDistance(camera, { 1, 0, 0, 1 }), 0x40A00000u, "eye distance") ||
+       !ExpectFloatBits(PgraphRadialFogDistance(camera, { 0, 0, 0, 0 }), 0, "direction ignores translation") ||
+       !CheckViewportScaleAppliedOnce())
     {
         return 1;
     }
