@@ -1,4 +1,5 @@
 #include "guest_process.h"
+#include "../launch_files.h"
 #include "guest_job.h"
 #include "core/system_memory_arena.h"
 #include "core/title_profiles.h"
@@ -108,25 +109,7 @@ void stage_runtime(const std::string& directory)
     {
         return;
     }
-    // A directory cannot be replaced by a DLL. Reject it before creating
-    // a temporary copy that may still be open when cleanup runs.
-    const DWORD attributes = GetFileAttributesA(target.c_str());
-    if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-    {
-        throw std::runtime_error("Could not install the guest runtime.");
-    }
-    // Stage alongside the target first so a failed copy cannot damage an
-    // existing runtime or write through a link at the destination.
-    const std::string staging = target + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
-    if(!CopyFileA(module, staging.c_str(), TRUE))
-    {
-        throw std::runtime_error("Could not copy the guest runtime.");
-    }
-    if(!MoveFileExA(staging.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING))
-    {
-        DeleteFileA(staging.c_str());
-        throw std::runtime_error("Could not install the guest runtime.");
-    }
+    StageRuntime(module, target, GetCurrentProcessId());
 }
 } // namespace
 
@@ -134,8 +117,9 @@ struct guest_process::impl
 {
     std::string executable;
     std::string data_root;
-    std::string temporary;
-    std::string runtime;
+    std::filesystem::path temporary;
+    std::filesystem::path temporaryExecutable;
+    std::filesystem::path runtime;
     owned_handle process;
     owned_handle job;
 
@@ -148,9 +132,10 @@ struct guest_process::impl
         }
         if(!temporary.empty())
         {
-            DeleteFileA(executable.c_str());
-            DeleteFileA(runtime.c_str());
-            RemoveDirectoryA(temporary.c_str());
+            std::error_code error;
+            std::filesystem::remove(temporaryExecutable, error);
+            std::filesystem::remove(runtime, error);
+            std::filesystem::remove(temporary, error);
         }
     }
 };
@@ -160,11 +145,10 @@ guest_process::guest_process(const std::string& xbe, std::string output)
 {
     if(output.empty())
     {
-        char root[MAX_PATH]{};
-        const DWORD length = GetTempPathA(MAX_PATH, root);
-        if(!length || length >= MAX_PATH)
+        auto root = std::filesystem::temp_directory_path();
+        if(!root.has_filename() && root.has_relative_path())
         {
-            throw std::runtime_error("Could not resolve temporary directory.");
+            root = root.parent_path();
         }
         // Keep TDATA, UDATA and caches stable across temporary launches.
         char storage[MAX_PATH]{};
@@ -173,32 +157,13 @@ guest_process::guest_process(const std::string& xbe, std::string output)
         {
             throw std::runtime_error("Title data path is too long.");
         }
-        state_->data_root = size ? std::string(storage) : std::string(root, length - 1);
-        const auto stem = std::filesystem::path(xbe).stem().string();
-        for(unsigned attempt = 0; attempt < 64; ++attempt)
-        {
-            auto dir = std::string(root) + "cxbx-" + std::to_string(GetCurrentProcessId()) +
-                       "-" + std::to_string(attempt);
-            output = dir + "\\" + stem + ".exe";
-            if(output.size() >= MAX_PATH)
-            {
-                throw std::runtime_error("Generated executable path is too long.");
-            }
-            if(CreateDirectoryA(dir.c_str(), nullptr))
-            {
-                state_->temporary = std::move(dir);
-                state_->runtime = state_->temporary + "\\Cxbx.dll";
-                break;
-            }
-            if(GetLastError() != ERROR_ALREADY_EXISTS)
-            {
-                break;
-            }
-        }
-        if(state_->temporary.empty())
-        {
-            throw std::runtime_error("Could not create private launch directory.");
-        }
+        state_->data_root = size ? std::string(storage) : root.string();
+        const auto stem = std::filesystem::path(xbe).stem();
+        state_->temporary = CreateLaunchDirectory(root, GetCurrentProcessId());
+        state_->temporaryExecutable = state_->temporary / stem;
+        state_->temporaryExecutable += ".exe";
+        state_->runtime = state_->temporary / "Cxbx.dll";
+        output = state_->temporaryExecutable.string();
     }
     else
     {

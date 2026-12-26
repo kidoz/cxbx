@@ -85,39 +85,9 @@ XBController::~XBController()
 // ******************************************************************
 // * func: XBController::Load
 // ******************************************************************
-static bool ValidMapping(const XBCtrlObjectCfg& mapping)
-{
-    const int flags = mapping.dwFlags;
-    const int offset = mapping.dwInfo;
-    if(mapping.dwDevice < 0 || mapping.dwDevice >= XBCTRL_MAX_DEVICES || offset < 0)
-    {
-        return false;
-    }
-    if(flags == DEVICE_FLAG_KEYBOARD)
-    {
-        return offset < 256;
-    }
-    if(flags == (DEVICE_FLAG_MOUSE | DEVICE_FLAG_MOUSE_CLICK))
-    {
-        return offset < static_cast<int>(sizeof(XTL::DIMOUSESTATE2::rgbButtons));
-    }
-    if(flags == (DEVICE_FLAG_JOYSTICK | DEVICE_FLAG_BUTTON))
-    {
-        return offset >= static_cast<int>(offsetof(XTL::DIJOYSTATE, rgbButtons)) &&
-               offset < static_cast<int>(sizeof(XTL::DIJOYSTATE));
-    }
-    const int direction = flags & (DEVICE_FLAG_POSITIVE | DEVICE_FLAG_NEGATIVE);
-    if((direction != DEVICE_FLAG_POSITIVE && direction != DEVICE_FLAG_NEGATIVE) ||
-       offset % sizeof(LONG) != 0)
-    {
-        return false;
-    }
-    const int axis = flags & ~direction;
-    return (axis == (DEVICE_FLAG_JOYSTICK | DEVICE_FLAG_AXIS) &&
-            offset <= static_cast<int>(offsetof(XTL::DIJOYSTATE, lRz))) ||
-           (axis == (DEVICE_FLAG_MOUSE | DEVICE_FLAG_AXIS) &&
-            offset <= static_cast<int>(offsetof(XTL::DIMOUSESTATE2, lZ)));
-}
+static_assert(offsetof(XTL::DIJOYSTATE, rgbButtons) == 48 && sizeof(XTL::DIJOYSTATE) == 80);
+static_assert(offsetof(XTL::DIJOYSTATE, lRz) == 20 && offsetof(XTL::DIMOUSESTATE2, lZ) == 8);
+static_assert(sizeof(XTL::DIMOUSESTATE2::rgbButtons) == 8);
 
 void XBController::Load(const char* szRegistryKey)
 {
@@ -177,75 +147,10 @@ void XBController::Load(const char* szRegistryKey)
                     DWORD bytes = sizeof(mapping);
                     if(RegGetValueA(hKey, nullptr, szValueName, RRF_RT_REG_BINARY, nullptr,
                                     &mapping, &bytes) == ERROR_SUCCESS &&
-                       bytes == sizeof(mapping) && ValidMapping(mapping) && m_DeviceName[mapping.dwDevice][0])
+                       bytes == sizeof(mapping) && cxbx::ValidMapping(mapping) && m_DeviceName[mapping.dwDevice][0])
                     {
                         m_ObjectConfig[v] = mapping;
                     }
-                }
-            }
-
-            RegCloseKey(hKey);
-        }
-    }
-}
-
-// ******************************************************************
-// * func: XBController::Save
-// ******************************************************************
-void XBController::Save(const char* szRegistryKey)
-{
-    if(m_CurrentState != XBCTRL_STATE_NONE)
-    {
-        SetError("Invalid State", false);
-        return;
-    }
-
-    // ******************************************************************
-    // * Save Configuration to Registry
-    // ******************************************************************
-    {
-        DWORD dwDisposition, dwType, dwSize;
-        HKEY hKey;
-
-        if(RegCreateKeyEx(HKEY_CURRENT_USER, szRegistryKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hKey, &dwDisposition) == ERROR_SUCCESS)
-        {
-            int v = 0;
-
-            // ******************************************************************
-            // * Save Device Names
-            // ******************************************************************
-            {
-                char szValueName[64];
-
-                for(v = 0; v < XBCTRL_MAX_DEVICES; v++)
-                {
-                    sprintf(szValueName, "DeviceName 0x%.02X", v);
-
-                    dwType = REG_SZ;
-                    dwSize = static_cast<DWORD>(strlen(m_DeviceName[v]) + 1);
-
-                    if(m_DeviceName[v][0] == '\0')
-                        RegDeleteValue(hKey, szValueName);
-                    else
-                        RegSetValueEx(hKey, szValueName, NULL, dwType, (PBYTE)m_DeviceName[v], dwSize);
-                }
-            }
-
-            // ******************************************************************
-            // * Save Object Configuration
-            // ******************************************************************
-            {
-                char szValueName[64];
-
-                for(v = 0; v < XBCTRL_OBJECT_COUNT; v++)
-                {
-                    sprintf(szValueName, "Object : \"%s\"", m_DeviceNameLookup[v]);
-
-                    dwType = REG_BINARY;
-                    dwSize = sizeof(XBCtrlObjectCfg);
-
-                    if(m_ObjectConfig[v].dwDevice != -1)
-                        RegSetValueEx(hKey, szValueName, NULL, dwType, (PBYTE)&m_ObjectConfig[v], dwSize);
                 }
             }
 
@@ -642,7 +547,7 @@ bool XBController::ListenPoll(XTL::XINPUT_STATE* Controller)
         int dwFlags = m_ObjectConfig[v].dwFlags;
         int dwInfo = m_ObjectConfig[v].dwInfo;
 
-        if(!ValidMapping(m_ObjectConfig[v]) || dwDevice >= m_dwInputDeviceCount ||
+        if(!cxbx::ValidMapping(m_ObjectConfig[v]) || dwDevice >= m_dwInputDeviceCount ||
            !m_InputDevice[dwDevice].m_Device)
         {
             continue;

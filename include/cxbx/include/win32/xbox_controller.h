@@ -36,6 +36,7 @@
 
 #include "cxbx.h"
 #include "core/error.h"
+#include "core/device_settings.h"
 #include "mutex.h"
 
 #include <cstdio>
@@ -52,74 +53,6 @@ namespace XTL
 #include "dinput_emulation.h"
 }; // namespace XTL
 
-// ******************************************************************
-// * Xbox Controller Object IDs
-// ******************************************************************
-enum XBCtrlObject
-{
-    // ******************************************************************
-    // * Analog Axis
-    // ******************************************************************
-    XBCTRL_OBJECT_LTHUMBPOSX = 0,
-    XBCTRL_OBJECT_LTHUMBNEGX,
-    XBCTRL_OBJECT_LTHUMBPOSY,
-    XBCTRL_OBJECT_LTHUMBNEGY,
-    XBCTRL_OBJECT_RTHUMBPOSX,
-    XBCTRL_OBJECT_RTHUMBNEGX,
-    XBCTRL_OBJECT_RTHUMBPOSY,
-    XBCTRL_OBJECT_RTHUMBNEGY,
-    // ******************************************************************
-    // * Analog Buttons
-    // ******************************************************************
-    XBCTRL_OBJECT_A,
-    XBCTRL_OBJECT_B,
-    XBCTRL_OBJECT_X,
-    XBCTRL_OBJECT_Y,
-    XBCTRL_OBJECT_BLACK,
-    XBCTRL_OBJECT_WHITE,
-    XBCTRL_OBJECT_LTRIGGER,
-    XBCTRL_OBJECT_RTRIGGER,
-    // ******************************************************************
-    // * Digital Buttons
-    // ******************************************************************
-    XBCTRL_OBJECT_DPADUP,
-    XBCTRL_OBJECT_DPADDOWN,
-    XBCTRL_OBJECT_DPADLEFT,
-    XBCTRL_OBJECT_DPADRIGHT,
-    XBCTRL_OBJECT_BACK,
-    XBCTRL_OBJECT_START,
-    XBCTRL_OBJECT_LTHUMB,
-    XBCTRL_OBJECT_RTHUMB,
-    // ******************************************************************
-    // * Total number of components
-    // ******************************************************************
-    XBCTRL_OBJECT_COUNT
-};
-
-// ******************************************************************
-// * Maximum number of devices allowed
-// ******************************************************************
-#define XBCTRL_MAX_DEVICES XBCTRL_OBJECT_COUNT
-
-// ******************************************************************
-// * Xbox Controller Object Config
-// ******************************************************************
-struct XBCtrlObjectCfg
-{
-    int dwDevice; // offset into m_InputDevice
-    int dwInfo;   // extended information, depending on dwFlags
-    int dwFlags;  // flags explaining the data format
-};
-
-// ******************************************************************
-// * class: XBController
-// ******************************************************************
-struct XBControllerSettings
-{
-    char m_DeviceName[XBCTRL_MAX_DEVICES][260]{};
-    XBCtrlObjectCfg m_ObjectConfig[XBCTRL_OBJECT_COUNT]{};
-};
-
 class XBController : public Error, private XBControllerSettings
 {
     friend class EmuShared;
@@ -131,10 +64,9 @@ class XBController : public Error, private XBControllerSettings
     ~XBController();
 
     // ******************************************************************
-    // * Registry Load/Save
+    // * Import existing registry settings
     // ******************************************************************
     void Load(const char* szRegistryKey);
-    void Save(const char* szRegistryKey);
 
     // ******************************************************************
     // * Configuration
@@ -235,21 +167,6 @@ class XBController : public Error, private XBControllerSettings
     int m_dwInputDeviceCount;
     int m_dwCurObject;
 };
-
-// ******************************************************************
-// * Device Flags
-// ******************************************************************
-#define DEVICE_FLAG_JOYSTICK    (1 << 0)
-#define DEVICE_FLAG_KEYBOARD    (1 << 1)
-#define DEVICE_FLAG_MOUSE       (1 << 2)
-#define DEVICE_FLAG_AXIS        (1 << 3)
-#define DEVICE_FLAG_BUTTON      (1 << 4)
-#define DEVICE_FLAG_POSITIVE    (1 << 5)
-#define DEVICE_FLAG_NEGATIVE    (1 << 6)
-#define DEVICE_FLAG_MOUSE_CLICK (1 << 7)
-#define DEVICE_FLAG_MOUSE_LX    (1 << 8)
-#define DEVICE_FLAG_MOUSE_LY    (1 << 9)
-#define DEVICE_FLAG_MOUSE_LZ    (1 << 10)
 
 // ******************************************************************
 // * Detection Sensitivity

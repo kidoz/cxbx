@@ -130,6 +130,12 @@ cxbx_nv2a_presentation_dep = declare_dependency(
 cxbx_guest_layout = static_library('cxbx_guest_layout', 'src/hle/kernel/guest_drive_layout.cpp')
 cxbx_guest_layout_dep = declare_dependency(link_with : cxbx_guest_layout, include_directories : kernel_inc)
 
+cxbx_launch_files = static_library('cxbx_launch_files', 'src/frontend/launch_files.cpp',
+  'src/frontend/launcher_preferences.cpp', 'src/frontend/device_preferences.cpp',
+  include_directories : cxbx_public_inc)
+cxbx_launch_files_dep = declare_dependency(link_with : cxbx_launch_files,
+  include_directories : [cxbx_public_inc, include_directories('src/frontend')])
+
 cxbx_runtime_options = static_library('cxbx_runtime_options', 'src/hle/runtime/runtime_options.cpp',
   include_directories : cxbx_public_inc)
 cxbx_runtime_options_dep = declare_dependency(link_with : cxbx_runtime_options,
@@ -385,7 +391,7 @@ cxbx_runtime_win32 = static_library(
   'src/platform/win32/shared_video_config.cpp',
   'src/platform/win32/shared_runtime_storage.cpp',
   'src/platform/win32/ntdll_emulation.cpp',
-  dependencies : cxbx_platform_win32_dep,
+  dependencies : [cxbx_platform_win32_dep, cxbx_launch_files_dep],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -394,7 +400,7 @@ cxbx_runtime_win32 = static_library(
 )
 
 cxbx_runtime_win32_dep = declare_dependency(
-  link_whole : cxbx_runtime_win32,
+  link_whole : [cxbx_runtime_win32, cxbx_launch_files],
   dependencies : cxbx_platform_win32_dep.partial_dependency(link_args : true, links : true),
 )
 
@@ -684,7 +690,7 @@ cxbx_launcher_service = static_library(
 )
 
 cxbx_launcher_service_dep = declare_dependency(
-  link_whole : cxbx_launcher_service,
+  link_whole : [cxbx_launcher_service, cxbx_launch_files],
   dependencies : [
     meson.get_compiler('cpp').find_library('ole32'),
     meson.get_compiler('cpp').find_library('windowscodecs'),

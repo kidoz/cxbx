@@ -1,5 +1,6 @@
 #pragma once
 
+#include "launcher_preferences.h"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -9,18 +10,6 @@
 
 namespace cxbx::frontend
 {
-
-struct launcher_preferences
-{
-    int generation = 2; // manual, XBE directory, temporary directory
-    bool trust_warning_seen = false;
-    int launcher_debug = 0;
-    int kernel_debug = 0;
-    std::string launcher_log;
-    std::string kernel_log;
-    std::vector<std::string> recent_xbe;
-    std::vector<std::string> recent_exe;
-};
 
 // Identity and patchable header flags of the loaded XBE. Every field keeps
 // its default while nothing is loaded.

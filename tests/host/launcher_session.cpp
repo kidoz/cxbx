@@ -1,5 +1,6 @@
 // Document/converter regression tests. No guest boot or user configuration writes.
 #include "../../src/cxbx/src/frontend/launcher_session.h"
+#include "../../src/cxbx/src/frontend/launcher_settings.h"
 #include "../../src/cxbx/src/platform/win32/disc_image.h"
 #include "../../src/cxbx/src/frontend/win32/guest_process.h"
 #include "../../src/cxbx/src/frontend/win32/guest_job.h"
@@ -387,6 +388,22 @@ int main(int argc, char** argv)
 {
     try
     {
+        if(argc == 3)
+        {
+            require(cxbx::frontend::PreferencesFile() == std::filesystem::path(argv[1]) / "config/launcher.conf",
+                    "isolated device configuration");
+            if(std::string_view(argv[2]) == "--save-devices")
+            {
+                cxbx::frontend::write_video_settings({ 2, "640 x 480", true, true });
+                cxbx::platform::ShutdownSharedRuntime();
+                return 0;
+            }
+            require(std::string_view(argv[2]) == "--check-devices", "device test mode");
+            const auto saved = cxbx::frontend::read_video_settings();
+            require(saved.adapter == 2 && saved.resolution == "640 x 480" && saved.fullscreen && saved.vsync,
+                    "reopen device configuration");
+            return 0;
+        }
         cxbx::platform::DisableSharedRuntimePersist();
         require(argc == 2, "temporary test directory required");
         std::string root = std::string(argv[1]) + "\\";
@@ -409,6 +426,12 @@ int main(int argc, char** argv)
         check_previews(root);
         fixture(root + "source.xbe");
         launcher_session session;
+        require(cxbx::frontend::PreferencesFile() == std::filesystem::path(root) / "config/launcher.conf",
+                "isolated launcher configuration");
+        session.preferences.launcher_log = root + "saved launcher.log";
+        session.persist_preferences();
+        require(cxbx::frontend::launcher_session{}.preferences.launcher_log == session.preferences.launcher_log,
+                "launcher preference roundtrip");
         session.preferences.kernel_debug = 0;
         session.preferences.kernel_log.clear();
         session.open(root + "source.xbe");

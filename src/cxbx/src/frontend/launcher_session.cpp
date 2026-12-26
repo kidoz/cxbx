@@ -32,6 +32,7 @@
 // *
 // ******************************************************************
 #include "launcher_session.h"
+#include "launch_files.h"
 #include "disc_image.h"
 #include "win32/xbe_to_pe_converter.h"
 #include "core/xbe.h"
@@ -40,32 +41,13 @@
 #include "win32/guest_process.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <stdexcept>
 
 namespace cxbx::frontend
 {
-static void AppendLogLine(const char* szLogFile, const char* szLine)
-{
-    if(szLogFile == NULL || szLogFile[0] == '\0')
-    {
-        return;
-    }
-
-    HANDLE hFile = CreateFile(szLogFile, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-
-    if(hFile == INVALID_HANDLE_VALUE)
-    {
-        return;
-    }
-
-    DWORD dwWritten = 0;
-    WriteFile(hFile, szLine, (DWORD)strlen(szLine), &dwWritten, NULL);
-    WriteFile(hFile, "\r\n", 2, &dwWritten, NULL);
-    CloseHandle(hFile);
-}
-
 void configure_log_file(const char* szLogFile)
 {
     if(szLogFile == NULL || szLogFile[0] == '\0')
@@ -113,9 +95,9 @@ static void check(Error& object)
 
 static std::string absolute_path(const std::string& path)
 {
-    char result[MAX_PATH];
-    DWORD length = GetFullPathNameA(path.c_str(), MAX_PATH, result, nullptr);
-    if(path.empty() || length == 0 || length >= MAX_PATH)
+    std::error_code error;
+    const auto result = std::filesystem::absolute(path, error).lexically_normal().string();
+    if(path.empty() || error || result.empty() || result.size() >= MAX_PATH)
     {
         throw std::runtime_error("A nonempty path shorter than 260 bytes is required.");
     }
@@ -135,6 +117,19 @@ static void remember(std::vector<std::string>& recent, const std::string& path)
 
 launcher_session::launcher_session() : state_(std::make_unique<impl>())
 {
+    const auto file = PreferencesFile();
+    std::error_code error;
+    if(std::filesystem::exists(file, error))
+    {
+        ReadPreferences(file, preferences);
+        return;
+    }
+    if(const auto* custom = std::getenv("CXBX_CONFIG_DIR"); error || (custom && *custom))
+    {
+        return;
+    }
+
+    // Import existing Windows settings only until the first file save.
     HKEY key;
     if(RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\cxbx", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
     {
@@ -184,35 +179,7 @@ launcher_session::~launcher_session() = default;
 
 void launcher_session::persist_preferences()
 {
-    HKEY key;
-    if(RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\cxbx", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
-    {
-        throw std::runtime_error("Could not save launcher preferences.");
-    }
-    bool success = true;
-    auto number = [&](const char* name, DWORD value)
-    { success &= RegSetValueExA(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS; };
-    auto string = [&](const char* name, const std::string& value)
-    { success &= RegSetValueExA(key, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()), static_cast<DWORD>(value.size()) + 1u) == ERROR_SUCCESS; };
-    number("AutoConvertToExe", preferences.generation);
-    number("TrustWarningSeen", preferences.trust_warning_seen);
-    number("CxbxDebug", preferences.launcher_debug);
-    number("KrnlDebug", preferences.kernel_debug);
-    string("CxbxDebugFilename", preferences.launcher_log);
-    string("KrnlDebugFilename", preferences.kernel_log);
-    for(auto [name, entries] : { std::pair{ "RecentXbe", &preferences.recent_xbe }, { "RecentExe", &preferences.recent_exe } })
-    {
-        number(name, static_cast<DWORD>(entries->size()));
-        for(size_t i = 0; i < entries->size(); ++i)
-        {
-            string((std::string(name) + std::to_string(i)).c_str(), (*entries)[i]);
-        }
-    }
-    RegCloseKey(key);
-    if(!success)
-    {
-        throw std::runtime_error("Could not save all launcher preferences.");
-    }
+    WritePreferences(PreferencesFile(), preferences);
 }
 
 bool is_disc_image(const std::string& path)

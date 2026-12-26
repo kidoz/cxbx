@@ -41,14 +41,7 @@
 // ******************************************************************
 // * class: XBVideo
 // ******************************************************************
-struct XBVideoSettings
-{
-    char m_szVideoResolution[100]{};
-    DWORD m_dwDisplayAdapter{};
-    DWORD m_dwDirect3DDevice{};
-    BOOL m_bFullscreen{};
-    BOOL m_bVSync{};
-};
+#include "core/device_settings.h"
 
 class XBVideo : public Error, private XBVideoSettings
 {
@@ -61,10 +54,9 @@ class XBVideo : public Error, private XBVideoSettings
     ~XBVideo();
 
     // ******************************************************************
-    // * Registry Load/Save
+    // * Import existing registry settings
     // ******************************************************************
     void Load(const char* szRegistryKey);
-    void Save(const char* szRegistryKey);
 
     // ******************************************************************
     // * SetDirect3DDevice

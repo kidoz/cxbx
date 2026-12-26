@@ -7,6 +7,8 @@ endif
 portable_tests = {
   'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
     dependencies : cxbx_host_input_dep),
+  'host-services' : executable('host_services_test', 'host_services.cpp',
+    dependencies : [cxbx_guest_layout_dep, cxbx_launch_files_dep, cxbx_runtime_options_dep]),
   'host-detached-thread' : executable('host_detached_thread_test', 'detached_thread.cpp',
     dependencies : thread_dep, include_directories : cxbx_public_inc),
   'host-guest-file-path' : executable('host_guest_file_path_test', 'guest_file_path.cpp',

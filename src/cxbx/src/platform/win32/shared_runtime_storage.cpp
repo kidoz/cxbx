@@ -36,6 +36,7 @@
 
 #include "emulation_runtime.h"
 #include "shared_runtime_storage.h"
+#include "device_preferences.h"
 
 #undef FIELD_OFFSET // prevent macro redefinition warnings
 #include <windows.h>
@@ -57,6 +58,7 @@ HANDLE hMapObject = NULL;
 // The guest process opts out of persisting configuration at exit (see
 // EmuShared::DisablePersist below).
 static bool g_EmuSharedPersistDisabled = false;
+static cxbx::DeviceSettings initialSettings;
 
 // ******************************************************************
 // * func: EmuShared::EmuSharedInit
@@ -137,7 +139,36 @@ CXBXKRNL_API void EmuShared::Init()
     // ******************************************************************
     if(!guest)
     {
+        g_EmuSharedPersistDisabled = false;
         new(g_EmuShared) EmuShared();
+        cxbx::DeviceSettings settings;
+        try
+        {
+            const auto file = cxbx::frontend::DevicePreferencesFile();
+            const auto* custom = std::getenv("CXBX_CONFIG_DIR");
+            std::error_code error;
+            if(std::filesystem::exists(file, error))
+            {
+                cxbx::frontend::ReadDevicePreferences(file, settings);
+            }
+            else if(!error && (!custom || !*custom))
+            {
+                // Import existing Windows profiles until the first change.
+                XBController ctrl;
+                ctrl.Load("Software\\cxbx\\XBController");
+                settings.controller = static_cast<const XBControllerSettings&>(ctrl);
+                XBVideo video;
+                video.Load("Software\\cxbx\\XBVideo");
+                settings.video = static_cast<const XBVideoSettings&>(video);
+            }
+        }
+        catch(const std::exception& error)
+        {
+            std::fprintf(stderr, "Unable to load device preferences (%s)\n", error.what());
+        }
+        initialSettings = settings;
+        g_EmuShared->m_XBVideo = settings.video;
+        g_EmuShared->m_XBController = settings.controller;
     }
 
     g_EmuSharedRefCount++;
@@ -162,18 +193,8 @@ CXBXKRNL_API void EmuShared::Cleanup()
     }
     --g_EmuSharedRefCount;
 
-    // The refcount is per-process, so the destructor -- which persists the
-    // controller/video configuration to the registry via XBController::Save --
-    // used to run in EVERY process, including the guest. The guest never edits
-    // configuration, and by exit time arbitrary title code has been running in
-    // this address space for minutes: XBController's lookup tables live in
-    // plain Cxbx.dll .data a runaway guest write can stomp. When that
-    // happened, Save's sprintf("%s") faulted on the stomped pointer, the fault
-    // re-entered Save through exception dispatch until the stack was
-    // exhausted, and the process died with 0xC0000005 as its exit code --
-    // masking the title's real exit status on every voluntary exit (observed
-    // with NFS Underground). Persisting is the launcher/GUI's job; the guest
-    // opts out via DisablePersist at EmuInit.
+    // A guest borrows the launch snapshot. Only the launcher owns settings
+    // persistence and smoke tests opt out before opening dialogs.
     if(!g_EmuSharedPersistDisabled)
     {
         g_EmuShared->~EmuShared();
@@ -189,12 +210,6 @@ CXBXKRNL_API void EmuShared::Cleanup()
 // ******************************************************************
 CXBXKRNL_API EmuShared::EmuShared()
 {
-    XBController ctrl;
-    ctrl.Load("Software\\cxbx\\XBController");
-    SetXBController(&ctrl);
-    XBVideo video;
-    video.Load("Software\\cxbx\\XBVideo");
-    SetXBVideo(&video);
     m_ContiguousWindowBase = 0;
     m_ContiguousWindowSize = 0;
 }
@@ -204,10 +219,16 @@ CXBXKRNL_API EmuShared::EmuShared()
 // ******************************************************************
 CXBXKRNL_API EmuShared::~EmuShared()
 {
-    XBController ctrl;
-    GetXBController(&ctrl);
-    ctrl.Save("Software\\cxbx\\XBController");
-    XBVideo video;
-    GetXBVideo(&video);
-    video.Save("Software\\cxbx\\XBVideo");
+    const cxbx::DeviceSettings current{ m_XBVideo, m_XBController };
+    if(current != initialSettings)
+    {
+        try
+        {
+            cxbx::frontend::WriteDevicePreferences(cxbx::frontend::DevicePreferencesFile(), current);
+        }
+        catch(const std::exception& error)
+        {
+            std::fprintf(stderr, "Unable to save device preferences (%s)\n", error.what());
+        }
+    }
 }
