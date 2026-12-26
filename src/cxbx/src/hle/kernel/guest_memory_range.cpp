@@ -1,54 +1,32 @@
 #define POINTER_64 __ptr64
 #include "guest_memory_range.h"
+#include "mapped_range.h"
 
 namespace
 {
-bool IsMappedRange(const void* address, SIZE_T size, bool writable)
+cxbx::kernel::MappedRegion QueryWin32Region(std::uintptr_t address)
 {
-    auto current = reinterpret_cast<ULONG_PTR>(address);
-    const auto end = current + size;
-    if(!address || end <= current)
+    MEMORY_BASIC_INFORMATION region{};
+    if(VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) != sizeof(region) ||
+       region.State != MEM_COMMIT || (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
     {
-        return false;
+        return {};
     }
-    while(current < end)
-    {
-        MEMORY_BASIC_INFORMATION region{};
-        if(VirtualQuery(reinterpret_cast<const void*>(current), &region, sizeof(region)) != sizeof(region) ||
-           region.State != MEM_COMMIT || (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        {
-            return false;
-        }
-        if(writable)
-        {
-            switch(region.Protect & 0xFF)
-            {
-                case PAGE_READWRITE:
-                case PAGE_WRITECOPY:
-                case PAGE_EXECUTE_READWRITE:
-                case PAGE_EXECUTE_WRITECOPY:
-                    break;
-                default:
-                    return false;
-            }
-        }
-        const auto next = reinterpret_cast<ULONG_PTR>(region.BaseAddress) + region.RegionSize;
-        if(next <= current)
-        {
-            return false;
-        }
-        current = next;
-    }
-    return true;
+    const DWORD protection = region.Protect & 0xFF;
+    const bool writable = protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+                          protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    return { reinterpret_cast<std::uintptr_t>(region.BaseAddress), region.RegionSize, writable };
 }
 } // namespace
 
 bool EmuIsWritableMemoryRange(PVOID address, SIZE_T size)
 {
-    return IsMappedRange(address, size, true);
+    return cxbx::kernel::IsMappedRange(reinterpret_cast<std::uintptr_t>(address), size,
+                                       cxbx::kernel::MemoryAccess::Write, QueryWin32Region);
 }
 
 bool EmuIsReadableMemoryRange(const void* address, SIZE_T size)
 {
-    return IsMappedRange(address, size, false);
+    return cxbx::kernel::IsMappedRange(reinterpret_cast<std::uintptr_t>(address), size,
+                                       cxbx::kernel::MemoryAccess::Read, QueryWin32Region);
 }

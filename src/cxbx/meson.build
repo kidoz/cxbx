@@ -211,6 +211,15 @@ cxbx_native_device_dep = declare_dependency(
   include_directories : [cxbx_dxsdk_inc, include_directories('src/hle/d3d8')],
 )
 
+cxbx_guest_memory_range = static_library(
+  'cxbx_guest_memory_range',
+  'src/hle/kernel/guest_memory_range.cpp',
+)
+cxbx_guest_memory_range_dep = declare_dependency(
+  link_with : cxbx_guest_memory_range,
+  include_directories : kernel_inc,
+)
+
 if build_host_asan
   subdir_done()
 endif
@@ -462,7 +471,6 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/file_handles.cpp',
   'src/hle/kernel/object_handles.cpp',
   'src/hle/kernel/file_io.cpp',
-  'src/hle/kernel/guest_memory_range.cpp',
   'src/hle/kernel/io_completion.cpp',
   'src/hle/kernel/xbe_sections.cpp',
   'src/hle/kernel/display_interrupt.cpp',
@@ -482,7 +490,7 @@ cxbx_hle_kernel = static_library(
   ],
   dependencies : [
     cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep,
-    cxbx_thread_registry_dep,
+    cxbx_thread_registry_dep, cxbx_guest_memory_range_dep,
   ],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',

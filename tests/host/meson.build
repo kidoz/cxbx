@@ -1,3 +1,9 @@
+# The Windows build also exercises VirtualQuery against real pages.
+range_deps = []
+if not portable_host_only
+  range_deps += cxbx_guest_memory_range_dep
+endif
+
 portable_tests = {
   'host-exception-report' : executable('host_exception_report_test', 'exception_report.cpp',
     dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/runtime')),
@@ -9,6 +15,8 @@ portable_tests = {
     dependencies : thread_dep, include_directories : kernel_inc),
   'host-guest-thread-registry' : executable('host_guest_thread_registry_test', 'guest_thread_registry.cpp',
     dependencies : cxbx_thread_registry_dep),
+  'host-guest-memory-range' : executable('host_guest_memory_range_test', 'guest_memory_range.cpp',
+    dependencies : range_deps, include_directories : kernel_inc),
   'host-pcm-conversion' : executable('host_pcm_test', 'pcm_conversion.cpp', dependencies : cxbx_pcm_dep),
   'host-xbox-adpcm' : executable('host_xbox_adpcm_test', 'xbox_adpcm.cpp', dependencies : cxbx_xbox_adpcm_dep),
   'host-yuy2-conversion' : executable('host_yuy2_test', 'yuy2_conversion.cpp', dependencies : cxbx_yuy2_dep),
