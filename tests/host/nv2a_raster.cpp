@@ -87,6 +87,12 @@ int main()
 try
 {
     static cxbx::nv2a::CompactIndices mesh;
+    constexpr std::array strip{ 6u, 3u, 1u, 5u, 5u, 2u, 2u, 6u, 4u, 0u, 1u, 2u, 3u };
+    if(!mesh.Build(strip) || mesh.vertices.size() != 7 || mesh.elements.size() != strip.size())
+        return 2;
+    for(size_t i = 0; i < strip.size(); ++i)
+        if(mesh.vertices.at(mesh.elements[i]) != strip[i])
+            return 3;
     for(unsigned draw = 0; draw < 65537; ++draw)
     {
         if(!mesh.Build(std::array{ 1u, 2u, 0u, 2u, 0u, 3u }) ||

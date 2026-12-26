@@ -1832,7 +1832,7 @@ static void EmuNv2aRasterizeDrawArrays(
     const std::uint32_t* Indices = nullptr,
     std::span<const BYTE> InlineData = {});
 static void EmuNv2aRasterizeInlineArray(
-    const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp);
+    const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp, const std::uint32_t* Words);
 static void EmuNv2aRasterizeImmediateVertices(
     const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp);
 static void EmuNv2aWriteBackendSemaphore(
@@ -2049,8 +2049,33 @@ static void EmuNv2aRecordMethodStat(ULONG Class, ULONG Method, ULONG Data)
         EmuNv2aDumpMethodStats("periodic");
 }
 
-static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data)
+static void EmuNv2aFlushStrips(cxbx::nv2a::InlineStrips& Strips)
 {
+    const auto Words = Strips.Words();
+    if(Words.empty())
+        return;
+    EmuNv2aRasterizeInlineArray({ cxbx::nv2a::PgraphVertexBatchKind::Inline, Words.size() }, 6, Words.data());
+    Strips.Clear();
+}
+
+static bool EmuNv2aCanJoinStrips()
+{
+    if(g_EmuNv2aTransformState.executionMode == 2 || g_EmuNv2aCombinerState.shaderStageProgram)
+        return false;
+    const auto& Arrays = g_EmuNv2aVertexState.arrays;
+    if((Arrays[0].format & 255) != 0x32) // three floats
+        return false;
+    for(unsigned i = 1; i < Arrays.size(); ++i)
+        if(Arrays[i].format & 0xF0)
+            return false;
+    return true;
+}
+
+static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data,
+                                       cxbx::nv2a::InlineStrips* Strips = nullptr)
+{
+    if(Strips && !Strips->Words().empty() && !Strips->Continues(Subchannel, Method, Data))
+        EmuNv2aFlushStrips(*Strips);
     ULONG Class = g_EmuNv2aSubchannelClass[Subchannel & 0x07];
 
     if(Method == 0)
@@ -2294,9 +2319,15 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                     else if(Batch.kind ==
                             cxbx::nv2a::PgraphVertexBatchKind::Inline)
                     {
-                        EmuNv2aRasterizeInlineArray(
-                            Batch,
-                            static_cast<ULONG>(DrawStep.action.beginOp));
+                        const auto* Words = g_EmuNv2aVertexSubmissionState.inlineWords.data();
+                        const auto Op = DrawStep.action.beginOp;
+                        if(!Strips || Op != 6 || Batch.overflow || !EmuNv2aCanJoinStrips() ||
+                           !Strips->Append(Subchannel, { Words, Batch.wordCount }))
+                        {
+                            if(Strips)
+                                EmuNv2aFlushStrips(*Strips);
+                            EmuNv2aRasterizeInlineArray(Batch, Op, Words);
+                        }
                     }
                     else if(
                         DrawStep.action.kind ==
@@ -8598,7 +8629,7 @@ struct EmuNv2aRasterPerfScope
 };
 
 static void EmuNv2aRasterizeInlineArray(
-    const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp)
+    const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp, const std::uint32_t* Words)
 {
     EmuNv2aRasterPerfScope PerfScope(EmuNv2aPerfEnabled());
     cxbx::nv2a::PgraphVertexLayout Layout{};
@@ -8665,9 +8696,7 @@ static void EmuNv2aRasterizeInlineArray(
         cxbx::nv2a::BuildPgraphInlineVertexFetchPlan(Layout),
         g_EmuNv2aTransformState,
         BeginOp, 0, VertexCount, nullptr,
-        { reinterpret_cast<const BYTE*>(
-              g_EmuNv2aVertexSubmissionState.inlineWords.data()),
-          ByteCount });
+        { reinterpret_cast<const BYTE*>(Words), ByteCount });
 }
 
 static void EmuNv2aRasterizeImmediateVertices(
@@ -9904,8 +9933,11 @@ static void EmuNv2aRasterizeDrawArrays(
     // this function must commit into and read from the same storage.
     static cxbx::nv2a::CompactIndices Mesh;
     std::span<const std::uint16_t> Elements;
-    if(GpuTarget && BeginOp == 5 && Indices && !Inline && Count >= 12 &&
-       Count % 3 == 0 && VertexTraceEnabled == 0 && Mesh.Build({ Indices, Count }))
+    // Keep every strip element, including degenerate connectors, in order.
+    // Only the vertex payload is compacted. The Vulkan topology stays a strip.
+    const bool CanIndex = (BeginOp == 5 && Count % 3 == 0) || BeginOp == 6;
+    if(GpuTarget && CanIndex && Indices && !Inline && Count >= 12 &&
+       VertexTraceEnabled == 0 && Mesh.Build({ Indices, Count }))
     {
         Elements = Mesh.elements;
         Indices = Mesh.vertices.data();
@@ -10698,6 +10730,17 @@ static void EmuNv2aRunPusher()
                               Capture == nullptr && !EmuNv2aMethodStatsEnabled() &&
                               !cxbx::trace::IsEnabled(cxbx::trace::EventChannel(
                                   cxbx::trace::Event::Nv2aMethod));
+    // Keep individual draw boundaries visible to debugging and replay.
+    static const bool InspectDraws = [] {
+        for(const auto* name : { "CXBX_NV2A_SKIP_DRAWS", "CXBX_NV2A_DUMP_DRAWS", "CXBX_NV2A_DRAW_TRACE",
+                                 "CXBX_NV2A_PIXEL_STATS", "CXBX_NV2A_VERTEX_TRACE", "CXBX_NV2A_IMMEDIATE_TRACE",
+                                 "CXBX_NV2A_GPU_TRACE", "CXBX_VK_DRAW_TRACE", "CXBX_NV2A_NO_STRIP_BATCH" })
+            if(GetEnvironmentVariableA(name, nullptr, 0))
+                return true;
+        return false;
+    }();
+    cxbx::nv2a::InlineStrips Strips;
+    const bool JoinStrips = BatchPayload && cxbx::runtime::Current().gpu && !InspectDraws;
     for(ULONG Guard = 0; Guard < GuardLimit && PusherState.get != Put;
         Guard++)
     {
@@ -10801,7 +10844,7 @@ static void EmuNv2aRunPusher()
                 EmuNv2aHandlePgraphMethod(
                     static_cast<ULONG>(Step.subchannel),
                     static_cast<ULONG>(Step.method),
-                    static_cast<ULONG>(Step.data));
+                    static_cast<ULONG>(Step.data), JoinStrips ? &Strips : nullptr);
                 // The first payload word has already reset the callback state.
                 // Consume only complete packets within a single method bank
                 // and mapped span. Capture and method tracing stay scalar.
@@ -10908,6 +10951,7 @@ static void EmuNv2aRunPusher()
         }
     }
 
+    EmuNv2aFlushStrips(Strips);
     EmuNv2aStoreRegister(
         NV_PFIFO_CACHE1_DMA_GET, static_cast<ULONG>(PusherState.get));
 

@@ -1,4 +1,5 @@
 #include "hw/nv2a_pgraph_vertex_submission_state.h"
+#include "hw/nv2a_inline_strips.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +57,31 @@ bool ExpectKind(T actual, T expected, const char* message) noexcept
 
 int main() noexcept
 {
+    // Alternate even and odd strips. Every nondegenerate triangle retains
+    // its original winding, including the first after either bridge length.
+    cxbx::nv2a::InlineStrips strips;
+    constexpr std::uint32_t odd[] = { 1, 10, 11, 2, 20, 21, 3, 30, 31 };
+    constexpr std::uint32_t even[] = { 4, 40, 41, 5, 50, 51, 6, 60, 61, 7, 70, 71 };
+    if(!strips.Append(2, odd) || !strips.Append(2, even) || !strips.Append(2, odd) ||
+       strips.Append(1, odd) || strips.Append(2, std::span(odd).first(7)) ||
+       !strips.Continues(2, 0x17FC, 6) || !strips.Continues(2, 0x1818, 0) ||
+       strips.Continues(1, 0x1818, 0) || strips.Continues(2, 0x17FC, 5) ||
+       strips.Continues(2, 0x39C, 0x404))
+        return 2;
+    constexpr unsigned ids[] = { 1, 2, 3, 3, 4, 4, 4, 5, 6, 7, 7, 1, 1, 2, 3 };
+    if(strips.Words().size() != std::size(ids) * 3)
+        return 3;
+    for(unsigned i = 0; i < std::size(ids); ++i)
+    {
+        const auto vertex = strips.Words().subspan(3 * i, 3);
+        if(vertex[0] != ids[i] || vertex[1] != ids[i] * 10 || vertex[2] != ids[i] * 10 + 1)
+            return 4;
+    }
+    strips.Clear();
+    std::array<std::uint32_t, 128 * 3> full{};
+    if(!strips.Append(1, full) || strips.Append(1, odd) || strips.Words().size() != full.size())
+        return 5;
+
     using cxbx::nv2a::PgraphImmediateFormatFloat2;
     using cxbx::nv2a::PgraphImmediateFormatFloat4;
     using cxbx::nv2a::PgraphImmediateFormatUnsignedByte4;
