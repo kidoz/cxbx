@@ -45,47 +45,24 @@ def run_validation(layer: Path, output: Path) -> int:
             "Layer directory must contain the x64 Khronos validation manifest and DLL."
         )
     output.mkdir(parents=True, exist_ok=True)
-    volk = output / "volk.obj"
-    executable = output / "renderer_test.exe"
+    build = output / "build"
+    executable = build / "renderer_test.exe"
     subprocess.run(
         [
-            "clang",
-            "--target=x86_64-pc-windows-msvc",
-            "-DVK_USE_64_BIT_PTR_DEFINES=0",
-            "-DVK_USE_PLATFORM_WIN32_KHR",
-            "-Ithird_party/vulkan-headers/1.4.350",
-            "-c",
-            "third_party/volk/1.4.350/volk.c",
-            "-o",
-            str(volk),
+            "meson",
+            "setup",
+            "--reconfigure",
+            str(build),
+            "-Dbuild_vulkan_validation=true",
         ],
         cwd=root,
+        env=dict(os.environ, CC="clang", CXX="clang++"),
         check=True,
         timeout=120,
         creationflags=FLAGS,
     )
-    # Match the i686 module's opaque handle representation with the x64 loader ABI.
     subprocess.run(
-        [
-            "clang++",
-            "--target=x86_64-pc-windows-msvc",
-            "-std=c++20",
-            "-fms-extensions",
-            "-DVK_USE_64_BIT_PTR_DEFINES=0",
-            "-Ithird_party/vulkan-headers/1.4.350",
-            "-Ithird_party/volk/1.4.350",
-            "-Iinclude/cxbx/include",
-            "-Isrc/cxbx/src/hle/d3d8",
-            "tests/host/vulkan_renderer.cpp",
-            "src/cxbx/src/hle/d3d8/vulkan/vulkan_backend.cpp",
-            "src/cxbx/src/hle/d3d8/vulkan/vulkan_renderer.cpp",
-            "src/cxbx/src/hle/d3d8/vulkan/texture_copy.cpp",
-            "src/cxbx/src/hle/d3d8/vulkan/draw_resources.cpp",
-            str(volk),
-            "-luser32",
-            "-o",
-            str(executable),
-        ],
+        ["meson", "compile", "-C", str(build), "renderer_test"],
         cwd=root,
         check=True,
         timeout=120,

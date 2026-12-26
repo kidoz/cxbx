@@ -1,0 +1,9 @@
+[wrap-git]
+# Vulkan Memory Allocator v3.4.0 (MIT)
+url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+revision = 3aa921224c154a0d2c43912bc88e1c42ce1f7607
+depth = 1
+patch_directory = vma
+
+[provide]
+vma = vma_dep

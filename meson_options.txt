@@ -18,3 +18,10 @@ option(
   value : false,
   description : 'Build only the native x86_64 Clang ASan host-test lane.',
 )
+
+option(
+  'build_vulkan_validation',
+  type : 'boolean',
+  value : false,
+  description : 'Build only the native x64 Windows Vulkan validation renderer.',
+)

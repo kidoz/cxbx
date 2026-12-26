@@ -1,0 +1,9 @@
+[wrap-git]
+# Khronos Vulkan-Headers v1.4.350 (Apache-2.0, MIT)
+url = https://github.com/KhronosGroup/Vulkan-Headers.git
+revision = 8864cdc896bbc2a9b6eb36b3218fc9ef57908d77
+depth = 1
+patch_directory = vulkan-headers
+
+[provide]
+vulkan-headers = vulkan_headers_dep

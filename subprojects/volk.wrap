@@ -1,0 +1,9 @@
+[wrap-git]
+# volk 1.4.350 (MIT). Update together with vulkan-headers.wrap.
+url = https://github.com/zeux/volk.git
+revision = 3ca312a4f38baa63d8006b6905abbeeb89c8087d
+depth = 1
+patch_directory = volk
+
+[provide]
+volk = volk_dep

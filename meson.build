@@ -13,6 +13,24 @@ project(
 build_host_asan = get_option('build_host_asan')
 
 cxbx_public_inc = include_directories('include/cxbx/include')
+if get_option('build_vulkan_validation')
+  if build_host_asan or meson.is_cross_build() or host_machine.system() != 'windows' or host_machine.cpu_family() != 'x86_64'
+    error('build_vulkan_validation requires a separate native x64 Windows build.')
+  endif
+
+  # Match the i686 renderer's opaque handle representation in both volk and C++.
+  add_global_arguments('-DVK_USE_64_BIT_PTR_DEFINES=0', language : ['c', 'cpp'])
+  add_project_arguments('-fms-extensions', language : 'cpp')
+  subdir('src/cxbx/src/hle/d3d8/vulkan')
+  executable(
+    'renderer_test',
+    'tests/host/vulkan_renderer.cpp',
+    include_directories : [cxbx_public_inc, include_directories('src/cxbx/src/hle/d3d8')],
+    dependencies : [cxbx_hle_d3d8_vulkan_dep, meson.get_compiler('cpp').find_library('user32')],
+  )
+  subdir_done()
+endif
+
 portable_host_only = host_machine.system() == 'linux' and not build_host_asan
 if portable_host_only
   message('Building portable libraries and host tests. The emulator requires Win32.')
