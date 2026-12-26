@@ -2326,8 +2326,79 @@ void TestVertexStateProgram()
     AppendNvTestInstruction(projected, EncodeNvTestInstruction(
         4, 0, 0, output, invW, constant, 0, 0, 0, 0xE, 0, 0, true));
     Check(WritesScreenPosition(projected), "pre-scaled projection uses pixel coordinates");
-    projected[10] |= 1u << 13;
-    Check(!WritesScreenPosition(projected), "unrelated constant keeps clip coordinates");
+    projected[10] = (projected[10] & ~(0xFFu << 13)) | (161u << 13);
+    Check(WritesScreenPosition(projected),
+          "viewport offset in non-zero constant register uses pixel coordinates");
+    projected[11] = (projected[11] & ~(3u << 28)) | (1u << 28);
+    Check(!WritesScreenPosition(projected),
+          "non-constant position offset keeps clip coordinates");
+
+    // NFSU2's screen-space epilogue: MAD oPos.xyz, R12, R1.x, c[-95] (c161).
+    constexpr DWORD nfsu2ScreenShader[] = {
+        0x00182078, 0x00000000, 0x00EC201B, 0x08363800, 0x20B04800,
+        0x00000000, 0x00EC401B, 0x08365800, 0x20B02800,
+        0x00000000, 0x00EC601B, 0x08367800, 0x20B01800,
+        0x00000000, 0x006F001A, 0x0800146A, 0x3EA00000,
+        0x00000000, 0x06EC001B, 0x08361BFF, 0x10B88800,
+        0x00000000, 0x02AF401A, 0xA435486A, 0xB890E824,
+        0x00000000, 0x007740AA, 0xC4001002, 0xB1200000,
+        0x00000000, 0x08400055, 0xC4002802, 0x51310000,
+        0x00000000, 0x025742FF, 0x24AB586C, 0x6120F81C,
+        0x00000000, 0x074000FF, 0x37FE6BFC, 0x51340000,
+        0x00000000, 0x013760FF, 0x25FF7800, 0x21200000,
+        0x00000000, 0x005740FF, 0x35555800, 0x21300000,
+        0x00000000, 0x00EE801B, 0x08369800, 0x28B00000,
+        0x00000000, 0x00EEA01B, 0x0836B800, 0x24B00000,
+        0x00000000, 0x00EEC01B, 0x0836D800, 0x22B00000,
+        0x00000000, 0x00EEE01B, 0x0836F800, 0x21B01850,
+        0x00000000, 0x024F0055, 0x15FF186E, 0xD490E854,
+        0x00000000, 0x035440FF, 0x24005BFE, 0xD120285C,
+        0x00000000, 0x007440AA, 0x2C0017FC, 0xD1300000,
+        0x00000000, 0x0054001A, 0xC4341800, 0x20B0E800,
+        0x00000000, 0x007440AA, 0x2C001556, 0x50B01820,
+        0x00000000, 0x0074641B, 0x2800106C, 0xF0B0F848,
+        0x00000000, 0x004000FF, 0x35FE4800, 0x20B01828,
+        0x00000000, 0x0094201A, 0xC4002868, 0x70B0E801,
+    };
+    Check(WritesScreenPosition(nfsu2ScreenShader),
+          "screen-space MAD with c65 (hardware c161) offset emits pixel positions");
+
+    // NFSU2 multi-output UI shader writes oB0/oB1 (back-face outputs 7/8) plus
+    // oPos/oD0/oD1/oFog/oPts/oT0..3. It must not be rejected outright.
+    constexpr DWORD nfsu2BackColorShader[] = {
+        0x000C2078, 0x00000000, 0x0020001B, 0x0836106C, 0x2F100FF8,
+        0x00000000, 0x00200CFF, 0x0836106C, 0x2070F828, 0x00000000,
+        0x0420021B, 0x083613FC, 0x5011F818, 0x00000000, 0x00200E00,
+        0x0836106C, 0x2070F830, 0x00000000, 0x02400C1B, 0x1436186C,
+        0x2F20F824, 0x00000000, 0x0020101B, 0x0836106C, 0x2070F838,
+        0x00000000, 0x0060201B, 0x2436106C, 0x3070F800, 0x00000000,
+        0x0020121B, 0x0836106C, 0x2070F840, 0x00000000, 0x0020041B,
+        0x0836106C, 0x2070F848, 0x00000000, 0x0020061B, 0x0836106C,
+        0x2070F850, 0x00000000, 0x0020081B, 0x0836106C, 0x2070F858,
+        0x00000000, 0x00200A1B, 0x0836106C, 0x2070F861,
+    };
+    std::string backColorReason;
+    Check(ClassifyXboxFunction(nfsu2BackColorShader, backColorReason) !=
+              XboxFunctionDisposition::Reject,
+          "back-face output shader is not rejected");
+    {
+        float constants[192 * 4] = {};
+        for(int i = 0; i < 4; ++i)
+            constants[0 * 4 + i] = 1.0f; // hardware c0 scale
+        float inputs[16 * 4] = {};
+        for(int r = 0; r < 16; ++r)
+            for(int lane = 0; lane < 4; ++lane)
+                inputs[r * 4 + lane] = 0.25f * (r + lane + 1);
+        float position[4] = {};
+        float colors[8] = {};
+        float texCoords[16] = {};
+        Check(ExecuteXboxVertexShader(nfsu2BackColorShader, constants, inputs,
+                                      position, colors, 8, texCoords, 16, nullptr),
+              "back-face output shader executes on CPU");
+        Check(std::isfinite(position[0]) && std::isfinite(position[3]) &&
+                  texCoords[0] != 0.0f,
+              "back-face output shader produces finite position and texcoords");
+    }
 
     // The scheduler can pair RCC with an independent position write and
     // leave colour work until after the final position MAD.
@@ -3779,6 +3850,15 @@ int RunTests()
     Check(runSplit(splitViewport) && PositionsEqual(splitOutputs, cpuEpilogueOutputs) &&
               NearlyEqual(splitOutputs.colors[0], differentialInputs[0]),
           "split RCC removes viewport projection and preserves paired color");
+    auto trailingTexture = splitViewport;
+    trailingTexture.front() += 1u << 16;
+    trailingTexture.back() &= ~1u;
+    AppendNvTestInstruction(trailingTexture,
+        EncodeNvTestInstruction(1, 0, 0, vertexPositionSource, {}, {},
+                                0, 0, 0, 0xF, 9, 0, true));
+    Check(runSplit(trailingTexture) && PositionsEqual(splitOutputs, cpuEpilogueOutputs) &&
+              !XTL::VshDiagnostics::WritesScreenPosition(trailingTexture),
+          "texture output after an elided viewport pair leaves clip coordinates");
     // The alternate XDK layout stores offset before scale. Use synthetic
     // inputs with a negative Y scale so a second projection is observable.
     auto reverseViewport = splitViewport;

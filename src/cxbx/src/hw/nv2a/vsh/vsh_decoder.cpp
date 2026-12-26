@@ -645,6 +645,8 @@ static bool VshIsSupportedOutputAddress(DWORD Address)
         case 4:
         case 5:
         case 6:
+        case 7: // oB0/oB1 (back-face colors): skipped by output consumers without slots
+        case 8:
         case 9:
         case 10:
         case 11:
@@ -842,7 +844,7 @@ static bool VshHasScaledProjection(const DWORD* instructions, std::size_t last)
     const DWORD* op = instructions + last * 4;
     if(VshGetField(op, FLD_MAC) != MAC_MAD || VshGetField(op, FLD_OUT_MUX) != OMUX_MAC ||
        VshGetField(op, FLD_OUT_ORB) != OUTPUT_O || VshGetField(op, FLD_OUT_ADDRESS) != 0 ||
-       VshGetField(op, FLD_OUT_O_MASK) != 0xE || VshGetField(op, FLD_CONST) != 0 ||
+       VshGetField(op, FLD_OUT_O_MASK) != 0xE ||
        VshGetField(op, FLD_A0X))
         return false;
     VshSrc pos{}, reciprocal{}, offset{};
@@ -858,6 +860,9 @@ static bool VshHasScaledProjection(const DWORD* instructions, std::size_t last)
            VshViewportReciprocal(instructions, last, last, reciprocal.R) != last;
 }
 
+static VshViewportPair VshFindViewportScaleAddPair(const DWORD* instructions,
+                                                   std::size_t instructionCount);
+
 bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
 {
     if(function.size() < 5 || (function.size() - 1) % 4 != 0 ||
@@ -866,6 +871,15 @@ bool XTL::VshDiagnostics::WritesScreenPosition(ShaderWordView function)
 
     // Lighting and texture outputs may follow the final position write.
     const DWORD* instructions = function.data() + 1;
+    const std::size_t instructionCount = (function.size() - 1) / 4;
+    const VshViewportPair viewportPair =
+        VshFindViewportScaleAddPair(instructions, instructionCount);
+    // The executor elides both viewport writes even when unrelated colour
+    // or texture outputs follow. The pair matcher excludes later uses of oPos.
+    if(viewportPair.scale < instructionCount)
+    {
+        return false;
+    }
     for(std::size_t i = (function.size() - 1) / 4; i-- > 0;)
     {
         if(!VshInstructionWritesPosition(instructions + i * 4))

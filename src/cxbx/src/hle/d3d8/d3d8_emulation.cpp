@@ -18220,6 +18220,7 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
         metadata->declaration.data(),
         metadata->declarationTokenCount,
     };
+
     const XTL::VshDiagnostics::ShaderWordView xboxFunction = {
         metadata->function.data(),
         1 + metadata->instructionCount * 4,
