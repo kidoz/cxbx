@@ -2,6 +2,7 @@
 
 #include "dsound_voice.h"
 #include <cstdint>
+#include <mutex>
 
 namespace XTL
 {
@@ -37,8 +38,7 @@ struct X_DSoundStreamState
     bool Paused;
     bool Synchronized;
     bool DownmixPcmToStereo;
-    PTP_TIMER CompletionTimer;
-    CRITICAL_SECTION Lock;
+    std::mutex Lock;
     X_DSoundStreamState* Next;
 };
 
@@ -48,6 +48,7 @@ namespace cxbx::dsound
 {
 inline constexpr WORD kWaveFormatXboxAdpcm = 0x0069;
 HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state);
+void StopPolling(XTL::X_DSoundStreamState* state);
 void ResetStoppedStream(XTL::X_DSoundStreamState* state);
 void PumpStream(XTL::X_DSoundStreamState* state);
 void FlushStream(XTL::X_DSoundStreamState* state, bool invokeCallbacks);

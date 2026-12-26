@@ -49,6 +49,8 @@ namespace xboxkrnl
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <new>
 #include <utility>
 
@@ -58,7 +60,7 @@ namespace xboxkrnl
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
 #include "core/trace.h"
-#include "win32/null_audio.h"
+#include "core/null_audio.h"
 #include "../../platform/rtaudio_output.h"
 
 // ******************************************************************
@@ -155,7 +157,7 @@ static bool ConfigureAdpcmHostFormat(const WAVEFORMATEX* guestFormat,
 
 namespace
 {
-SRWLOCK g_StaticXboxAdpcmBufferListLock = SRWLOCK_INIT;
+std::shared_mutex g_StaticXboxAdpcmBufferListLock;
 XTL::X_CDirectSoundBuffer* g_StaticXboxAdpcmBuffers = NULL;
 
 const WAVEFORMATEX* GetStaticBufferFormat(
@@ -177,29 +179,32 @@ bool IsStaticXboxAdpcmBuffer(const XTL::X_CDirectSoundBuffer* buffer)
 
 void RegisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
 {
-    if(buffer == NULL || buffer->EmuXboxAdpcmRegistered)
+    if(buffer == NULL)
     {
         return;
     }
 
-    AcquireSRWLockExclusive(&g_StaticXboxAdpcmBufferListLock);
+    const std::lock_guard listLock(g_StaticXboxAdpcmBufferListLock);
     if(!buffer->EmuXboxAdpcmRegistered)
     {
         buffer->EmuXboxAdpcmNext = g_StaticXboxAdpcmBuffers;
         g_StaticXboxAdpcmBuffers = buffer;
         buffer->EmuXboxAdpcmRegistered = TRUE;
     }
-    ReleaseSRWLockExclusive(&g_StaticXboxAdpcmBufferListLock);
 }
 
 void UnregisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
 {
-    if(buffer == NULL || !buffer->EmuXboxAdpcmRegistered)
+    if(buffer == NULL)
     {
         return;
     }
 
-    AcquireSRWLockExclusive(&g_StaticXboxAdpcmBufferListLock);
+    const std::lock_guard listLock(g_StaticXboxAdpcmBufferListLock);
+    if(!buffer->EmuXboxAdpcmRegistered)
+    {
+        return;
+    }
     XTL::X_CDirectSoundBuffer** link = &g_StaticXboxAdpcmBuffers;
     while(*link != NULL && *link != buffer)
     {
@@ -211,7 +216,6 @@ void UnregisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
     }
     buffer->EmuXboxAdpcmNext = NULL;
     buffer->EmuXboxAdpcmRegistered = FALSE;
-    ReleaseSRWLockExclusive(&g_StaticXboxAdpcmBufferListLock);
 }
 
 void ReleaseStaticXboxAdpcmState(XTL::X_CDirectSoundBuffer* buffer)
@@ -425,7 +429,7 @@ cxbx::dsound::StreamRegistry<XTL::X_DSoundStreamState> g_DSoundStreams;
 
 // Registry of HLE-created static buffers. Audio wrappers only accept object
 // pointers that come from this registry instead of trusting a guest pointer.
-SRWLOCK g_DSoundBufferListLock = SRWLOCK_INIT;
+std::shared_mutex g_DSoundBufferListLock;
 XTL::X_CDirectSoundBuffer* g_DSoundBuffers = NULL;
 
 // Restore the guest FS only after host resources and locks have unwound.
@@ -451,27 +455,7 @@ class HostAudioScope final
 // routing lock -> stream list / buffer list -> stream state lock.
 // Hold it from static buffer lookup through the last access. Final release
 // removes and deletes the wrapper under the same lock.
-class RoutingLock final
-{
-  public:
-    RoutingLock() noexcept
-    {
-        AcquireSRWLockExclusive(&g_DSoundVoiceRoutingLock);
-    }
-
-    ~RoutingLock() noexcept
-    {
-        ReleaseSRWLockExclusive(&g_DSoundVoiceRoutingLock);
-    }
-
-    RoutingLock(const RoutingLock&) = delete;
-    RoutingLock& operator=(const RoutingLock&) = delete;
-
-  private:
-    static SRWLOCK g_DSoundVoiceRoutingLock;
-};
-
-SRWLOCK RoutingLock::g_DSoundVoiceRoutingLock = SRWLOCK_INIT;
+std::mutex g_DSoundVoiceRoutingLock;
 
 void RegisterBuffer(XTL::X_CDirectSoundBuffer* buffer)
 {
@@ -480,10 +464,9 @@ void RegisterBuffer(XTL::X_CDirectSoundBuffer* buffer)
         return;
     }
 
-    AcquireSRWLockExclusive(&g_DSoundBufferListLock);
+    const std::lock_guard listLock(g_DSoundBufferListLock);
     buffer->EmuRegistryNext = g_DSoundBuffers;
     g_DSoundBuffers = buffer;
-    ReleaseSRWLockExclusive(&g_DSoundBufferListLock);
 }
 
 void UnregisterBuffer(XTL::X_CDirectSoundBuffer* buffer)
@@ -493,7 +476,7 @@ void UnregisterBuffer(XTL::X_CDirectSoundBuffer* buffer)
         return;
     }
 
-    AcquireSRWLockExclusive(&g_DSoundBufferListLock);
+    const std::lock_guard listLock(g_DSoundBufferListLock);
     XTL::X_CDirectSoundBuffer** link = &g_DSoundBuffers;
     while(*link != NULL)
     {
@@ -505,7 +488,6 @@ void UnregisterBuffer(XTL::X_CDirectSoundBuffer* buffer)
         }
         link = &((*link)->EmuRegistryNext);
     }
-    ReleaseSRWLockExclusive(&g_DSoundBufferListLock);
 }
 
 XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
@@ -516,7 +498,7 @@ XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
     }
 
     XTL::X_CDirectSoundBuffer* result = NULL;
-    AcquireSRWLockShared(&g_DSoundBufferListLock);
+    const std::shared_lock listLock(g_DSoundBufferListLock);
     for(XTL::X_CDirectSoundBuffer* buffer = g_DSoundBuffers; buffer != NULL;
         buffer = buffer->EmuRegistryNext)
     {
@@ -526,7 +508,6 @@ XTL::X_CDirectSoundBuffer* ResolveBuffer(const void* bufferPointer)
             break;
         }
     }
-    ReleaseSRWLockShared(&g_DSoundBufferListLock);
     return result;
 }
 
@@ -587,7 +568,7 @@ XTL::X_CDirectSoundBuffer* OutputBufferOf(const XTL::X_DSMixBinState* pOutput)
 // IDirectSoundBuffer::SetOutputBuffer and IDirectSoundStream::SetOutputBuffer
 // for a voice whose link is `pRoute`. CDirectSoundVoice::SetOutputBuffer
 // disconnects the voice from the buffer it played into, records the new one
-// in its settings, and connects the voice to that one. Caller holds RoutingLock
+// in its settings, and connects the voice to that one. Caller holds the routing lock
 // and has validated pOutput with ResolveBuffer.
 void SetVoiceOutputBuffer(XTL::X_DSRoutedVoice* pRoute, XTL::X_DSMixBinState* pState,
                           XTL::X_CDirectSoundBuffer* pOutput)
@@ -607,7 +588,7 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
 
     // A stream on a mix-in buffer's list leaves it before it is freed.
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundBuffer* pOutput = OutputBufferOf(stream->EmuMixBins.output);
         if(pOutput != NULL)
         {
@@ -618,13 +599,7 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
     }
 
     stream->EmuState = NULL;
-    if(state->CompletionTimer)
-    {
-        SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
-        WaitForThreadpoolTimerCallbacks(state->CompletionTimer, TRUE);
-        CloseThreadpoolTimer(state->CompletionTimer);
-        state->CompletionTimer = nullptr;
-    }
+    cxbx::dsound::StopPolling(state);
     cxbx::dsound::FlushStream(state, false);
 
     if(state->HostBuffer != NULL)
@@ -632,7 +607,6 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
         state->HostBuffer->Release();
     }
 
-    DeleteCriticalSection(&state->Lock);
     delete[] state->Packets;
     delete state;
     delete stream;
@@ -771,7 +745,6 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
         return E_OUTOFMEMORY;
     }
 
-    std::memset(state, 0, sizeof(*state));
     std::memset(packets, 0, sizeof(*packets) * packetCapacity);
 
     // A generation names a stream lifetime even when its host address is reused.
@@ -792,7 +765,6 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
         return result;
     }
 
-    InitializeCriticalSection(&state->Lock);
     stream->EmuState = state;
     stream->EmuMixBins.flags = descriptor->dwFlags;
     stream->EmuMixBins.channels = state->Format.nChannels;
@@ -959,7 +931,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     X_CDirectSoundBuffer** ppBuffer)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -1276,17 +1248,16 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_SetVolume(X_CDirectSoundStream* pThis, L
 
     HRESULT hRet = E_INVALIDARG;
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream != NULL && stream->EmuState != NULL)
         {
             X_DSoundStreamState* state = stream->EmuState;
-            EnterCriticalSection(&state->Lock);
+            const std::lock_guard streamLock(state->Lock);
             // The voice volume attenuates every mixbin the voice is on.
             stream->EmuMixBins.volume = lVolume;
             cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
             hRet = DS_OK;
-            LeaveCriticalSection(&state->Lock);
         }
     }
 
@@ -1450,9 +1421,10 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_GetInfo(
 
     X_DSoundStreamState* state = stream->EmuState;
     pInfo->dwFlags = 0x00000004;
-    EnterCriticalSection(&state->Lock);
-    pInfo->dwInputSize = state->Format.nBlockAlign;
-    LeaveCriticalSection(&state->Lock);
+    {
+        const std::lock_guard streamLock(state->Lock);
+        pInfo->dwInputSize = state->Format.nBlockAlign;
+    }
     pInfo->dwOutputSize = 0;
     pInfo->dwMaxLookahead = 0;
 
@@ -1477,26 +1449,27 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_GetStatus(
     X_DSoundStreamState* state = stream->EmuState;
     cxbx::dsound::PumpStream(state);
 
-    EnterCriticalSection(&state->Lock);
-    DWORD status = 0;
-    if(state->PacketCount < state->PacketCapacity)
     {
-        status |= kXmoStatusAcceptInput;
+        const std::lock_guard streamLock(state->Lock);
+        DWORD status = 0;
+        if(state->PacketCount < state->PacketCapacity)
+        {
+            status |= kXmoStatusAcceptInput;
+        }
+        if(state->Playing)
+        {
+            status |= kDsStreamStatusPlaying;
+        }
+        if(state->Paused)
+        {
+            status |= kDsStreamStatusPaused;
+        }
+        if(state->PacketCount == 0)
+        {
+            status |= kDsStreamStatusStarved;
+        }
+        *pdwStatus = status;
     }
-    if(state->Playing)
-    {
-        status |= kDsStreamStatusPlaying;
-    }
-    if(state->Paused)
-    {
-        status |= kDsStreamStatusPaused;
-    }
-    if(state->PacketCount == 0)
-    {
-        status |= kDsStreamStatusStarved;
-    }
-    *pdwStatus = status;
-    LeaveCriticalSection(&state->Lock);
 
     ReleaseStreamReference(stream);
     EmuSwapFS(); // XBox FS
@@ -1569,32 +1542,29 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
     X_DSoundStreamState* state = stream->EmuState;
     cxbx::dsound::PumpStream(state);
 
-    EnterCriticalSection(&state->Lock);
     HRESULT hRet = DS_OK;
-    switch(dwPause)
     {
-        case kDsStreamPausePause:
-        case kDsStreamPauseSynchPlayback:
-        case kDsStreamPauseNoActivate:
-            hRet = state->HostBuffer->Stop();
-            if(SUCCEEDED(hRet))
-            {
-                if(state->CompletionTimer)
+        const std::lock_guard streamLock(state->Lock);
+        switch(dwPause)
+        {
+            case kDsStreamPausePause:
+            case kDsStreamPauseSynchPlayback:
+            case kDsStreamPauseNoActivate:
+                hRet = state->HostBuffer->Stop();
+                if(SUCCEEDED(hRet))
                 {
-                    SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
+                    state->Paused = true;
+                    state->Synchronized = dwPause == kDsStreamPauseSynchPlayback;
                 }
-                state->Paused = true;
-                state->Synchronized = dwPause == kDsStreamPauseSynchPlayback;
-            }
-            break;
+                break;
 
-        case kDsStreamPauseResume:
-            state->Paused = false;
-            state->Synchronized = false;
-            hRet = cxbx::dsound::StartStreamPlaybackLocked(state);
-            break;
+            case kDsStreamPauseResume:
+                state->Paused = false;
+                state->Synchronized = false;
+                hRet = cxbx::dsound::StartStreamPlaybackLocked(state);
+                break;
+        }
     }
-    LeaveCriticalSection(&state->Lock);
 
     ReleaseStreamReference(stream);
     EmuSwapFS(); // XBox FS
@@ -1693,7 +1663,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
 
     const auto startSynchronized = [&](X_DSoundStreamState* state)
     {
-        EnterCriticalSection(&state->Lock);
+        const std::lock_guard streamLock(state->Lock);
         if(state->Synchronized)
         {
             state->Synchronized = false;
@@ -1705,13 +1675,12 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
                 hRet = streamResult;
             }
         }
-        LeaveCriticalSection(&state->Lock);
     };
     g_DSoundStreams.ForEachLocked(startSynchronized);
 
     {
-        const RoutingLock routingLock;
-        AcquireSRWLockShared(&g_DSoundBufferListLock);
+        const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+        const std::shared_lock listLock(g_DSoundBufferListLock);
         for(auto* buffer = g_DSoundBuffers; buffer; buffer = buffer->EmuRegistryNext)
         {
             if(buffer->EmuSynchPlayback)
@@ -1723,7 +1692,6 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
                 }
             }
         }
-        ReleaseSRWLockShared(&g_DSoundBufferListLock);
     }
 
     EmuSwapFS(); // XBox FS
@@ -1844,17 +1812,16 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetHeadroom(
     // "The values for SetHeadroom and SetVolume are additive": a voice plays
     // at mixbin volume + volume - headroom.
     HRESULT hRet = DSERR_INVALIDPARAM;
-    const RoutingLock lock;
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
     X_CDirectSoundStream* stream = ResolveStream(pThis);
     if(stream != NULL && stream->EmuState != NULL)
     {
         X_DSoundStreamState* state = stream->EmuState;
-        EnterCriticalSection(&state->Lock);
+        const std::lock_guard streamLock(state->Lock);
         stream->EmuMixBins.headroom =
             dwHeadroom > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(dwHeadroom);
         cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
         hRet = DS_OK;
-        LeaveCriticalSection(&state->Lock);
     }
 
     EmuSwapFS(); // XBox FS
@@ -2158,18 +2125,17 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetFrequency(
     // "Internally, SetFrequency calls SetPitch": the pitch of the rate given,
     // or of the stream's format for 0.
     HRESULT hRet = DSERR_INVALIDPARAM;
-    const RoutingLock lock;
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
     X_CDirectSoundStream* stream = ResolveStream(pThis);
     if(stream != NULL && stream->EmuState != NULL)
     {
         X_DSoundStreamState* state = stream->EmuState;
-        EnterCriticalSection(&state->Lock);
+        const std::lock_guard streamLock(state->Lock);
         hRet = cxbx::dsound::SetVoicePitch(
             &stream->EmuMixBins,
             cxbx::audio::CalculatePitch(dwFrequency != 0 ? dwFrequency
                                                          : state->Format.nSamplesPerSec));
         cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
-        LeaveCriticalSection(&state->Lock);
     }
 
     EmuSwapFS(); // XBox FS
@@ -2572,7 +2538,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     DWORD dwBufferBytes)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -2716,7 +2682,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetNotificationPositions(
     const DSBPOSITIONNOTIFY* paNotifies)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
     if(ResolveBuffer(pThis) == NULL || pThis->EmuDirectSoundBuffer8 == NULL ||
        dwNotifyCount > kDsoundNotificationLimit ||
@@ -2738,7 +2704,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetOutputBuffer(
     X_CDirectSoundBuffer* pOutputBuffer)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 #ifdef _DEBUG_TRACE
     {
@@ -2781,7 +2747,7 @@ static void ApplyBufferSettingsLocked(XTL::X_CDirectSoundBuffer* buffer);
 static HRESULT UpdateBufferSpatial(XTL::X_CDirectSoundBuffer* object,
                                    const void* frame, bool enabled)
 {
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     auto* buffer = ResolveBuffer(object);
     if(buffer == nullptr)
     {
@@ -2808,7 +2774,7 @@ static HRESULT UpdateBufferSpatial(XTL::X_CDirectSoundBuffer* object,
 static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
                                    const void* frame, bool enabled)
 {
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     auto* stream = ResolveStream(object);
     if(stream == nullptr || stream->EmuState == nullptr ||
        (frame != nullptr && IsBadReadPtr(frame, sizeof(stream->EmuMixBins.spatial))))
@@ -2816,7 +2782,7 @@ static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
         return DSERR_INVALIDPARAM;
     }
     auto* state = stream->EmuState;
-    EnterCriticalSection(&state->Lock);
+    const std::lock_guard streamLock(state->Lock);
     auto& voice = stream->EmuMixBins;
     if(frame != nullptr)
     {
@@ -2828,7 +2794,6 @@ static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
         voice.useSpatial = enabled;
     }
     cxbx::dsound::ApplyVoiceState(state->HostBuffer, voice, state->HostFormat.nChannels);
-    LeaveCriticalSection(&state->Lock);
     return DS_OK;
 }
 
@@ -2986,14 +2951,13 @@ static void ApplyStreamVoiceStateLocked(XTL::X_CDirectSoundStream* pThis)
     }
 
     XTL::X_DSoundStreamState* state = stream->EmuState;
-    EnterCriticalSection(&state->Lock);
+    const std::lock_guard streamLock(state->Lock);
     cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
-    LeaveCriticalSection(&state->Lock);
 }
 
 // A mix-in buffer's settings are heard from the voices routed into it: they
 // play by its mixbins, volumes and pitch. One level, the voice of a mix-in
-// buffer is no mix-in buffer itself. Caller holds RoutingLock.
+// buffer is no mix-in buffer itself. Caller holds the routing lock.
 static void ApplyBufferSettingsLocked(XTL::X_CDirectSoundBuffer* pThis)
 {
     if(ResolveBuffer(pThis) != pThis)
@@ -3020,7 +2984,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPitch(
     LONG lPitch)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(ResolveBuffer(pThis) != NULL)
@@ -3040,15 +3004,14 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetPitch(
 
     HRESULT hRet = DSERR_INVALIDPARAM;
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream != NULL && stream->EmuState != NULL)
         {
             X_DSoundStreamState* state = stream->EmuState;
-            EnterCriticalSection(&state->Lock);
+            const std::lock_guard streamLock(state->Lock);
             hRet = cxbx::dsound::SetVoicePitch(&stream->EmuMixBins, lPitch);
             cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
-            LeaveCriticalSection(&state->Lock);
         }
     }
 
@@ -3065,7 +3028,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetVoiceProperties(
     X_DSVOICEPROPS* pVoiceProperties)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
     HRESULT hRet = DS_OK;
     if(ResolveBuffer(pThis) == NULL || IsBadWritePtr(pVoiceProperties, sizeof(*pVoiceProperties)))
@@ -3093,7 +3056,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_GetVoiceProperties(
     }
     else
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream == NULL || stream->EmuState == NULL)
         {
@@ -3118,7 +3081,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFormat(
     const WAVEFORMATEX* pWaveFormat)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 #ifdef _DEBUG_TRACE
     {
@@ -3181,7 +3144,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     DWORD dwPlayLength)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -3320,7 +3283,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetVolume(
     LONG lVolume)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -3354,7 +3317,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetHeadroom(
     DWORD dwHeadroom)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 #ifdef _DEBUG_TRACE
     {
@@ -3387,7 +3350,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetCurrentPosition(
     DWORD dwNewPosition)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -3443,7 +3406,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetCurrentPosition(
     PDWORD pdwCurrentWriteCursor)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -3542,7 +3505,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetCurrentPosition(
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     DWORD envelope[10]{};
     if(!ResolveBuffer(buffer) ||
        !ReadProcessMemory(GetCurrentProcess(), descriptor, envelope, sizeof(envelope), nullptr) ||
@@ -3557,7 +3520,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, c
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     DWORD filter[6]{};
     if(!ResolveBuffer(buffer) ||
        !ReadProcessMemory(GetCurrentProcess(), descriptor, filter, sizeof(filter), nullptr) ||
@@ -3572,7 +3535,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffe
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, DWORD mode)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(!ResolveBuffer(buffer) || mode > 2)
     {
         return DSERR_INVALIDPARAM;
@@ -3616,7 +3579,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Play(
     DWORD dwFlags)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -3784,7 +3747,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Stop(
     X_CDirectSoundBuffer* pThis)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -3832,7 +3795,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_StopEx(
     DWORD dwFlags)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -3938,15 +3901,14 @@ VOID WINAPI XTL::EmuDirectSoundDoWork()
 #endif
 
     {
-        const RoutingLock lock;
-        AcquireSRWLockShared(&g_StaticXboxAdpcmBufferListLock);
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
+        const std::shared_lock listLock(g_StaticXboxAdpcmBufferListLock);
         X_CDirectSoundBuffer* staticBuffer = g_StaticXboxAdpcmBuffers;
         while(staticBuffer != NULL)
         {
             CommitStaticXboxAdpcmBuffer(staticBuffer);
             staticBuffer = staticBuffer->EmuXboxAdpcmNext;
         }
-        ReleaseSRWLockShared(&g_StaticXboxAdpcmBufferListLock);
     }
 
     X_DSoundStreamState* state = g_DSoundStreams.PinNext();
@@ -4054,19 +4016,18 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetMixBins(
 
     HRESULT hRet = DSERR_INVALIDPARAM;
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream != NULL && stream->EmuState != NULL)
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
-            EnterCriticalSection(&state->Lock);
+            const std::lock_guard streamLock(state->Lock);
             hRet = cxbx::dsound::AssignMixBins(&stream->EmuMixBins, pMixBins);
             if(SUCCEEDED(hRet))
             {
                 cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
                                               state->HostFormat.nChannels);
             }
-            LeaveCriticalSection(&state->Lock);
         }
     }
 
@@ -4086,19 +4047,18 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetMixBinVolumes(
 
     HRESULT hRet = DSERR_INVALIDPARAM;
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream != NULL && stream->EmuState != NULL)
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
-            EnterCriticalSection(&state->Lock);
+            const std::lock_guard streamLock(state->Lock);
             hRet = cxbx::dsound::SetMixBinVolumes(&stream->EmuMixBins, pMixBins);
             if(SUCCEEDED(hRet))
             {
                 cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
                                               state->HostFormat.nChannels);
             }
-            LeaveCriticalSection(&state->Lock);
         }
     }
 
@@ -4125,7 +4085,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetOutputBuffer(
     // own mixbins again, which keep what was set after it was routed.
     HRESULT hRet = DSERR_INVALIDPARAM;
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         XTL::X_CDirectSoundBuffer* output =
             pOutputBuffer != NULL ? ResolveBuffer(pOutputBuffer) : NULL;
@@ -4161,12 +4121,12 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(pWaveFormat != NULL && !IsBadReadPtr(pWaveFormat, sizeof(WAVEFORMATEX)))
     {
-        const RoutingLock lock;
+        const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
         if(stream != NULL && stream->EmuState != NULL)
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
-            EnterCriticalSection(&state->Lock);
+            const std::lock_guard streamLock(state->Lock);
             hRet = ConfigureStreamBuffer(state, pWaveFormat);
             if(SUCCEEDED(hRet))
             {
@@ -4175,7 +4135,6 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
                     cxbx::audio::CalculatePitch(state->Format.nSamplesPerSec);
                 cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
             }
-            LeaveCriticalSection(&state->Lock);
         }
     }
 
@@ -4198,7 +4157,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
     DWORD dwFlags)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -4397,7 +4356,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Unlock(
     DWORD dwLockSize2)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -4438,7 +4397,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBins(
     const X_DSMIXBINS* pMixBins)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 #ifdef _DEBUG_TRACE
     {
@@ -4474,7 +4433,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetStatus(
     LPDWORD pdwStatus)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     if(pThis != NULL && ResolveBuffer(pThis) == NULL)
     {
         return DSERR_INVALIDPARAM;
@@ -4586,7 +4545,7 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
     X_CDirectSoundBuffer* pThis)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -4680,7 +4639,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes(
     const X_DSMIXBINS* pMixBins)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -4719,7 +4678,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFrequency(
     DWORD dwFrequency)
 {
     const HostAudioScope hostScope;
-    const RoutingLock routingLock;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace

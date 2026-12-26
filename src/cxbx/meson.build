@@ -69,6 +69,42 @@ cxbx_virtual_memory_dep = declare_dependency(
   dependencies : thread_dep,
 )
 
+cxbx_dsound_voice_model = static_library(
+  'cxbx_dsound_voice_model',
+  'src/core/dsound_voice_model.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_dsound_voice_model_dep = declare_dependency(
+  link_with : cxbx_dsound_voice_model,
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_audio_buffers = static_library(
+  'cxbx_audio_buffers',
+  'src/core/null_audio.cpp',
+  dependencies : [cxbx_audio_mixer_dep, thread_dep],
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_audio_buffers_dep = declare_dependency(
+  link_with : cxbx_audio_buffers,
+  dependencies : [cxbx_audio_mixer_dep, thread_dep],
+  include_directories : cxbx_public_inc,
+)
+
+# The APU uses the host's output sink and guest-memory reader at link time.
+cxbx_apu_output = static_library(
+  'cxbx_apu_output',
+  'src/hle/audio/apu_output.cpp',
+  dependencies : [cxbx_audio_buffers_dep, cxbx_xbox_adpcm_dep],
+)
+cxbx_apu_output_dep = declare_dependency(
+  link_with : cxbx_apu_output,
+  include_directories : include_directories('src/hle/audio', 'src/platform'),
+  dependencies : [cxbx_audio_buffers_dep, cxbx_xbox_adpcm_dep],
+)
+
 if portable_host_only
   subdir_done()
 endif
@@ -157,30 +193,6 @@ cxbx_nv2a_pgraph_state_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
-cxbx_dsound_voice_model = static_library(
-  'cxbx_dsound_voice_model',
-  'src/core/dsound_voice_model.cpp',
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_dsound_voice_model_dep = declare_dependency(
-  link_with : cxbx_dsound_voice_model,
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_null_audio = static_library(
-  'cxbx_null_audio',
-  'src/platform/win32/null_audio.cpp',
-  dependencies : cxbx_audio_mixer_dep,
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_null_audio_dep = declare_dependency(
-  link_with : cxbx_null_audio,
-  dependencies : cxbx_audio_mixer_dep,
-  include_directories : cxbx_public_inc,
-)
-
 cxbx_nv2a_presentation = static_library(
   'cxbx_nv2a_presentation',
   'src/hle/runtime/nv2a_presentation.cpp',
@@ -263,7 +275,7 @@ cxbx_dsound_null_host = static_library(
     cxbx_dxsdk_inc,
     cxbx_win32_inc,
   ],
-  dependencies : cxbx_null_audio_dep,
+  dependencies : cxbx_audio_buffers_dep,
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -273,7 +285,7 @@ cxbx_dsound_null_host = static_library(
 
 cxbx_dsound_null_host_dep = declare_dependency(
   link_with : cxbx_dsound_null_host,
-  dependencies : cxbx_null_audio_dep.partial_dependency(links : true),
+  dependencies : cxbx_audio_buffers_dep.partial_dependency(links : true),
   link_args : '-ldxguid',
 )
 
@@ -450,7 +462,6 @@ cxbx_audio_output = static_library(
 
 cxbx_hle_audio = static_library(
   'cxbx_hle_audio',
-  'src/hle/audio/apu_output.cpp',
   'src/hle/audio/dsound_emulation.cpp',
   'src/hle/audio/dsound_stream.cpp',
   'src/hle/audio/dsound_buffer.cpp',
@@ -468,7 +479,7 @@ cxbx_hle_audio = static_library(
     cxbx_trace_dep,
     cxbx_xbox_adpcm_dep,
     cxbx_dsound_voice_model_dep,
-    cxbx_null_audio_dep,
+    cxbx_audio_buffers_dep,
     cxbx_dsound_null_host_dep,
   ],
   cpp_args : [
@@ -479,14 +490,14 @@ cxbx_hle_audio = static_library(
 )
 
 cxbx_hle_audio_dep = declare_dependency(
-  link_whole : cxbx_hle_audio,
+  link_whole : [cxbx_hle_audio, cxbx_apu_output],
   dependencies : [
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_pcm_dep.partial_dependency(links : true),
     cxbx_trace_dep.partial_dependency(links : true),
     cxbx_xbox_adpcm_dep.partial_dependency(links : true),
     cxbx_dsound_voice_model_dep.partial_dependency(links : true),
-    cxbx_null_audio_dep.partial_dependency(links : true),
+    cxbx_audio_buffers_dep.partial_dependency(links : true),
     cxbx_dsound_null_host_dep.partial_dependency(links : true, link_args : true),
   ],
   link_with : cxbx_audio_output,

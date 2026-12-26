@@ -1,7 +1,7 @@
 ﻿// Host test for the null DirectSound COM device: interface, buffer lifecycle,
 // format round-trip, lock/play state, and notification parameter validation.
 #include "emulation_runtime.h"
-#include "win32/null_audio.h"
+#include "core/null_audio.h"
 
 namespace XTL
 {
@@ -272,7 +272,7 @@ int main()
                     notify != nullptr,
                 "IDirectSoundNotify query");
         XTL::DSBPOSITIONNOTIFY position = {};
-        position.dwOffset = 0;
+        position.dwOffset = cxbx::audio::kNullAudioNotifyStop;
         position.hEventNotify = event;
         require(notify->SetNotificationPositions(1, &position) == DS_OK, "set notification");
         require(notify->SetNotificationPositions(
@@ -283,9 +283,20 @@ int main()
                     1, reinterpret_cast<XTL::LPCDSBPOSITIONNOTIFY>(static_cast<std::uintptr_t>(0x10))) ==
                     DSERR_INVALIDPARAM,
                 "unreadable notification pointer");
+        HANDLE observer = nullptr;
+        require(DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &observer,
+                                0, FALSE, DUPLICATE_SAME_ACCESS),
+                "retain observer");
+        CloseHandle(event);
+        position.hEventNotify = nullptr;
+        require(notify->SetNotificationPositions(1, &position) == DSERR_INVALIDPARAM,
+                "invalid replacement rejected");
+        require(extBuffer->Play(0, 0, DSBPLAY_LOOPING) == DS_OK && extBuffer->Stop() == DS_OK &&
+                    WaitForSingleObject(observer, 1000) == WAIT_OBJECT_0,
+                "notification survives caller close and failed replacement");
+        CloseHandle(observer);
         require(notify->SetNotificationPositions(0, nullptr) == DS_OK, "clear notifications");
         notify->Release();
-        CloseHandle(event);
 
         extBuffer->Release();
 

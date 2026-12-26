@@ -2,6 +2,7 @@
 #include "dsound_stream.h"
 #include "../kernel/object_handles.h"
 #include "fs_emulation.h"
+#include "core/audio_poller.h"
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
 #include "core/trace.h"
@@ -15,7 +16,38 @@ constexpr DWORD kXMediaPacketStatusSuccess = static_cast<DWORD>(S_OK);
 constexpr DWORD kXMediaPacketStatusFlushed = static_cast<DWORD>(E_ABORT);
 constexpr DWORD kXMediaPacketStatusFailure = static_cast<DWORD>(E_FAIL);
 
-static void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER);
+namespace
+{
+void PumpLocked(XTL::X_DSoundStreamState* state, std::unique_lock<std::mutex>& lock);
+
+bool PollStreamPackets(XTL::X_DSoundStreamState& state)
+{
+    // Do not wait behind a producer while pinning the polling list. Only
+    // streams without guest callbacks run here, so no guest FS is needed.
+    std::unique_lock lock(state.Lock, std::try_to_lock);
+    if(!lock)
+    {
+        return true;
+    }
+    if(state.Playing && !state.Paused)
+    {
+        PumpLocked(&state, lock);
+    }
+    return state.Playing && !state.Paused;
+}
+
+audio::AudioPoller<XTL::X_DSoundStreamState> g_StreamPoller(std::chrono::milliseconds(5), PollStreamPackets);
+} // namespace
+
+void StopPolling(XTL::X_DSoundStreamState* state)
+{
+    // The final reference has left the stream registry. Drain any active
+    // pass before flushing packets or destroying the host buffer.
+    if(!state->Callback)
+    {
+        g_StreamPoller.Remove(*state);
+    }
+}
 
 HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
 {
@@ -26,13 +58,9 @@ HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
 
     // A producer can wait exclusively on status words or events. Only those
     // streams can use a host worker. Guest callbacks require a guest FS.
-    if(!state->Callback && !state->CompletionTimer)
+    if(!state->Callback && !g_StreamPoller.Add(*state))
     {
-        state->CompletionTimer = CreateThreadpoolTimer(PollStreamPackets, state, nullptr);
-        if(!state->CompletionTimer)
-        {
-            return HRESULT_FROM_WIN32(GetLastError());
-        }
+        return E_OUTOFMEMORY;
     }
 
     DWORD playCursor = 0;
@@ -42,12 +70,6 @@ HRESULT StartStreamPlaybackLocked(XTL::X_DSoundStreamState* state)
 
     const HRESULT result = state->HostBuffer->Play(0, 0, DSBPLAY_LOOPING);
     state->Playing = SUCCEEDED(result);
-    if(state->Playing && state->CompletionTimer)
-    {
-        constexpr DWORD pollMs = 5;
-        FILETIME now{};
-        SetThreadpoolTimer(state->CompletionTimer, &now, pollMs, 0);
-    }
     return result;
 }
 
@@ -90,7 +112,8 @@ static void TraceStreamFinish(const XTL::X_DSoundStreamState* state,
 
 // Serialize status and event delivery with other pumps and Flush. Only a
 // guest callback needs to drop the lock to allow reentry.
-static void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const StreamPacket& packet,
+static void FinishStreamPacketLocked(std::unique_lock<std::mutex>& lock,
+                                     XTL::X_DSoundStreamState* state, const StreamPacket& packet,
                                      DWORD status, bool invokeCallbacks)
 {
     if(packet.CompletedSize != NULL)
@@ -112,11 +135,11 @@ static void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const Stre
 
     if(state->Callback != NULL && invokeCallbacks)
     {
-        LeaveCriticalSection(&state->Lock);
+        lock.unlock();
         EmuSwapFS();
         state->Callback(state->CallbackContext, packet.Context, status);
         EmuSwapFS();
-        EnterCriticalSection(&state->Lock);
+        lock.lock();
     }
     else if(packet.CompletionEvent != NULL)
     {
@@ -126,10 +149,6 @@ static void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const Stre
 
 void ResetStoppedStream(XTL::X_DSoundStreamState* state)
 {
-    if(state->CompletionTimer)
-    {
-        SetThreadpoolTimer(state->CompletionTimer, nullptr, 0, 0);
-    }
     state->HostBuffer->Stop();
     state->HostBuffer->SetCurrentPosition(0);
     state->LastPlayCursor = 0;
@@ -139,14 +158,14 @@ void ResetStoppedStream(XTL::X_DSoundStreamState* state)
     ClearStreamBuffer(state);
 }
 
-void PumpStream(XTL::X_DSoundStreamState* state)
+namespace
+{
+void PumpLocked(XTL::X_DSoundStreamState* state, std::unique_lock<std::mutex>& lock)
 {
     for(;;)
     {
         StreamPacket completed = {};
         bool hasCompletion = false;
-
-        EnterCriticalSection(&state->Lock);
 
         if(state->Playing && !state->Paused)
         {
@@ -189,9 +208,8 @@ void PumpStream(XTL::X_DSoundStreamState* state)
 
         if(hasCompletion)
         {
-            FinishStreamPacketLocked(state, completed, kXMediaPacketStatusSuccess, true);
+            FinishStreamPacketLocked(lock, state, completed, kXMediaPacketStatusSuccess, true);
         }
-        LeaveCriticalSection(&state->Lock);
         if(!hasCompletion)
         {
             break;
@@ -199,25 +217,27 @@ void PumpStream(XTL::X_DSoundStreamState* state)
     }
 }
 
-static void CALLBACK PollStreamPackets(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER)
+} // namespace
+
+void PumpStream(XTL::X_DSoundStreamState* state)
 {
-    PumpStream(static_cast<XTL::X_DSoundStreamState*>(context));
+    std::unique_lock lock(state->Lock);
+    PumpLocked(state, lock);
 }
 
 void FlushStream(XTL::X_DSoundStreamState* state, bool invokeCallbacks)
 {
-    EnterCriticalSection(&state->Lock);
+    std::unique_lock lock(state->Lock);
     while(state->PacketCount != 0)
     {
         const StreamPacket flushed = state->Packets[state->PacketHead];
         state->PacketHead = (state->PacketHead + 1) % state->PacketCapacity;
         state->PacketCount--;
-        FinishStreamPacketLocked(state, flushed, kXMediaPacketStatusFlushed, invokeCallbacks);
+        FinishStreamPacketLocked(lock, state, flushed, kXMediaPacketStatusFlushed, invokeCallbacks);
     }
     ResetStoppedStream(state);
     state->Paused = false;
     state->Synchronized = false;
-    LeaveCriticalSection(&state->Lock);
 }
 
 // Host cursor positions are decoded bytes. Guest packet sizes and completion
@@ -300,7 +320,7 @@ static HRESULT WriteStreamPacketLocked(XTL::X_DSoundStreamState* state,
 
 HRESULT SubmitStreamPacket(XTL::X_DSoundStreamState* state, const XTL::X_XMEDIAPACKET* pInputBuffer)
 {
-    EnterCriticalSection(&state->Lock);
+    const std::lock_guard lock(state->Lock);
     DWORD hostPacketBytes = 0;
     HRESULT hRet = WriteStreamPacketLocked(state, *pInputBuffer, hostPacketBytes);
     if(SUCCEEDED(hRet))
@@ -351,7 +371,6 @@ HRESULT SubmitStreamPacket(XTL::X_DSoundStreamState* state, const XTL::X_XMEDIAP
         }
     }
 
-    LeaveCriticalSection(&state->Lock);
     return hRet;
 }
 } // namespace cxbx::dsound

@@ -3,7 +3,7 @@
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
-#include "win32/null_audio.h"
+#include "core/null_audio.h"
 
 #include <atomic>
 #include <cstring>
@@ -22,6 +22,34 @@ namespace
 {
 using NullAudioBuffer = ::cxbx::audio::NullAudioBuffer;
 using PlaybackClock = ::cxbx::audio::NullAudioClock;
+
+// Only the DirectSound boundary handles native events. Retain a duplicate
+// so closing a guest handle cannot invalidate a pending notification.
+class NotificationEvent final : public ::cxbx::audio::AudioEvent
+{
+  public:
+    ~NotificationEvent() override
+    {
+        if(event)
+        {
+            CloseHandle(event);
+        }
+    }
+
+    bool Duplicate(HANDLE source)
+    {
+        return source && DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(),
+                                         &event, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    }
+
+    void Signal() noexcept override
+    {
+        SetEvent(event);
+    }
+
+  private:
+    HANDLE event = nullptr;
+};
 
 // The reference count of a COM object: one from the creation.
 class ReferenceCounted
@@ -458,10 +486,21 @@ class SoftwareBuffer final : public ReferenceCounted,
             return DSERR_OUTOFMEMORY;
         }
 
-        for(DWORD i = 0; i < count; ++i)
+        try
         {
-            translated[i].position = notifications[i].dwOffset;
-            translated[i].event = notifications[i].hEventNotify;
+            for(DWORD i = 0; i < count; ++i)
+            {
+                auto event = std::make_shared<NotificationEvent>();
+                if(!event->Duplicate(notifications[i].hEventNotify))
+                {
+                    return DSERR_INVALIDPARAM;
+                }
+                translated[i] = { notifications[i].dwOffset, std::move(event) };
+            }
+        }
+        catch(const std::bad_alloc&)
+        {
+            return DSERR_OUTOFMEMORY;
         }
 
         return audio->SetNotifications(translated.get(), count) ? DS_OK : DSERR_INVALIDPARAM;

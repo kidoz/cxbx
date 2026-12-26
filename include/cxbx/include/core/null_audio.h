@@ -1,7 +1,8 @@
 // Shared buffer storage, cursor and notification model. Buffers can run
-// silently on the performance counter or publish PCM to the output mixer.
+// silently on the steady clock or publish PCM to the output mixer.
 
-#pragma once
+#ifndef CXBX_CORE_NULL_AUDIO_H
+#define CXBX_CORE_NULL_AUDIO_H
 
 #include "core/audio_mixer.h"
 #include <cstdint>
@@ -26,18 +27,21 @@ inline constexpr std::uint32_t kNullAudioNotifyStop = 0xFFFFFFFFu;
 // use a handful; the cap keeps guest-controlled counts bounded.
 inline constexpr std::uint32_t kNullAudioMaxNotifications = 1024;
 
-struct NullAudioNotification
+// Signalling runs under the buffer lock. Implementations must not re-enter
+// the buffer. A notification retains its event until removed or replaced.
+struct AudioEvent
 {
-    std::uint32_t position;
-
-    // A host event. The buffer keeps a handle of its own to the event while
-    // the notification stands, so a title closing its handle leaves the
-    // notification armed.
-    void* event;
+    virtual ~AudioEvent() = default;
+    virtual void Signal() noexcept = 0;
 };
 
-// Time in hundred-nanosecond units. The performance counter is the clock;
-// a test installs its own.
+struct NullAudioNotification
+{
+    std::uint32_t position = 0;
+    std::shared_ptr<AudioEvent> event;
+};
+
+// Time in hundred-nanosecond units. Tests can supply a deterministic clock.
 using NullAudioClock = std::uint64_t (*)();
 
 class NullAudioBuffer final
@@ -98,7 +102,7 @@ class NullAudioBuffer final
     void SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept;
 
     // IDirectSoundNotify::SetNotificationPositions: none when `count` is
-    // zero. False when an event cannot be duplicated.
+    // zero. Failure preserves the previous registrations.
     [[nodiscard]] bool SetNotifications(const NullAudioNotification* notifications,
                                         std::uint32_t count);
 
@@ -119,3 +123,5 @@ class NullAudioBuffer final
     std::unique_ptr<NullAudioState> state_;
 };
 } // namespace cxbx::audio
+
+#endif // CXBX_CORE_NULL_AUDIO_H

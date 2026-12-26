@@ -1,6 +1,10 @@
-#include "win32/null_audio.h"
+#include "core/null_audio.h"
 
-#include <windows.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include <cstdint>
 #include <cstring>
@@ -25,35 +29,42 @@ std::uint64_t FakeClock() noexcept
     return g_Now;
 }
 
-// A manual-reset event that starts reset.
+struct TestEvent final : cxbx::audio::AudioEvent
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool signalled = false;
+
+    void Signal() noexcept override
+    {
+        const std::lock_guard lock(mutex);
+        signalled = true;
+        changed.notify_all();
+    }
+};
+
 struct Event
 {
-    Event() : handle(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    std::shared_ptr<TestEvent> handle = std::make_shared<TestEvent>();
+
+    bool Set() const
     {
+        const std::lock_guard lock(handle->mutex);
+        return handle->signalled;
     }
 
-    ~Event()
+    void Reset() const
     {
-        if(handle != nullptr)
-        {
-            CloseHandle(handle);
-        }
+        const std::lock_guard lock(handle->mutex);
+        handle->signalled = false;
     }
 
-    Event(const Event&) = delete;
-    Event& operator=(const Event&) = delete;
-
-    [[nodiscard]] bool Set() const noexcept
+    bool Wait() const
     {
-        return WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        std::unique_lock lock(handle->mutex);
+        return handle->changed.wait_for(lock, std::chrono::seconds(5), [this]
+                                        { return handle->signalled; });
     }
-
-    void Reset() const noexcept
-    {
-        ResetEvent(handle);
-    }
-
-    HANDLE handle;
 };
 
 std::uint64_t Milliseconds(std::uint64_t count) noexcept
@@ -94,6 +105,71 @@ bool LockIs(NullAudioBuffer& buffer, std::uint32_t offset, std::uint32_t bytes,
            gotSecondBytes == secondBytes &&
            (secondBytes == 0 ? second == nullptr : second == base);
 }
+bool MixedPlayback()
+{
+    using namespace cxbx::audio;
+    auto buffer = NullAudioBuffer::Create(4, OutputRate, 1);
+    if(!buffer || !buffer->EnableMixing({ 1, 8, OutputRate }, FakeClock))
+    {
+        return false;
+    }
+    std::uint8_t* first = nullptr;
+    std::uint8_t* second = nullptr;
+    std::uint32_t head = 0;
+    std::uint32_t tail = 0;
+    if(!buffer->Lock(2, 4, 0, first, head, second, tail) || head != 2 || tail != 2)
+    {
+        return false;
+    }
+    std::memset(first, 192, head);
+    std::memset(second, 64, tail);
+    buffer->Play(true);
+    MixBlock block{};
+    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(10));
+    if(block[0] != 0 || !buffer->Commit(first, head, second, tail))
+    {
+        return false;
+    }
+    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(20));
+    if(block[0] != -0.5f || block[4] != 0.5f)
+    {
+        return false;
+    }
+    buffer.reset();
+    block.fill(0);
+    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(30));
+    return block[0] == 0;
+}
+
+bool ConcurrentRegistration()
+{
+    auto buffer = NullAudioBuffer::Create(200, 1000, 4);
+    if(!buffer)
+    {
+        return false;
+    }
+    buffer->Play(true);
+    Event event;
+    NullAudioNotification stop{ kNullAudioNotifyStop, event.handle };
+    std::atomic<bool> ok = true;
+    const auto replace = [&]
+    {
+        for(int i = 0; i < 20; ++i)
+        {
+            if(!buffer->SetNotifications(&stop, 1) || !buffer->SetNotifications(nullptr, 0))
+            {
+                ok = false;
+            }
+        }
+    };
+    {
+        std::jthread other(replace);
+        replace();
+    }
+    buffer->Stop();
+    NullAudioBuffer::PollAll();
+    return ok && !event.Set() && event.handle.use_count() == 2;
+}
 } // namespace
 
 int main()
@@ -113,13 +189,6 @@ int main()
     Event otherStop;
     Event liveHalf;
     Event liveStop;
-    if(quarter.handle == nullptr || half.handle == nullptr || stop.handle == nullptr ||
-       lap.handle == nullptr || late.handle == nullptr || brief.handle == nullptr ||
-       briefStop.handle == nullptr || kept.handle == nullptr || otherQuarter.handle == nullptr ||
-       otherStop.handle == nullptr || liveHalf.handle == nullptr || liveStop.handle == nullptr)
-    {
-        return 1;
-    }
 
     // A buffer with less than a frame, nothing at all to play or no frame
     // cannot be had.
@@ -569,8 +638,7 @@ int main()
         return 36;
     }
 
-    // An event that cannot be duplicated fails the call, and what stood
-    // still stands.
+    // An empty event fails the call and leaves the previous set armed.
     const NullAudioNotification keptNotification[1] = { { 250, kept.handle } };
     if(!buffer->SetNotifications(keptNotification, 1))
     {
@@ -669,16 +737,20 @@ int main()
         }
 
         live->Play(false);
-        if(WaitForSingleObject(liveHalf.handle, 5000) != WAIT_OBJECT_0)
+        if(!liveHalf.Wait())
         {
             return 46;
         }
 
-        if(WaitForSingleObject(liveStop.handle, 5000) != WAIT_OBJECT_0)
+        if(!liveStop.Wait())
         {
             return 47;
         }
     }
 
-    return 0;
+    if(!MixedPlayback())
+    {
+        return 48;
+    }
+    return ConcurrentRegistration() ? 0 : 49;
 }

@@ -5,6 +5,12 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-apu-output' : executable('host_apu_output_test', 'apu_output.cpp', dependencies : cxbx_apu_output_dep),
+  'host-audio-poller' : executable('host_audio_poller_test', 'audio_poller.cpp',
+    dependencies : thread_dep, include_directories : cxbx_public_inc),
+  'host-null-audio' : executable('host_null_audio_test', 'null_audio.cpp', dependencies : cxbx_audio_buffers_dep),
+  'host-dsound-voice-model' : executable('host_dsound_voice_model_test', 'dsound_voice_model.cpp',
+    dependencies : cxbx_dsound_voice_model_dep),
   'host-audio-mixer' : executable('host_audio_mixer_test', 'audio_mixer.cpp', dependencies : cxbx_audio_mixer_dep),
   'host-virtual-memory' : executable('host_virtual_memory_test', 'virtual_memory.cpp',
     dependencies : cxbx_virtual_memory_dep),
@@ -516,32 +522,6 @@ if build_host_asan
     suite : 'sanitizer',
   )
 
-  host_dsound_voice_model_test = executable(
-    'host_dsound_voice_model_test',
-    'dsound_voice_model.cpp',
-    dependencies : cxbx_dsound_voice_model_dep,
-  )
-
-  test(
-    'host-dsound-voice-model',
-    host_dsound_voice_model_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_null_audio_test = executable(
-    'host_null_audio_test',
-    'null_audio.cpp',
-    dependencies : cxbx_null_audio_dep,
-  )
-
-  test(
-    'host-null-audio',
-    host_null_audio_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
   host_vsh_recompiler_test = executable(
     'host_vsh_recompiler_test',
     'vsh_recompiler.cpp',
@@ -683,22 +663,6 @@ host_psh_translate_test = executable(
 )
 
 test('host-psh-translate', host_psh_translate_test)
-
-host_dsound_voice_model_test = executable(
-  'host_dsound_voice_model_test',
-  'dsound_voice_model.cpp',
-  dependencies : cxbx_dsound_voice_model_dep,
-)
-
-test('host-dsound-voice-model', host_dsound_voice_model_test)
-
-host_null_audio_test = executable(
-  'host_null_audio_test',
-  'null_audio.cpp',
-  dependencies : cxbx_null_audio_dep,
-)
-
-test('host-null-audio', host_null_audio_test)
 
 host_dsound_null_host_test = executable(
   'host_dsound_null_host_test',

@@ -54,6 +54,7 @@ namespace xboxkrnl
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -8158,14 +8159,14 @@ struct EmuLockedBufferWindow
     ULONG Size;
 };
 static EmuLockedBufferWindow g_EmuLockedBuffers[32];
-static SRWLOCK g_EmuLockedBufferLock = SRWLOCK_INIT;
+static std::shared_mutex g_EmuLockedBufferLock;
 
 // Keep the window registered for the whole read. A voice may outlive
 // the backing buffer when the title changes scenes or reuses a slot.
-extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes)
+extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std::uint32_t bytes)
 {
     bool copied = false;
-    AcquireSRWLockShared(&g_EmuLockedBufferLock);
+    const std::shared_lock lock(g_EmuLockedBufferLock);
     for(const auto& window : g_EmuLockedBuffers)
     {
         if(physical >= window.Physical && bytes <= window.Size &&
@@ -8177,7 +8178,6 @@ extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes)
             break;
         }
     }
-    ReleaseSRWLockShared(&g_EmuLockedBufferLock);
     return copied;
 }
 
@@ -8188,7 +8188,7 @@ extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes)
 extern "C" ULONG EmuLockedBufferHostFromPhysical(ULONG Physical)
 {
     ULONG Host = 0;
-    AcquireSRWLockShared(&g_EmuLockedBufferLock);
+    const std::shared_lock lock(g_EmuLockedBufferLock);
     for(ULONG i = 0; i < sizeof(g_EmuLockedBuffers) / sizeof(g_EmuLockedBuffers[0]); ++i)
     {
         const EmuLockedBufferWindow& Window = g_EmuLockedBuffers[i];
@@ -8199,7 +8199,6 @@ extern "C" ULONG EmuLockedBufferHostFromPhysical(ULONG Physical)
             break;
         }
     }
-    ReleaseSRWLockShared(&g_EmuLockedBufferLock);
     return Host;
 }
 
@@ -8227,7 +8226,7 @@ extern "C" VOID NTAPI EmuMmLockUnlockBufferPages(
             Physical = VirtualBase & (EmuXboxPhysicalMemoryBytes - 1);
         }
 
-        AcquireSRWLockExclusive(&g_EmuLockedBufferLock);
+        const std::lock_guard lock(g_EmuLockedBufferLock);
         if(UnlockPages)
         {
             for(ULONG i = 0;
@@ -8255,7 +8254,6 @@ extern "C" VOID NTAPI EmuMmLockUnlockBufferPages(
                 }
             }
         }
-        ReleaseSRWLockExclusive(&g_EmuLockedBufferLock);
     }
 
     EmuSwapFS(); // Xbox FS

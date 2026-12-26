@@ -1,12 +1,11 @@
 #include "apu_output.h"
 
-#define POINTER_64 __ptr64
-#include <windows.h>
-#include "win32/null_audio.h"
+#include "core/null_audio.h"
 #include "../../platform/rtaudio_output.h"
 #include <cstdio>
+#include <mutex>
 
-extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes);
+extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std::uint32_t bytes);
 
 namespace cxbx::audio
 {
@@ -25,7 +24,7 @@ struct MixerState
     std::array<Command, 256> commands{};
 };
 
-SRWLOCK lock = SRWLOCK_INIT;
+std::mutex commandMutex;
 MixerState state;
 
 struct Mixer
@@ -42,16 +41,18 @@ struct Mixer
     {
         // MMIO updates only publish commands. Never access guest pointers
         // or call the output device while holding the command lock.
-        AcquireSRWLockShared(&lock);
-        const auto snapshot = state;
-        ReleaseSRWLockShared(&lock);
+        MixerState snapshot;
+        {
+            const std::lock_guard lock(commandMutex);
+            snapshot = state;
+        }
         const auto read = [&](unsigned address, std::span<std::uint8_t> bytes)
         {
             return ReadVoiceBytes(snapshot.pages, address, bytes,
-                [](unsigned physical, std::span<std::uint8_t> dest)
-                {
-                    return EmuCopyLockedAudioBytes(physical, dest.data(), static_cast<ULONG>(dest.size()));
-                });
+                                  [](unsigned physical, std::span<std::uint8_t> dest)
+                                  {
+                                      return EmuCopyLockedAudioBytes(physical, dest.data(), static_cast<std::uint32_t>(dest.size()));
+                                  });
         };
         std::array<StereoSample, BlockFrames> output{};
         for(unsigned i = 0; i < voices.size(); ++i)
@@ -59,9 +60,13 @@ struct Mixer
             const auto& cmd = snapshot.commands[i];
             auto& v = voices[i];
             if(v.generation != cmd.generation)
+            {
                 v = { cmd.generation, cmd.enabled, 0 };
+            }
             if(v.playing)
+            {
                 v.playing = MixVoice(cmd.buffer, v.cursor, output, read);
+            }
         }
         // Keep the existing half-scale APU headroom in normalized float PCM.
         for(unsigned i = 0; i < BlockFrames; ++i)
@@ -94,39 +99,43 @@ void StartApuOutput()
 void SetVoicePage(unsigned page, unsigned physical)
 {
     if(page >= state.pages.size())
+    {
         return;
-    AcquireSRWLockExclusive(&lock);
+    }
+    const std::lock_guard lock(commandMutex);
     state.pages[page] = physical & ~4095u;
-    ReleaseSRWLockExclusive(&lock);
 }
 
 void PlayBuffer(unsigned index, const VoiceBuffer& voice)
 {
     if(index >= state.commands.size())
+    {
         return;
-    AcquireSRWLockExclusive(&lock);
+    }
+    const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd = { voice, cmd.generation + 1, true };
-    ReleaseSRWLockExclusive(&lock);
 }
 
 void StopBuffer(unsigned index)
 {
     if(index >= state.commands.size())
+    {
         return;
-    AcquireSRWLockExclusive(&lock);
+    }
+    const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd.enabled = false;
     ++cmd.generation;
-    ReleaseSRWLockExclusive(&lock);
 }
 
 void SetBufferVolume(unsigned index, unsigned volume)
 {
     if(index >= state.commands.size())
+    {
         return;
-    AcquireSRWLockExclusive(&lock);
+    }
+    const std::lock_guard lock(commandMutex);
     state.commands[index].buffer.volume = volume;
-    ReleaseSRWLockExclusive(&lock);
 }
 } // namespace cxbx::audio
