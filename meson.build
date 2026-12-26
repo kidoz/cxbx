@@ -12,8 +12,11 @@ project(
 
 build_host_asan = get_option('build_host_asan')
 
-if host_machine.system() == 'linux' and not build_host_asan
-  message('Building portable host tests only. The emulator requires Win32.')
+cxbx_public_inc = include_directories('include/cxbx/include')
+portable_host_only = host_machine.system() == 'linux' and not build_host_asan
+if portable_host_only
+  message('Building portable libraries and host tests. The emulator requires Win32.')
+  subdir('src/cxbx')
   subdir('tests/host')
   subdir_done()
 endif
@@ -103,7 +106,6 @@ endif
 # handed to targets defined in the subdirectories below.
 openxdk_root_inc = include_directories('include/open-xdk')
 openxdk_inc = include_directories('include/open-xdk/include')
-cxbx_public_inc = include_directories('include/cxbx/include')
 cxbx_win32_inc = include_directories('include/cxbx/include/win32')
 cxbx_krnl_inc = include_directories('include/cxbx/include/win32/cxbxkrnl')
 cxbx_dxsdk_inc = include_directories('3rdparty/dxsdk/Include')

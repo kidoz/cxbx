@@ -1,24 +1,31 @@
-# These tests exercise the same C++20 synchronization code on Linux and Windows.
-thread_dep = dependency('threads')
-foreach spec : [
-  ['exception-report', 'exception_report', 'runtime'],
-  ['device-request', 'device_request', 'd3d8'],
-  ['dsound-stream-registry', 'dsound_stream_registry', 'audio'],
-  ['thread-suspension', 'thread_suspension', 'kernel'],
-]
-  target_name = spec[1] == 'dsound_stream_registry' ? 'stream_registry' : spec[1]
-  portable_test = executable('host_' + target_name + '_test', spec[1] + '.cpp',
-    dependencies : thread_dep,
-    include_directories : include_directories('../../src/cxbx/src/hle/' + spec[2]),
-    install : false)
+portable_tests = {
+  'host-exception-report' : executable('host_exception_report_test', 'exception_report.cpp',
+    dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/runtime')),
+  'host-device-request' : executable('host_device_request_test', 'device_request.cpp',
+    dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/d3d8')),
+  'host-dsound-stream-registry' : executable('host_stream_registry_test', 'dsound_stream_registry.cpp',
+    dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/audio')),
+  'host-thread-suspension' : executable('host_thread_suspension_test', 'thread_suspension.cpp',
+    dependencies : thread_dep, include_directories : kernel_inc),
+  'host-pcm-conversion' : executable('host_pcm_test', 'pcm_conversion.cpp', dependencies : cxbx_pcm_dep),
+  'host-xbox-adpcm' : executable('host_xbox_adpcm_test', 'xbox_adpcm.cpp', dependencies : cxbx_xbox_adpcm_dep),
+  'host-yuy2-conversion' : executable('host_yuy2_test', 'yuy2_conversion.cpp', dependencies : cxbx_yuy2_dep),
+}
+foreach test_name, target : portable_tests
   if build_host_asan
-    test('host-' + spec[0], portable_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+    test(test_name, target, env : cxbx_host_asan_test_env, suite : 'sanitizer')
   else
-    test('host-' + spec[0], portable_test)
+    test(test_name, target)
   endif
 endforeach
 
-if host_machine.system() == 'linux'
+if not build_host_asan
+  host_system_memory_arena_test = executable('host_system_memory_arena_test', 'system_memory_arena.cpp',
+    include_directories : cxbx_public_inc)
+  test('host-system-memory-arena', host_system_memory_arena_test)
+endif
+
+if portable_host_only
   subdir_done()
 endif
 
@@ -150,12 +157,6 @@ if build_host_asan
 else
   test('host-nv2a-presentation', host_presentation_test)
 endif
-
-host_yuy2_test = executable(
-  'host_yuy2_test',
-  'yuy2_conversion.cpp',
-  dependencies : cxbx_yuy2_dep,
-)
 
 host_nv2a_device_state_test = executable(
   'host_nv2a_device_state_test',
@@ -301,13 +302,6 @@ if build_host_asan
   )
 
   test(
-    'host-yuy2-conversion',
-    host_yuy2_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
     'host-pci-config-space',
     host_pci_config_space_test,
     env : cxbx_host_asan_test_env,
@@ -419,19 +413,6 @@ if build_host_asan
     suite : 'sanitizer',
   )
 
-  host_pcm_test = executable(
-    'host_pcm_test',
-    'pcm_conversion.cpp',
-    dependencies : cxbx_pcm_dep,
-  )
-
-  test(
-    'host-pcm-conversion',
-    host_pcm_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
   host_nv2a_capture_test = executable(
     'host_nv2a_capture_test',
     'nv2a_capture.cpp',
@@ -512,19 +493,6 @@ if build_host_asan
   test(
     'host-psh-translate',
     host_psh_translate_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_xbox_adpcm_test = executable(
-    'host_xbox_adpcm_test',
-    'xbox_adpcm.cpp',
-    dependencies : cxbx_xbox_adpcm_dep,
-  )
-
-  test(
-    'host-xbox-adpcm',
-    host_xbox_adpcm_test,
     env : cxbx_host_asan_test_env,
     suite : 'sanitizer',
   )
@@ -621,7 +589,6 @@ if build_host_asan
   subdir_done()
 else
   test('host-d3d-native-device', host_native_device_test)
-  test('host-yuy2-conversion', host_yuy2_test)
   test('host-pci-config-space', host_pci_config_space_test)
   test('host-guest-file-path', host_guest_file_path_test)
   test('host-xbe-logo', host_xbe_logo_test)
@@ -697,22 +664,6 @@ host_psh_translate_test = executable(
 )
 
 test('host-psh-translate', host_psh_translate_test)
-
-host_pcm_test = executable(
-  'host_pcm_test',
-  'pcm_conversion.cpp',
-  dependencies : cxbx_pcm_dep,
-)
-
-test('host-pcm-conversion', host_pcm_test)
-
-host_xbox_adpcm_test = executable(
-  'host_xbox_adpcm_test',
-  'xbox_adpcm.cpp',
-  dependencies : cxbx_xbox_adpcm_dep,
-)
-
-test('host-xbox-adpcm', host_xbox_adpcm_test)
 
 host_dsound_voice_model_test = executable(
   'host_dsound_voice_model_test',
@@ -834,17 +785,6 @@ host_stack_precommit_test = executable(
 )
 
 test('host-stack-precommit', host_stack_precommit_test)
-
-# The MmAllocateSystemMemory arena range check shared by the launcher and
-# the kernel emulation.
-host_system_memory_arena_test = executable(
-  'host_system_memory_arena_test',
-  'system_memory_arena.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-system-memory-arena', host_system_memory_arena_test)
 
 if not build_host_asan
   host_fs_content_swap_policy_test = executable(

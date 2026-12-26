@@ -9,6 +9,35 @@ cxbx_pcm_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_xbox_adpcm = static_library(
+  'cxbx_xbox_adpcm',
+  'src/core/xbox_adpcm_decoder.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_xbox_adpcm_dep = declare_dependency(
+  link_with : cxbx_xbox_adpcm,
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_yuy2 = static_library(
+  'cxbx_yuy2',
+  'src/core/yuy2_converter.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_yuy2_dep = declare_dependency(
+  link_with : cxbx_yuy2,
+  include_directories : cxbx_public_inc,
+)
+
+thread_dep = dependency('threads')
+kernel_inc = include_directories('src/hle/kernel')
+
+if portable_host_only
+  subdir_done()
+endif
+
 cxbx_nv2a_capture = static_library(
   'cxbx_nv2a_capture',
   'src/core/nv2a_capture.cpp',
@@ -93,17 +122,6 @@ cxbx_nv2a_pgraph_state_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
-cxbx_xbox_adpcm = static_library(
-  'cxbx_xbox_adpcm',
-  'src/core/xbox_adpcm_decoder.cpp',
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_xbox_adpcm_dep = declare_dependency(
-  link_with : cxbx_xbox_adpcm,
-  include_directories : cxbx_public_inc,
-)
-
 cxbx_dsound_voice_model = static_library(
   'cxbx_dsound_voice_model',
   'src/core/dsound_voice_model.cpp',
@@ -123,17 +141,6 @@ cxbx_null_audio = static_library(
 
 cxbx_null_audio_dep = declare_dependency(
   link_with : cxbx_null_audio,
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_yuy2 = static_library(
-  'cxbx_yuy2',
-  'src/core/yuy2_converter.cpp',
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_yuy2_dep = declare_dependency(
-  link_with : cxbx_yuy2,
   include_directories : cxbx_public_inc,
 )
 

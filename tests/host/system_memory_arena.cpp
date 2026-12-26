@@ -4,7 +4,9 @@
 // is what made every MmAllocateSystemMemory fail before the fence existed).
 #include "core/system_memory_arena.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -71,6 +73,7 @@ bool Expect(const char* name, ReservedRangeVerdict expected,
     return true;
 }
 
+#ifdef _WIN32
 bool QueryWin32(void* /*context*/, std::uint32_t address, MemoryRegion* region)
 {
     MEMORY_BASIC_INFORMATION info;
@@ -85,6 +88,7 @@ bool QueryWin32(void* /*context*/, std::uint32_t address, MemoryRegion* region)
     return true;
 }
 
+#endif
 } // namespace
 
 int main()
@@ -154,6 +158,7 @@ int main()
             return 1;
     }
 
+#ifdef _WIN32
     // Against the real address space: a reservation qualifies, a committed
     // page inside it does not, and released space is merely free.
     {
@@ -187,6 +192,7 @@ int main()
             return 1;
     }
 
+#endif
     std::puts("system memory arena: reserved-range check verified");
     return 0;
 }
