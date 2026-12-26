@@ -853,7 +853,10 @@ cxbx_runtime = shared_library(
     cxbx_yuy2_dep,
   ],
   link_with : cxbx_link_libs,
+  override_options : ['debug=false'],
   link_args : [
+    '-Wl,/DEBUG',
+    '-Wl,/PDB:' + join_paths(meson.current_build_dir(), 'cxbx_runtime.pdb'),
     '-Wl,/BASE:0x10000000',
     '-Wl,/DYNAMICBASE:NO',
   ],
