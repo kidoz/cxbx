@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
+import compare_runs
 import frame_profile
 import present_progress
 
@@ -18,6 +19,60 @@ def record(frame: int, wall: int, gpu: int = 300) -> str:
 
 
 class FrameProfileTests(unittest.TestCase):
+    def test_inclusive_scene_range(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            path = folder / "run.log"
+            sample = record(0, 0) + record(1, 90000) + record(2, 2000, -1) + record(3, 4000)
+            path.write_text(sample)
+            result = frame_profile.frame_range(folder, 2, 3)
+            self.assertEqual(result["frames"], 2)
+            self.assertEqual(result["median_ms"], 3)
+            self.assertEqual(result["fps"], 333.333)
+            self.assertEqual(result["p95_ms"], 4)
+            self.assertEqual(result["median_draws"], 2)
+            self.assertEqual(result["gpu_samples"], 1)
+            self.assertEqual(result["mean_ms"]["gpu"], 0.3)
+            self.assertFalse((folder / "frames.html").exists())
+            for bounds in ((0, 1), (3, 2), (1, 4)):
+                with self.assertRaises(ValueError):
+                    frame_profile.frame_range(folder, *bounds)
+            for extra, last in (
+                (record(4, 0), 4),
+                (record(5, 4000), 5),
+                (sample, 3),
+                ("VULKAN| profile bad\n", 3),
+            ):
+                path.write_text(sample + extra)
+                with self.assertRaises(ValueError):
+                    frame_profile.frame_range(folder, 1, last)
+
+    def test_scene_budget_ignores_startup_and_rejects_partial_ranges(self) -> None:
+        run = {
+            "provenance": {"host": "pc", "xbe": "game", "exe": "app", "dll": "runtime"},
+            "settings": {"frame_profile": True},
+            "log": {"batch_exit": 0},
+        }
+        with tempfile.TemporaryDirectory() as root:
+            left, right = Path(root) / "before", Path(root) / "after"
+            for folder, startup, slow in ((left, 90000, 10000), (right, 5000, 12000)):
+                folder.mkdir()
+                (folder / "run.log").write_text(
+                    record(0, 0)
+                    + record(1, startup)
+                    + "".join(record(i, slow if i > 360 else 10000) for i in range(2, 386))
+                )
+            scene = (left / "summary.json", right, 2, 385)
+            result = compare_runs.compare(run, run, 5, scene=scene)
+            self.assertEqual(result["verdict"], "different")
+            self.assertEqual(result["changes"], {"p95_slowdown_percent": 20})
+            self.assertEqual(result["timing_ms_per_frame"][0]["scene"]["fps"], 100)
+            self.assertEqual(compare_runs.compare(run, run, 25, scene=scene)["verdict"], "match")
+            short = compare_runs.compare(run, run, 5, scene=(left, right, 2, 384))
+            self.assertEqual(short["verdict"], "inconclusive")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                compare_runs.compare(run, run, 5, scene=(left, right, 2, 386))
+
     def test_comparison_and_inspector(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)

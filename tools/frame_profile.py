@@ -291,6 +291,34 @@ def summarize(rows: list[Row]) -> Row:
     }
 
 
+def frame_range(folder: Path, first: int, last: int) -> Row:
+    """Measure a contiguous scene without changing the full-run report."""
+    if not 1 <= first <= last:
+        raise ValueError("expected 1 <= FIRST <= LAST")
+    rows, diagnostics = scan(folder / "run.log")
+    if diagnostics["resets"] or diagnostics["malformed"]:
+        raise ValueError("ambiguous frame range due to reset or malformed records")
+    selected = [row for row in rows if first <= row["frame"] <= last]
+    if len(selected) != last - first + 1:
+        raise ValueError("incomplete frame range")
+    if any(row["wall"] <= 0 for row in selected):
+        raise ValueError("nonpositive frame interval")
+    stats = summarize(selected)
+    return {
+        "first": first,
+        "last": last,
+        "frames": stats["frames"],
+        "fps": round(1_000_000 * len(selected) / sum(row["wall"] for row in selected), 3),
+        "median_ms": stats["median_ms"],
+        "p95_ms": stats["p95_ms"],
+        "p99_ms": stats["p99_ms"],
+        "within_60hz": stats["within_60hz"],
+        "median_draws": statistics.median(row["draws"] for row in selected),
+        "gpu_samples": stats["gpu_samples"],
+        "mean_ms": {key: value for key, value in averages(selected).items() if key in TIMES},
+    }
+
+
 def guest_labels(folder: Path, stats: Row, title: str) -> dict[str, str]:
     labels: dict[str, str] = {}
     path = folder / "symbols.txt"
@@ -519,9 +547,19 @@ single transform call with its shader hash. Line numbers refer to <a href="run.l
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument(
+        "--frames",
+        nargs=2,
+        type=int,
+        metavar=("FIRST", "LAST"),
+        help="print JSON for an inclusive Vulkan frame range without rewriting frames.html",
+    )
     args = parser.parse_args()
     try:
-        write(args.folder)
+        if args.frames:
+            print(json.dumps(frame_range(args.folder, *args.frames), indent=2))
+        else:
+            write(args.folder)
+            print(args.folder / "frames.html")
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    print(args.folder / "frames.html")

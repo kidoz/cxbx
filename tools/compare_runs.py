@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import audio_regression
+import frame_profile
 import present_progress
 import run_title
 import visual_frames
@@ -249,11 +250,17 @@ def compare(
                 break
         if left.keys() != right.keys() and name not in changes and (left or right):
             reasons.append(f"partial {name} overlap")
-    metrics = [timing(a), timing(b)]
+    if scene is None:
+        metrics = [timing(a), timing(b)]
+    else:
+        left_path, right_path, first, last = scene
+        metrics = [scene_timing(p, first, last) for p in (left_path, right_path)]
     if budget is not None:
         if not pa.get("host") or pa["host"] != pb.get("host"):
             reasons.append("missing or different timing host")
-        if min(t.get("windows", 0) for t in metrics) < 3:
+        if scene is not None and metrics[0]["scene"]["frames"] < 3 * 128:
+            reasons.append("need at least 384 Vulkan intervals per run")
+        elif scene is None and min(t.get("windows", 0) for t in metrics) < 3:
             reasons.append("need at least three 128-frame windows per run")
         elif metrics[0].get("source") != metrics[1].get("source"):
             reasons.append("different frame timing sources")
@@ -295,12 +302,22 @@ def main() -> int:
     ap.add_argument("candidate", type=Path)
     ap.add_argument("--max-slowdown", type=float, metavar="PERCENT")
     ap.add_argument(
+        "--frames",
+        nargs=2,
+        type=int,
+        metavar=("FIRST", "LAST"),
+        help="measure timing and any slowdown budget over these inclusive Vulkan intervals",
+    )
+    ap.add_argument(
         "--bisect", action="store_true", help="skip invalid or inconclusive pairs with 125"
     )
     args = ap.parse_args()
     skip = 125 if args.bisect else 2
     try:
-        report = compare(load(args.baseline), load(args.candidate), args.max_slowdown)
+        scene = None
+        if args.frames:
+            scene = (args.baseline, args.candidate, args.frames[0], args.frames[1])
+        report = compare(load(args.baseline), load(args.candidate), args.max_slowdown, scene=scene)
         print(json.dumps(report, indent=2, allow_nan=False))
         return {"match": 0, "different": 1, "inconclusive": skip}[report["verdict"]]
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
