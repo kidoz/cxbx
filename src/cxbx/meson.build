@@ -736,6 +736,7 @@ cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
   'src/hle/runtime/x86_memory_operand.cpp',
+  'src/hle/runtime/physical_map.cpp',
   'src/hle/runtime/nv2a_gpu_trace.cpp',
   'src/hle/runtime/runtime_options.cpp',
   'src/hle/runtime/runtime_log.cpp',
