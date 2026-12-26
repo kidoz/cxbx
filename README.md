@@ -268,8 +268,6 @@ meson devenv -C build-min xiso -V "game.iso"                 # verify
 ```text
 3rdparty/dxsdk/              Bundled DirectX SDK headers
 docs/                        Project documentation, reference notes, screenshots, branding
-Lib/                         Bundled import libraries
-PostBuild/                   Legacy post-build utilities
 Resource/                    Win32 resources, icons, bitmaps, menus, dialogs
 cross/                       Meson cross files
 include/cxbx/include/        CXBX public/internal headers
