@@ -60,6 +60,15 @@ else
   test('host-image-alias', host_image_alias_test)
 endif
 
+host_stream_registry_test = executable('host_stream_registry_test', 'dsound_stream_registry.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/audio'),
+  install : false)
+if build_host_asan
+  test('host-dsound-stream-registry', host_stream_registry_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-dsound-stream-registry', host_stream_registry_test)
+endif
+
 host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',
   include_directories : [cxbx_public_inc, include_directories('../../src/cxbx/src/hle/runtime')],
   install : false)

@@ -66,6 +66,7 @@ namespace xboxkrnl
 #include "dsound_voice.h"
 #include "dsound_buffer.h"
 #include "dsound_stream.h"
+#include "dsound_stream_registry.h"
 
 namespace XTL
 {
@@ -467,8 +468,7 @@ HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFER
 
 namespace
 {
-SRWLOCK g_DSoundStreamListLock = SRWLOCK_INIT;
-XTL::X_DSoundStreamState* g_DSoundStreams = NULL;
+cxbx::dsound::StreamRegistry<XTL::X_DSoundStreamState> g_DSoundStreams;
 
 // Registry of HLE-created static buffers. Audio wrappers only accept object
 // pointers that come from this registry instead of trusting a guest pointer.
@@ -733,56 +733,9 @@ HRESULT EnsureDirectSoundDevice()
     return DS_OK;
 }
 
-void RegisterStream(XTL::X_DSoundStreamState* state)
-{
-    AcquireSRWLockExclusive(&g_DSoundStreamListLock);
-    state->Next = g_DSoundStreams;
-    g_DSoundStreams = state;
-    ReleaseSRWLockExclusive(&g_DSoundStreamListLock);
-}
-
-void UnregisterStream(XTL::X_DSoundStreamState* state)
-{
-    AcquireSRWLockExclusive(&g_DSoundStreamListLock);
-
-    XTL::X_DSoundStreamState** link = &g_DSoundStreams;
-    while(*link != NULL)
-    {
-        if(*link == state)
-        {
-            *link = state->Next;
-            break;
-        }
-
-        link = &((*link)->Next);
-    }
-
-    ReleaseSRWLockExclusive(&g_DSoundStreamListLock);
-}
-
 XTL::X_CDirectSoundStream* ResolveStream(const void* streamPointer)
 {
-    if(streamPointer == NULL)
-    {
-        return NULL;
-    }
-
-    const uintptr_t candidate = reinterpret_cast<uintptr_t>(streamPointer);
-    XTL::X_CDirectSoundStream* result = NULL;
-
-    AcquireSRWLockShared(&g_DSoundStreamListLock);
-    for(XTL::X_DSoundStreamState* state = g_DSoundStreams; state != NULL; state = state->Next)
-    {
-        const uintptr_t base = reinterpret_cast<uintptr_t>(state->Owner);
-        if(candidate >= base && candidate < base + sizeof(*state->Owner))
-        {
-            result = state->Owner;
-            break;
-        }
-    }
-    ReleaseSRWLockShared(&g_DSoundStreamListLock);
-
-    return result;
+    return g_DSoundStreams.Resolve(streamPointer);
 }
 
 // The mix-in buffer whose settings a voice plays into, null for none. Only a
@@ -841,7 +794,6 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
         }
         stream->EmuMixBins.output = NULL;
         stream->EmuRoute.Next = NULL;
-        UnregisterStream(state);
     }
 
     stream->EmuState = NULL;
@@ -867,7 +819,7 @@ void DestroyStream(XTL::X_CDirectSoundStream* stream)
 
 ULONG ReleaseStreamReference(XTL::X_CDirectSoundStream* stream)
 {
-    const LONG count = InterlockedDecrement(&stream->EmuRefCount);
+    const LONG count = g_DSoundStreams.Release(stream->EmuState);
     if(count == 0)
     {
         DestroyStream(stream);
@@ -1027,7 +979,7 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     stream->EmuMixBins.headroom = cxbx::audio::DefaultHeadroom(descriptor->dwFlags);
     cxbx::dsound::AssignMixBins(&stream->EmuMixBins, descriptor->lpMixBins);
     cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
-    RegisterStream(state);
+    g_DSoundStreams.Register(state);
     *streamOut = stream;
 
     if(state->DownmixPcmToStereo)
@@ -1918,8 +1870,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
 
     HRESULT hRet = DS_OK;
 
-    AcquireSRWLockShared(&g_DSoundStreamListLock);
-    for(X_DSoundStreamState* state = g_DSoundStreams; state != NULL; state = state->Next)
+    const auto startSynchronized = [&](X_DSoundStreamState* state)
     {
         EnterCriticalSection(&state->Lock);
         if(state->Synchronized)
@@ -1934,8 +1885,8 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
             }
         }
         LeaveCriticalSection(&state->Lock);
-    }
-    ReleaseSRWLockShared(&g_DSoundStreamListLock);
+    };
+    g_DSoundStreams.ForEachLocked(startSynchronized);
 
     {
         const RoutingLock routingLock;
@@ -4177,26 +4128,10 @@ VOID WINAPI XTL::EmuDirectSoundDoWork()
         ReleaseSRWLockShared(&g_StaticXboxAdpcmBufferListLock);
     }
 
-    X_DSoundStreamState* state = NULL;
-    AcquireSRWLockShared(&g_DSoundStreamListLock);
-    state = g_DSoundStreams;
-    if(state != NULL)
-    {
-        InterlockedIncrement(&state->Owner->EmuRefCount);
-    }
-    ReleaseSRWLockShared(&g_DSoundStreamListLock);
-
+    X_DSoundStreamState* state = g_DSoundStreams.PinNext();
     while(state != NULL)
     {
-        X_DSoundStreamState* next = NULL;
-        AcquireSRWLockShared(&g_DSoundStreamListLock);
-        next = state->Next;
-        if(next != NULL)
-        {
-            InterlockedIncrement(&next->Owner->EmuRefCount);
-        }
-        ReleaseSRWLockShared(&g_DSoundStreamListLock);
-
+        X_DSoundStreamState* next = g_DSoundStreams.PinNext(state);
         X_CDirectSoundStream* owner = state->Owner;
         cxbx::dsound::PumpStream(state);
         ReleaseStreamReference(owner);
