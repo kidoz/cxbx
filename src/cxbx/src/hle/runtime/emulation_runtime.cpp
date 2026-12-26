@@ -72,8 +72,7 @@ namespace xboxkrnl
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
 #include "hw/console_settings.h"
-#include "../kernel/file_handles.h"
-#include "../kernel/thread_suspend.h"
+#include "../kernel/kernel_lifecycle.h"
 #include "../kernel/xbe_sections.h"
 #include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
@@ -145,13 +144,6 @@ Xbe::Header* g_pXbeHeader = NULL;
 // defined in kernel_emulation.cpp (host PE-header repair for self-relocating titles)
 extern "C" BYTE g_EmuHostPeHeaderStash[0x104];
 extern "C" ULONG g_EmuHostPeHeaderBase;
-HANDLE g_hCurDir = NULL;
-HANDLE g_hTDrive = NULL;
-HANDLE g_hUDrive = NULL;
-HANDLE g_hXDrive = NULL;
-HANDLE g_hYDrive = NULL;
-HANDLE g_hZDrive = NULL;
-
 // ******************************************************************
 // * static
 // ******************************************************************
@@ -14334,29 +14326,16 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // * Initialize current directory
     // ******************************************************************
     {
-        char szBuffer[cxbx::platform::kSharedXbePathCapacity];
-
-        cxbx::platform::GetSharedXbePath(szBuffer);
+        char xbeDirectory[cxbx::platform::kSharedXbePathCapacity];
+        cxbx::platform::GetSharedXbePath(xbeDirectory);
 
         char disc[cxbx::platform::kSharedXbePathCapacity];
         cxbx::platform::GetSharedDiscPath(disc);
-        if(disc[0] && !cxbx::platform::mount_disc(disc, szBuffer))
-        {
-            EmuCleanup("Could not mount Xbox disc.\n");
-        }
+        if(disc[0] && !cxbx::platform::mount_disc(disc, xbeDirectory))
+            EmuCleanup("Could not mount Xbox disc.");
+        if(!SetCurrentDirectoryA(xbeDirectory))
+            EmuCleanup("Could not set the title directory (error %lu)", GetLastError());
 
-        SetCurrentDirectory(szBuffer);
-
-        g_hCurDir = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-        if(g_hCurDir == INVALID_HANDLE_VALUE)
-            EmuCleanup("Could not map D:\\\n");
-    }
-
-    // ******************************************************************
-    // * Initialize T:\ and U:\ directories
-    // ******************************************************************
-    {
         char szBuffer[260]{};
         cxbx::platform::GetSharedDataRoot(szBuffer);
         if(!szBuffer[0])
@@ -14370,13 +14349,6 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             }
             *slash = '\0';
         }
-        const size_t spot = strlen(szBuffer);
-        if(spot + sizeof("\\CxbxCacheX\\12345678\\CACHE") > sizeof(szBuffer))
-        {
-            EmuCleanup("Title storage path is too long.");
-            return;
-        }
-
         // The host PE still occupies the guest header. Read title storage
         // metadata from the saved XBE, before restoring the guest view.
         const uint32 offset = pXbeHeader->dwCertificateAddr - pXbeHeader->dwBaseAddr;
@@ -14386,102 +14358,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         }
         const auto* pCertificate = reinterpret_cast<const Xbe::Certificate*>(
             reinterpret_cast<const BYTE*>(pXbeHeader) + offset);
-        if(!EmuInitializePartitions(szBuffer, pCertificate->dwVersion))
-        {
-            EmuCleanup("Could not map Xbox hard disk partitions");
-        }
+        if(const char* error = EmuInitializeGuestDrives(xbeDirectory, szBuffer, pCertificate->dwTitleId, pCertificate->dwVersion))
+            EmuCleanup("%s", error);
         if(pCertificate->dwTitleId == 0xFFFE0000u &&
            !cxbx::settings::ConsoleStore().AttachPreferences(szBuffer))
             printf("Emu: Could not load dashboard preferences. Using defaults.\n");
-
-        // Create TData Directory
-        {
-            strcpy(&szBuffer[spot], "\\TDATA");
-
-            CreateDirectory(szBuffer, NULL);
-
-            sprintf(&szBuffer[spot + 6], "\\%08x", pCertificate->dwTitleId);
-
-            CreateDirectory(szBuffer, NULL);
-
-            g_hTDrive = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-            if(g_hTDrive == INVALID_HANDLE_VALUE)
-                EmuCleanup("Could not map T:\\\n");
-        }
-
-        // Create UData Directory
-        {
-            strcpy(&szBuffer[spot], "\\UDATA");
-
-            CreateDirectory(szBuffer, NULL);
-
-            sprintf(&szBuffer[spot + 6], "\\%08x", pCertificate->dwTitleId);
-
-            CreateDirectory(szBuffer, NULL);
-
-            g_hUDrive = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-            if(g_hUDrive == INVALID_HANDLE_VALUE)
-                EmuCleanup("Could not map U:\\\n");
-        }
-
-        // Create ZData Directory
-        {
-            strcpy(&szBuffer[spot], "\\CxbxCache");
-
-            CreateDirectory(szBuffer, NULL);
-
-            //* is it necessary to make this directory title unique?
-            sprintf(&szBuffer[spot + 10], "\\%08x", pCertificate->dwTitleId);
-
-            CreateDirectory(szBuffer, NULL);
-            //*/
-
-            g_hZDrive = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-            if(g_hZDrive == INVALID_HANDLE_VALUE)
-                EmuCleanup("Could not map Z:\\\n");
-
-            strcat(szBuffer, "\\CACHE");
-            CreateDirectory(szBuffer, NULL);
-        }
-
-        // Create the X: and Y: cache directories. On hardware X:, Y: and Z:
-        // are separate per-title cache partitions that start out empty, so
-        // each gets its own host directory: a title scanning x:\ for save or
-        // cache containers must not see the XBE directory's content there
-        // (Samurai Shodown V's save-device scan loops forever on the phantom
-        // "data" entry otherwise).
-        {
-            strcpy(&szBuffer[spot], "\\CxbxCacheX");
-
-            CreateDirectory(szBuffer, NULL);
-
-            sprintf(&szBuffer[spot + 11], "\\%08x", pCertificate->dwTitleId);
-
-            CreateDirectory(szBuffer, NULL);
-
-            g_hXDrive = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-            if(g_hXDrive == INVALID_HANDLE_VALUE)
-                EmuCleanup("Could not map X:\\\n");
-        }
-
-        {
-            strcpy(&szBuffer[spot], "\\CxbxCacheY");
-
-            CreateDirectory(szBuffer, NULL);
-
-            sprintf(&szBuffer[spot + 11], "\\%08x", pCertificate->dwTitleId);
-
-            CreateDirectory(szBuffer, NULL);
-
-            g_hYDrive = CreateFile(szBuffer, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-            if(g_hYDrive == INVALID_HANDLE_VALUE)
-                EmuCleanup("Could not map Y:\\\n");
-        }
     }
 
     // ******************************************************************

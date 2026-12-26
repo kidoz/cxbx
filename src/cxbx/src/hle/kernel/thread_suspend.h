@@ -18,8 +18,6 @@ extern std::mutex g_EmuThreadSuspendCountsMutex;
 EmuThreadSuspendState* EmuFindThreadStateLocked(DWORD id);
 void EmuRegisterThreadStateLocked(DWORD id, ULONG count);
 ULONG EmuTrackedThreadCountLocked();
-void EmuRegisterInitialThread();
-void EmuRetireCurrentThread();
 bool EmuSuspendTraceEnabled();
 bool EmuIsValidHostThread(HANDLE ThreadHandle);
 void EmuTraceSuspendLocked(

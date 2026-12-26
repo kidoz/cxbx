@@ -70,6 +70,18 @@ else
   test('host-detached-thread', host_detached_thread_test)
 endif
 
+host_guest_drives_test = executable('host_guest_drives_test',
+  'guest_drives.cpp', '../../src/cxbx/src/hle/kernel/file_handles.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+  install : false)
+guest_drives_args = [files('run_guest_drives.py'), host_guest_drives_test]
+if build_host_asan
+  test('host-guest-drives', import('python').find_installation(), args : guest_drives_args,
+    env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-guest-drives', import('python').find_installation(), args : guest_drives_args)
+endif
+
 host_guest_thread_state_test = executable('host_guest_thread_state_test',
   'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),

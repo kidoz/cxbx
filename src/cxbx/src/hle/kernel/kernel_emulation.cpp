@@ -80,6 +80,7 @@ namespace NtDll
 #include "io_completion.h"
 #include "file_io.h"
 #include "thread_suspend.h"
+#include "kernel_lifecycle.h"
 #include "object_wait.h"
 #include "object_manager.h"
 #include "guest_memory_range.h"
@@ -9397,7 +9398,8 @@ struct GuestFileRequest
         {
             return EmuStatusObjectNameInvalid;
         }
-        HANDLE root = attributes.RootDirectory ? attributes.RootDirectory : g_hCurDir;
+        const HANDLE xbe = EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot::XbeDirectory);
+        HANDLE root = attributes.RootDirectory ? attributes.RootDirectory : xbe;
         if(translation.root != cxbx::kernel::GuestFileRoot::None)
         {
             root = EmuHandleForGuestRoot(translation.root);
@@ -9406,7 +9408,7 @@ struct GuestFileRequest
         {
             return EmuStatusAccessDenied;
         }
-        if(!cxbx::platform::prepare_disc_path(root, g_hCurDir, wide, access))
+        if(!cxbx::platform::prepare_disc_path(root, xbe, wide, access))
         {
             return EmuStatusAccessDenied;
         }
@@ -10118,7 +10120,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    if(!cxbx::platform::prepare_disc_path(FileHandle, g_hCurDir, L"", cxbx::platform::disc_request::list))
+    if(!cxbx::platform::prepare_disc_path(FileHandle, EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot::XbeDirectory), L"", cxbx::platform::disc_request::list))
     {
         EmuSwapFS();
         return EmuStatusAccessDenied;

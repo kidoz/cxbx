@@ -33,5 +33,4 @@ void EmuRecordGuestHandle(HANDLE handle, bool unbuffered = false);
 ULONG EmuGuestHandleCount();
 bool EmuRootDirectoryIsAllowed(HANDLE root, bool& readOnly);
 HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot root);
-bool EmuInitializePartitions(const char* dataRoot, DWORD titleVersion);
 bool EmuResolveSystemDirectory(char* relative, std::size_t capacity);

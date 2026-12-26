@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+#include "kernel_lifecycle.h"
+#include "file_handles.h"
+#include <cstring>
+
+int main(int argc, char** argv)
+{
+    if(argc != 4)
+        return 1;
+
+    using Root = cxbx::kernel::GuestFileRoot;
+    const char* root = argv[1];
+    const char* blocked = argv[2];
+    const char* system = argv[3];
+    SetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", nullptr);
+    if(EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42))
+        return 2;
+    HANDLE disc = EmuHandleForGuestRoot(Root::XbeDirectory);
+    if(!disc || EmuHandleForGuestRoot(Root::SystemPartition) != disc)
+        return 3;
+    bool readOnly = true;
+    if(!EmuRootDirectoryIsAllowed(disc, readOnly) || readOnly)
+        return 4;
+
+    DWORD before = 0, after = 0;
+    if(!GetProcessHandleCount(GetCurrentProcess(), &before))
+        return 5;
+    // The test fixture blocks the last cache mount with a regular file.
+    for(int i = 0; i < 32; ++i)
+    {
+        const char* error = EmuInitializeGuestDrives(root, blocked, 1, 42);
+        if(!error || std::strcmp(error, "Could not map Y:") != 0)
+            return 6;
+    }
+    if(!GetProcessHandleCount(GetCurrentProcess(), &after) || after != before)
+        return 7;
+    if(EmuHandleForGuestRoot(Root::XbeDirectory) != disc || GetFileType(disc) != FILE_TYPE_DISK)
+        return 8;
+
+    SetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", system);
+    if(EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42))
+        return 9;
+    if(!EmuRootDirectoryIsAllowed(EmuHandleForGuestRoot(Root::SystemPartition), readOnly) || !readOnly)
+        return 10;
+    char data[64] = "xboxdashdata.0000002a\\file";
+    char menu[64] = "menu.xbe";
+    if(!EmuResolveSystemDirectory(data, sizeof(data)) || std::strcmp(data, "XDASHDATA\\file") != 0 ||
+       !EmuResolveSystemDirectory(menu, sizeof(menu)) || std::strcmp(menu, "XDASH\\menu.xbe") != 0)
+        return 11;
+    // An invalid partition must preserve the previous mapping too.
+    SetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", "?:\\missing");
+    if(!EmuInitializeGuestDrives(root, root, 1, 42))
+        return 12;
+    if(!GetProcessHandleCount(GetCurrentProcess(), &after) || after != before + 1)
+        return 13;
+    return 0;
+}

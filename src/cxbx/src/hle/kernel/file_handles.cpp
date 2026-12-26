@@ -1,91 +1,155 @@
-#include "emulation_runtime.h"
+#define POINTER_64 __ptr64
 #include "file_handles.h"
+#include "kernel_lifecycle.h"
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 namespace
 {
-HANDLE userPartition = nullptr;
-HANDLE systemPartition = nullptr;
-char dashboardDataName[32]{};
-bool recoveryLayout = false;
+struct CloseDirectory
+{
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using Directory = std::unique_ptr<void, CloseDirectory>;
 
-HANDLE OpenDirectory(const char* path)
+struct GuestDrives
+{
+    Directory xbe, user, system, t, u, z, x, y;
+    char dashboardDataName[32]{};
+    bool recoveryLayout = false;
+
+    // Without a system partition the title directory is borrowed as-is.
+    HANDLE System() const { return system ? system.get() : xbe.get(); }
+};
+
+GuestDrives drives;
+
+Directory OpenDirectory(const char* path, DWORD share = FILE_SHARE_READ)
 {
     const DWORD attributes = GetFileAttributesA(path);
     if(attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
-    {
-        return INVALID_HANDLE_VALUE;
-    }
-    return CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        return {};
+    HANDLE handle = CreateFileA(path, GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    return Directory(handle == INVALID_HANDLE_VALUE ? nullptr : handle);
 }
-} // namespace
 
-bool EmuInitializePartitions(const char* dataRoot, DWORD titleVersion)
+bool EnsureDirectory(const char* path)
 {
-    // The title storage root may itself be the host temp directory. Never
-    // expose that directory as an Xbox volume.
+    if(CreateDirectoryA(path, nullptr))
+        return true;
+    if(GetLastError() != ERROR_ALREADY_EXISTS)
+        return false;
+    const DWORD attributes = GetFileAttributesA(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool MapPartitions(GuestDrives& pending, const char* dataRoot, DWORD version)
+{
+    // Never expose the storage root itself as an Xbox volume.
+    constexpr DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     char path[MAX_PATH]{};
-    if(std::strlen(dataRoot) + sizeof("\\CxbxPartition1") > MAX_PATH ||
-       sprintf_s(path, "%s\\CxbxPartition1", dataRoot) < 0 ||
-       (!CreateDirectoryA(path, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS))
-    {
+    sprintf_s(path, "%s\\CxbxPartition1", dataRoot);
+    if(!EnsureDirectory(path))
         return false;
-    }
-    userPartition = OpenDirectory(path);
-    if(userPartition == INVALID_HANDLE_VALUE)
-    {
+    pending.user = OpenDirectory(path, share);
+    if(!pending.user)
         return false;
-    }
 
     char root[MAX_PATH]{};
     const DWORD length = GetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", root, MAX_PATH);
-    if(length == 0)
-    {
-        systemPartition = g_hCurDir;
+    if(!length)
         return true;
-    }
     if(length >= MAX_PATH - 32)
-    {
         return false;
-    }
-    systemPartition = OpenDirectory(root);
-    if(systemPartition == INVALID_HANDLE_VALUE)
-    {
+    pending.system = OpenDirectory(root, share);
+    if(!pending.system)
         return false;
-    }
 
     // An unpacked recovery volume names the versioned data directory
     // XDASHDATA. Prefer the installed directory if both layouts exist.
-    sprintf_s(path, "%s\\xboxdashdata.%08lx", root, titleVersion);
+    sprintf_s(path, "%s\\xboxdashdata.%08lx", root, version);
     if(GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
     {
         sprintf_s(path, "%s\\XDASHDATA", root);
         const DWORD attributes = GetFileAttributesA(path);
         if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
         {
-            sprintf_s(dashboardDataName, "xboxdashdata.%08lx", titleVersion);
+            sprintf_s(pending.dashboardDataName, "xboxdashdata.%08lx", version);
             sprintf_s(path, "%s\\XDASH", root);
             const DWORD dash = GetFileAttributesA(path);
-            recoveryLayout = dash != INVALID_FILE_ATTRIBUTES && (dash & FILE_ATTRIBUTE_DIRECTORY);
+            pending.recoveryLayout = dash != INVALID_FILE_ATTRIBUTES && (dash & FILE_ATTRIBUTE_DIRECTORY);
         }
     }
     return true;
 }
+} // namespace
+
+const char* EmuInitializeGuestDrives(const char* xbeDirectory, const char* dataRoot, DWORD titleId, DWORD version)
+{
+    if(std::strlen(dataRoot) + sizeof("\\CxbxCacheX\\12345678\\CACHE") > MAX_PATH)
+        return "Title storage path is too long.";
+
+    GuestDrives pending;
+    pending.xbe = OpenDirectory(xbeDirectory);
+    if(!pending.xbe)
+        return "Could not map D:";
+    if(!MapPartitions(pending, dataRoot, version))
+        return "Could not map Xbox hard disk partitions";
+
+    // Keep each cache partition distinct. Only Z: has a CACHE subdirectory.
+    struct Mount
+    {
+        const char* folder;
+        Directory& handle;
+        const char* failure;
+        bool createCache = false;
+    };
+    const Mount mounts[] = {
+        { "TDATA", pending.t, "Could not map T:" },
+        { "UDATA", pending.u, "Could not map U:" },
+        { "CxbxCache", pending.z, "Could not map Z:", true },
+        { "CxbxCacheX", pending.x, "Could not map X:" },
+        { "CxbxCacheY", pending.y, "Could not map Y:" },
+    };
+    for(const auto& mount : mounts)
+    {
+        char path[MAX_PATH]{};
+        sprintf_s(path, "%s\\%s", dataRoot, mount.folder);
+        if(!EnsureDirectory(path))
+            return mount.failure;
+        sprintf_s(path, "%s\\%s\\%08lx", dataRoot, mount.folder, titleId);
+        if(!EnsureDirectory(path))
+            return mount.failure;
+        mount.handle = OpenDirectory(path);
+        if(!mount.handle)
+            return mount.failure;
+        if(mount.createCache)
+        {
+            strcat_s(path, "\\CACHE");
+            if(!EnsureDirectory(path))
+                return mount.failure;
+        }
+    }
+
+    // Only publish a complete mapping. Any failed open releases all handles
+    // acquired so far without closing the borrowed system root twice.
+    drives = std::move(pending);
+    return nullptr;
+}
 
 bool EmuResolveSystemDirectory(char* relative, std::size_t capacity)
 {
-    const auto length = std::strlen(dashboardDataName);
-    if(length && _strnicmp(relative, dashboardDataName, length) == 0 &&
+    const auto length = std::strlen(drives.dashboardDataName);
+    if(length && _strnicmp(relative, drives.dashboardDataName, length) == 0 &&
        (relative[length] == '\\' || relative[length] == '\0'))
     {
         constexpr char directory[] = "XDASHDATA";
         std::memmove(relative + sizeof(directory) - 1, relative + length, std::strlen(relative + length) + 1);
         std::memcpy(relative, directory, sizeof(directory) - 1);
     }
-    else if(recoveryLayout && *relative &&
+    else if(drives.recoveryLayout && *relative &&
             !(_strnicmp(relative, "XODASH", 6) == 0 && (!relative[6] || relative[6] == '\\')))
     {
         // Recovery media splits partition 2 across three sibling folders.
@@ -127,15 +191,15 @@ bool EmuRootDirectoryIsAllowed(HANDLE RootDirectory, bool& readOnly)
     }
 
     const HANDLE KnownRoots[] = {
-        systemPartition, g_hCurDir, g_hTDrive, g_hUDrive, g_hZDrive, g_hXDrive, g_hYDrive,
-        userPartition
+        drives.System(), drives.xbe.get(), drives.t.get(), drives.u.get(), drives.z.get(), drives.x.get(), drives.y.get(),
+        drives.user.get()
     };
     for(SIZE_T i = 0; i < sizeof(KnownRoots) / sizeof(KnownRoots[0]); ++i)
     {
         if(KnownRoots[i] != NULL && KnownRoots[i] != INVALID_HANDLE_VALUE &&
            RootDirectory == KnownRoots[i])
         {
-            readOnly = systemPartition != g_hCurDir && RootDirectory == systemPartition;
+            readOnly = drives.System() != drives.xbe.get() && RootDirectory == drives.System();
             return true;
         }
     }
@@ -166,7 +230,7 @@ bool EmuRootDirectoryIsAllowed(HANDLE RootDirectory, bool& readOnly)
 
         if(EmuPathIsWithinRoot(Candidate, CandidateLength, RootPath, RootLength))
         {
-            readOnly = systemPartition != g_hCurDir && Root == systemPartition;
+            readOnly = drives.System() != drives.xbe.get() && Root == drives.System();
             return true;
         }
     }
@@ -179,21 +243,21 @@ HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot Root)
     switch(Root)
     {
         case cxbx::kernel::GuestFileRoot::XbeDirectory:
-            return g_hCurDir;
+            return drives.xbe.get();
         case cxbx::kernel::GuestFileRoot::UserPartition:
-            return userPartition;
+            return drives.user.get();
         case cxbx::kernel::GuestFileRoot::SystemPartition:
-            return systemPartition;
+            return drives.System();
         case cxbx::kernel::GuestFileRoot::TData:
-            return g_hTDrive;
+            return drives.t.get();
         case cxbx::kernel::GuestFileRoot::UData:
-            return g_hUDrive;
+            return drives.u.get();
         case cxbx::kernel::GuestFileRoot::ZCache:
-            return g_hZDrive;
+            return drives.z.get();
         case cxbx::kernel::GuestFileRoot::XCache:
-            return g_hXDrive;
+            return drives.x.get();
         case cxbx::kernel::GuestFileRoot::YCache:
-            return g_hYDrive;
+            return drives.y.get();
         default:
             return NULL;
     }

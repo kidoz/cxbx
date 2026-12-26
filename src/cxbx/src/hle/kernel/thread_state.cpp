@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "thread_suspend.h"
+#include "kernel_lifecycle.h"
 #include <cstdio>
 #include <map>
 
