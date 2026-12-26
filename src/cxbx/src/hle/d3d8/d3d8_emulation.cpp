@@ -16111,6 +16111,62 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
         Handle >= 0x00010000
             ? XTL::VshShaderRegistry::Find(reinterpret_cast<X_D3DVertexShader*>(Handle))
             : nullptr;
+    static thread_local XTL::VshShaderRegistry::CpuFallbackMetadata vafMetadata{};
+    if(metadata == nullptr && Handle >= 0x00010000 && (Handle & 1u) != 0)
+    {
+        const auto* records = reinterpret_cast<const uint08*>(Handle - 1) + 0x14;
+        if(!IsBadReadPtr(records, 16 * 16))
+        {
+            vafMetadata = {};
+            uint32 currentStream = UINT32_MAX;
+            uint32 expectedOffset[16] = {};
+            std::size_t tokenCount = 0;
+            for(std::size_t index = 0; index < 16; ++index)
+            {
+                uint32 streamIndex = 0;
+                uint32 offset = 0;
+                uint32 format = 0;
+                memcpy(&streamIndex, records + index * 16, sizeof(streamIndex));
+                memcpy(&offset, records + index * 16 + 4, sizeof(offset));
+                memcpy(&format, records + index * 16 + 8, sizeof(format));
+                const bool knownFormat =
+                    format == 0x11 || format == 0x12 || format == 0x14 || format == 0x15 ||
+                    format == 0x16 || format == 0x21 || format == 0x22 || format == 0x24 ||
+                    format == 0x25 || format == 0x31 || format == 0x32 || format == 0x34 ||
+                    format == 0x35 || format == 0x40 || format == 0x41 || format == 0x42 ||
+                    format == 0x44 || format == 0x45 || format == 0x72;
+                if(format == 0 || format == 0x02 || !knownFormat || streamIndex >= 16)
+                {
+                    continue;
+                }
+
+                if(streamIndex != currentStream)
+                {
+                    vafMetadata.declaration[tokenCount++] = 0x20000000u | streamIndex;
+                    currentStream = streamIndex;
+                }
+                if(offset > expectedOffset[streamIndex])
+                {
+                    const uint32 gap = offset - expectedOffset[streamIndex];
+                    vafMetadata.declaration[tokenCount++] =
+                        (gap % 4 == 0 ? 0x50000000u : 0x58000000u) | ((gap / (gap % 4 == 0 ? 4 : 1)) << 16);
+                }
+                vafMetadata.declaration[tokenCount++] =
+                    0x40000000u | ((format & 0xFFu) << 16) | static_cast<uint32>(index);
+
+                constexpr uint08 sizeClass[8] = { 1, 2, 4, 0, 1, 2, 4, 0 };
+                constexpr uint08 sizeScale[8] = { 0, 1, 2, 3, 4, 0, 0, 3 };
+                expectedOffset[streamIndex] = offset + sizeClass[format & 7u] * sizeScale[(format >> 4) & 7u];
+            }
+            if(tokenCount != 0)
+            {
+                vafMetadata.declaration[tokenCount++] = 0xFFFFFFFFu;
+                vafMetadata.declarationTokenCount = tokenCount;
+                vafMetadata.enabled = true;
+                metadata = &vafMetadata;
+            }
+        }
+    }
     g_EmuCurrentVertexShaderIsCustom = metadata != nullptr;
     g_EmuCurrentFvf = metadata != nullptr ? 0 : Handle;
     if(metadata && metadata->declarationTokenCount)
