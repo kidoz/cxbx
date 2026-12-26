@@ -389,6 +389,8 @@ cxbx_hle_audio = static_library(
   'cxbx_hle_audio',
   'src/hle/audio/apu_output.cpp',
   'src/hle/audio/dsound_emulation.cpp',
+  'src/hle/audio/dsound_buffer.cpp',
+  'src/hle/audio/dsound_voice.cpp',
   'src/hle/audio/xact_emulation.cpp',
   include_directories : [
     openxdk_inc,

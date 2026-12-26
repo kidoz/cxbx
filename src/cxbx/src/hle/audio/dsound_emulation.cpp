@@ -63,27 +63,13 @@ namespace xboxkrnl
 // ******************************************************************
 // * prevent name collisions
 // ******************************************************************
+#include "dsound_voice.h"
+#include "dsound_buffer.h"
+
 namespace XTL
 {
-#include "dsound_emulation.h"
 #include "dsound_null_host.h"
-
-// A guest can reuse its descriptor array or close its event handles once
-// registration returns. Keep independent references across host resizes.
-struct BufferNotifications
-{
-    std::unique_ptr<DSBPOSITIONNOTIFY[]> entries;
-    DWORD count = 0;
-
-    ~BufferNotifications()
-    {
-        for(DWORD i = 0; i < count; ++i)
-        {
-            CloseHandle(entries[i].hEventNotify);
-        }
-    }
-};
-};
+}
 
 #include "runtime_resource_ids.gen.h"
 #include "static_buffer_upload.h"
@@ -97,7 +83,6 @@ struct BufferNotifications
 static XTL::LPDIRECTSOUND8 g_pDSound8 = NULL;
 static std::atomic_bool g_virtualizationUnavailable = false;
 
-static void EmuBufferUnlockPrevious(XTL::IDirectSoundBuffer* pBuffer);
 
 namespace
 {
@@ -320,7 +305,7 @@ HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
         return DSERR_BADFORMAT;
     }
 
-    EmuBufferUnlockPrevious(host);
+    cxbx::dsound::EmuBufferUnlockPrevious(host);
     return UploadPcmRegion(host, buffer->EmuXboxAdpcmDecodedBuffer, hostBytes);
 }
 
@@ -441,166 +426,10 @@ struct XTL::X_DSoundStreamState
 
 namespace
 {
-// Xbox flags the buffer paths read by value: DSBCAPS_CTRL3D (which
-// DSSTREAMCAPS_CTRL3D shares) and DSBCAPS_MIXIN.
-constexpr DWORD kXbVoiceCtrl3D = 0x00000010;
-constexpr DWORD kXbVoiceMixin = 0x00002000;
-// Buffer flags for which CDirectSoundBufferSettings::Initialize drops the
-// descriptor's mix bins: DSBCAPS_CTRL3D, LOCDEFER, FXIN and FXIN2.
-constexpr DWORD kXbBufferLocDefer = 0x00040000;
-constexpr DWORD kXbBufferFxIn = 0x00080000;
-constexpr DWORD kXbBufferFxIn2 = 0x00100000;
-constexpr DWORD kXbBufferDefaultMixBins = kXbVoiceCtrl3D | kXbBufferLocDefer |
-                                          kXbBufferFxIn | kXbBufferFxIn2;
-constexpr WORD kWaveFormatExtensible = 0xFFFE;
-
-// The rate, in samples a second, a voice plays at. Pitch is absolute -- 4096
-// to the octave whatever the format's rate -- and host DirectSound takes
-// 100 to 100000 Hz.
-DWORD PitchToFrequency(LONG lPitch)
-{
-    const double rate = 48000.0 * std::exp2(static_cast<double>(lPitch) / 4096.0);
-    return static_cast<DWORD>(max(100.0, min(100000.0, rate)));
-}
-
-// CDirectSoundVoice::SetPitch stores the pitch as given. The clamp to the
-// hardware range is CMcpxVoiceClient::ConvertPitchValue's, and is applied
-// where the pitch plays and where it is reported.
-HRESULT SetVoicePitch(XTL::X_DSMixBinState* pState, LONG lPitch)
-{
-    pState->pitch = lPitch;
-    return DS_OK;
-}
-
-static_assert(sizeof(XTL::X_DSMIXBINVOLUMEPAIR) == sizeof(cxbx::audio::MixBinVolumePair),
-              "The voice model's pair must have the Xbox DSMIXBINVOLUMEPAIR layout");
-
-// Copies a guest DSMIXBINS out of guest memory. The XDK trusts the count; a
-// count past the eight assignments the hardware holds keeps the first eight.
-bool ReadMixBins(const XTL::X_DSMIXBINS* pMixBins,
-                 cxbx::audio::MixBinVolumePair* pPairs,
-                 DWORD& dwCount)
-{
-    if(IsBadReadPtr(pMixBins, sizeof(*pMixBins)))
-    {
-        return false;
-    }
-
-    dwCount = pMixBins->dwMixBinCount;
-    if(dwCount > X_DSMIXBIN_ASSIGNMENT_MAX)
-    {
-        EmuWarning("Mix-bin count %lu exceeds the %u a voice can hold; keeping the first",
-                   dwCount, X_DSMIXBIN_ASSIGNMENT_MAX);
-        dwCount = X_DSMIXBIN_ASSIGNMENT_MAX;
-    }
-
-    if(dwCount == 0)
-    {
-        return true;
-    }
-
-    const DWORD bytes = dwCount * sizeof(XTL::X_DSMIXBINVOLUMEPAIR);
-    if(IsBadReadPtr(pMixBins->lpMixBinVolumePairs, bytes))
-    {
-        return false;
-    }
-
-    std::memcpy(pPairs, pMixBins->lpMixBinVolumePairs, bytes);
-    return true;
-}
-
-// CDirectSoundVoiceSettings::SetMixBins, on a guest request: a null one
-// selects the default assignment.
-HRESULT AssignMixBins(XTL::X_DSMixBinState* pState,
-                      const XTL::X_DSMIXBINS* pMixBins)
-{
-    if(pMixBins == NULL)
-    {
-        cxbx::audio::SetMixBins(*pState, NULL, 0);
-        return DS_OK;
-    }
-
-    cxbx::audio::MixBinVolumePair pairs[X_DSMIXBIN_ASSIGNMENT_MAX];
-    DWORD count = 0;
-    if(!ReadMixBins(pMixBins, pairs, count))
-    {
-        return DSERR_INVALIDPARAM;
-    }
-
-    cxbx::audio::SetMixBins(*pState, pairs, count);
-    return DS_OK;
-}
-
-// IDirectSoundBuffer::SetFormat and the stream one: "SetFormat always resets
-// the mixbin assignments". A WAVEFORMATEXTENSIBLE with a channel mask names
-// them for an ordinary voice (one mixbin per set bit, lowest first), as
-// CDirectSoundVoiceSettings::SetFormat does; otherwise the defaults of the
-// new channel count apply.
-HRESULT ResetMixBinsForFormat(XTL::X_DSMixBinState* pState,
-                              const WAVEFORMATEX* pWaveFormat)
-{
-    pState->channels = pWaveFormat->nChannels;
-
-    // A WAVEFORMATEXTENSIBLE is a WAVEFORMATEX, wValidBitsPerSample and
-    // dwChannelMask (22 extra bytes, the mask at offset 20).
-    if((pState->flags & (kXbVoiceCtrl3D | kXbVoiceMixin)) == 0 &&
-       pWaveFormat->wFormatTag == kWaveFormatExtensible &&
-       pWaveFormat->cbSize >= 22 &&
-       !IsBadReadPtr(pWaveFormat, sizeof(WAVEFORMATEX) + 22))
-    {
-        const DWORD dwChannelMask =
-            *reinterpret_cast<const DWORD*>(reinterpret_cast<const BYTE*>(pWaveFormat) + 20);
-        cxbx::audio::MixBinVolumePair pairs[X_DSMIXBIN_ASSIGNMENT_MAX];
-        DWORD count = 0;
-        for(DWORD bit = 0; bit < 32 && count < X_DSMIXBIN_ASSIGNMENT_MAX; ++bit)
-        {
-            if((dwChannelMask & (1u << bit)) != 0)
-            {
-                pairs[count].mixBin = bit;
-                pairs[count].volume = 0;
-                ++count;
-            }
-        }
-
-        if(count != 0)
-        {
-            cxbx::audio::SetMixBins(*pState, pairs, count);
-            return DS_OK;
-        }
-    }
-
-    return AssignMixBins(pState, NULL);
-}
-
-// CDirectSoundVoiceSettings::SetMixBinVolumes, on a guest request.
-HRESULT SetMixBinVolumes(XTL::X_DSMixBinState* pState,
-                         const XTL::X_DSMIXBINS* pMixBins)
-{
-    cxbx::audio::MixBinVolumePair pairs[X_DSMIXBIN_ASSIGNMENT_MAX];
-    DWORD count = 0;
-    if(!ReadMixBins(pMixBins, pairs, count))
-    {
-        return DSERR_INVALIDPARAM;
-    }
-
-    cxbx::audio::SetMixBinVolumes(*pState, pairs, count);
-    return DS_OK;
-}
-
-// A 3D host buffer cannot also use CTRLPAN. Accept the virtualizer only
-// when the device supplies the interface and accepts a head-relative source.
-// Other drivers (and the null device) keep the ordinary pan-capable buffer.
-bool CanSpatialize(DWORD flags, WORD channels)
-{
-    using namespace cxbx::audio;
-    return channels == 1 && (flags & (VoiceCtrl3D | VoiceInternal3D | VoiceExternalData)) != 0 &&
-           (flags & (VoiceMixIn | VoiceFxIn | VoiceFxIn2)) == 0;
-}
-
 HRESULT CreateVoiceBuffer(const XTL::DSBUFFERDESC& descriptor, DWORD flags,
                           XTL::IDirectSoundBuffer** buffer)
 {
-    if(!g_virtualizationUnavailable && descriptor.lpwfxFormat && CanSpatialize(flags, descriptor.lpwfxFormat->nChannels))
+    if(!g_virtualizationUnavailable && descriptor.lpwfxFormat && cxbx::dsound::CanSpatialize(flags, descriptor.lpwfxFormat->nChannels))
     {
         auto spatial = descriptor;
         spatial.dwFlags &= ~DSBCAPS_CTRLPAN;
@@ -641,75 +470,6 @@ HRESULT CreateVoiceBuffer(const XTL::DSBUFFERDESC& descriptor, DWORD flags,
     return g_pDSound8->CreateSoundBuffer(&descriptor, buffer, nullptr);
 }
 
-// Puts a host buffer in the state of the Xbox voice it plays: the volume and
-// the pan of its mixbins (straight to the speakers, or through the mix-in
-// buffer it plays into) and the rate of its pitch.
-void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
-                     const XTL::X_DSMixBinState& state, WORD hostChannels)
-{
-    if(pHostBuffer == NULL || hostChannels == 0)
-    {
-        return;
-    }
-
-    std::int32_t lVolume = DSBVOLUME_MAX;
-    std::int32_t lPan = 0;
-    cxbx::audio::HostVoiceVolume(state, hostChannels, lVolume, lPan);
-    if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio) &&
-       (state.spatial.changes || (state.output && state.output->spatial.changes)))
-    {
-        printf("AUDIO| spatial buffer=%p volume=%d pan=%d pitch=%d distance=%d cone=%d routed=%u\n",
-               pHostBuffer, lVolume, lPan, cxbx::audio::EffectivePitch(state),
-               state.spatial.distance, state.spatial.cone, state.output != nullptr ? 1u : 0u);
-    }
-    pHostBuffer->SetVolume(lVolume);
-    XTL::IDirectSound3DBuffer* control = nullptr;
-    if(FAILED(pHostBuffer->SetPan(lPan)) && CanSpatialize(state.flags, hostChannels) &&
-       SUCCEEDED(pHostBuffer->QueryInterface(XTL::IID_IDirectSound3DBuffer,
-                                             reinterpret_cast<void**>(&control))))
-    {
-        // The guest already controls distance and Doppler. Send a direction
-        // at unit distance and no velocity to avoid applying either twice.
-        const auto position = cxbx::audio::HostVoiceDirection(state, lPan);
-        control->SetPosition(position.x, position.y, position.z, DS3D_IMMEDIATE);
-        control->Release();
-    }
-    pHostBuffer->SetFrequency(PitchToFrequency(cxbx::audio::EffectivePitch(state)));
-}
-
-HRESULT SetHostNotifications(XTL::IDirectSoundBuffer* host, DWORD count, const XTL::DSBPOSITIONNOTIFY* entries)
-{
-    XTL::IDirectSoundNotify* notify = nullptr;
-    HRESULT result = host->QueryInterface(XTL::IID_IDirectSoundNotify, reinterpret_cast<void**>(&notify));
-    if(SUCCEEDED(result))
-    {
-        result = notify->SetNotificationPositions(count, entries);
-        notify->Release();
-    }
-    return result;
-}
-
-HRESULT RestoreNotifications(XTL::IDirectSoundBuffer* host, const XTL::BufferNotifications& saved, DWORD size)
-{
-    // Marks outside a shorter region remain registered on the voice. They
-    // become active again when a later region includes their offset.
-    auto active = std::unique_ptr<XTL::DSBPOSITIONNOTIFY[]>(new(std::nothrow) XTL::DSBPOSITIONNOTIFY[saved.count]);
-    if(!active)
-    {
-        return E_OUTOFMEMORY;
-    }
-    DWORD count = 0;
-    for(DWORD i = 0; i < saved.count; ++i)
-    {
-        const auto& entry = saved.entries[i];
-        if(entry.dwOffset == DSBPN_OFFSETSTOP || entry.dwOffset < size)
-        {
-            active[count++] = entry;
-        }
-    }
-    return count == 0 ? DS_OK : SetHostNotifications(host, count, active.get());
-}
-
 template <typename Upload>
 HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFERDESC& descriptor,
                            WORD channels, Upload upload)
@@ -726,16 +486,16 @@ HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFER
     result = upload(candidate);
     if(SUCCEEDED(result) && voice.EmuNotifications)
     {
-        result = RestoreNotifications(candidate, *voice.EmuNotifications, descriptor.dwBufferBytes);
+        result = cxbx::dsound::RestoreNotifications(candidate, *voice.EmuNotifications, descriptor.dwBufferBytes);
     }
     if(FAILED(result))
     {
         return result;
     }
-    ApplyVoiceState(candidate, voice.EmuMixBins, channels);
+    cxbx::dsound::ApplyVoiceState(candidate, voice.EmuMixBins, channels);
     if(auto* previous = voice.EmuDirectSoundBuffer8)
     {
-        EmuBufferUnlockPrevious(previous);
+        cxbx::dsound::EmuBufferUnlockPrevious(previous);
         previous->Release();
     }
     voice.EmuDirectSoundBuffer8 = replacement.release();
@@ -743,31 +503,6 @@ HRESULT ReplaceStaticVoice(XTL::X_CDirectSoundBuffer& voice, const XTL::DSBUFFER
     return DS_OK;
 }
 
-// IDirectSoundBuffer::GetVoiceProperties and the stream one. The hardware
-// reports these in 1/64 dB steps. Keep the calculator components separate
-// from the title's mixbin assignments.
-void ReadVoiceProperties(const XTL::X_DSMixBinState& state,
-                         XTL::X_DSVOICEPROPS* pVoiceProperties)
-{
-    const cxbx::audio::VoiceProperties properties = cxbx::audio::ReadVoiceProperties(state);
-    std::memset(pVoiceProperties, 0, sizeof(*pVoiceProperties));
-    pVoiceProperties->dwMixBinCount = properties.mixBinCount;
-    for(DWORD i = 0; i < X_DSMIXBIN_ASSIGNMENT_MAX; ++i)
-    {
-        pVoiceProperties->MixBinVolumePairs[i].dwMixBin = properties.mixBinVolumePairs[i].mixBin;
-        pVoiceProperties->MixBinVolumePairs[i].lVolume = properties.mixBinVolumePairs[i].volume;
-    }
-
-    pVoiceProperties->lPitch = properties.pitch;
-    if(state.useSpatial)
-    {
-        pVoiceProperties->l3DDistanceVolume = state.spatial.distance;
-        pVoiceProperties->l3DConeVolume = state.spatial.cone;
-        pVoiceProperties->l3DDopplerPitch = state.spatial.doppler;
-        pVoiceProperties->lI3DL2DirectVolume = state.spatial.direct;
-        pVoiceProperties->lI3DL2RoomVolume = state.spatial.room;
-    }
-}
 } // namespace
 
 namespace
@@ -1572,8 +1307,8 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
     stream->EmuMixBins.channels = state->Format.nChannels;
     stream->EmuMixBins.pitch = cxbx::audio::CalculatePitch(state->Format.nSamplesPerSec);
     stream->EmuMixBins.headroom = cxbx::audio::DefaultHeadroom(descriptor->dwFlags);
-    AssignMixBins(&stream->EmuMixBins, descriptor->lpMixBins);
-    ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+    cxbx::dsound::AssignMixBins(&stream->EmuMixBins, descriptor->lpMixBins);
+    cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
     RegisterStream(state);
     *streamOut = stream;
 
@@ -1591,7 +1326,7 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
 HRESULT XTL::EmuDSoundSetVoiceMixBins(
     X_DSMixBinState* state, const X_DSMIXBINS* bins, bool volumesOnly)
 {
-    return volumesOnly ? SetMixBinVolumes(state, bins) : AssignMixBins(state, bins);
+    return volumesOnly ? cxbx::dsound::SetMixBinVolumes(state, bins) : cxbx::dsound::AssignMixBins(state, bins);
 }
 
 HRESULT XTL::EmuDSoundCreateHostBuffer(
@@ -1783,27 +1518,27 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         // flags are not among them by value: every Xbox voice takes volume,
         // pitch and mix bins, and the DSBCAPS_* constants do not line up
         // (Xbox CTRLVOLUME is host CTRLFREQUENCY).
-        const DWORD dwAcceptableMask = kXbVoiceCtrl3D | 0x00000020 | 0x00000080 |
-                                       0x00000100 | kXbBufferLocDefer |
+        const DWORD dwAcceptableMask = cxbx::dsound::kXbVoiceCtrl3D | 0x00000020 | 0x00000080 |
+                                       0x00000100 | cxbx::dsound::kXbBufferLocDefer |
                                        cxbx::audio::VoiceInternal3D | cxbx::audio::VoiceExternalData;
         const DWORD dwHostFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN |
                                   DSBCAPS_CTRLFREQUENCY | DSBCAPS_CTRLPOSITIONNOTIFY |
                                   DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS |
-                                  (pdsbd->dwFlags & kXbBufferLocDefer);
+                                  (pdsbd->dwFlags & cxbx::dsound::kXbBufferLocDefer);
         // The Xbox submix destinations: DSBCAPS_MIXIN, DSBCAPS_FXIN and
         // DSBCAPS_FXIN2 name buffers that only receive other voices' output
         // through SetOutputBuffer. Host DirectSound has no such flags: they
         // exist as ordinary host buffers that are never played, and the
         // voices routed into them play by their settings instead.
-        const DWORD dwSubmixFlags = pdsbd->dwFlags & (kXbVoiceMixin | kXbBufferFxIn | kXbBufferFxIn2);
+        const DWORD dwSubmixFlags = pdsbd->dwFlags & (cxbx::dsound::kXbVoiceMixin | cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2);
 
-        if(pdsbd->dwFlags & (~(dwAcceptableMask | kXbVoiceMixin | kXbBufferFxIn | kXbBufferFxIn2)))
+        if(pdsbd->dwFlags & (~(dwAcceptableMask | cxbx::dsound::kXbVoiceMixin | cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2)))
         {
             static int s_UnsupportedFlagWarnings = 0;
             if(s_UnsupportedFlagWarnings++ < 16)
             {
                 printf("*Warning* use of unsupported pdsbd->dwFlags mask(s) (0x%.08X)\n",
-                       pdsbd->dwFlags & (~(dwAcceptableMask | kXbVoiceMixin | kXbBufferFxIn | kXbBufferFxIn2)));
+                       pdsbd->dwFlags & (~(dwAcceptableMask | cxbx::dsound::kXbVoiceMixin | cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2)));
             }
         }
 
@@ -1860,7 +1595,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     buffer->EmuBufferBytes = DSBufferDesc.dwBufferBytes;
     CacheStaticBufferFormat(buffer.get(), pdsbd->lpwfxFormat);
     const bool bSubmixDestination =
-        (pdsbd->dwFlags & (kXbVoiceMixin | kXbBufferFxIn | kXbBufferFxIn2)) != 0;
+        (pdsbd->dwFlags & (cxbx::dsound::kXbVoiceMixin | cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2)) != 0;
     buffer->EmuMixBins.flags = pdsbd->dwFlags;
     // A submix destination has no format of its own on the Xbox: dsound.lib
     // gives it a mono 48 kHz one, so that its pitch is 0. Its input mixbin is
@@ -1872,11 +1607,11 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         bOwnFormat ? pdsbd->lpwfxFormat->nSamplesPerSec : (bSubmixDestination ? 48000 : 0));
     buffer->EmuMixBins.headroom = cxbx::audio::DefaultHeadroom(pdsbd->dwFlags);
     buffer->EmuMixBins.inputMixBin =
-        (pdsbd->dwFlags & (kXbBufferFxIn | kXbBufferFxIn2)) != 0 ? pdsbd->dwInputMixBin
-        : bSubmixDestination                                     ? X_DSMIXBIN_SUBMIX
-                                                                 : 0;
-    AssignMixBins(&buffer->EmuMixBins,
-                  (pdsbd->dwFlags & kXbBufferDefaultMixBins) != 0 ? NULL : pdsbd->lpMixBins);
+        (pdsbd->dwFlags & (cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2)) != 0 ? pdsbd->dwInputMixBin
+        : bSubmixDestination                                                                 ? X_DSMIXBIN_SUBMIX
+                                                                                             : 0;
+    cxbx::dsound::AssignMixBins(&buffer->EmuMixBins,
+                                (pdsbd->dwFlags & cxbx::dsound::kXbBufferDefaultMixBins) != 0 ? NULL : pdsbd->lpMixBins);
 
     HRESULT hRet = EnsureDirectSoundDevice();
     if(FAILED(hRet))
@@ -1911,8 +1646,8 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
 
     if(SUCCEEDED(hRet))
     {
-        ApplyVoiceState(buffer->EmuDirectSoundBuffer8, buffer->EmuMixBins,
-                        buffer->EmuMixBins.channels);
+        cxbx::dsound::ApplyVoiceState(buffer->EmuDirectSoundBuffer8, buffer->EmuMixBins,
+                                      buffer->EmuMixBins.channels);
         RegisterBuffer(buffer.get());
         *ppBuffer = buffer.release();
     }
@@ -2058,7 +1793,7 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_SetVolume(X_CDirectSoundStream* pThis, L
             EnterCriticalSection(&state->Lock);
             // The voice volume attenuates every mixbin the voice is on.
             stream->EmuMixBins.volume = lVolume;
-            ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+            cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
             hRet = DS_OK;
             LeaveCriticalSection(&state->Lock);
         }
@@ -2569,22 +2304,6 @@ ULONG WINAPI XTL::EmuIDirectSound8_Release(
 namespace
 {
 constexpr DWORD kXboxBufferPaused = 2;
-
-HRESULT ResumeBuffer(XTL::X_CDirectSoundBuffer& buffer)
-{
-    if(buffer.EmuPausedStatus == 0 || !buffer.EmuDirectSoundBuffer8)
-    {
-        return DS_OK;
-    }
-    const HRESULT result = buffer.EmuDirectSoundBuffer8->Play(
-        0, 0, buffer.EmuPausedStatus & DSBSTATUS_LOOPING ? DSBPLAY_LOOPING : 0);
-    if(SUCCEEDED(result))
-    {
-        buffer.EmuPausedStatus = 0;
-        buffer.EmuSynchPlayback = false;
-    }
-    return result;
-}
 } // namespace
 
 // ******************************************************************
@@ -2636,7 +2355,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
         {
             if(buffer->EmuSynchPlayback)
             {
-                const HRESULT result = ResumeBuffer(*buffer);
+                const HRESULT result = cxbx::dsound::ResumeBuffer(*buffer);
                 if(FAILED(result) && SUCCEEDED(hRet))
                 {
                     hRet = result;
@@ -2772,7 +2491,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetHeadroom(
         EnterCriticalSection(&state->Lock);
         stream->EmuMixBins.headroom =
             dwHeadroom > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<LONG>(dwHeadroom);
-        ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+        cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
         hRet = DS_OK;
         LeaveCriticalSection(&state->Lock);
     }
@@ -3084,11 +2803,11 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetFrequency(
     {
         X_DSoundStreamState* state = stream->EmuState;
         EnterCriticalSection(&state->Lock);
-        hRet = SetVoicePitch(
+        hRet = cxbx::dsound::SetVoicePitch(
             &stream->EmuMixBins,
             cxbx::audio::CalculatePitch(dwFrequency != 0 ? dwFrequency
                                                          : state->Format.nSamplesPerSec));
-        ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+        cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
         LeaveCriticalSection(&state->Lock);
     }
 
@@ -3603,7 +3322,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         result = upload(pThis->EmuDirectSoundBuffer8);
         if(SUCCEEDED(result))
         {
-            ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins, pThis->EmuMixBins.channels);
+            cxbx::dsound::ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins, pThis->EmuMixBins.channels);
         }
     }
     if(FAILED(result))
@@ -3673,8 +3392,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetNotificationPositions(
         }
     }
 
-    const HRESULT result = SetHostNotifications(pThis->EmuDirectSoundBuffer8, dwNotifyCount,
-                                                pending ? pending->entries.get() : nullptr);
+    const HRESULT result = cxbx::dsound::SetHostNotifications(pThis->EmuDirectSoundBuffer8, dwNotifyCount,
+                                                              pending ? pending->entries.get() : nullptr);
     if(SUCCEEDED(result))
     {
         pThis->EmuNotifications = std::move(pending);
@@ -3717,8 +3436,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetOutputBuffer(
             buffer->EmuRoute.Buffer = buffer;
             buffer->EmuRoute.Stream = NULL;
             SetVoiceOutputBuffer(&buffer->EmuRoute, &buffer->EmuMixBins, output);
-            ApplyVoiceState(buffer->EmuDirectSoundBuffer8, buffer->EmuMixBins,
-                            buffer->EmuMixBins.channels);
+            cxbx::dsound::ApplyVoiceState(buffer->EmuDirectSoundBuffer8, buffer->EmuMixBins,
+                                          buffer->EmuMixBins.channels);
             hRet = DS_OK;
         }
     }
@@ -3779,7 +3498,7 @@ static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
     {
         voice.useSpatial = enabled;
     }
-    ApplyVoiceState(state->HostBuffer, voice, state->HostFormat.nChannels);
+    cxbx::dsound::ApplyVoiceState(state->HostBuffer, voice, state->HostFormat.nChannels);
     LeaveCriticalSection(&state->Lock);
     return DS_OK;
 }
@@ -3925,8 +3644,8 @@ static void ApplyBufferVoiceStateLocked(XTL::X_CDirectSoundBuffer* pThis)
         return;
     }
 
-    ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
-                    pThis->EmuMixBins.channels);
+    cxbx::dsound::ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
+                                  pThis->EmuMixBins.channels);
 }
 
 static void ApplyStreamVoiceStateLocked(XTL::X_CDirectSoundStream* pThis)
@@ -3939,7 +3658,7 @@ static void ApplyStreamVoiceStateLocked(XTL::X_CDirectSoundStream* pThis)
 
     XTL::X_DSoundStreamState* state = stream->EmuState;
     EnterCriticalSection(&state->Lock);
-    ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+    cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
     LeaveCriticalSection(&state->Lock);
 }
 
@@ -3977,7 +3696,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPitch(
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(ResolveBuffer(pThis) != NULL)
     {
-        hRet = SetVoicePitch(&pThis->EmuMixBins, lPitch);
+        hRet = cxbx::dsound::SetVoicePitch(&pThis->EmuMixBins, lPitch);
         ApplyBufferSettingsLocked(pThis);
     }
 
@@ -3998,8 +3717,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetPitch(
         {
             X_DSoundStreamState* state = stream->EmuState;
             EnterCriticalSection(&state->Lock);
-            hRet = SetVoicePitch(&stream->EmuMixBins, lPitch);
-            ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+            hRet = cxbx::dsound::SetVoicePitch(&stream->EmuMixBins, lPitch);
+            cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
             LeaveCriticalSection(&state->Lock);
         }
     }
@@ -4026,7 +3745,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetVoiceProperties(
     }
     else
     {
-        ReadVoiceProperties(pThis->EmuMixBins, pVoiceProperties);
+        cxbx::dsound::ReadVoiceProperties(pThis->EmuMixBins, pVoiceProperties);
     }
 
     return hRet;
@@ -4053,7 +3772,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_GetVoiceProperties(
         }
         else
         {
-            ReadVoiceProperties(stream->EmuMixBins, pVoiceProperties);
+            cxbx::dsound::ReadVoiceProperties(stream->EmuMixBins, pVoiceProperties);
         }
     }
 
@@ -4116,7 +3835,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFormat(
     // On Xbox the call also resets the mix-bin assignment and the pitch for
     // the new format.
     {
-        ResetMixBinsForFormat(&pThis->EmuMixBins, pWaveFormat);
+        cxbx::dsound::ResetMixBinsForFormat(&pThis->EmuMixBins, pWaveFormat);
         pThis->EmuMixBins.pitch = cxbx::audio::CalculatePitch(pWaveFormat->nSamplesPerSec);
         ApplyBufferSettingsLocked(pThis);
     }
@@ -4531,7 +4250,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, D
     }
     if(mode == 0)
     {
-        return ResumeBuffer(*buffer);
+        return cxbx::dsound::ResumeBuffer(*buffer);
     }
     auto* host = buffer->EmuDirectSoundBuffer8;
     if(!host)
@@ -4620,8 +4339,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Play(
     {
         // The volume, pan and frequency of the voice as it stands now: the
         // host buffer may be a replacement created since they were set.
-        ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
-                        pThis->EmuMixBins.channels);
+        cxbx::dsound::ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins,
+                                      pThis->EmuMixBins.channels);
         hRet = pThis->EmuDirectSoundBuffer8->Play(0, 0, dwFlags & DSBPLAY_LOOPING);
         if(SUCCEEDED(hRet))
         {
@@ -5028,11 +4747,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetMixBins(
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
             EnterCriticalSection(&state->Lock);
-            hRet = AssignMixBins(&stream->EmuMixBins, pMixBins);
+            hRet = cxbx::dsound::AssignMixBins(&stream->EmuMixBins, pMixBins);
             if(SUCCEEDED(hRet))
             {
-                ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
-                                state->HostFormat.nChannels);
+                cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
+                                              state->HostFormat.nChannels);
             }
             LeaveCriticalSection(&state->Lock);
         }
@@ -5060,11 +4779,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetMixBinVolumes(
         {
             XTL::X_DSoundStreamState* state = stream->EmuState;
             EnterCriticalSection(&state->Lock);
-            hRet = SetMixBinVolumes(&stream->EmuMixBins, pMixBins);
+            hRet = cxbx::dsound::SetMixBinVolumes(&stream->EmuMixBins, pMixBins);
             if(SUCCEEDED(hRet))
             {
-                ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
-                                state->HostFormat.nChannels);
+                cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins,
+                                              state->HostFormat.nChannels);
             }
             LeaveCriticalSection(&state->Lock);
         }
@@ -5138,10 +4857,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
             hRet = ConfigureStreamBuffer(state, stream->EmuMixBins.flags, pWaveFormat);
             if(SUCCEEDED(hRet))
             {
-                hRet = ResetMixBinsForFormat(&stream->EmuMixBins, pWaveFormat);
+                hRet = cxbx::dsound::ResetMixBinsForFormat(&stream->EmuMixBins, pWaveFormat);
                 stream->EmuMixBins.pitch =
                     cxbx::audio::CalculatePitch(state->Format.nSamplesPerSec);
-                ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
+                cxbx::dsound::ApplyVoiceState(state->HostBuffer, stream->EmuMixBins, state->HostFormat.nChannels);
             }
             LeaveCriticalSection(&state->Lock);
         }
@@ -5150,61 +4869,6 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
     EmuSwapFS(); // XBox FS
 
     return hRet;
-}
-
-// ******************************************************************
-// * EmuBufferLockRecord
-// ******************************************************************
-// Xbox buffer memory is CPU-visible, so the guest-side IDirectSoundBuffer::
-// Unlock is a call-free no-op we cannot signature (see DSound.1.0.5849.inl)
-// -- the host lock from a previous EmuIDirectSoundBuffer8_Lock is therefore
-// never released by the title. Mirror the surface/texture LockRect pattern:
-// remember each buffer's outstanding host lock and release it on the NEXT
-// Lock of that buffer (the data commits one cycle late, which host DSound
-// tolerates for the ring-update pattern titles use).
-struct EmuBufferLockRecord
-{
-    XTL::IDirectSoundBuffer* pBuffer;
-    PVOID pv1;
-    DWORD cb1;
-    PVOID pv2;
-    DWORD cb2;
-};
-static EmuBufferLockRecord g_EmuBufferLocks[16] = { 0 };
-
-static void EmuBufferUnlockPrevious(XTL::IDirectSoundBuffer* pBuffer)
-{
-    // A NULL argument would otherwise "match" every EMPTY record (their
-    // pBuffer is 0) and Unlock would be called on NULL.
-    if(pBuffer == NULL)
-        return;
-
-    for(int i = 0; i < 16; i++)
-    {
-        if(g_EmuBufferLocks[i].pBuffer == pBuffer)
-        {
-            pBuffer->Unlock(g_EmuBufferLocks[i].pv1, g_EmuBufferLocks[i].cb1,
-                            g_EmuBufferLocks[i].pv2, g_EmuBufferLocks[i].cb2);
-            g_EmuBufferLocks[i].pBuffer = 0;
-            return;
-        }
-    }
-}
-
-static void EmuBufferRecordLock(XTL::IDirectSoundBuffer* pBuffer, PVOID pv1, DWORD cb1, PVOID pv2, DWORD cb2)
-{
-    for(int i = 0; i < 16; i++)
-    {
-        if(g_EmuBufferLocks[i].pBuffer == 0)
-        {
-            g_EmuBufferLocks[i].pBuffer = pBuffer;
-            g_EmuBufferLocks[i].pv1 = pv1;
-            g_EmuBufferLocks[i].cb1 = cb1;
-            g_EmuBufferLocks[i].pv2 = pv2;
-            g_EmuBufferLocks[i].cb2 = cb2;
-            return;
-        }
-    }
 }
 
 // ******************************************************************
@@ -5384,8 +5048,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
     }
 
     // Release the previous host lock on this buffer (guest Unlock is an
-    // un-hookable no-op; see EmuBufferLockRecord above).
-    EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
+    // un-hookable no-op; see dsound_buffer.cpp).
+    cxbx::dsound::EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
 
     // The Xbox and PC lock semantics line up (offset/bytes -> up to two
     // wrap-around regions); flags pass through (FROMWRITECURSOR/ENTIREBUFFER
@@ -5406,10 +5070,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
     }
 
     if(SUCCEEDED(hRet))
-        EmuBufferRecordLock(pThis->EmuDirectSoundBuffer8,
-                            *ppvAudioPtr1, *pdwAudioBytes1,
-                            ppvAudioPtr2 ? *ppvAudioPtr2 : 0,
-                            pdwAudioBytes2 ? *pdwAudioBytes2 : 0);
+        cxbx::dsound::EmuBufferRecordLock(pThis->EmuDirectSoundBuffer8,
+                                          *ppvAudioPtr1, *pdwAudioBytes1,
+                                          ppvAudioPtr2 ? *ppvAudioPtr2 : 0,
+                                          pdwAudioBytes2 ? *pdwAudioBytes2 : 0);
     else
         EmuWarning("Buffer Lock FAILED");
 
@@ -5486,7 +5150,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBins(
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(ResolveBuffer(pThis) != NULL)
     {
-        hRet = AssignMixBins(&pThis->EmuMixBins, pMixBins);
+        hRet = cxbx::dsound::AssignMixBins(&pThis->EmuMixBins, pMixBins);
         if(SUCCEEDED(hRet))
         {
             ApplyBufferSettingsLocked(pThis);
@@ -5642,7 +5306,7 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
         if(pThis->EmuDirectSoundBuffer8 != NULL)
         {
             CommitStaticXboxAdpcmBuffer(pThis);
-            EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
+            cxbx::dsound::EmuBufferUnlockPrevious(pThis->EmuDirectSoundBuffer8);
             uRet = pThis->EmuDirectSoundBuffer8->Release();
 
             if(uRet == 0)
@@ -5732,7 +5396,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes(
     HRESULT hRet = DSERR_INVALIDPARAM;
     if(ResolveBuffer(pThis) != NULL)
     {
-        hRet = SetMixBinVolumes(&pThis->EmuMixBins, pMixBins);
+        hRet = cxbx::dsound::SetMixBinVolumes(&pThis->EmuMixBins, pMixBins);
         if(SUCCEEDED(hRet))
         {
             ApplyBufferSettingsLocked(pThis);
@@ -5772,7 +5436,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFrequency(
     if(ResolveBuffer(pThis) != NULL)
     {
         const WAVEFORMATEX* pFormat = GetStaticBufferFormat(pThis);
-        hRet = SetVoicePitch(
+        hRet = cxbx::dsound::SetVoicePitch(
             &pThis->EmuMixBins,
             cxbx::audio::CalculatePitch(dwFrequency != 0
                                             ? dwFrequency
