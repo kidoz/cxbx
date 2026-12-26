@@ -1530,7 +1530,7 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_AddRef(X_CDirectSoundStream* pThis)
     ULONG count = 0;
     if(stream != NULL)
     {
-        count = static_cast<ULONG>(InterlockedIncrement(&stream->EmuRefCount));
+        count = static_cast<ULONG>(g_DSoundStreams.AddRef(stream));
     }
 
     EmuSwapFS(); // XBox FS
@@ -1602,7 +1602,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
         return E_INVALIDARG;
     }
 
-    InterlockedIncrement(&stream->EmuRefCount);
+    g_DSoundStreams.AddRef(stream);
     X_DSoundStreamState* state = stream->EmuState;
     cxbx::dsound::PumpStream(state);
 
@@ -1652,7 +1652,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_GetStatus(
         return E_INVALIDARG;
     }
 
-    InterlockedIncrement(&stream->EmuRefCount);
+    g_DSoundStreams.AddRef(stream);
     X_DSoundStreamState* state = stream->EmuState;
     cxbx::dsound::PumpStream(state);
 
@@ -1744,7 +1744,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
         return E_INVALIDARG;
     }
 
-    InterlockedIncrement(&stream->EmuRefCount);
+    g_DSoundStreams.AddRef(stream);
     X_DSoundStreamState* state = stream->EmuState;
     cxbx::dsound::PumpStream(state);
 
@@ -4159,7 +4159,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Flush(X_CDirectSoundStream* pThis)
         return E_INVALIDARG;
     }
 
-    InterlockedIncrement(&stream->EmuRefCount);
+    g_DSoundStreams.AddRef(stream);
     cxbx::dsound::FlushStream(stream->EmuState, true);
     ReleaseStreamReference(stream);
 
@@ -4189,7 +4189,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_FlushEx(
         return E_INVALIDARG;
     }
 
-    InterlockedIncrement(&stream->EmuRefCount);
+    g_DSoundStreams.AddRef(stream);
     cxbx::dsound::FlushStream(stream->EmuState, true);
     ReleaseStreamReference(stream);
 

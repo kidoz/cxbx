@@ -253,7 +253,7 @@ class X_CDirectSoundStream
     // Host-only state. Guest addresses and host DirectSound objects never
     // share a representation.
     X_DSoundStreamState* EmuState;
-    volatile LONG EmuRefCount;
+    LONG EmuRefCount; // Accessed through std::atomic_ref after publication.
 
     // ******************************************************************
     // * Global Vtbl for this class

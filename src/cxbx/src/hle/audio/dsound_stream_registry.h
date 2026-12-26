@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <shared_mutex>
@@ -14,6 +14,12 @@ template <class State>
 class StreamRegistry
 {
   public:
+    // Keep the existing counter layout in the guest-facing stream.
+    static std::int32_t AddRef(auto* stream)
+    {
+        return ++std::atomic_ref(stream->EmuRefCount);
+    }
+
     void Register(State* state)
     {
         const std::unique_lock lock(mutex);
@@ -29,17 +35,17 @@ class StreamRegistry
         State* next = current ? current->Next : head;
         if(next)
         {
-            InterlockedIncrement(&next->Owner->EmuRefCount);
+            AddRef(next->Owner);
         }
         return next;
     }
 
     // Returning zero gives the caller exclusive responsibility for cleanup.
     // Never hold the list lock while acquiring the routing lock or draining timers.
-    LONG Release(State* state)
+    std::int32_t Release(State* state)
     {
         const std::unique_lock lock(mutex);
-        const LONG count = InterlockedDecrement(&state->Owner->EmuRefCount);
+        const auto count = --std::atomic_ref(state->Owner->EmuRefCount);
         if(count == 0)
         {
             State** link = &head;
@@ -72,10 +78,10 @@ class StreamRegistry
     auto Resolve(const void* pointer)
     {
         const std::shared_lock lock(mutex);
-        const auto candidate = reinterpret_cast<uintptr_t>(pointer);
+        const auto candidate = reinterpret_cast<std::uintptr_t>(pointer);
         for(State* state = head; state; state = state->Next)
         {
-            const auto base = reinterpret_cast<uintptr_t>(state->Owner);
+            const auto base = reinterpret_cast<std::uintptr_t>(state->Owner);
             if(candidate >= base && candidate - base < sizeof(*state->Owner))
             {
                 return state->Owner;

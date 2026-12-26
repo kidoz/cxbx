@@ -9,7 +9,7 @@
 
 struct Stream
 {
-    volatile LONG EmuRefCount = 1;
+    std::int32_t EmuRefCount = 1;
 };
 
 struct State
