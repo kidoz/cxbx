@@ -15755,7 +15755,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetTransform(
 
 // ******************************************************************
 static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource,
-                                      BYTE** data, UINT* byteSize);
+                                      BYTE** data, UINT* byteSize,
+                                      XTL::IDirect3DVertexBuffer8** locked = nullptr);
 
 // The title-owned backing store of a registered vertex buffer under the
 // Vulkan render path, or null when there is none to hand out. A registered
@@ -17562,10 +17563,10 @@ struct EmuVshLockedStream
     UINT byteSize = 0;
 };
 
-static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource, BYTE** data, UINT* byteSize)
+static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource, BYTE** data, UINT* byteSize,
+                                      XTL::IDirect3DVertexBuffer8** locked)
 {
-    // Slice B: the container is the authoritative byte store under the
-    // Vulkan flavor; the host lock below doubles as its birth pull.
+    // Reading the CPU container does not acquire a native buffer lock.
     if(cxbx::d3d8::HostBackendRenders())
     {
         BYTE* containerBits = nullptr;
@@ -17593,6 +17594,10 @@ static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource, BYTE** d
         if(SUCCEEDED(result))
         {
             *byteSize = description.Size;
+            if(locked)
+            {
+                *locked = resource->EmuVertexBuffer8;
+            }
         }
         return result;
     }
@@ -17616,6 +17621,40 @@ static void EmuVshUnlockVertexBuffer(XTL::IDirect3DVertexBuffer8* buffer)
     {
     }
 }
+
+// A registered guest span or CPU container is borrowed. Only a successful
+// native Lock transfers an Unlock obligation to this draw.
+class DrawVertexBytes
+{
+  public:
+    explicit DrawVertexBytes(XTL::X_D3DVertexBuffer* resource)
+    {
+        const auto* registration = EmuFindRegisteredVertexBuffer(resource);
+        if(registration && registration->guestData &&
+           EmuD3DIsReadableRange(registration->guestData, registration->byteSize))
+        {
+            data = registration->guestData;
+            size = registration->byteSize;
+            return;
+        }
+        BYTE* bytes = nullptr;
+        if(resource->EmuVertexBuffer8 &&
+           SUCCEEDED(EmuVshLockVertexBuffer(resource, &bytes, &size, &locked)))
+        {
+            data = bytes;
+        }
+    }
+
+    DrawVertexBytes(const DrawVertexBytes&) = delete;
+    DrawVertexBytes& operator=(const DrawVertexBytes&) = delete;
+    ~DrawVertexBytes() { EmuVshUnlockVertexBuffer(locked); }
+
+    const BYTE* data = nullptr;
+    UINT size = 0;
+
+  private:
+    XTL::IDirect3DVertexBuffer8* locked = nullptr;
+};
 
 struct EmuVshLockedStreamsGuard
 {
@@ -17644,7 +17683,8 @@ struct EmuVshLockedStreamsGuard
     std::array<EmuVshLockedStream, 16>& streams;
 };
 
-static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** data, UINT* byteSize)
+static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** data, UINT* byteSize,
+                                     XTL::IDirect3DIndexBuffer8** locked)
 {
     // Slice B: container-first under the Vulkan backend (mirror of the
     // vertex-buffer branch above).
@@ -17675,6 +17715,10 @@ static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** dat
         if(SUCCEEDED(result))
         {
             *byteSize = description.Size;
+            if(locked)
+            {
+                *locked = resource->EmuIndexBuffer8;
+            }
         }
         return result;
     }
@@ -17705,6 +17749,11 @@ static void EmuVshUnlockIndexBuffer(XTL::IDirect3DIndexBuffer8* buffer)
 // the container, which stays locked until Release.
 struct EmuD3DIndexBytes
 {
+    EmuD3DIndexBytes() = default;
+    EmuD3DIndexBytes(const EmuD3DIndexBytes&) = delete;
+    EmuD3DIndexBytes& operator=(const EmuD3DIndexBytes&) = delete;
+    ~EmuD3DIndexBytes() { Release(); }
+
     const BYTE* data = nullptr;
     UINT byteSize = 0;
     XTL::IDirect3DIndexBuffer8* lockedBuffer = nullptr;
@@ -17724,9 +17773,8 @@ struct EmuD3DIndexBytes
             return true;
         }
         BYTE* containerData = nullptr;
-        lockedBuffer = resource->EmuIndexBuffer8;
-        if(lockedBuffer == nullptr ||
-           FAILED(EmuVshLockIndexBuffer(resource, &containerData, &byteSize)))
+        if(resource->EmuIndexBuffer8 == nullptr ||
+           FAILED(EmuVshLockIndexBuffer(resource, &containerData, &byteSize, &lockedBuffer)))
         {
             lockedBuffer = nullptr;
             return false;
@@ -18557,9 +18605,8 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
             if(EmuD3DIsReadableRange(view.data, static_cast<DWORD>(view.byteSize)))
                 continue;
         }
-        locked[stream].buffer = resource->EmuVertexBuffer8;
-        if(locked[stream].buffer == nullptr ||
-           FAILED(EmuVshLockVertexBuffer(resource, &locked[stream].data, &locked[stream].byteSize)))
+        if(resource->EmuVertexBuffer8 == nullptr ||
+           FAILED(EmuVshLockVertexBuffer(resource, &locked[stream].data, &locked[stream].byteSize, &locked[stream].buffer)))
         {
             lockedAll = false;
             break;
@@ -18660,7 +18707,6 @@ static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primiti
             XTL::VshCpuDeviceState::IndexBuffer();
         if(vertexCount > 65536 || !indexBytes.AcquireDraw(binding.resource, indexData, vertexCount))
         {
-            indexBytes.Release();
             return false;
         }
         std::vector<std::uint32_t> indices(vertexCount);
@@ -18677,7 +18723,6 @@ static bool EmuVshTryDrawCpuIndexed(bool quadList, XTL::D3DPRIMITIVETYPE primiti
     }
     catch(...)
     {
-        indexBytes.Release();
         return false;
     }
 }
@@ -18972,6 +19017,131 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     return true;
 }
 
+// Keep native buffer lifetimes entirely within host FS.
+static void SubmitDrawVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL::D3DPRIMITIVETYPE PCPrimitiveType,
+                               UINT PrimitiveCount, UINT VertexCount, UINT StartVertex)
+{
+    using namespace XTL;
+    // Non-indexed VB draws: pull the stream-0 bytes (the Register
+    // container first, the buffer lock as fallback) and hand the block
+    // to the backend, mirroring DrawVerticesUP. An XYZRHW FVF is
+    // already screen space; a fixed-function XYZ FVF is transformed
+    // first.
+    if(g_EmuCurrentVertexShaderIsCustom ||
+       (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
+    {
+        EmuD3DReportRefusedDraw("DrawVertices under the Vulkan render path",
+                                EmuD3DFixedFunctionRefusal(),
+                                g_EmuCurrentFvf, (DWORD)PrimitiveType,
+                                VertexCount);
+        return;
+    }
+    const XTL::VshCpuDeviceState::StreamBinding streamBinding =
+        XTL::VshCpuDeviceState::Stream(0);
+    if(streamBinding.resource == nullptr || streamBinding.stride == 0)
+    {
+        static LONG bindWarned = 0;
+        if(InterlockedIncrement(&bindWarned) <= 5)
+        {
+            EmuWarning("DrawVertices under the Vulkan render path "
+                       "requires a bound stream-0 vertex buffer");
+        }
+        return;
+    }
+
+    const DrawVertexBytes vertices(streamBinding.resource);
+    if(!vertices.data)
+    {
+        EmuWarning("DrawVertices could not lock stream 0 under the Vulkan render path");
+        return;
+    }
+    const BYTE* vertexBytes = vertices.data;
+    const UINT vertexByteSize = vertices.size;
+
+    const UINT capacity = vertexByteSize / streamBinding.stride;
+    bool ready = StartVertex <= capacity && VertexCount <= capacity - StartVertex;
+
+    // The drawn vertices as the backend takes them: as they stand, or
+    // transformed from StartVertex into their own block.
+    EmuD3DDrawBlock block;
+    if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+    {
+        ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
+    }
+    UINT drawVertex = StartVertex;
+    if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+    {
+        if(!EmuD3DTransformFixedFunction(
+               "DrawVertices under the Vulkan render path",
+               vertexBytes +
+                   static_cast<std::size_t>(StartVertex) *
+                       streamBinding.stride,
+               streamBinding.stride, VertexCount, block, PCPrimitiveType == D3DPT_POINTLIST))
+        {
+            return;
+        }
+        drawVertex = 0;
+    }
+
+    const BYTE* source =
+        ready ? block.data + static_cast<std::size_t>(drawVertex) * block.stride : nullptr;
+    const BYTE* drawData = nullptr;
+    D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
+    UINT drawPrimitiveCount = PrimitiveCount;
+    if(ready && (DWORD)PrimitiveType == 8) // Quad list: expand to tris
+    {
+        if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS ||
+           block.stride > 64)
+        {
+            EmuWarning("DrawVertices quad expansion rejected "
+                       "(stride=%lu count=%lu)",
+                       static_cast<unsigned long>(block.stride),
+                       static_cast<unsigned long>(VertexCount));
+            return;
+        }
+        static BYTE s_VBQuadExpand[EMU_IM_MAXVERTS * 3 / 2 * 64];
+        BYTE* dst = s_VBQuadExpand;
+        static const UINT quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
+        for(UINT quad = 0; quad < VertexCount / 4; ++quad)
+        {
+            for(UINT k = 0; k < 6; ++k)
+            {
+                memcpy(dst,
+                       source + static_cast<std::size_t>(
+                                    quad * 4 + quadIndices[k]) *
+                                    block.stride,
+                       block.stride);
+                dst += block.stride;
+            }
+        }
+        drawData = s_VBQuadExpand;
+        drawPrimitiveType = D3DPT_TRIANGLELIST;
+        drawPrimitiveCount = VertexCount / 2;
+    }
+    else if(ready)
+    {
+        drawData = source;
+    }
+
+    if(drawData != nullptr)
+    {
+        cxbx::d3d8::HostBackendDrawUP(
+            drawPrimitiveType, drawPrimitiveCount, drawData,
+            block.stride, block.diffuseOffset, block.texCoordOffset,
+            block.texCoordSets, 0xFFFFFFFFu, 0xFFFFFFFFu, block.spriteSizeOffset);
+        EmuD3DDrawPost();
+    }
+    else
+    {
+        static LONG dropWarned = 0;
+        if(InterlockedIncrement(&dropWarned) <= 5)
+        {
+            EmuWarning("DrawVertices dropped under the Vulkan render "
+                       "path (unreadable vertex range)");
+        }
+    }
+}
+
 VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
     X_D3DPRIMITIVETYPE PrimitiveType,
     UINT StartVertex,
@@ -19050,164 +19220,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
 
     if(cxbx::d3d8::HostBackendRenders())
     {
-        // Non-indexed VB draws: pull the stream-0 bytes (the Register
-        // container first, the buffer lock as fallback) and hand the block
-        // to the backend, mirroring DrawVerticesUP. An XYZRHW FVF is
-        // already screen space; a fixed-function XYZ FVF is transformed
-        // first.
-        if(g_EmuCurrentVertexShaderIsCustom ||
-           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
-        {
-            EmuD3DReportRefusedDraw("DrawVertices under the Vulkan render path",
-                                    EmuD3DFixedFunctionRefusal(),
-                                    g_EmuCurrentFvf, (DWORD)PrimitiveType,
-                                    VertexCount);
-            EmuSwapFS(); // XBox FS
-            return;
-        }
-        const XTL::VshCpuDeviceState::StreamBinding streamBinding =
-            XTL::VshCpuDeviceState::Stream(0);
-        if(streamBinding.resource == nullptr || streamBinding.stride == 0)
-        {
-            static LONG bindWarned = 0;
-            if(InterlockedIncrement(&bindWarned) <= 5)
-            {
-                EmuWarning("DrawVertices under the Vulkan render path "
-                           "requires a bound stream-0 vertex buffer");
-            }
-            EmuSwapFS(); // XBox FS
-            return;
-        }
-
-        const EmuRegisteredVertexBuffer* registration =
-            EmuFindRegisteredVertexBuffer(streamBinding.resource);
-        const BYTE* vertexBytes = nullptr;
-        UINT vertexByteSize = 0;
-        XTL::IDirect3DVertexBuffer8* lockedVertexBuffer = nullptr;
-        BYTE* lockedVertexData = nullptr;
-        if(registration != nullptr && registration->guestData != nullptr &&
-           EmuD3DIsReadableRange(registration->guestData,
-                                 registration->byteSize))
-        {
-            vertexBytes = registration->guestData;
-            vertexByteSize = registration->byteSize;
-        }
-        else
-        {
-            UINT lockSize = 0;
-            if(FAILED(EmuVshLockVertexBuffer(streamBinding.resource,
-                                             &lockedVertexData, &lockSize)))
-            {
-                EmuWarning("DrawVertices could not lock stream 0 under the "
-                           "Vulkan render path");
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-            lockedVertexBuffer = streamBinding.resource->EmuVertexBuffer8;
-            vertexBytes = lockedVertexData;
-            vertexByteSize = lockSize;
-        }
-
-        bool ready =
-            StartVertex <= vertexByteSize / streamBinding.stride &&
-            static_cast<std::size_t>(StartVertex) +
-                    static_cast<std::size_t>(VertexCount) <=
-                vertexByteSize / streamBinding.stride;
-
-        // The drawn vertices as the backend takes them: as they stand, or
-        // transformed from StartVertex into their own block.
-        EmuD3DDrawBlock block;
-        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
-        {
-            ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
-        }
-        UINT drawVertex = StartVertex;
-        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
-        {
-            if(!EmuD3DTransformFixedFunction(
-                   "DrawVertices under the Vulkan render path",
-                   vertexBytes +
-                       static_cast<std::size_t>(StartVertex) *
-                           streamBinding.stride,
-                   streamBinding.stride, VertexCount, block, PCPrimitiveType == D3DPT_POINTLIST))
-            {
-                if(lockedVertexData != nullptr)
-                {
-                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
-                }
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-            drawVertex = 0;
-        }
-
-        const BYTE* source =
-            ready ? block.data + static_cast<std::size_t>(drawVertex) * block.stride : nullptr;
-        const BYTE* drawData = nullptr;
-        D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
-        UINT drawPrimitiveCount = PrimitiveCount;
-        if(ready && (DWORD)PrimitiveType == 8) // Quad list: expand to tris
-        {
-            if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS ||
-               block.stride > 64)
-            {
-                EmuWarning("DrawVertices quad expansion rejected "
-                           "(stride=%lu count=%lu)",
-                           static_cast<unsigned long>(block.stride),
-                           static_cast<unsigned long>(VertexCount));
-                if(lockedVertexData != nullptr)
-                {
-                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
-                }
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-            static BYTE s_VBQuadExpand[EMU_IM_MAXVERTS * 3 / 2 * 64];
-            BYTE* dst = s_VBQuadExpand;
-            static const UINT quadIndices[6] = { 0, 1, 2, 0, 2, 3 };
-            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
-            {
-                for(UINT k = 0; k < 6; ++k)
-                {
-                    memcpy(dst,
-                           source + static_cast<std::size_t>(
-                                        quad * 4 + quadIndices[k]) *
-                                        block.stride,
-                           block.stride);
-                    dst += block.stride;
-                }
-            }
-            drawData = s_VBQuadExpand;
-            drawPrimitiveType = D3DPT_TRIANGLELIST;
-            drawPrimitiveCount = VertexCount / 2;
-        }
-        else if(ready)
-        {
-            drawData = source;
-        }
-
-        if(drawData != nullptr)
-        {
-            cxbx::d3d8::HostBackendDrawUP(
-                drawPrimitiveType, drawPrimitiveCount, drawData,
-                block.stride, block.diffuseOffset, block.texCoordOffset,
-                block.texCoordSets, 0xFFFFFFFFu, 0xFFFFFFFFu, block.spriteSizeOffset);
-            EmuD3DDrawPost();
-        }
-        else
-        {
-            static LONG dropWarned = 0;
-            if(InterlockedIncrement(&dropWarned) <= 5)
-            {
-                EmuWarning("DrawVertices dropped under the Vulkan render "
-                           "path (unreadable vertex range)");
-            }
-        }
-
-        if(lockedVertexData != nullptr)
-        {
-            EmuVshUnlockVertexBuffer(lockedVertexBuffer);
-        }
+        SubmitDrawVertices(PrimitiveType, PCPrimitiveType, PrimitiveCount, VertexCount, StartVertex);
         EmuSwapFS(); // XBox FS
         return;
     }
@@ -19594,6 +19607,150 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_DrawIndexedVertices
 // ******************************************************************
+// Keep native buffer lifetimes entirely within host FS.
+static void SubmitDrawIndexedVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL::D3DPRIMITIVETYPE PCPrimitiveType,
+                                      UINT PrimitiveCount, UINT VertexCount, const WORD* pIndexData)
+{
+    using namespace XTL;
+    // Indexed draws under the Vulkan render path: pull the current
+    // stream-0 and index-buffer bytes and hand the staging blocks to
+    // the backend, mirroring DrawVerticesUP. An XYZRHW FVF is already
+    // screen space; a fixed-function XYZ FVF is transformed first.
+    if(g_EmuCurrentVertexShaderIsCustom ||
+       (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
+    {
+        EmuD3DReportRefusedDraw("DrawIndexedVertices under the Vulkan render path",
+                                EmuD3DFixedFunctionRefusal(), g_EmuCurrentFvf,
+                                (DWORD)PrimitiveType, VertexCount);
+        return;
+    }
+    const XTL::VshCpuDeviceState::StreamBinding streamBinding =
+        XTL::VshCpuDeviceState::Stream(0);
+    const XTL::VshCpuDeviceState::IndexBinding indexBinding =
+        XTL::VshCpuDeviceState::IndexBuffer();
+    if(streamBinding.resource == nullptr || streamBinding.stride == 0)
+    {
+        static LONG bindWarned = 0;
+        if(InterlockedIncrement(&bindWarned) <= 5)
+        {
+            EmuWarning("DrawIndexedVertices under the Vulkan render path "
+                       "requires a bound stream-0 vertex buffer");
+        }
+        return;
+    }
+
+    const DrawVertexBytes vertices(streamBinding.resource);
+    if(!vertices.data)
+    {
+        EmuWarning("DrawIndexedVertices could not lock stream 0 under the Vulkan render path");
+        return;
+    }
+    const BYTE* vertexBytes = vertices.data;
+    const UINT vertexByteSize = vertices.size;
+
+    EmuD3DIndexBytes indexBytes;
+    bool ready = indexBytes.AcquireDraw(indexBinding.resource, pIndexData, VertexCount);
+
+    // Quad list: expand each quad's four indices to two triangles.
+    static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
+    const WORD* drawIndices = nullptr;
+    UINT indexCount = VertexCount;
+    UINT drawPrimitiveCount = PrimitiveCount;
+    D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
+    if(ready && (DWORD)PrimitiveType == 8)
+    {
+        if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
+        {
+            ready = false;
+        }
+        else
+        {
+            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
+            {
+                static const WORD quadOrder[6] = { 0, 1, 2, 0, 2, 3 };
+                for(UINT k = 0; k < 6; ++k)
+                {
+                    s_IndexQuadExpand[quad * 6 + k] = reinterpret_cast<const WORD*>(
+                        indexBytes.data)[quad * 4 + quadOrder[k]];
+                }
+            }
+            drawIndices = s_IndexQuadExpand;
+            indexCount = VertexCount / 4 * 6;
+            drawPrimitiveCount = VertexCount / 2;
+            drawPrimitiveType = D3DPT_TRIANGLELIST;
+        }
+    }
+    else if(ready)
+    {
+        drawIndices =
+            reinterpret_cast<const WORD*>(indexBytes.data);
+    }
+
+    unsigned int drawVertexCount = 0;
+    if(ready)
+    {
+        WORD maxIndex = 0;
+        for(UINT i = 0; i < indexCount; ++i)
+        {
+            if(drawIndices[i] > maxIndex)
+            {
+                maxIndex = drawIndices[i];
+            }
+        }
+        const UINT capacity = vertexByteSize / streamBinding.stride;
+        if(indexBinding.baseVertex < capacity && maxIndex < capacity - indexBinding.baseVertex)
+        {
+            drawVertexCount = indexBinding.baseVertex + maxIndex + 1;
+        }
+        else
+        {
+            ready = false;
+        }
+    }
+
+    // The vertices as the backend takes them: the buffer as it stands
+    // from its start (the SetIndices base vertex offsets the indices),
+    // or the indexed span transformed into its own block.
+    EmuD3DDrawBlock block;
+    if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
+    {
+        ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
+    }
+    int drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
+    if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+    {
+        if(EmuD3DTransformFixedFunction(
+               "DrawIndexedVertices under the Vulkan render path",
+               vertexBytes, streamBinding.stride, drawVertexCount, block))
+        {
+            drawVertexOffset = 0;
+        }
+        else
+        {
+            return;
+        }
+    }
+
+    if(ready)
+    {
+        cxbx::d3d8::HostBackendDrawIndexed(
+            drawPrimitiveType, drawPrimitiveCount, block.data,
+            drawVertexCount, block.stride, block.diffuseOffset,
+            block.texCoordOffset, drawIndices, indexCount,
+            drawVertexOffset, block.texCoordSets, 0xFFFFFFFFu);
+        EmuD3DDrawPost();
+    }
+    else
+    {
+        static LONG dropWarned = 0;
+        if(InterlockedIncrement(&dropWarned) <= 5)
+        {
+            EmuWarning("DrawIndexedVertices dropped under the Vulkan "
+                       "render path (unreadable index or vertex range)");
+        }
+    }
+}
+
 VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
     X_D3DPRIMITIVETYPE PrimitiveType,
     UINT VertexCount,
@@ -19673,178 +19830,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
 
     if(cxbx::d3d8::HostBackendRenders())
     {
-        // Indexed draws under the Vulkan render path: pull the current
-        // stream-0 and index-buffer bytes and hand the staging blocks to
-        // the backend, mirroring DrawVerticesUP. An XYZRHW FVF is already
-        // screen space; a fixed-function XYZ FVF is transformed first.
-        if(g_EmuCurrentVertexShaderIsCustom ||
-           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
-        {
-            EmuD3DReportRefusedDraw("DrawIndexedVertices under the Vulkan render path",
-                                    EmuD3DFixedFunctionRefusal(), g_EmuCurrentFvf,
-                                    (DWORD)PrimitiveType, VertexCount);
-            EmuSwapFS(); // XBox FS
-            return;
-        }
-        const XTL::VshCpuDeviceState::StreamBinding streamBinding =
-            XTL::VshCpuDeviceState::Stream(0);
-        const XTL::VshCpuDeviceState::IndexBinding indexBinding =
-            XTL::VshCpuDeviceState::IndexBuffer();
-        if(streamBinding.resource == nullptr || streamBinding.stride == 0)
-        {
-            static LONG bindWarned = 0;
-            if(InterlockedIncrement(&bindWarned) <= 5)
-            {
-                EmuWarning("DrawIndexedVertices under the Vulkan render path "
-                           "requires a bound stream-0 vertex buffer");
-            }
-            EmuSwapFS(); // XBox FS
-            return;
-        }
-
-        const EmuRegisteredVertexBuffer* registration =
-            EmuFindRegisteredVertexBuffer(streamBinding.resource);
-        const BYTE* vertexBytes = nullptr;
-        UINT vertexByteSize = 0;
-        XTL::IDirect3DVertexBuffer8* lockedVertexBuffer = nullptr;
-        BYTE* lockedVertexData = nullptr;
-        if(registration != nullptr && registration->guestData != nullptr &&
-           EmuD3DIsReadableRange(registration->guestData,
-                                 registration->byteSize))
-        {
-            vertexBytes = registration->guestData;
-            vertexByteSize = registration->byteSize;
-        }
-        else
-        {
-            UINT lockSize = 0;
-            if(FAILED(EmuVshLockVertexBuffer(streamBinding.resource,
-                                             &lockedVertexData, &lockSize)))
-            {
-                EmuWarning("DrawIndexedVertices could not lock stream 0 "
-                           "under the Vulkan render path");
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-            lockedVertexBuffer = streamBinding.resource->EmuVertexBuffer8;
-            vertexBytes = lockedVertexData;
-            vertexByteSize = lockSize;
-        }
-
-        EmuD3DIndexBytes indexBytes;
-        bool ready = indexBytes.AcquireDraw(indexBinding.resource, pIndexData, VertexCount);
-
-        // Quad list: expand each quad's four indices to two triangles.
-        static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
-        const WORD* drawIndices = nullptr;
-        UINT indexCount = VertexCount;
-        UINT drawPrimitiveCount = PrimitiveCount;
-        D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
-        if(ready && (DWORD)PrimitiveType == 8)
-        {
-            if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
-            {
-                ready = false;
-            }
-            else
-            {
-                for(UINT quad = 0; quad < VertexCount / 4; ++quad)
-                {
-                    static const WORD quadOrder[6] = { 0, 1, 2, 0, 2, 3 };
-                    for(UINT k = 0; k < 6; ++k)
-                    {
-                        s_IndexQuadExpand[quad * 6 + k] = reinterpret_cast<const WORD*>(
-                            indexBytes.data)[quad * 4 + quadOrder[k]];
-                    }
-                }
-                drawIndices = s_IndexQuadExpand;
-                indexCount = VertexCount / 4 * 6;
-                drawPrimitiveCount = VertexCount / 2;
-                drawPrimitiveType = D3DPT_TRIANGLELIST;
-            }
-        }
-        else if(ready)
-        {
-            drawIndices =
-                reinterpret_cast<const WORD*>(indexBytes.data);
-        }
-
-        unsigned int drawVertexCount = 0;
-        if(ready)
-        {
-            WORD maxIndex = 0;
-            for(UINT i = 0; i < indexCount; ++i)
-            {
-                if(drawIndices[i] > maxIndex)
-                {
-                    maxIndex = drawIndices[i];
-                }
-            }
-            const unsigned int spanVertexCount =
-                indexBinding.baseVertex + maxIndex + 1;
-            if(spanVertexCount <= vertexByteSize / streamBinding.stride)
-            {
-                drawVertexCount = spanVertexCount;
-            }
-            else
-            {
-                ready = false;
-            }
-        }
-
-        // The vertices as the backend takes them: the buffer as it stands
-        // from its start (the SetIndices base vertex offsets the indices),
-        // or the indexed span transformed into its own block.
-        EmuD3DDrawBlock block;
-        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
-        {
-            ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
-        }
-        int drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
-        if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
-        {
-            if(EmuD3DTransformFixedFunction(
-                   "DrawIndexedVertices under the Vulkan render path",
-                   vertexBytes, streamBinding.stride, drawVertexCount, block))
-            {
-                drawVertexOffset = 0;
-            }
-            else
-            {
-                if(lockedVertexData != nullptr)
-                {
-                    EmuVshUnlockVertexBuffer(lockedVertexBuffer);
-                }
-                indexBytes.Release();
-                EmuSwapFS(); // XBox FS
-                return;
-            }
-        }
-
-        if(ready)
-        {
-            cxbx::d3d8::HostBackendDrawIndexed(
-                drawPrimitiveType, drawPrimitiveCount, block.data,
-                drawVertexCount, block.stride, block.diffuseOffset,
-                block.texCoordOffset, drawIndices, indexCount,
-                drawVertexOffset, block.texCoordSets, 0xFFFFFFFFu);
-            EmuD3DDrawPost();
-        }
-        else
-        {
-            static LONG dropWarned = 0;
-            if(InterlockedIncrement(&dropWarned) <= 5)
-            {
-                EmuWarning("DrawIndexedVertices dropped under the Vulkan "
-                           "render path (unreadable index or vertex range)");
-            }
-        }
-
-        if(lockedVertexData != nullptr)
-        {
-            EmuVshUnlockVertexBuffer(lockedVertexBuffer);
-        }
-        indexBytes.Release();
+        SubmitDrawIndexedVertices(PrimitiveType, PCPrimitiveType, PrimitiveCount, VertexCount, pIndexData);
         EmuSwapFS(); // XBox FS
         return;
     }
