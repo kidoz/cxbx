@@ -1,10 +1,17 @@
 #include "emulation_runtime.h"
 #include "file_handles.h"
 
-#include <mutex>
-#include <set>
+#include "guest_memory_range.h"
+
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
+
+namespace NtDll
+{
+#include "ntdll_emulation.h"
+}
 
 namespace
 {
@@ -103,27 +110,103 @@ bool EmuResolveSystemDirectory(char* relative, std::size_t capacity)
     return true;
 }
 
-static std::mutex g_EmuUnbufferedFileHandlesMutex;
-static std::set<HANDLE> g_EmuUnbufferedFileHandles;
-
-bool EmuIsUnbufferedFileHandle(HANDLE Handle)
+namespace
 {
-    const std::lock_guard<std::mutex> Lock(g_EmuUnbufferedFileHandlesMutex);
-    return g_EmuUnbufferedFileHandles.find(Handle) !=
-           g_EmuUnbufferedFileHandles.end();
+struct FileState
+{
+    bool unbuffered = false;
+    std::shared_ptr<EmuDirectoryCursor> cursor;
+};
+
+// Publish duplicates and retire closed handle numbers under the same lock.
+// Directory I/O happens after releasing this lock.
+std::mutex fileHandlesMutex;
+std::map<HANDLE, FileState> fileHandles;
+} // namespace
+
+bool EmuIsUnbufferedFileHandle(HANDLE handle)
+{
+    const std::lock_guard lock(fileHandlesMutex);
+    const auto found = fileHandles.find(handle);
+    return found != fileHandles.end() && found->second.unbuffered;
 }
 
-void EmuSetUnbufferedFileHandle(HANDLE Handle, bool IsUnbuffered)
+void EmuRecordFileOpen(HANDLE handle, bool unbuffered)
 {
-    const std::lock_guard<std::mutex> Lock(g_EmuUnbufferedFileHandlesMutex);
-    if(IsUnbuffered)
+    const std::lock_guard lock(fileHandlesMutex);
+    if(unbuffered)
     {
-        g_EmuUnbufferedFileHandles.insert(Handle);
+        fileHandles[handle] = FileState{ true, nullptr };
     }
     else
     {
-        g_EmuUnbufferedFileHandles.erase(Handle);
+        fileHandles.erase(handle);
     }
+}
+
+std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle)
+{
+    const std::lock_guard lock(fileHandlesMutex);
+    auto& cursor = fileHandles[handle].cursor;
+    if(!cursor)
+    {
+        cursor = std::make_shared<EmuDirectoryCursor>();
+    }
+    return cursor;
+}
+
+NTSTATUS EmuCloseHostHandle(HANDLE handle)
+{
+    const std::lock_guard lock(fileHandlesMutex);
+    const NTSTATUS status = NtDll::NtClose(handle);
+    if(status == 0)
+    {
+        fileHandles.erase(handle);
+    }
+    return status;
+}
+
+NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options)
+{
+    const std::lock_guard lock(fileHandlesMutex);
+    // The guest supplies no desired access mask. Preserve the source rights.
+    const NTSTATUS status = NtDll::NtDuplicateObject(GetCurrentProcess(), source, GetCurrentProcess(),
+                                                     target, 0, 0, options | DUPLICATE_SAME_ACCESS);
+    if(options & DUPLICATE_CLOSE_SOURCE)
+    {
+        // The source is closed even when duplication fails. Transfer its
+        // existing state without allocating a new cursor or map node.
+        auto node = fileHandles.extract(source);
+        if(status == 0 && target && !node.empty())
+        {
+            node.key() = *target;
+            fileHandles.insert(std::move(node));
+        }
+        return status;
+    }
+    if(status != 0 || !target || GetFileType(*target) != FILE_TYPE_DISK)
+    {
+        return status;
+    }
+
+    // Duplication can precede the very first enumeration. Associate both
+    // handles before either can advance the shared host cursor.
+    try
+    {
+        auto& state = fileHandles[source];
+        if(!state.cursor)
+        {
+            state.cursor = std::make_shared<EmuDirectoryCursor>();
+        }
+        fileHandles[*target] = state;
+    }
+    catch(const std::bad_alloc&)
+    {
+        NtDll::NtClose(*target);
+        *target = nullptr;
+        return EmuStatusInsufficientResources;
+    }
+    return status;
 }
 
 static bool EmuPathIsWithinRoot(const char* Path, DWORD PathLength, const char* Root, DWORD RootLength)

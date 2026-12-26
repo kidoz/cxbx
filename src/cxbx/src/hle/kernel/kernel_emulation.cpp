@@ -10003,16 +10003,12 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     // ******************************************************************
     else
     {
-        ret = NtDll::NtClose(Handle);
+        ret = EmuCloseHostHandle(Handle);
         if(EmuFileIoTraceEnabled())
         {
             printf("FIO| close tid=0x%lX handle=0x%lX status=0x%08lX\n",
                    GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(Handle)),
                    static_cast<uint32>(ret));
-        }
-        if(ret == STATUS_SUCCESS)
-        {
-            EmuSetUnbufferedFileHandle(Handle, false);
         }
     }
 
@@ -10469,7 +10465,7 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
 
     if(ret == STATUS_SUCCESS && FileHandle != NULL)
     {
-        EmuSetUnbufferedFileHandle(
+        EmuRecordFileOpen(
             *FileHandle,
             (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
     }
@@ -10519,7 +10515,7 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
 
                     if(ret == STATUS_SUCCESS && FileHandle != NULL)
                     {
-                        EmuSetUnbufferedFileHandle(
+                        EmuRecordFileOpen(
                             *FileHandle,
                             (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
                     }
@@ -10942,23 +10938,10 @@ XBSYSAPI EXPORTNUM(197) NTSTATUS NTAPI xboxkrnl::NtDuplicateObject(
     // ******************************************************************
     // * redirect to Win2k/XP
     // ******************************************************************
-    NTSTATUS ret = NtDll::NtDuplicateObject(
-        GetCurrentProcess(),
-        SourceHandle,
-        GetCurrentProcess(),
-        TargetHandle,
-        // The Xbox ABI supplies no desired access mask. A zero mask on
-        // Windows would leave even a duplicate of the current thread unusable.
-        0, 0, Options | DUPLICATE_SAME_ACCESS);
+    NTSTATUS ret = EmuDuplicateHostHandle(SourceHandle, TargetHandle, Options);
 
     if(ret != STATUS_SUCCESS)
         printf("*Warning* Object was not duplicated\n");
-
-    if(ret == STATUS_SUCCESS && TargetHandle != NULL)
-    {
-        EmuSetUnbufferedFileHandle(
-            *TargetHandle, EmuIsUnbufferedFileHandle(SourceHandle));
-    }
 
     if(EmuFileIoTraceEnabled())
     {
@@ -11083,6 +11066,106 @@ extern "C" NTSTATUS NTAPI EmuNtProtectVirtualMemory(
     return ret;
 }
 
+// Release all cursor and scratch storage references in host FS, before
+// signaling the guest or allowing an I/O completion to run.
+static NTSTATUS ReadDirectoryEntry(HANDLE FileHandle, NtDll::UNICODE_STRING& NtFileMask,
+                                   BOOLEAN restart, xboxkrnl::FILE_DIRECTORY_INFORMATION* FileInformation,
+                                   ULONG Length, ULONG& written, char (&name)[MAX_PATH * MB_LEN_MAX + 1])
+{
+    constexpr ULONG headerBytes = offsetof(xboxkrnl::FILE_DIRECTORY_INFORMATION, FileName);
+    constexpr ULONG capacity = headerBytes + MAX_PATH * sizeof(wchar_t);
+    std::shared_ptr<EmuDirectoryCursor> cursor;
+    try
+    {
+        cursor = EmuDirectoryCursorForHandle(FileHandle);
+    }
+    catch(const std::bad_alloc&)
+    {
+        return EmuStatusInsufficientResources;
+    }
+    const std::lock_guard lock(cursor->mutex);
+    if(restart)
+    {
+        cursor->pending.reset();
+    }
+    // A native read advances the cursor even if the converted name is too
+    // large. Retry that same entry until the guest can accept it.
+    auto storage = std::move(cursor->pending);
+    const bool cached = storage != nullptr;
+    HANDLE completion = nullptr;
+    if(!cached)
+    {
+        storage.reset(new(std::nothrow) BYTE[capacity]{});
+        if(!storage)
+        {
+            return EmuStatusInsufficientResources;
+        }
+        completion = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        if(!completion)
+        {
+            return EmuStatusInsufficientResources;
+        }
+    }
+    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage.get());
+    NTSTATUS ret = STATUS_SUCCESS;
+    for(;;)
+    {
+        if(!cached)
+        {
+            NtDll::IO_STATUS_BLOCK hostStatus{};
+            // Request one entry so the host cursor never skips the rest of a batch.
+            ret = NtDll::NtQueryDirectoryFile(
+                FileHandle, completion, nullptr, nullptr, &hostStatus, entry, capacity,
+                NtDll::FileDirectoryInformation, TRUE, &NtFileMask, restart);
+            restart = FALSE;
+            if(ret == STATUS_PENDING)
+            {
+                ret = NtDll::NtWaitForSingleObject(completion, FALSE, nullptr);
+                if(ret == STATUS_SUCCESS)
+                {
+                    ret = hostStatus.Status;
+                }
+            }
+            if(ret != STATUS_SUCCESS)
+            {
+                break;
+            }
+        }
+        if(entry->FileNameLength >= MAX_PATH * sizeof(wchar_t))
+        {
+            ret = EmuStatusObjectNameInvalid;
+            break;
+        }
+        entry->FileName[entry->FileNameLength / sizeof(wchar_t)] = L'\0';
+        const auto bytes = wcstombs(name, entry->FileName, sizeof(name));
+        if(bytes >= sizeof(name))
+        {
+            ret = EmuStatusObjectNameInvalid;
+            break;
+        }
+        if(!cached && (strcmp(name, ".") == 0 || strcmp(name, "..") == 0))
+        {
+            continue;
+        }
+        if(bytes > Length - headerBytes)
+        {
+            cursor->pending = std::move(storage);
+            ret = EmuStatusBufferTooSmall;
+            break;
+        }
+        written = headerBytes + static_cast<ULONG>(bytes);
+        memcpy(FileInformation, entry, headerBytes);
+        FileInformation->FileNameLength = static_cast<ULONG>(bytes);
+        memcpy(FileInformation->FileName, name, bytes + (written < Length ? 1 : 0));
+        break;
+    }
+    if(completion)
+    {
+        CloseHandle(completion);
+    }
+    return ret;
+}
+
 // ******************************************************************
 // * 0x00CF - NtQueryDirectoryFile
 // ******************************************************************
@@ -11173,77 +11256,9 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
         return EmuStatusBufferTooSmall;
     }
 
-    // Only signal the guest after conversion. A pending host read must
-    // complete before its scratch buffer can be inspected or released.
-    HANDLE completion = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    if(!completion)
-    {
-        EmuSwapFS();
-        return EmuStatusInsufficientResources;
-    }
-    // A pending directory read needs backing outside the guest thread stack.
-    constexpr ULONG capacity = headerBytes + MAX_PATH * sizeof(wchar_t);
-    std::unique_ptr<BYTE[]> storage(new(std::nothrow) BYTE[capacity]{});
-    if(!storage)
-    {
-        CloseHandle(completion);
-        EmuSwapFS();
-        return EmuStatusInsufficientResources;
-    }
-    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage.get());
     char name[MAX_PATH * MB_LEN_MAX + 1]{};
     ULONG written = 0;
-    BOOLEAN restart = RestartScan;
-    for(;;)
-    {
-        NtDll::IO_STATUS_BLOCK hostStatus{};
-        // Request one entry so the host cursor never skips the rest of a batch.
-        ret = NtDll::NtQueryDirectoryFile(
-            FileHandle, completion, nullptr, nullptr, &hostStatus, entry, capacity,
-            static_cast<NtDll::FILE_INFORMATION_CLASS>(FileInformationClass), TRUE, &NtFileMask, restart);
-        restart = FALSE;
-        if(ret == STATUS_PENDING)
-        {
-            ret = NtDll::NtWaitForSingleObject(completion, FALSE, nullptr);
-            if(ret == STATUS_SUCCESS)
-            {
-                ret = hostStatus.Status;
-            }
-        }
-        if(ret != STATUS_SUCCESS)
-        {
-            break;
-        }
-
-        if(entry->FileNameLength >= MAX_PATH * sizeof(wchar_t))
-        {
-            ret = EmuStatusObjectNameInvalid;
-            break;
-        }
-        entry->FileName[entry->FileNameLength / sizeof(wchar_t)] = L'\0';
-        const auto bytes = wcstombs(name, entry->FileName, sizeof(name));
-        if(bytes >= sizeof(name))
-        {
-            ret = EmuStatusObjectNameInvalid;
-            break;
-        }
-        if(strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-        {
-            continue;
-        }
-        if(bytes > Length - headerBytes)
-        {
-            ret = EmuStatusBufferTooSmall;
-            break;
-        }
-        written = headerBytes + static_cast<ULONG>(bytes);
-        memcpy(FileInformation, entry, headerBytes);
-        FileInformation->FileNameLength = static_cast<ULONG>(bytes);
-        memcpy(FileInformation->FileName, name, bytes + (written < Length ? 1 : 0));
-        break;
-    }
-    storage.reset();
-    CloseHandle(completion);
+    ret = ReadDirectoryEntry(FileHandle, NtFileMask, RestartScan, FileInformation, Length, written, name);
     EmuFinishFileIo(IoStatusBlock, ret, written, Event, ApcRoutine, ApcContext);
 
     if(EmuFileIoTraceEnabled())

@@ -2,6 +2,8 @@
 
 #include "guest_file_path.h"
 #include <windows.h>
+#include <memory>
+#include <mutex>
 
 // NtClose accepts guest object pointers above the physical map base.
 // Keep the boundary and the invalid-handle sentinel distinct.
@@ -11,9 +13,21 @@ inline bool EmuIsGuestObjectHandle(HANDLE handle)
     return value > 0x80000000u && handle != INVALID_HANDLE_VALUE;
 }
 
+// Aliases of an open directory share both its host position and the entry
+// waiting for a large enough guest buffer. Serialize only that directory's reads.
+struct EmuDirectoryCursor
+{
+    std::mutex mutex;
+    std::unique_ptr<BYTE[]> pending;
+};
+
+std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle);
+NTSTATUS EmuCloseHostHandle(HANDLE handle);
+NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options);
+
 // Borrowed drive handles and per-open buffering state for the kernel file APIs.
 bool EmuIsUnbufferedFileHandle(HANDLE handle);
-void EmuSetUnbufferedFileHandle(HANDLE handle, bool unbuffered);
+void EmuRecordFileOpen(HANDLE handle, bool unbuffered);
 bool EmuRootDirectoryIsAllowed(HANDLE root, bool& readOnly);
 HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot root);
 bool EmuInitializePartitions(const char* dataRoot, DWORD titleVersion);

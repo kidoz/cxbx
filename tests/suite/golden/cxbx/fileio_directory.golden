@@ -5,9 +5,13 @@ CHK directory.fixtures PASS
 CHK directory.short_buffer PASS
 CHK directory.complete PASS
 CHK directory.exact_fit PASS
+CHK directory.short_before_restart PASS
 CHK directory.filtered PASS
 CHK directory.event PASS
+CHK directory.repeat_short PASS
+CHK directory.retry PASS
+CHK directory.retry_once PASS
 CHK duplicate.created PASS
 CHK duplicate.shared_offset_after_close PASS
 CHK directory.cleanup PASS
-#result fileio_directory verdict=PASS checks=10 fail=0
+#result fileio_directory verdict=PASS checks=14 fail=0
