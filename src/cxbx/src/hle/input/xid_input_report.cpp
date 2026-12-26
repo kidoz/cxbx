@@ -41,27 +41,25 @@ void BuildXidReport(const HostInput::GamepadState& state,
 
 enum class InjectionMode
 {
-    Unchecked,
     Off,
     Static,
     Sequence,
 };
 
-// Single writer (the USB delivery thread refreshing) with readers on arbitrary
-// threads; the lock serializes whole-report copies so a reader never sees a
-// torn report.
+// Both the delivery thread and a guest MMIO poll may publish reports.
 SRWLOCK g_ReportLock = SRWLOCK_INIT;
 unsigned char g_Reports[HostInput::MaxPorts][EmuXidInputReportSize];
 bool g_ReportsSeeded = false;
 
-// The injection state mirrors EmuXInputInjectState (xapi_emulation.cpp) so one
-// CXBX_INPUT_STATE / CXBX_INPUT_STATE_SEQUENCE setting drives the HLE XInput
-// path and the USB stub gamepad identically. Only the refresh thread touches
-// these, so they need no locking.
-InjectionMode g_InjectionMode = InjectionMode::Unchecked;
-HostInput::GamepadState g_InjectedStatic{};
-HostInput::InjectedGamepadSequence g_InjectedSequence;
-DWORD g_SequenceStartTick = 0;
+struct Injection
+{
+    InjectionMode mode = InjectionMode::Off;
+    HostInput::GamepadState state{};
+    HostInput::InjectedGamepadSequence sequence;
+    DWORD startTick = 0;
+
+    Injection();
+};
 
 void SeedNeutralReportsLocked()
 {
@@ -77,18 +75,18 @@ void SeedNeutralReportsLocked()
     g_ReportsSeeded = true;
 }
 
-void DetectInjectionMode()
+Injection::Injection()
 {
     char sequenceText[16384] = {};
     const DWORD sequenceLength = GetEnvironmentVariableA(
         "CXBX_INPUT_STATE_SEQUENCE", sequenceText, sizeof(sequenceText));
     if(sequenceLength != 0 && sequenceLength < sizeof(sequenceText) &&
-       g_InjectedSequence.Parse(sequenceText))
+       sequence.Parse(sequenceText))
     {
-        g_InjectionMode = InjectionMode::Sequence;
-        g_SequenceStartTick = GetTickCount();
+        mode = InjectionMode::Sequence;
+        startTick = GetTickCount();
         printf("Emu (0x%lX): USB XID timed input injection active (%zu frames).\n",
-               GetCurrentThreadId(), g_InjectedSequence.Size());
+               GetCurrentThreadId(), sequence.Size());
         fflush(stdout);
         return;
     }
@@ -97,37 +95,34 @@ void DetectInjectionMode()
     const DWORD stateLength =
         GetEnvironmentVariableA("CXBX_INPUT_STATE", stateText, sizeof(stateText));
     if(stateLength != 0 && stateLength < sizeof(stateText) &&
-       HostInput::ParseInjectedGamepadState(stateText, g_InjectedStatic))
+       HostInput::ParseInjectedGamepadState(stateText, state))
     {
-        g_InjectionMode = InjectionMode::Static;
+        mode = InjectionMode::Static;
         printf("Emu (0x%lX): USB XID input injection active (wButtons=0x%04X).\n",
-               GetCurrentThreadId(), g_InjectedStatic.buttons);
+               GetCurrentThreadId(), state.buttons);
         fflush(stdout);
+    }
+}
+
+void RefreshReports(unsigned long portCount, bool allowHostPoll)
+{
+    // Construct directly in static storage. No partially parsed frame list or
+    // uninitialized clock is visible to a concurrent first MMIO refresh.
+    static const Injection injection;
+    if(injection.mode == InjectionMode::Off && !allowHostPoll)
+    {
         return;
     }
 
-    g_InjectionMode = InjectionMode::Off;
-}
-} // namespace
-
-extern "C" void EmuXidRefreshInputReports(unsigned long PortCount)
-{
-    if(g_InjectionMode == InjectionMode::Unchecked)
-    {
-        DetectInjectionMode();
-    }
-    if(PortCount > HostInput::MaxPorts)
-    {
-        PortCount = HostInput::MaxPorts;
-    }
-
-    // Only Poll() ports the backend reports connected: XInputGetState on a
-    // DISCONNECTED port re-enumerates devices and is slow enough that calling
-    // it 125 times per second starves the whole process. The connection
-    // snapshot probes disconnected ports at most once per second.
+    HostInput::GamepadState injected = injection.state;
     std::uint32_t connectedMask = 0;
-    if(g_InjectionMode == InjectionMode::Off && HostInput::IsInitialized())
+    if(injection.mode == InjectionMode::Sequence)
     {
+        injected = injection.sequence.StateAt(GetTickCount() - injection.startTick);
+    }
+    else if(injection.mode == InjectionMode::Off && HostInput::IsInitialized())
+    {
+        // Probing disconnected ports on every USB tick is expensive.
         connectedMask = HostInput::GetConnectionSnapshot(true, false).currentMask;
     }
 
@@ -135,21 +130,16 @@ extern "C" void EmuXidRefreshInputReports(unsigned long PortCount)
     for(std::size_t port = 0; port < HostInput::MaxPorts; ++port)
     {
         HostInput::GamepadState state{};
-        if(port < PortCount)
+        if(port < portCount)
         {
-            if(g_InjectionMode == InjectionMode::Static)
+            if(injection.mode != InjectionMode::Off)
             {
-                state = g_InjectedStatic;
+                state = injected;
             }
-            else if(g_InjectionMode == InjectionMode::Sequence)
-            {
-                state = g_InjectedSequence.StateAt(GetTickCount() -
-                                                   g_SequenceStartTick);
-            }
-            else if((connectedMask & (1u << port)) == 0 ||
+            else if((connectedMask & (1u << port)) != 0 &&
                     !HostInput::Poll(static_cast<std::uint32_t>(port), state))
             {
-                state = HostInput::GamepadState{}; // disconnected: neutral
+                state = {};
             }
         }
         BuildXidReport(state, reports[port]);
@@ -160,46 +150,16 @@ extern "C" void EmuXidRefreshInputReports(unsigned long PortCount)
     g_ReportsSeeded = true;
     ReleaseSRWLockExclusive(&g_ReportLock);
 }
+} // namespace
 
-extern "C" void EmuXidRefreshInjectedReports(unsigned long PortCount)
+extern "C" void EmuXidRefreshInputReports(unsigned long portCount)
 {
-    if(g_InjectionMode == InjectionMode::Unchecked)
-    {
-        DetectInjectionMode();
-    }
-    if(g_InjectionMode != InjectionMode::Sequence &&
-       g_InjectionMode != InjectionMode::Static)
-    {
-        return;
-    }
-    if(PortCount > HostInput::MaxPorts)
-    {
-        PortCount = HostInput::MaxPorts;
-    }
+    RefreshReports(portCount, true);
+}
 
-    unsigned char reports[HostInput::MaxPorts][EmuXidInputReportSize];
-    for(std::size_t port = 0; port < HostInput::MaxPorts; ++port)
-    {
-        HostInput::GamepadState state{};
-        if(port < PortCount)
-        {
-            if(g_InjectionMode == InjectionMode::Static)
-            {
-                state = g_InjectedStatic;
-            }
-            else
-            {
-                state = g_InjectedSequence.StateAt(GetTickCount() -
-                                                   g_SequenceStartTick);
-            }
-        }
-        BuildXidReport(state, reports[port]);
-    }
-
-    AcquireSRWLockExclusive(&g_ReportLock);
-    memcpy(g_Reports, reports, sizeof(g_Reports));
-    g_ReportsSeeded = true;
-    ReleaseSRWLockExclusive(&g_ReportLock);
+extern "C" void EmuXidRefreshInjectedReports(unsigned long portCount)
+{
+    RefreshReports(portCount, false);
 }
 
 extern "C" void EmuXidGetInputReport(unsigned long Port,

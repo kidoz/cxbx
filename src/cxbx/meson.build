@@ -323,12 +323,23 @@ cxbx_guest_tls_win32_dep = declare_dependency(
   dependencies : cxbx_runtime_win32_dep.partial_dependency(link_args : true, links : true),
 )
 
+cxbx_xid_reports = static_library(
+  'cxbx_xid_reports',
+  'src/hle/input/xid_input_report.cpp',
+  include_directories : cxbx_krnl_inc,
+  dependencies : cxbx_host_input_win32_dep,
+)
+cxbx_xid_reports_dep = declare_dependency(
+  link_with : cxbx_xid_reports,
+  include_directories : cxbx_krnl_inc,
+  dependencies : cxbx_host_input_win32_dep,
+)
+
 cxbx_hle_input = static_library(
   'cxbx_hle_input',
   'src/platform/win32/emulation_window_access.cpp',
   'src/platform/win32/host_input_lifecycle.cpp',
   'src/hle/input/dinput_emulation.cpp',
-  'src/hle/input/xid_input_report.cpp',
   dependencies : [
     cxbx_host_input_win32_dep,
     cxbx_platform_win32_dep,
@@ -343,6 +354,7 @@ cxbx_hle_input = static_library(
 cxbx_hle_input_dep = declare_dependency(
   link_whole : cxbx_hle_input,
   dependencies : [
+    cxbx_xid_reports_dep.partial_dependency(links : true),
     cxbx_host_input_win32_dep.partial_dependency(links : true),
     cxbx_runtime_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_platform_win32_dep.partial_dependency(link_args : true, links : true),

@@ -32,6 +32,12 @@ if not build_host_asan
   )
 
   test('host-input-translation', host_input_test)
+  xid_reports_test = executable('xid_reports_test', 'xid_reports.cpp',
+    dependencies : cxbx_xid_reports_dep)
+  test('host-xid-reports', xid_reports_test,
+    env : ['CXBX_INPUT_STATE_SEQUENCE=0@0x12,42', 'CXBX_INPUT_STATE=0x34'])
+  test('host-xid-static', xid_reports_test, args : ['static'],
+    env : ['CXBX_INPUT_STATE_SEQUENCE=invalid', 'CXBX_INPUT_STATE=0x34,42'])
 endif
 
 # The stale-record walk of the vectored exception handler's SEH chain
