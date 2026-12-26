@@ -57,6 +57,8 @@ namespace xboxkrnl
 #include "host_backend.h"
 #include "native_bridge.h"
 #include "resource_registry.h"
+#include "resource_bindings.h"
+#include "indexed_draw.h"
 #include "core/d3d_fixed_function.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
@@ -1962,13 +1964,6 @@ struct EmuRecordedPushBuffer
     std::size_t byteCount = 0;
 };
 
-struct EmuRegisteredVertexBuffer
-{
-    XTL::X_D3DVertexBuffer* resource = nullptr;
-    const BYTE* guestData = nullptr;
-    DWORD byteSize = 0;
-};
-
 struct EmuCreatedIndexBuffer
 {
     XTL::X_D3DIndexBuffer* resource = nullptr;
@@ -1977,7 +1972,8 @@ struct EmuCreatedIndexBuffer
 };
 
 static std::vector<EmuRecordedPushBuffer> g_EmuRecordedPushBuffers;
-static std::vector<EmuRegisteredVertexBuffer> g_EmuRegisteredVertexBuffers;
+static cxbx::d3d8::RegisteredBuffers<XTL::X_D3DVertexBuffer> registeredVertices;
+static cxbx::d3d8::RegisteredBuffers<XTL::X_D3DIndexBuffer> registeredIndices;
 static std::vector<EmuCreatedIndexBuffer> g_EmuCreatedIndexBuffers;
 constexpr std::size_t EMU_RECORDED_DRAW_LIMIT = 256;
 constexpr std::size_t EMU_RECORDED_BYTE_LIMIT = 16 * 1024 * 1024;
@@ -2028,54 +2024,6 @@ static EmuRecordedPushBuffer* EmuFindRecordedPushBuffer(XTL::X_D3DPushBuffer* pu
     return NULL;
 }
 
-static EmuRegisteredVertexBuffer* EmuFindRegisteredVertexBuffer(
-    XTL::X_D3DVertexBuffer* vertexBuffer)
-{
-    for(EmuRegisteredVertexBuffer& registration : g_EmuRegisteredVertexBuffers)
-    {
-        if(registration.resource == vertexBuffer)
-        {
-            return &registration;
-        }
-    }
-    return nullptr;
-}
-
-static void EmuDiscardRegisteredVertexBuffer(XTL::X_D3DVertexBuffer* vertexBuffer)
-{
-    for(std::vector<EmuRegisteredVertexBuffer>::iterator registration =
-            g_EmuRegisteredVertexBuffers.begin();
-        registration != g_EmuRegisteredVertexBuffers.end(); ++registration)
-    {
-        if(registration->resource == vertexBuffer)
-        {
-            g_EmuRegisteredVertexBuffers.erase(registration);
-            return;
-        }
-    }
-}
-
-static void EmuResetRegisteredVertexBuffer(XTL::X_D3DVertexBuffer* vertexBuffer,
-                                           const void* guestData, DWORD byteSize)
-{
-    EmuRegisteredVertexBuffer* registration = EmuFindRegisteredVertexBuffer(vertexBuffer);
-    if(registration != nullptr)
-    {
-        registration->guestData = static_cast<const BYTE*>(guestData);
-        registration->byteSize = byteSize;
-        return;
-    }
-
-    try
-    {
-        g_EmuRegisteredVertexBuffers.push_back(
-            { vertexBuffer, static_cast<const BYTE*>(guestData), byteSize });
-    }
-    catch(...)
-    {
-    }
-}
-
 static EmuCreatedIndexBuffer* EmuFindCreatedIndexBuffer(
     XTL::X_D3DIndexBuffer* indexBuffer)
 {
@@ -2115,66 +2063,6 @@ static void EmuDiscardCreatedIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer)
             g_EmuCreatedIndexBuffers.erase(created);
             return;
         }
-    }
-}
-
-// A registered index buffer keeps its title-owned backing store, as a
-// registered vertex buffer does: the title may fill or reuse the buffer
-// after Register, and the draw reads what is there at draw time.
-struct EmuRegisteredIndexBuffer
-{
-    XTL::X_D3DIndexBuffer* resource = nullptr;
-    const BYTE* guestData = nullptr;
-    DWORD byteSize = 0;
-};
-
-static std::vector<EmuRegisteredIndexBuffer> g_EmuRegisteredIndexBuffers;
-
-static EmuRegisteredIndexBuffer* EmuFindRegisteredIndexBuffer(
-    XTL::X_D3DIndexBuffer* indexBuffer)
-{
-    for(EmuRegisteredIndexBuffer& registration : g_EmuRegisteredIndexBuffers)
-    {
-        if(registration.resource == indexBuffer)
-        {
-            return &registration;
-        }
-    }
-    return nullptr;
-}
-
-static void EmuDiscardRegisteredIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer)
-{
-    for(std::vector<EmuRegisteredIndexBuffer>::iterator registration =
-            g_EmuRegisteredIndexBuffers.begin();
-        registration != g_EmuRegisteredIndexBuffers.end(); ++registration)
-    {
-        if(registration->resource == indexBuffer)
-        {
-            g_EmuRegisteredIndexBuffers.erase(registration);
-            return;
-        }
-    }
-}
-
-static void EmuResetRegisteredIndexBuffer(XTL::X_D3DIndexBuffer* indexBuffer,
-                                          const void* guestData, DWORD byteSize)
-{
-    EmuRegisteredIndexBuffer* registration = EmuFindRegisteredIndexBuffer(indexBuffer);
-    if(registration != nullptr)
-    {
-        registration->guestData = static_cast<const BYTE*>(guestData);
-        registration->byteSize = byteSize;
-        return;
-    }
-
-    try
-    {
-        g_EmuRegisteredIndexBuffers.push_back(
-            { indexBuffer, static_cast<const BYTE*>(guestData), byteSize });
-    }
-    catch(...)
-    {
     }
 }
 
@@ -6888,23 +6776,8 @@ static bool EmuD3DTexTraceEnabled()
     return s_Enabled == 1;
 }
 
-// LINEAR texture metadata serves two purposes: registered resources with guest
-// backing need a fresh upload, while host-created linear textures still need
-// texel-space coordinate normalization when sampled.
-struct EmuLinearTextureRefresh
-{
-    XTL::IDirect3DBaseTexture8* pHostTexture;
-    const BYTE* pGuestData;
-    DWORD dwPitch;
-    DWORD dwWidth;
-    DWORD dwHeight;
-    DWORD dwBPP;
-    bool alphaLuminance;
-    bool shadowMap = false;
-    bool writableMapping = false;
-};
-
-static std::vector<EmuLinearTextureRefresh> g_EmuLinearTextureRefreshes;
+using EmuLinearTextureRefresh = cxbx::d3d8::LinearTextureLayout;
+static cxbx::d3d8::ResourceBindings<XTL::IDirect3DBaseTexture8, EmuLinearTextureRefresh> linearTextures;
 
 static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
                                   const BYTE* pGuestData, DWORD dwPitch,
@@ -6915,18 +6788,9 @@ static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
     {
         return;
     }
-    for(auto& entry : g_EmuLinearTextureRefreshes)
-    {
-        if(entry.pHostTexture == pHostTexture)
-        {
-            entry = { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance, shadowMap };
-            return;
-        }
-    }
-    g_EmuLinearTextureRefreshes.push_back(
-        { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance, shadowMap });
+    const bool inserted = linearTextures.Set(pHostTexture, { pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance, shadowMap });
 
-    if(EmuD3DTexTraceEnabled())
+    if(inserted && EmuD3DTexTraceEnabled())
     {
         printf("TEX| linear-track host=0x%p guest=0x%p pitch=%lu %lux%lu bpp=%lu\n",
                pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP);
@@ -6934,36 +6798,10 @@ static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
     }
 }
 
-static void EmuDiscardLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture)
-{
-    for(auto it = g_EmuLinearTextureRefreshes.begin();
-        it != g_EmuLinearTextureRefreshes.end(); ++it)
-    {
-        if(it->pHostTexture == pHostTexture)
-        {
-            g_EmuLinearTextureRefreshes.erase(it);
-            return;
-        }
-    }
-}
-
-// Device-created linear textures have no guest block. Their level-zero
-// mapping points directly into the host texture's CPU storage.
-static EmuLinearTextureRefresh* EmuLinearTextureLayout(
-    XTL::IDirect3DBaseTexture8* pHostTexture)
-{
-    for(auto& entry : g_EmuLinearTextureRefreshes)
-    {
-        if(entry.pHostTexture == pHostTexture)
-            return &entry;
-    }
-    return nullptr;
-}
-
 static const EmuLinearTextureRefresh* EmuLinearTrackedEntry(
     XTL::IDirect3DBaseTexture8* pHostTexture)
 {
-    const auto* entry = EmuLinearTextureLayout(pHostTexture);
+    const auto* entry = linearTextures.Find(pHostTexture);
     if(!entry || !entry->pGuestData ||
        !EmuD3DIsReadableRange(entry->pGuestData,
                               static_cast<std::size_t>(entry->dwPitch) * entry->dwHeight))
@@ -8261,14 +8099,9 @@ static void EmuRefreshLinearTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
         return;
     }
 
-    for(size_t i = 0; i < g_EmuLinearTextureRefreshes.size(); i++)
+    if(const auto* binding = linearTextures.Find(pBaseTexture))
     {
-        const EmuLinearTextureRefresh& entry = g_EmuLinearTextureRefreshes[i];
-        if(entry.pHostTexture != pBaseTexture)
-        {
-            continue;
-        }
-
+        const auto& entry = *binding;
         if(entry.pGuestData != nullptr &&
            !IsBadReadPtr(entry.pGuestData,
                          (size_t)entry.dwPitch * entry.dwHeight))
@@ -8311,7 +8144,7 @@ static void EmuConfigureLinearTextureCoordinates(
         return;
     }
 
-    const auto* linearTexture = EmuLinearTextureLayout(baseTexture);
+    const auto* linearTexture = linearTextures.Find(baseTexture);
     // Shadow coordinates are scaled after projection by the fragment shader.
     if(linearTexture && linearTexture->shadowMap)
     {
@@ -9437,7 +9270,7 @@ static void EmuFlushBoundHostTextureLocks()
         // A guest can bind once and keep writing through a level-zero
         // mapping across draws. Let the backend compare the live pixels
         // with its snapshot before sampling the device-created texture.
-        const auto* linear = EmuLinearTextureLayout(texture);
+        const auto* linear = linearTextures.Find(texture);
         if(linear && !linear->pGuestData && linear->writableMapping)
         {
             EmuVulkanStageTextureUpload(stage, texture, g_EmuBoundGuestTextures[stage]);
@@ -10147,7 +9980,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 sampling.depth = cxbx::d3d8::ShadowDepth::D24;
             }
             // The CPU vertex path handles registered images with guest backing.
-            const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
+            const auto* linear = linearTextures.Find(pBaseTexture8);
             sampling.texelCoordinates = linear && linear->shadowMap;
             if(!cxbx::d3d8::HostBackendSetDepthStageTexture(Stage, pGuestKey, sampling))
             {
@@ -10192,7 +10025,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     }
     XTL::D3DLOCKED_RECT locked = {};
 
-    const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
+    const auto* linear = linearTextures.Find(pBaseTexture8);
     // Keep byte texels intact for locks. P8 colors depend on the palette
     // bound to this stage, so expand the indices only at upload time.
     const auto upload = [&](const void* pixels, UINT pitch, UINT width, UINT height, UINT format)
@@ -11878,21 +11711,21 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     // Registered Xbox vertex buffers retain their title-owned UMA
                     // backing store. Preserve that source separately from the host
                     // D3D copy so CPU vertex-shader draws observe later guest writes.
-                    EmuResetRegisteredVertexBuffer(pVertexBuffer, vertexData, dwSize);
+                    registeredVertices.Register(pVertexBuffer, vertexData, dwSize);
 
                     // The allocation tracker supplies an upper bound, often
                     // the entire remaining arena. A copy per mesh exhausts
                     // the 32-bit address space. Locks and draw paths validate
                     // the live registration before consuming its bytes.
                     if(cxbx::d3d8::HostBackendRenders() &&
-                       EmuFindRegisteredVertexBuffer(pVertexBuffer) != nullptr &&
+                       registeredVertices.Find(pVertexBuffer) != nullptr &&
                        EmuD3DIsReadableRange(vertexData, dwSize))
                     {
                         pResource->EmuVertexBuffer8 = static_cast<IDirect3DVertexBuffer8*>(
                             cxbx::d3d8::native::CreateRegisteredVertexBuffer(g_pNativeDevice, dwSize));
                         if(pResource->EmuVertexBuffer8 == nullptr)
                         {
-                            EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
+                            registeredVertices.Forget(pVertexBuffer);
                             return D3DERR_OUTOFVIDEOMEMORY;
                         }
                         pResource->Data = dwHostDataAddress;
@@ -11914,7 +11747,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                    dwSize, hRet);
                         pResource->EmuVertexBuffer8 = 0;
                         pResource->Data = 0;
-                        EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
+                        registeredVertices.Forget(pVertexBuffer);
                         break;
                     }
 
@@ -11925,7 +11758,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     if(FAILED(hRet) || pData == 0)
                     {
                         EmuWarning("EmuIDirect3DResource8_Register: VertexBuffer Lock failed -- resource left unbacked");
-                        EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
+                        registeredVertices.Forget(pVertexBuffer);
                         break;
                     }
 
@@ -11939,7 +11772,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->EmuVertexBuffer8->Unlock();
                         pResource->EmuVertexBuffer8 = 0;
                         pResource->Data = 0;
-                        EmuDiscardRegisteredVertexBuffer(pVertexBuffer);
+                        registeredVertices.Forget(pVertexBuffer);
                         break;
                     }
 
@@ -11979,7 +11812,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                 // A draw reads the registered backing store as it stands at
                 // draw time; the container below is only a copy of it.
-                EmuResetRegisteredIndexBuffer(pIndexBuffer, pBase, dwSize);
+                registeredIndices.Register(pIndexBuffer, pBase, dwSize);
 
                 // ******************************************************************
                 // * Create the index buffer
@@ -12020,7 +11853,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->EmuIndexBuffer8->Release();
                         pResource->EmuIndexBuffer8 = 0;
                         pResource->Data = 0;
-                        EmuDiscardRegisteredIndexBuffer(pIndexBuffer);
+                        registeredIndices.Forget(pIndexBuffer);
                         break;
                     }
 
@@ -12030,7 +11863,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->EmuIndexBuffer8->Unlock();
                         pResource->EmuIndexBuffer8 = 0;
                         pResource->Data = 0;
-                        EmuDiscardRegisteredIndexBuffer(pIndexBuffer);
+                        registeredIndices.Forget(pIndexBuffer);
                         break;
                     }
 
@@ -13052,7 +12885,7 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
 #endif
             if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_VERTEXBUFFER)
             {
-                EmuDiscardRegisteredVertexBuffer(static_cast<X_D3DVertexBuffer*>(pThis));
+                registeredVertices.Forget(static_cast<X_D3DVertexBuffer*>(pThis));
                 // Resource-lifetime parity for the buffer container: drop it
                 // by the GUEST wrapper identity (slice C) and by the host
                 // pointer, so neither can be recycled into an alias.
@@ -13062,13 +12895,13 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
             else if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_INDEXBUFFER)
             {
                 EmuDiscardCreatedIndexBuffer(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
-                EmuDiscardRegisteredIndexBuffer(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
+                registeredIndices.Forget(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
                 EmuNativeBufferForgetGuest(pThis);
                 EmuNativeBufferForget(pResource8);
             }
             EmuDiscardSwizzledTexture(
                 reinterpret_cast<IDirect3DBaseTexture8*>(pResource8));
-            EmuDiscardLinearTexture(
+            linearTextures.Forget(
                 reinterpret_cast<IDirect3DBaseTexture8*>(pResource8));
             // Resource-lifetime parity: the guest resource is dying, and
             // the backend's texture cache is keyed by the guest resource
@@ -13782,7 +13615,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                 if(SUCCEEDED(hRet) && pLink && pLink->dwLevel == 0 &&
                    (NewFlags & D3DLOCK_READONLY) == 0)
                 {
-                    if(auto* linear = EmuLinearTextureLayout(pLink->pHostTexture))
+                    if(auto* linear = linearTextures.Find(pLink->pHostTexture))
                     {
                         linear->writableMapping = true;
                     }
@@ -14043,7 +13876,7 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
     // Created linear textures already have stable CPU storage. A title can
     // keep writing through a lock across presents. Re-seeding a second copy
     // from the device on the next lock would erase those writes.
-    auto* linear = EmuLinearTextureLayout(pTexture8);
+    auto* linear = linearTextures.Find(pTexture8);
     const bool createdLinear = linear != nullptr && linear->pGuestData == nullptr;
     if(SUCCEEDED(hRet) && Level == 0 && !readOnly && createdLinear)
     {
@@ -15769,8 +15602,8 @@ static BYTE* EmuRegisteredVertexBufferLockData(XTL::X_D3DVertexBuffer* vertexBuf
     {
         return nullptr;
     }
-    const EmuRegisteredVertexBuffer* registration =
-        EmuFindRegisteredVertexBuffer(vertexBuffer);
+    const auto* registration =
+        registeredVertices.Find(vertexBuffer);
     if(registration == nullptr || registration->guestData == nullptr ||
        !EmuD3DIsReadableRange(registration->guestData,
                               registration->byteSize))
@@ -15842,7 +15675,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
                                     &containerBits))
         {
             *ppbData = containerBits;
-            EmuDiscardRegisteredVertexBuffer(ppVertexBuffer);
+            registeredVertices.Forget(ppVertexBuffer);
             EmuSwapFS(); // XBox FS
             return;
         }
@@ -15873,7 +15706,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
                                         SizeToLock, &containerBits))
             {
                 *ppbData = containerBits;
-                EmuDiscardRegisteredVertexBuffer(ppVertexBuffer);
+                registeredVertices.Forget(ppVertexBuffer);
                 EmuSwapFS(); // XBox FS
                 return;
             }
@@ -15886,7 +15719,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
         // A title that locks a registered buffer is now updating the host D3D
         // copy. Stop preferring its original UMA registration span for CPU
         // vertex-shader draws so those writes remain visible.
-        EmuDiscardRegisteredVertexBuffer(ppVertexBuffer);
+        registeredVertices.Forget(ppVertexBuffer);
     }
 
     EmuSwapFS(); // XBox FS
@@ -15946,7 +15779,7 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
                D3D_OK &&
            lockBits != nullptr)
         {
-            EmuDiscardRegisteredVertexBuffer(ppVertexBuffer);
+            registeredVertices.Forget(ppVertexBuffer);
             EmuSwapFS(); // XBox FS
             return lockBits;
         }
@@ -15957,7 +15790,7 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
     HRESULT hRet = pVertexBuffer8->Lock(0, 0, &pbData, Flags);
     if(SUCCEEDED(hRet))
     {
-        EmuDiscardRegisteredVertexBuffer(ppVertexBuffer);
+        registeredVertices.Forget(ppVertexBuffer);
     }
 
     EmuSwapFS(); // XBox FS
@@ -17629,7 +17462,7 @@ class DrawVertexBytes
   public:
     explicit DrawVertexBytes(XTL::X_D3DVertexBuffer* resource)
     {
-        const auto* registration = EmuFindRegisteredVertexBuffer(resource);
+        const auto* registration = registeredVertices.Find(resource);
         if(registration && registration->guestData &&
            EmuD3DIsReadableRange(registration->guestData, registration->byteSize))
         {
@@ -17764,8 +17597,8 @@ struct EmuD3DIndexBytes
         {
             return false;
         }
-        const EmuRegisteredIndexBuffer* registration =
-            EmuFindRegisteredIndexBuffer(resource);
+        const auto* registration =
+            registeredIndices.Find(resource);
         if(registration != nullptr && registration->guestData != nullptr)
         {
             data = registration->guestData;
@@ -18092,7 +17925,7 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             // texel coordinates. Keep q intact for projected sampling.
             for(UINT stage = 0; stage < EmuXboxTextureStageCount; ++stage)
             {
-                const auto* linear = EmuLinearTextureLayout(g_EmuBoundHostTextures[stage]);
+                const auto* linear = linearTextures.Find(g_EmuBoundHostTextures[stage]);
                 if(!linear || (!linear->pGuestData && !linear->alphaLuminance) ||
                    !linear->dwWidth || !linear->dwHeight)
                     continue;
@@ -18584,8 +18417,8 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
         {
             continue;
         }
-        const EmuRegisteredVertexBuffer* registration =
-            EmuFindRegisteredVertexBuffer(resource);
+        const auto* registration =
+            registeredVertices.Find(resource);
         if(registration && registration->guestData)
         {
             auto& view = streams[stream];
@@ -19499,58 +19332,22 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
     // The indices and the stream-0 vertices are the caller's guest memory.
     // The Xbox call carries no vertex range: the span ends at the largest
     // index drawn.
-    const std::size_t indexBytes =
-        static_cast<std::size_t>(VertexCount) * sizeof(WORD);
-    bool ready = VertexCount != 0 &&
-                 indexBytes <= (std::numeric_limits<DWORD>::max)() &&
-                 EmuD3DIsReadableRange(pIndexData,
-                                       static_cast<DWORD>(indexBytes));
-    const WORD* sourceIndices = static_cast<const WORD*>(pIndexData);
-    UINT spanVertexCount = 0;
+    bool ready = VertexCount && VertexCount <= (std::numeric_limits<DWORD>::max)() / sizeof(WORD) &&
+                 EmuD3DIsReadableRange(pIndexData, VertexCount * sizeof(WORD));
+    const bool quads = static_cast<DWORD>(PrimitiveType) == 8;
+    static WORD expanded[EMU_IM_MAXVERTS * 3 / 2];
+    cxbx::d3d8::IndexedDraw draw;
+    ready = ready && draw.Prepare({ static_cast<const WORD*>(pIndexData), VertexCount }, quads, PrimitiveCount, expanded);
+    const auto drawPrimitiveType = quads ? D3DPT_TRIANGLELIST : PCPrimitiveType;
+    const auto drawPrimitiveCount = draw.primitiveCount;
+    const auto* drawIndices = draw.indices.data();
+    const auto indexCount = static_cast<UINT>(draw.indices.size());
+    const UINT spanVertexCount = draw.vertexCount;
     if(ready)
     {
-        for(UINT i = 0; i < VertexCount; ++i)
-        {
-            if(sourceIndices[i] + 1 > spanVertexCount)
-            {
-                spanVertexCount = sourceIndices[i] + 1;
-            }
-        }
-        const std::size_t vertexBytes =
-            static_cast<std::size_t>(spanVertexCount) * VertexStreamZeroStride;
-        ready = vertexBytes <= (std::numeric_limits<DWORD>::max)() &&
-                EmuD3DIsReadableRange(pVertexStreamZeroData,
-                                      static_cast<DWORD>(vertexBytes));
-    }
-
-    // Quad list: expand each quad's four indices to two triangles.
-    static WORD s_IndexedUpQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
-    const WORD* drawIndices = sourceIndices;
-    UINT indexCount = VertexCount;
-    UINT drawPrimitiveCount = PrimitiveCount;
-    D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
-    if(ready && (DWORD)PrimitiveType == 8)
-    {
-        if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
-        {
-            ready = false;
-        }
-        else
-        {
-            static const WORD quadOrder[6] = { 0, 1, 2, 0, 2, 3 };
-            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
-            {
-                for(UINT k = 0; k < 6; ++k)
-                {
-                    s_IndexedUpQuadExpand[quad * 6 + k] =
-                        sourceIndices[quad * 4 + quadOrder[k]];
-                }
-            }
-            drawIndices = s_IndexedUpQuadExpand;
-            indexCount = VertexCount / 4 * 6;
-            drawPrimitiveCount = VertexCount / 2;
-            drawPrimitiveType = D3DPT_TRIANGLELIST;
-        }
+        const auto bytes = static_cast<std::uint64_t>(spanVertexCount) * VertexStreamZeroStride;
+        ready = bytes <= (std::numeric_limits<DWORD>::max)() &&
+                EmuD3DIsReadableRange(pVertexStreamZeroData, static_cast<DWORD>(bytes));
     }
 
     if(!ready)
@@ -19651,62 +19448,16 @@ static void SubmitDrawIndexedVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL
     EmuD3DIndexBytes indexBytes;
     bool ready = indexBytes.AcquireDraw(indexBinding.resource, pIndexData, VertexCount);
 
-    // Quad list: expand each quad's four indices to two triangles.
-    static WORD s_IndexQuadExpand[EMU_IM_MAXVERTS * 3 / 2];
-    const WORD* drawIndices = nullptr;
-    UINT indexCount = VertexCount;
-    UINT drawPrimitiveCount = PrimitiveCount;
-    D3DPRIMITIVETYPE drawPrimitiveType = PCPrimitiveType;
-    if(ready && (DWORD)PrimitiveType == 8)
-    {
-        if(VertexCount % 4 != 0 || VertexCount > EMU_IM_MAXVERTS)
-        {
-            ready = false;
-        }
-        else
-        {
-            for(UINT quad = 0; quad < VertexCount / 4; ++quad)
-            {
-                static const WORD quadOrder[6] = { 0, 1, 2, 0, 2, 3 };
-                for(UINT k = 0; k < 6; ++k)
-                {
-                    s_IndexQuadExpand[quad * 6 + k] = reinterpret_cast<const WORD*>(
-                        indexBytes.data)[quad * 4 + quadOrder[k]];
-                }
-            }
-            drawIndices = s_IndexQuadExpand;
-            indexCount = VertexCount / 4 * 6;
-            drawPrimitiveCount = VertexCount / 2;
-            drawPrimitiveType = D3DPT_TRIANGLELIST;
-        }
-    }
-    else if(ready)
-    {
-        drawIndices =
-            reinterpret_cast<const WORD*>(indexBytes.data);
-    }
-
-    unsigned int drawVertexCount = 0;
-    if(ready)
-    {
-        WORD maxIndex = 0;
-        for(UINT i = 0; i < indexCount; ++i)
-        {
-            if(drawIndices[i] > maxIndex)
-            {
-                maxIndex = drawIndices[i];
-            }
-        }
-        const UINT capacity = vertexByteSize / streamBinding.stride;
-        if(indexBinding.baseVertex < capacity && maxIndex < capacity - indexBinding.baseVertex)
-        {
-            drawVertexCount = indexBinding.baseVertex + maxIndex + 1;
-        }
-        else
-        {
-            ready = false;
-        }
-    }
+    const bool quads = static_cast<DWORD>(PrimitiveType) == 8;
+    static WORD expanded[EMU_IM_MAXVERTS * 3 / 2];
+    cxbx::d3d8::IndexedDraw draw;
+    ready = ready && draw.Prepare({ reinterpret_cast<const WORD*>(indexBytes.data), VertexCount }, quads, PrimitiveCount, expanded);
+    const auto drawPrimitiveType = quads ? D3DPT_TRIANGLELIST : PCPrimitiveType;
+    const auto drawPrimitiveCount = draw.primitiveCount;
+    const auto* drawIndices = draw.indices.data();
+    const auto indexCount = static_cast<UINT>(draw.indices.size());
+    ready = ready && draw.Fits(indexBinding.baseVertex, vertexByteSize / streamBinding.stride);
+    UINT drawVertexCount = ready ? indexBinding.baseVertex + draw.vertexCount : 0;
 
     // The vertices as the backend takes them: the buffer as it stands
     // from its start (the SetIndices base vertex offsets the indices),

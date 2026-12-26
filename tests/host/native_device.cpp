@@ -4,6 +4,12 @@
 // and shader handles, and the backend hooks that serve render targets.
 #include "native_device.h"
 #include "resource_registry.h"
+#include "resource_bindings.h"
+#include "indexed_draw.h"
+
+#include <array>
+#include <barrier>
+#include <thread>
 
 #include <cstdio>
 #include <cstring>
@@ -1728,12 +1734,88 @@ static void TestTexturePublication()
     delete guest;
 }
 
+static void TestGuestBindings()
+{
+    int key = 0;
+    BYTE first[4]{}, second[8]{};
+    cxbx::d3d8::RegisteredBuffers<int> buffers;
+    buffers.Register(&key, first, sizeof(first));
+    first[0] = 7;
+    Check(buffers.Find(&key) && buffers.Find(&key)->guestData[0] == 7, "registration sees live guest writes");
+    buffers.Register(&key, second, sizeof(second));
+    const auto* replacement = buffers.Find(&key);
+    Check(replacement && replacement->guestData == second && replacement->byteSize == 8,
+          "re-registering replaces both span fields");
+    buffers.Forget(&key);
+    Check(!buffers.Find(&key), "forgetting a binding leaves no stale address");
+
+    cxbx::d3d8::ResourceBindings<int, cxbx::d3d8::LinearTextureLayout> textures;
+    textures.Set(&key, { first, 4, 1, 1, 4, false });
+    textures.Find(&key)->writableMapping = true;
+    Check(!textures.Set(&key, { second, 8, 2, 1, 4, false, true }), "replace texture layout");
+    const auto* layout = textures.Find(&key);
+    Check(layout && !layout->writableMapping && layout->shadowMap && layout->dwPitch == 8,
+          "replacement clears old write mapping");
+    textures.Forget(&key);
+    Check(!textures.Find(&key), "release removes linear texture metadata");
+
+    cxbx::d3d8::IndexedDraw draw;
+    const WORD indices[] = { 7, 2, 1, 5, 0, 4, 6, 3 };
+    WORD scratch[12]{};
+    const WORD expected[] = { 7, 2, 1, 7, 1, 5, 0, 4, 6, 0, 6, 3 };
+    Check(draw.Prepare(indices, true, 0, scratch) && draw.primitiveCount == 4 &&
+              std::ranges::equal(draw.indices, expected),
+          "two quad winding orders");
+    Check(draw.Fits(12, 20) && !draw.Fits(12, 19) && !draw.Fits(UINT_MAX, 20), "base vertex bounds");
+    Check(!draw.Prepare(indices, true, 0, std::span(scratch).first(11)), "short quad storage");
+    Check(!draw.Prepare(std::span(indices).first(7), true, 0, scratch), "partial quad");
+    const WORD last[] = { 65535, 1, 0 };
+    Check(draw.Prepare(last, false, 1, {}) && draw.vertexCount == 65536 && draw.indices.data() == last,
+          "all 16-bit indices addressable without expansion");
+}
+
+static void TestConcurrentOwnership(Device* device)
+{
+    IDirect3DTexture8* texture = nullptr;
+    if(!CheckHr(device->CreateTexture(8, 8, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture),
+                D3D_OK, "create shared texture"))
+    {
+        return;
+    }
+    std::barrier phase(5);
+    std::array<std::thread, 4> workers;
+    for(auto& worker : workers)
+    {
+        worker = std::thread([&]
+                             {
+            texture->AddRef();
+            phase.arrive_and_wait();
+            phase.arrive_and_wait();
+            for(unsigned i = 0; i < 1000; ++i)
+            {
+                texture->AddRef();
+                texture->Release();
+            }
+            texture->Release(); });
+    }
+    phase.arrive_and_wait();
+    Check(Refs(texture) == 5, "workers hold four independent references");
+    phase.arrive_and_wait();
+    for(auto& worker : workers)
+    {
+        worker.join();
+    }
+    Check(texture->Release() == 0, "last owner destroys the shared texture");
+}
+
 int main()
 {
+    TestGuestBindings();
     TestTexturePublication();
     Device* device = NewDevice();
     if(device != nullptr)
     {
+        TestConcurrentOwnership(device);
         TestTextureLocks(device);
         TestCubeAndVolume(device);
         TestBuffersAndSurfaces(device);
