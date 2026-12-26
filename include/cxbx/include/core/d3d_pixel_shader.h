@@ -154,4 +154,35 @@ inline constexpr PixelShaderFallback ClassifyPixelShaderFallback(
                                  : PixelShaderFallback::TextureModulate;
 }
 
+// XDK 5849 D3DSIMPLERENDERSTATEENCODE pixel-shader methods carry one
+// D3DPIXELSHADERDEF dword each; PSTextureModes (dword 54) is a separate
+// render state with its own SetRenderState_PSTextureModes entry point.
+inline constexpr int PixelShaderSimpleMethodWord(std::uint32_t method) noexcept
+{
+    if(method >= 0x00040260u && method <= 0x0004027Cu && (method & 3u) == 0)
+        return static_cast<int>((method - 0x00040260u) / 4u);
+    if(method >= 0x00040A60u && method <= 0x00040A7Cu && (method & 3u) == 0)
+        return 10 + static_cast<int>((method - 0x00040A60u) / 4u);
+    if(method >= 0x00040A80u && method <= 0x00040A9Cu && (method & 3u) == 0)
+        return 18 + static_cast<int>((method - 0x00040A80u) / 4u);
+    if(method >= 0x00040AA0u && method <= 0x00040ABCu && (method & 3u) == 0)
+        return 26 + static_cast<int>((method - 0x00040AA0u) / 4u);
+    if(method >= 0x00040AC0u && method <= 0x00040ADCu && (method & 3u) == 0)
+        return 34 + static_cast<int>((method - 0x00040AC0u) / 4u);
+    if(method >= 0x00041E40u && method <= 0x00041E5Cu && (method & 3u) == 0)
+        return 45 + static_cast<int>((method - 0x00041E40u) / 4u);
+    switch(method)
+    {
+        case 0x00040288u: return 8;
+        case 0x0004028Cu: return 9;
+        case 0x000417F8u: return 42;
+        case 0x00041E20u: return 43;
+        case 0x00041E24u: return 44;
+        case 0x00041E60u: return 53;
+        case 0x00041E74u: return 55;
+        case 0x00041E78u: return 56;
+        default: return -1;
+    }
+}
+
 } // namespace cxbx::d3d

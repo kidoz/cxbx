@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe d3d_ps_combiner_state
+#result d3d_ps_combiner_state verdict=PASS checks=14 fail=0

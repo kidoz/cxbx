@@ -5566,6 +5566,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetVertexShaderConstant4(
 #define X_PIXELSHADER_FALLBACK_MASK   0xFF000000u
 
 static DWORD g_EmuCurrentPixelShaderHandle = 0;
+static cxbx::d3d::XboxPixelShaderDefinition g_EmuPixelShaderCombinerState{};
 // texbem consumes four BUMPENVMAT values. Do not bind a translated texbem
 // program until the title has supplied all of them for the affected stage.
 static std::array<std::uint8_t, 8> g_EmuBumpEnvMatrixWrites{};
@@ -6429,8 +6430,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShader(
         {
             definition = EmuFindTranslatedPixelShader(Handle);
         }
+        if(definition != nullptr)
+        {
+            g_EmuPixelShaderCombinerState = *definition;
+        }
         cxbx::d3d8::HostBackendSetPixelShader(definition != nullptr
-                                                  ? definition->data()
+                                                  ? g_EmuPixelShaderCombinerState.data()
                                                   : nullptr);
     }
 
@@ -14770,6 +14775,22 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
     EmuSwapFS(); // Win2k/XP FS
     const bool Nv2aTracked = EmuNv2aSetRenderState(Method, Value);
 
+    // XDK 5849 D3DSIMPLERENDERSTATEENCODE entries for D3DRS_PSALPHAINPUTS0..56
+    // carry individual D3DPIXELSHADERDEF words; PSTextureModes (dword 54) and
+    // the unused 0x41D90 slots do not map to a pixel-shader definition dword.
+    const int pixelShaderWord = cxbx::d3d::PixelShaderSimpleMethodWord(Method);
+    if(pixelShaderWord >= 0)
+    {
+        g_EmuPixelShaderCombinerState[pixelShaderWord] = Value;
+        if(g_EmuCurrentPixelShaderHandle != 0)
+        {
+            cxbx::d3d8::HostBackendSetPixelShader(
+                g_EmuPixelShaderCombinerState.data());
+        }
+        EmuSwapFS(); // XBox FS
+        return;
+    }
+
 // ******************************************************************
 // * debug trace
 // ******************************************************************
@@ -15439,6 +15460,15 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_PSTextureModes(
                GetCurrentThreadId(), Value);
     }
 #endif
+
+    // PSTextureModes is dword 54 of X_D3DPIXELSHADERDEF and is streamed by
+    // its own render-state entry point rather than SetRenderState_Simple.
+    g_EmuPixelShaderCombinerState[54] = Value;
+    if(g_EmuCurrentPixelShaderHandle != 0)
+    {
+        cxbx::d3d8::HostBackendSetPixelShader(
+            g_EmuPixelShaderCombinerState.data());
+    }
 
     EmuSwapFS(); // XBox FS
 

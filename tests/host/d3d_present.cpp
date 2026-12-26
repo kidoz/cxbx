@@ -150,6 +150,35 @@ int main()
         return 1;
     }
 
+    if(cxbx::d3d::PixelShaderSimpleMethodWord(0x00040260u) != 0 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x0004027Cu) != 7 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040288u) != 8 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x0004028Cu) != 9 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040A60u) != 10 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040A6Cu) != 13 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040A9Cu) != 25 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040AA0u) != 26 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040ABCu) != 33 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040AC0u) != 34 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040ADCu) != 41 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00041E40u) != 45 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00041E5Cu) != 52 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00041E60u) != 53 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00041E74u) != 55 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00041E78u) != 56)
+    {
+        std::fputs("pixel-shader simple methods must map to their combiner dwords\n", stderr);
+        return 1;
+    }
+    if(cxbx::d3d::PixelShaderSimpleMethodWord(0x00041D90u) != -1 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040354u) != -1 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x00040AC2u) != -1 ||
+       cxbx::d3d::PixelShaderSimpleMethodWord(0x000402ACu) != -1)
+    {
+        std::fputs("non-combiner simple methods must not map to combiner dwords\n", stderr);
+        return 1;
+    }
+
     if(cxbx::d3d::HostTextureStorageRows(0x31545844, 256) * 512 != 32768 ||
        cxbx::d3d::HostTextureStorageRows(0x32545844, 0) != 0 ||
        cxbx::d3d::HostTextureStorageRows(0x33545844, 1) != 1 ||
