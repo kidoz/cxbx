@@ -60,6 +60,16 @@ else
   test('host-image-alias', host_image_alias_test)
 endif
 
+host_guest_thread_state_test = executable('host_guest_thread_state_test',
+  'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+  install : false)
+if build_host_asan
+  test('host-guest-thread-state', host_guest_thread_state_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-guest-thread-state', host_guest_thread_state_test)
+endif
+
 host_stream_registry_test = executable('host_stream_registry_test', 'dsound_stream_registry.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/audio'),
   install : false)

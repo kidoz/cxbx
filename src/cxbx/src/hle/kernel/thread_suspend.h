@@ -9,6 +9,8 @@ struct EmuThreadSuspendState
     ULONG HostCount = 0;
     bool SelfSuspendPending = false;
     LONG BaseIncrement = 0;
+    // Looking up a host thread for suspension must not create a guest thread.
+    bool LiveGuest = false;
 };
 
 // Lock across the guest count update and the corresponding host transition.
@@ -16,6 +18,9 @@ extern std::mutex g_EmuThreadSuspendCountsMutex;
 EmuThreadSuspendState* EmuFindThreadStateLocked(DWORD id);
 void EmuRegisterThreadStateLocked(DWORD id, ULONG count);
 ULONG EmuTrackedThreadCountLocked();
+void EmuRegisterInitialThread();
+void EmuRetireCurrentThread();
+bool EmuSuspendTraceEnabled();
 bool EmuIsValidHostThread(HANDLE ThreadHandle);
 void EmuTraceSuspendLocked(
     const char* Operation, DWORD TargetThreadId,

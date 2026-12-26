@@ -1,0 +1,30 @@
+#suite xbox-conformance v1
+#probe kernel_process_statistics
+CHK initial PASS
+CHK event.create PASS
+CHK event.open PASS
+CHK event.duplicate PASS
+CHK event.copied PASS
+CHK event.transfer PASS
+CHK event.moved PASS
+CHK event.closed PASS
+CHK file.create PASS
+CHK file.open PASS
+CHK file.closed PASS
+CHK timer.create PASS
+CHK semaphore.create PASS
+CHK sync.open PASS
+CHK sync.closed PASS
+CHK self.duplicate PASS
+CHK self.open PASS
+CHK self.closed PASS
+CHK thread.create PASS
+CHK thread.suspended PASS
+CHK thread.duplicate PASS
+CHK thread.copied PASS
+CHK thread.original_closed PASS
+CHK thread.resume PASS
+CHK thread.join PASS
+CHK thread.exited PASS
+CHK thread.closed PASS
+#result kernel_process_statistics verdict=PASS checks=27 fail=0

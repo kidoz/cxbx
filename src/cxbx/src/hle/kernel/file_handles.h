@@ -27,7 +27,10 @@ NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options);
 
 // Borrowed drive handles and per-open buffering state for the kernel file APIs.
 bool EmuIsUnbufferedFileHandle(HANDLE handle);
-void EmuRecordFileOpen(HANDLE handle, bool unbuffered);
+// Include only handles returned to the title. Borrowed host roots and
+// internal handles do not contribute to PsQueryStatistics.
+void EmuRecordGuestHandle(HANDLE handle, bool unbuffered = false);
+ULONG EmuGuestHandleCount();
 bool EmuRootDirectoryIsAllowed(HANDLE root, bool& readOnly);
 HANDLE EmuHandleForGuestRoot(cxbx::kernel::GuestFileRoot root);
 bool EmuInitializePartitions(const char* dataRoot, DWORD titleVersion);

@@ -453,6 +453,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/kernel_emulation.cpp',
   'src/hle/kernel/object_wait.cpp',
   'src/hle/kernel/thread_suspend.cpp',
+  'src/hle/kernel/thread_state.cpp',
   'src/hle/kernel/image_alias.cpp',
   include_directories : [
     cxbx_win32_inc,

@@ -73,6 +73,7 @@ namespace xboxkrnl
 #include "core/trace.h"
 #include "hw/console_settings.h"
 #include "../kernel/file_handles.h"
+#include "../kernel/thread_suspend.h"
 #include "../kernel/xbe_sections.h"
 #include "hw/nv2a_boot.h"
 #include "hw/nv2a_device_state.h"
@@ -13454,6 +13455,7 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
 // Redirect target for a survived worker-thread fault: end the thread cleanly.
 void EmuThreadFaultExit()
 {
+    EmuRetireCurrentThread();
     ExitThread(0);
 }
 
@@ -13563,6 +13565,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanThread()
     if(EmuIsXboxFS())
         EmuSwapFS(); // Win2k/XP FS
 
+    EmuRetireCurrentThread();
     EmuCleanupFS();
 
     TerminateThread(GetCurrentThread(), 0);
@@ -14960,6 +14963,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // ******************************************************************
     // * Entry Point
     // ******************************************************************
+    EmuRegisterInitialThread();
     EmuStartThreadSampler();
 
     __try

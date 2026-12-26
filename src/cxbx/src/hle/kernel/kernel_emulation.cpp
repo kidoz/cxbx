@@ -576,6 +576,7 @@ static NTSTATUS EmuOpenHandleForObject(PVOID Object, HANDLE* Handle)
        DuplicateHandle(GetCurrentProcess(), SourceHandle, GetCurrentProcess(), &NewHandle, 0, FALSE, DUPLICATE_SAME_ACCESS))
     {
         *Handle = NewHandle;
+        EmuRecordGuestHandle(NewHandle);
         return STATUS_SUCCESS;
     }
 
@@ -584,6 +585,7 @@ static NTSTATUS EmuOpenHandleForObject(PVOID Object, HANDLE* Handle)
         return EmuStatusInsufficientResources;
 
     *Handle = NewHandle;
+    EmuRecordGuestHandle(NewHandle);
     g_EmuObjectHandles[Object] = NewHandle;
 
     EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
@@ -4239,7 +4241,10 @@ extern "C" NTSTATUS NTAPI EmuObOpenObjectByName(
     if(g_EmuDeviceObject == NULL || Name != g_EmuDeviceObjectName)
         return 0xC0000034;
 
+    EmuSwapFS();
     *Handle = CreateEvent(NULL, FALSE, FALSE, NULL);
+    EmuRecordGuestHandle(*Handle);
+    EmuSwapFS();
     return (*Handle != NULL) ? STATUS_SUCCESS : 0xC0000008;
 }
 
@@ -4255,6 +4260,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateIoCompletion(
     EmuSwapFS(); // Win2k/XP FS
 
     *IoCompletionHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, Count);
+    EmuRecordGuestHandle(*IoCompletionHandle);
     NTSTATUS ret = (*IoCompletionHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
 
     EmuSwapFS(); // Xbox FS
@@ -9785,6 +9791,10 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
         *EventHandle = CreateEvent(NULL, EventType == NotificationEvent, InitialState, NULL);
         ret = (*EventHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
     }
+    if(SUCCEEDED(ret) && EventHandle)
+    {
+        EmuRecordGuestHandle(*EventHandle);
+    }
 
     if(EmuSyncTraceEnabled())
     {
@@ -10098,6 +10108,7 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
         if(Partition != NULL)
         {
             *FileHandle = Partition;
+            EmuRecordGuestHandle(Partition);
             if(IoStatusBlock != NULL)
             {
                 IoStatusBlock->u1.Status = STATUS_SUCCESS;
@@ -10144,13 +10155,6 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
         FileHandle, NtDesiredAccess, &NtObjAttr, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock,
         (NtDll::LARGE_INTEGER*)AllocationSize, FileAttributes, ShareAccess, CreateDisposition, HostCreateOptions, NULL, NULL);
 
-    if(ret == STATUS_SUCCESS && FileHandle != NULL)
-    {
-        EmuRecordFileOpen(
-            *FileHandle,
-            (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
-    }
-
     // A FILE_CREATE of a trailing-separator directory that collides is the
     // shape of a cache bootstrap on a directory left behind by a previous
     // session that was killed before it filled the directory in. Hardware
@@ -10193,16 +10197,16 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
                         FileHandle, NtDesiredAccess, &NtObjAttr, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock,
                         (NtDll::LARGE_INTEGER*)AllocationSize, FileAttributes, ShareAccess,
                         CreateDisposition, HostCreateOptions, NULL, NULL);
-
-                    if(ret == STATUS_SUCCESS && FileHandle != NULL)
-                    {
-                        EmuRecordFileOpen(
-                            *FileHandle,
-                            (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
-                    }
                 }
             }
         }
+    }
+
+    if(SUCCEEDED(ret) && FileHandle != NULL)
+    {
+        EmuRecordGuestHandle(
+            *FileHandle,
+            (HostCreateOptions & FILE_NO_INTERMEDIATE_BUFFERING) != 0);
     }
 
     if(FAILED(ret))
@@ -10294,6 +10298,10 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
         *MutantHandle = CreateMutex(NULL, InitialOwner, NULL);
         ret = (*MutantHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
     }
+    if(SUCCEEDED(ret) && MutantHandle)
+    {
+        EmuRecordGuestHandle(*MutantHandle);
+    }
 
     if(FAILED(ret))
         printf("EmuKrnl (0x%X): NtCreateMutant failed with status 0x%.08X.\n", (uint32)GetCurrentThreadId(), (uint32)ret);
@@ -10312,7 +10320,9 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
     if(SemaphoreHandle == NULL)
         return 0xC0000008;
 
+    EmuSwapFS();
     *SemaphoreHandle = CreateSemaphore(NULL, InitialCount, MaximumCount, NULL);
+    EmuRecordGuestHandle(*SemaphoreHandle);
 
     if(EmuSyncTraceEnabled())
     {
@@ -10322,6 +10332,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
         fflush(stdout);
     }
 
+    EmuSwapFS();
     return (*SemaphoreHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
 }
 
@@ -10333,8 +10344,11 @@ extern "C" NTSTATUS NTAPI EmuNtCreateTimer(
     if(TimerHandle == NULL)
         return 0xC0000008;
 
+    EmuSwapFS();
     *TimerHandle = CreateWaitableTimer(NULL, TimerType == NotificationTimer, NULL);
+    EmuRecordGuestHandle(*TimerHandle);
 
+    EmuSwapFS();
     return (*TimerHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
 }
 
@@ -11309,6 +11323,7 @@ extern "C" NTSTATUS NTAPI EmuNtOpenSymbolicLinkObject(
     }
 
     *LinkHandle = CreateEventA(NULL, TRUE, FALSE, NULL);
+    EmuRecordGuestHandle(*LinkHandle);
     if(*LinkHandle == NULL)
     {
         EmuSwapFS(); // Xbox FS
@@ -11662,11 +11677,11 @@ extern "C" NTSTATUS NTAPI EmuPsQueryStatistics(PULONG Statistics)
         return EmuStatusInvalidParameter;
     }
 
-    Statistics[1] = GetCurrentThreadId();
     {
         const std::lock_guard<std::mutex> Lock(
             g_EmuThreadSuspendCountsMutex);
-        Statistics[2] = EmuTrackedThreadCountLocked();
+        Statistics[1] = EmuTrackedThreadCountLocked();
+        Statistics[2] = EmuGuestHandleCount();
     }
 
     EmuSwapFS(); // Xbox FS
@@ -11809,6 +11824,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         {
             const ULONG SuspendCount = CreateSuspended ? 1 : 0;
             EmuRegisterThreadStateLocked(dwThreadId, SuspendCount);
+            EmuRecordGuestHandle(*ThreadHandle);
         }
         ThreadLock.unlock();
 
@@ -11860,6 +11876,7 @@ XBSYSAPI EXPORTNUM(258) VOID NTAPI xboxkrnl::PsTerminateSystemThread(IN NTSTATUS
 #endif
 
     EmuDiscardThreadApcs();
+    EmuRetireCurrentThread();
     ExitThread(ExitStatus);
 
     EmuSwapFS(); // Xbox FS

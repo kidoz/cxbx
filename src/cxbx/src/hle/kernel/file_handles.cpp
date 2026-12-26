@@ -112,42 +112,52 @@ bool EmuResolveSystemDirectory(char* relative, std::size_t capacity)
 
 namespace
 {
-struct FileState
+struct GuestHandleState
 {
+    bool published = false;
     bool unbuffered = false;
     std::shared_ptr<EmuDirectoryCursor> cursor;
 };
 
 // Publish duplicates and retire closed handle numbers under the same lock.
 // Directory I/O happens after releasing this lock.
-std::mutex fileHandlesMutex;
-std::map<HANDLE, FileState> fileHandles;
+std::mutex handlesMutex;
+std::map<HANDLE, GuestHandleState> handles;
 } // namespace
 
 bool EmuIsUnbufferedFileHandle(HANDLE handle)
 {
-    const std::lock_guard lock(fileHandlesMutex);
-    const auto found = fileHandles.find(handle);
-    return found != fileHandles.end() && found->second.unbuffered;
+    const std::lock_guard lock(handlesMutex);
+    const auto found = handles.find(handle);
+    return found != handles.end() && found->second.unbuffered;
 }
 
-void EmuRecordFileOpen(HANDLE handle, bool unbuffered)
+void EmuRecordGuestHandle(HANDLE handle, bool unbuffered)
 {
-    const std::lock_guard lock(fileHandlesMutex);
-    if(unbuffered)
+    if(!handle || handle == INVALID_HANDLE_VALUE)
     {
-        fileHandles[handle] = FileState{ true, nullptr };
+        return;
     }
-    else
+    const std::lock_guard lock(handlesMutex);
+    handles[handle] = GuestHandleState{ true, unbuffered, nullptr };
+}
+
+ULONG EmuGuestHandleCount()
+{
+    const std::lock_guard lock(handlesMutex);
+    ULONG count = 0;
+    for(const auto& [handle, state] : handles)
     {
-        fileHandles.erase(handle);
+        // A borrowed drive may have a directory cursor but is not a guest open.
+        count += state.published;
     }
+    return count;
 }
 
 std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle)
 {
-    const std::lock_guard lock(fileHandlesMutex);
-    auto& cursor = fileHandles[handle].cursor;
+    const std::lock_guard lock(handlesMutex);
+    auto& cursor = handles[handle].cursor;
     if(!cursor)
     {
         cursor = std::make_shared<EmuDirectoryCursor>();
@@ -157,48 +167,53 @@ std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle)
 
 NTSTATUS EmuCloseHostHandle(HANDLE handle)
 {
-    const std::lock_guard lock(fileHandlesMutex);
+    const std::lock_guard lock(handlesMutex);
     const NTSTATUS status = NtDll::NtClose(handle);
     if(status == 0)
     {
-        fileHandles.erase(handle);
+        handles.erase(handle);
     }
     return status;
 }
 
 NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options)
 {
-    const std::lock_guard lock(fileHandlesMutex);
+    const std::lock_guard lock(handlesMutex);
     // The guest supplies no desired access mask. Preserve the source rights.
     const NTSTATUS status = NtDll::NtDuplicateObject(GetCurrentProcess(), source, GetCurrentProcess(),
                                                      target, 0, 0, options | DUPLICATE_SAME_ACCESS);
-    if(options & DUPLICATE_CLOSE_SOURCE)
+    // Capture the source before writing a potentially reused handle number.
+    // DUPLICATE_CLOSE_SOURCE closes it even on failure. Pseudo-handles have
+    // no table entry, but a successful duplicate is an ordinary guest handle.
+    auto retired = (options & DUPLICATE_CLOSE_SOURCE) ? handles.extract(source) : decltype(handles)::node_type{};
+    if(status != 0 || !target || !*target)
     {
-        // The source is closed even when duplication fails. Transfer its
-        // existing state without allocating a new cursor or map node.
-        auto node = fileHandles.extract(source);
-        if(status == 0 && target && !node.empty())
-        {
-            node.key() = *target;
-            fileHandles.insert(std::move(node));
-        }
         return status;
     }
-    if(status != 0 || !target || GetFileType(*target) != FILE_TYPE_DISK)
+    if(!retired.empty())
     {
+        retired.key() = *target;
+        retired.mapped().published = true;
+        handles.insert(std::move(retired));
         return status;
     }
 
-    // Duplication can precede the very first enumeration. Associate both
-    // handles before either can advance the shared host cursor.
     try
     {
-        auto& state = fileHandles[source];
-        if(!state.cursor)
+        GuestHandleState duplicate{};
+        if(!(options & DUPLICATE_CLOSE_SOURCE) && GetFileType(*target) == FILE_TYPE_DISK)
         {
-            state.cursor = std::make_shared<EmuDirectoryCursor>();
+            // Duplication can precede the very first enumeration. Associate
+            // both handles before either can advance the shared host cursor.
+            auto& state = handles[source];
+            if(!state.cursor)
+            {
+                state.cursor = std::make_shared<EmuDirectoryCursor>();
+            }
+            duplicate = state;
         }
-        fileHandles[*target] = state;
+        duplicate.published = true;
+        handles[*target] = std::move(duplicate);
     }
     catch(const std::bad_alloc&)
     {
