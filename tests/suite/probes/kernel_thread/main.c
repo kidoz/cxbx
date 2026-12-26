@@ -16,17 +16,8 @@
 //   * KeSetEvent/KeResetEvent return the previous SignalState; KeSetEvent
 //     ignores its Increment/Wait arguments for behavior.
 //
-// KNOWN GAP -- thread SPAWN (PsCreateSystemThread / NtSuspendThread /
-// NtResumeThread) is deliberately NOT exercised here. On this Cxbx build
-// spawning a guest thread does not yield a runnable thread: the new thread gets
-// no Xbox FS selector (the LDT setup fails with STATUS_OBJECT_NAME_COLLISION),
-// so it faults on entry and the host process hangs within the run timeout.
-// PsCreateSystemThread itself returns STATUS_SUCCESS + a handle, but the thread
-// cannot run. This is exactly the kind of subsystem gap the suite exists to
-// surface; it is tracked here as a note rather than an executed check so the
-// probe stays deterministic and terminates cleanly (a known hang would stall
-// the whole suite). When the FS/LDT path for spawned threads is repaired, add a
-// spawn + suspend/resume round-trip block and a golden for it.
+// kernel_object_concurrency exercises guest thread creation and repeated
+// self-suspension through a transferred handle with FS content swapping.
 
 #include "xtest.h"
 #include <windows.h>
