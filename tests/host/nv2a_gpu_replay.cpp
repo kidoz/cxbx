@@ -7,6 +7,7 @@
 
 #include <windows.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <exception>
 #include <vector>
@@ -31,6 +32,8 @@ struct Replay
     std::vector<std::uint16_t> indices;
     std::vector<unsigned char> texture;
     bool legacy{};
+    bool hasStencil{};
+    bool hasClip{};
     Word programmed{}, fixed{};
     std::vector<PgraphVertexProgramInput> inputs;
     std::vector<PgraphVertexComponents> attribute;
@@ -113,7 +116,10 @@ struct Replay
         const auto pack = [&](Word index, const EmuNv2aRasterVertex& source)
         {
             auto& out = transformed[index];
-            EmuNv2aPackPosition(out, source.Position, batch.depthFormat, render);
+            EmuNv2aPackPosition(out, source.Position, batch.depthFormat, source.Fog);
+            // GPU3 packed a zero outside planar fog, included in its vertex CRC.
+            if(!hasStencil && (!render.fogEnable || render.fogGenMode != 2u))
+                out.Fog = 0.0f;
             out.Color = source.DiffuseColor;
             out.Secondary = source.SecondaryColor;
             const auto projected = EmuNv2aProjectRasterVertexTextures(source, modes);
@@ -167,7 +173,7 @@ struct Replay
                     return false;
                 for(unsigned lane = 0; lane < 4 && i + lane < batch.count; ++lane)
                 {
-                    pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], defaultDiffuseToWhite));
+                    pack(i + lane, EmuNv2aBuildVertexProgramRasterVertex(output[lane], defaultDiffuseToWhite, render));
                     if(sprites)
                         EmuNv2aPackSpriteSize(transformed[i + lane], output[lane].raster);
                 }
@@ -181,7 +187,7 @@ struct Replay
                 PgraphFixedFunctionVertexInput input;
                 if(!Read(input))
                     return false;
-                pack(i, EmuNv2aBuildFixedFunctionRasterVertex(input, state, batch.bakedViewport != 0));
+                pack(i, EmuNv2aBuildFixedFunctionRasterVertex(input, state, batch.bakedViewport != 0, render));
             }
             fixed += batch.count;
         }
@@ -201,17 +207,27 @@ struct Replay
         return crc == batch.vertexCrc;
     }
 
-    bool Submit()
+    bool Submit(const Target& target)
     {
         Draw draw{};
-        if(!Read(draw) || ((legacy || draw.type != 1) && draw.type < 4) || draw.type > 6 ||
+        const auto bytes = hasClip ? sizeof(draw) : hasStencil ? offsetof(Draw, clip) : offsetof(Draw, stencil);
+        if(std::fread(&draw, bytes, 1, file) != 1 ||
+           ((legacy || draw.type != 1) && draw.type < 4) || draw.type > 6 ||
            draw.count < (draw.type == 1 ? 1u : 3u) || draw.count > MaxVertices ||
-           draw.indices > 65536 || (draw.indices && (draw.type != 4 || draw.indices % 3)))
+           draw.indices > 65536 ||
+           (draw.indices && !(draw.type == 4 && draw.indices % 3 == 0) &&
+            !(hasClip && draw.type == 5 && draw.indices >= 3)))
+            return false;
+        const int* clip = hasClip ? draw.clip : nullptr;
+        if(clip && (clip[0] < 0 || clip[1] < 0 || clip[2] <= clip[0] || clip[3] <= clip[1] ||
+                    unsigned(clip[2]) > target.width || unsigned(clip[3]) > target.height))
             return false;
         for(unsigned i = 0; i < std::size(draw.depth); ++i)
             vk::RendererSetDepthState(i, draw.depth[i]);
         for(unsigned i = 0; i < std::size(draw.raster); ++i)
             vk::RendererSetRasterState(RasterStates[i], draw.raster[i]);
+        for(unsigned i = 0; i < (draw.stencil[0] ? std::size(draw.stencil) : 1u); ++i)
+            vk::RendererSetRasterState(52 + i, draw.stencil[i]);
         vk::RendererSetFogColor(draw.fog);
         vk::RendererSetPixelShader(draw.shader[53] ? draw.shader : nullptr);
         for(unsigned i = 0; i < 4; ++i)
@@ -226,32 +242,36 @@ struct Replay
         {
             return vk::RendererDrawUP(1, draw.count, vertices.data(), sizeof(Vertex), offsetof(Vertex, Color),
                                       offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary),
-                                      EmuNv2aSpriteSizeOffset);
+                                      EmuNv2aSpriteSizeOffset, clip);
         }
         if(!draw.indices)
             return vk::RendererDrawUP(draw.type, draw.type == 4 ? draw.count / 3 : draw.count - 2,
                                       vertices.data(), sizeof(Vertex), offsetof(Vertex, Color),
-                                      offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+                                      offsetof(Vertex, Tex), 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary), 0xFFFFFFFFu, clip);
 
         indices.resize(draw.indices);
         if(std::fread(indices.data(), sizeof(indices[0]), draw.indices, file) != draw.indices ||
            *std::max_element(indices.begin(), indices.end()) >= draw.count)
             return false;
         ++indexed;
-        return vk::RendererDrawIndexed(draw.type, draw.indices / 3, vertices.data(), draw.count,
+        const auto primitives = draw.type == 5 ? draw.indices - 2 : draw.indices / 3;
+        return vk::RendererDrawIndexed(draw.type, primitives, vertices.data(), draw.count,
                                        sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex),
-                                       indices.data(), draw.indices, 0, 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary));
+                                       indices.data(), draw.indices, 0, 4, offsetof(Vertex, Fog), offsetof(Vertex, Secondary), clip);
     }
 
     bool Run()
     {
         Word magic, last;
-        if(!Read(magic) || (magic != Magic && magic != LegacyMagic) || !Read(last) || last > 3600 ||
+        if(!Read(magic) || (magic != Magic && magic != StencilMagic && magic != VertexMagic && magic != LegacyMagic) ||
+           !Read(last) || last > 3600 ||
            vk::RendererTargetWidth() != 640 || vk::RendererTargetHeight() != 480 ||
            !vk::RendererClear(1, 0, 1, 0))
             return false;
 
         legacy = magic == LegacyMagic;
+        hasClip = magic == Magic;
+        hasStencil = hasClip || magic == StencilMagic;
         std::vector<Word> pixels(640 * 480);
         while(frame <= last)
         {
@@ -293,7 +313,7 @@ struct Replay
                     return false;
                 ++clears;
             }
-            else if(!Submit())
+            else if(!Submit(target))
                 return false;
         }
 

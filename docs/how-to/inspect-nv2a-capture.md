@@ -91,11 +91,18 @@ timing varies by machine. Check the screenshots and look for
 `NVGPU| trace complete frame=220` in the run log. The selected frame is
 inclusive. Keep the trace private because it contains title data.
 
-GPU3 stores the decoded vertex registers or fixed-function inputs for each
-draw, along with transform state, shader instructions and constants. Replay
-reruns the transforms, projects texture coordinates and assembles the
-primitives. It checks the packed vertex CRC before each draw. Older GPU2
-traces supply packed vertices directly and report `legacy=1`.
+GPU5 adds the surface clip rectangle to every draw. Replay rejects an empty
+rectangle or one outside the recorded target. Earlier versions use the full
+target. GPU4 stores per-draw stencil state, decoded vertex registers or fixed-function
+inputs, transform state, shader instructions and constants. The fixed-function
+input includes the diffuse color after lighting. Replay recalculates transforms
+and fog, projects texture coordinates and assembles primitives. It checks the
+packed vertex CRC before each draw. A match therefore checks the submitted
+colors but cannot independently verify the lighting calculation.
+
+GPU3 traces predate stencil capture and use their original fog rules for
+vertex checksums. GPU2 traces supply packed vertices directly and report
+`legacy=1`. Record a new trace to investigate stencil or radial fog.
 
 Replay starts with a black 640×480 display and submits the clears, generated
 vertices, indices, textures and draw state to a fresh Vulkan renderer.

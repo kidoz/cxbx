@@ -15,7 +15,9 @@ namespace cxbx::nv2a::trace
 using Word = std::uint32_t;
 using Vertex = d3d8::RawRasterVertex;
 constexpr Word LegacyMagic = 0x32555047; // GPU2, packed raster vertices
-constexpr Word Magic = 0x33555047;       // GPU3, vertex inputs
+constexpr Word VertexMagic = 0x33555047; // GPU3, vertex inputs
+constexpr Word StencilMagic = 0x34555047; // GPU4, stencil and updated fog
+constexpr Word Magic = 0x35555047;        // GPU5, surface clip rectangle
 constexpr Word MaxVertices = 262144;
 constexpr Word RasterStates[] = { 15, 24, 25, 27, 19, 20, 22, 72, 168, 171 };
 enum class Op : Word
@@ -60,8 +62,10 @@ struct Draw
     Word type, count, indices;
     Word depth[3], raster[10], fog, shader[60];
     Texture textures[4];
+    Word stencil[8]; // D3DRS_STENCILENABLE through D3DRS_STENCILWRITEMASK
+    int clip[4]; // target coordinates, right and bottom exclusive
 };
-static_assert(sizeof(Vertex) == 92 && sizeof(Draw) == 404 && sizeof(Clear) == 32);
+static_assert(sizeof(Vertex) == 92 && sizeof(Draw) == 452 && sizeof(Clear) == 32);
 
 struct VertexBatch
 {
