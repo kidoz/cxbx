@@ -59,6 +59,8 @@ namespace xboxkrnl
 #include "contiguous_alias.h"
 #include "physical_map.h"
 #include "x86_memory_operand.h"
+#include "mmio_dispatch.h"
+#include "nv2a_push_reader.h"
 #include "runtime_options.h"
 #include "runtime_log.h"
 #include "usb_ohci.h"
@@ -219,204 +221,6 @@ static bool EmuTryEmulateRdmsr(LPEXCEPTION_POINTERS e)
     return false;
 }
 
-static bool EmuReadContextXmmRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value[16])
-{
-#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
-    static const ULONG EmuFxSaveXmmBase = 160;
-    static const ULONG EmuFxSaveXmmRegisterSize = 16;
-
-    if(ContextRecord == NULL || Value == NULL || RegisterIndex >= 8 ||
-       EmuFxSaveXmmBase + ((RegisterIndex + 1) * EmuFxSaveXmmRegisterSize) > MAXIMUM_SUPPORTED_EXTENSION)
-    {
-        return false;
-    }
-
-    CopyMemory(Value,
-               &ContextRecord->ExtendedRegisters[EmuFxSaveXmmBase + (RegisterIndex * EmuFxSaveXmmRegisterSize)],
-               EmuFxSaveXmmRegisterSize);
-    return true;
-#else
-    (void)ContextRecord;
-    (void)RegisterIndex;
-    (void)Value;
-    return false;
-#endif
-}
-
-static void EmuFloat32ToExtended(ULONG Value, BYTE Extended[10], WORD* Tag)
-{
-    const ULONGLONG Sign = (ULONGLONG)(Value >> 31) << 15;
-    const ULONG Exponent = (Value >> 23) & 0xFF;
-    const ULONG Fraction = Value & 0x7FFFFF;
-    ULONGLONG Significand = 0;
-    WORD ExtendedExponent = 0;
-
-    if(Exponent == 0)
-    {
-        if(Fraction == 0)
-        {
-            *Tag = 1; // zero
-        }
-        else
-        {
-            ULONG HighestBit = 22;
-            while((Fraction & (1UL << HighestBit)) == 0)
-                HighestBit--;
-
-            ExtendedExponent = (WORD)(16383 - 149 + HighestBit);
-            Significand = (ULONGLONG)Fraction << (63 - HighestBit);
-            *Tag = 0; // valid
-        }
-    }
-    else if(Exponent == 0xFF)
-    {
-        ExtendedExponent = 0x7FFF;
-        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
-        if(Fraction != 0)
-            Significand |= 0x4000000000000000ULL;
-        *Tag = 2; // special
-    }
-    else
-    {
-        ExtendedExponent = (WORD)(Exponent - 127 + 16383);
-        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
-        *Tag = 0; // valid
-    }
-
-    CopyMemory(Extended, &Significand, sizeof(Significand));
-    const WORD SignAndExponent = (WORD)(Sign | ExtendedExponent);
-    CopyMemory(Extended + sizeof(Significand), &SignAndExponent, sizeof(SignAndExponent));
-}
-
-static bool EmuPushContextFloat32(CONTEXT* ContextRecord, ULONG Value)
-{
-    if(ContextRecord == NULL)
-        return false;
-
-    BYTE Extended[10];
-    WORD Tag = 0;
-    EmuFloat32ToExtended(Value, Extended, &Tag);
-
-    WORD StatusWord = (WORD)ContextRecord->FloatSave.StatusWord;
-    const WORD Top = (WORD)(((StatusWord >> 11) - 1) & 0x07);
-    StatusWord = (WORD)((StatusWord & ~(0x07 << 11)) | (Top << 11));
-    ContextRecord->FloatSave.StatusWord = StatusWord;
-
-    WORD TagWord = (WORD)ContextRecord->FloatSave.TagWord;
-    TagWord = (WORD)((TagWord & ~(0x03 << (Top * 2))) | (Tag << (Top * 2)));
-    ContextRecord->FloatSave.TagWord = TagWord;
-    MoveMemory(ContextRecord->FloatSave.RegisterArea + 10,
-               ContextRecord->FloatSave.RegisterArea, 70);
-    CopyMemory(ContextRecord->FloatSave.RegisterArea, Extended, sizeof(Extended));
-
-#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
-    if((ContextRecord->ContextFlags & CONTEXT_EXTENDED_REGISTERS) != 0)
-    {
-        BYTE* FxSave = ContextRecord->ExtendedRegisters;
-        CopyMemory(FxSave + 2, &StatusWord, sizeof(StatusWord));
-        FxSave[4] |= (BYTE)(1 << Top);
-        MoveMemory(FxSave + 48, FxSave + 32, 7 * 16);
-        ZeroMemory(FxSave + 32, 16);
-        CopyMemory(FxSave + 32, Extended, sizeof(Extended));
-    }
-#endif
-
-    return true;
-}
-
-static const ULONG EmuMmioRegisterSlotCount = 65536;
-
-struct EmuMmioRegister
-{
-    ULONG Address;
-    ULONG Value;
-    bool Used;
-};
-
-static EmuMmioRegister g_EmuMmioRegisters[EmuMmioRegisterSlotCount] = {};
-
-// PFIFO and PGRAPH touch many distinct registers in one packet. Keep a
-// direct-mapped hint for each word in a PGRAPH method page. A collision
-// only costs a table probe: always check the live register address.
-static constexpr ULONG EmuMmioMemoCount = 2048;
-static std::atomic<ULONG> g_EmuMmioMemoSlot[EmuMmioMemoCount] = {};
-
-static auto& EmuMmioMemoEntry(ULONG Address)
-{
-    const ULONG Index = ((Address >> 2) ^ (Address >> 13)) & (EmuMmioMemoCount - 1);
-    return g_EmuMmioMemoSlot[Index];
-}
-
-static ULONG EmuMmioMemoFind(ULONG Address, ULONG HashSlot)
-{
-    auto& Entry = EmuMmioMemoEntry(Address);
-    const ULONG MemoSlot = Entry.load(std::memory_order_relaxed);
-    if(g_EmuMmioRegisters[MemoSlot].Used && g_EmuMmioRegisters[MemoSlot].Address == Address)
-    {
-        return MemoSlot;
-    }
-
-    ULONG Index = HashSlot;
-    for(ULONG i = 0; i < EmuMmioRegisterSlotCount; i++)
-    {
-        // The probe stops at the first empty slot, like the original walk:
-        // entries are only ever appended, so an empty slot proves the address
-        // is absent.
-        if(!g_EmuMmioRegisters[Index].Used)
-        {
-            break;
-        }
-        if(g_EmuMmioRegisters[Index].Address == Address)
-        {
-            Entry.store(Index, std::memory_order_relaxed);
-            break;
-        }
-        Index = (Index + 1) & (EmuMmioRegisterSlotCount - 1);
-    }
-    return Index;
-}
-
-static bool EmuLookupMmioRegister(ULONG Address, ULONG* Value)
-{
-    const ULONG Slot = (Address >> 2) & (EmuMmioRegisterSlotCount - 1);
-    const ULONG Index = EmuMmioMemoFind(Address, Slot);
-
-    if(g_EmuMmioRegisters[Index].Used && g_EmuMmioRegisters[Index].Address == Address)
-    {
-        if(Value != NULL)
-            *Value = g_EmuMmioRegisters[Index].Value;
-
-        return true;
-    }
-
-    return false;
-}
-
-static void EmuStoreMmioRegister(ULONG Address, ULONG Value)
-{
-    const ULONG Slot = (Address >> 2) & (EmuMmioRegisterSlotCount - 1);
-    const ULONG Index = EmuMmioMemoFind(Address, Slot);
-
-    if(g_EmuMmioRegisters[Index].Used && g_EmuMmioRegisters[Index].Address == Address)
-    {
-        g_EmuMmioRegisters[Index].Value = Value;
-        return;
-    }
-
-    if(!g_EmuMmioRegisters[Index].Used)
-    {
-        g_EmuMmioRegisters[Index].Address = Address;
-        g_EmuMmioRegisters[Index].Value = Value;
-        g_EmuMmioRegisters[Index].Used = true;
-        EmuMmioMemoEntry(Address).store(Index, std::memory_order_relaxed);
-        return;
-    }
-
-    printf("Emu (0x%lX): MMIO register cache exhausted at 0x%.08lX.\n",
-           GetCurrentThreadId(), Address);
-    fflush(stdout);
-}
-
 static const ULONG EmuNv2aMmioBase = NV2A_XBOX_MMIO_BASE;
 static const ULONG EmuNv2aMmioEnd = NV2A_XBOX_MMIO_BASE + NV2A_MMIO_SIZE - 1;
 static const ULONG EmuNv2aPmcIntrPfifo = 0x00000100;
@@ -475,31 +279,24 @@ static cxbx::nv2a::PgraphVertexSubmissionState
     g_EmuNv2aVertexSubmissionState{};
 static ULONG g_EmuNv2aSubchannelClass[8] = {};
 
-static bool EmuNv2aIsMmioAddress(ULONG Address)
+bool EmuNv2aIsMmioAddress(ULONG Address)
 {
     return Address >= EmuNv2aMmioBase && Address <= EmuNv2aMmioEnd;
 }
 
-static bool EmuApuIsMmioAddress(ULONG Address)
+bool EmuApuIsMmioAddress(ULONG Address)
 {
     return Address >= EmuApuMmioBase && Address <= EmuApuMmioEnd;
 }
 
-static bool EmuAciIsMmioAddress(ULONG Address)
+bool EmuAciIsMmioAddress(ULONG Address)
 {
     return Address >= EmuAciMmioBase && Address <= EmuAciMmioEnd;
 }
 
-static bool EmuNvnetIsMmioAddress(ULONG Address)
+bool EmuNvnetIsMmioAddress(ULONG Address)
 {
     return Address >= EmuNvnetMmioBase && Address <= EmuNvnetMmioEnd;
-}
-
-static bool EmuIsMmioAddress(ULONG Address)
-{
-    return EmuNv2aIsMmioAddress(Address) || EmuUsb0IsMmioAddress(Address) ||
-           EmuApuIsMmioAddress(Address) || EmuAciIsMmioAddress(Address) ||
-           EmuNvnetIsMmioAddress(Address);
 }
 
 static ULONG EmuNv2aOffset(ULONG Address)
@@ -589,7 +386,7 @@ static bool EmuNvnetMmioTraceEnabled(void)
     return s_Enabled != 0;
 }
 
-static ULONG EmuNvnetReadRegister32(ULONG Address)
+ULONG EmuNvnetReadRegister32(ULONG Address)
 {
     ULONG Value = 0;
     EmuLookupMmioRegister(Address, &Value);
@@ -603,7 +400,7 @@ static ULONG EmuNvnetReadRegister32(ULONG Address)
     return Value;
 }
 
-static void EmuNvnetWriteRegister32(ULONG Address, ULONG Value)
+void EmuNvnetWriteRegister32(ULONG Address, ULONG Value)
 {
     const ULONG Offset = Address - EmuNvnetMmioBase;
     EmuStoreMmioRegister(
@@ -647,12 +444,6 @@ static void EmuAciStorePartialRegister(ULONG Address, ULONG Size, ULONG Value)
 static void EmuAciSetBusMasterStatus(ULONG StreamBase, ULONG Status)
 {
     EmuAciStorePartialRegister(EmuAciMmioBase + StreamBase + EmuAciBusMasterStatusOffset, 2, Status);
-}
-
-static bool EmuMmioTraceEnabled()
-{
-    static bool Enabled = getenv("CXBX_MMIO_TRACE") != NULL;
-    return Enabled;
 }
 
 static const ULONG EmuApuVpVoiceSelect = 0x000202F8;
@@ -806,7 +597,7 @@ static void EmuApuAdvanceSelectedVoice()
     }
 }
 
-static ULONG EmuApuReadRegister32(ULONG Address)
+ULONG EmuApuReadRegister32(ULONG Address)
 {
     ULONG Offset = EmuApuOffset(Address);
     ULONG Value = 0;
@@ -889,7 +680,7 @@ static void EmuApuWriteFence(ULONG Value)
     }
 }
 
-static void EmuApuWriteRegister32(ULONG Address, ULONG Value)
+void EmuApuWriteRegister32(ULONG Address, ULONG Value)
 {
     ULONG Offset = EmuApuOffset(Address);
     if(Offset == EmuApuFeMemData && cxbx::runtime::Current().profile.soulCalibur)
@@ -1009,7 +800,7 @@ extern "C" ULONG EmuApuReadInterruptStatus()
 
 static void EmuAciDmaSync(); // time-based DMA state-machine catch-up (defined below)
 
-static ULONG EmuAciReadRegister32(ULONG Address)
+ULONG EmuAciReadRegister32(ULONG Address)
 {
     ULONG Offset = EmuAciOffset(Address);
     ULONG Value = 0;
@@ -1259,7 +1050,7 @@ extern "C" int EmuAciDmaAdvance()
     return (int)InterlockedExchange(&g_EmuAciDmaPendingIrq, 0);
 }
 
-static void EmuAciWriteRegister(ULONG Address, ULONG Size, ULONG Value)
+void EmuAciWriteRegister(ULONG Address, ULONG Size, ULONG Value)
 {
     if(Size == 4)
     {
@@ -2250,7 +2041,7 @@ extern "C" bool EmuNv2aExecutePushBuffer(const DWORD* Buffer, DWORD Size)
     }
 }
 
-static ULONG EmuReadMmioRegister32(ULONG Address)
+ULONG EmuNv2aReadRegister32(ULONG Address)
 {
     ULONG Offset = EmuNv2aOffset(Address);
     ULONG Value = 0;
@@ -2372,133 +2163,9 @@ static ULONG EmuReadMmioRegister32(ULONG Address)
     return Value;
 }
 
-// Unimplemented device-MMIO catch-all. A faulting access to hardware-MMIO space
-// that no device model (NV2A, USB0, ...) backs is logged and stubbed (reads -> 0,
-// writes ignored) instead of crashing the title. This mirrors the kernel warned
-// trap: the title survives to reveal the *next* device it needs, and the log
-// names the exact address (e.g. the NIC at 0xFEF00000, USB1 at 0xFED08000).
-// Set CXBX_STUB_UNHANDLED_MMIO=0 to restore crash-on-unhandled-MMIO when
-// isolating a specific device.
-#ifndef CXBX_STUB_UNHANDLED_MMIO
-#define CXBX_STUB_UNHANDLED_MMIO 1
-#endif
-
-// Xbox hardware device / flash MMIO region, above the NV2A aperture (0xFD...).
-// Kept high so genuine null/wild-pointer bugs (low addresses) still crash.
-static const ULONG EmuStubMmioBase = 0xFE000000;
-static const ULONG EmuStubMmioEnd = 0xFEFFFFFF;
-
-static bool EmuIsStubMmioAddress(ULONG Address)
+void EmuNv2aWriteRegister32(ULONG Address, ULONG Value)
 {
-#if CXBX_STUB_UNHANDLED_MMIO
-    return Address >= EmuStubMmioBase && Address <= EmuStubMmioEnd;
-#else
-    (void)Address;
-    return false;
-#endif
-}
-
-static ULONG EmuStubMmioRead(ULONG Address)
-{
-    printf("Emu (0x%lX): *UNIMPLEMENTED MMIO* read 0x%.08lX -> 0\n",
-           GetCurrentThreadId(), Address);
-    fflush(stdout);
-    return 0;
-}
-
-static void EmuStubMmioWrite(ULONG Address, ULONG Value)
-{
-    printf("Emu (0x%lX): *UNIMPLEMENTED MMIO* write 0x%.08lX = 0x%.08lX (ignored)\n",
-           GetCurrentThreadId(), Address, Value);
-    fflush(stdout);
-}
-
-static ULONG EmuReadMmio(ULONG Address, ULONG Size)
-{
-    cxbx::trace::RecordBinary(cxbx::trace::Event::MmioAccess,
-                              static_cast<std::uint32_t>(Address));
-    ULONG AlignedAddress = Address & ~3;
-
-    ULONG Value;
-    if(EmuUsb0IsMmioAddress(AlignedAddress))
-        Value = EmuUsb0ReadRegister32(AlignedAddress);
-    else if(EmuApuIsMmioAddress(AlignedAddress))
-        Value = EmuApuReadRegister32(AlignedAddress);
-    else if(EmuAciIsMmioAddress(AlignedAddress))
-        Value = EmuAciReadRegister32(AlignedAddress);
-    else if(EmuNvnetIsMmioAddress(AlignedAddress))
-        Value = EmuNvnetReadRegister32(AlignedAddress);
-    else if(EmuNv2aIsMmioAddress(AlignedAddress))
-        Value = EmuReadMmioRegister32(AlignedAddress);
-    else
-        Value = EmuStubMmioRead(AlignedAddress);
-
-    ULONG Shift = (Address & 3) * 8;
-
-    if(Size == 1)
-        Value = (Value >> Shift) & 0xFF;
-    else if(Size == 2)
-        Value = (Value >> Shift) & 0xFFFF;
-
-    // One value-carrying line per read regardless of which opcode decoder
-    // serviced it — the per-site traces name the access shape but omit the
-    // value, which is exactly what's needed to spot a failed guest poll.
-    if(EmuMmioTraceEnabled())
-    {
-        printf("Emu (0x%lX): MMIO rd%lu 0x%.08lX -> 0x%.08lX\n",
-               GetCurrentThreadId(), Size, Address, Value);
-        fflush(stdout);
-    }
-
-    return Value;
-}
-
-static void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
-{
-    cxbx::trace::RecordBinary(cxbx::trace::Event::MmioAccess,
-                              static_cast<std::uint32_t>(Address));
-    ULONG AlignedAddress = Address & ~3;
-    ULONG Offset = EmuNv2aOffset(AlignedAddress);
-
-    if(EmuAciIsMmioAddress(Address))
-    {
-        EmuAciWriteRegister(Address, Size, Value);
-        return;
-    }
-
-    if(Size == 1 || Size == 2)
-    {
-        ULONG OldValue = EmuReadMmio(AlignedAddress, 4);
-        ULONG Shift = (Address & 3) * 8;
-        ULONG Mask = (Size == 1 ? 0xFF : 0xFFFF) << Shift;
-        Value = (OldValue & ~Mask) | ((Value & (Size == 1 ? 0xFF : 0xFFFF)) << Shift);
-        Address = AlignedAddress;
-    }
-
-    if(EmuUsb0IsMmioAddress(Address))
-    {
-        EmuUsb0WriteRegister32(Address, Value);
-        return;
-    }
-
-    if(EmuApuIsMmioAddress(Address))
-    {
-        EmuApuWriteRegister32(Address, Value);
-        return;
-    }
-
-    if(EmuNvnetIsMmioAddress(Address))
-    {
-        EmuNvnetWriteRegister32(Address, Value);
-        return;
-    }
-
-    if(!EmuNv2aIsMmioAddress(Address))
-    {
-        EmuStubMmioWrite(Address, Value);
-        return;
-    }
-
+    const ULONG Offset = EmuNv2aOffset(Address & ~3u);
     if(EmuNv2aIsRaminOffset(Offset))
     {
         EmuNv2aWriteRamin32(Offset, Value);
@@ -2514,7 +2181,7 @@ static void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
     }
     else if(Offset == NV_PFIFO_INTR_0 || Offset == NV_PGRAPH_INTR || Offset == NV_PCRTC_INTR_0)
     {
-        Value = EmuReadMmioRegister32(Address) & ~Value;
+        Value = EmuNv2aReadRegister32(Address) & ~Value;
     }
     else if(Offset == EmuNv2aPfbWbc || Offset == EmuNv2aPvideoStop)
     {
@@ -2930,7 +2597,7 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
 // the guest hands the NV2A real host pointers (pushbuffer PUT, texture offsets),
 // so the payload is directly addressable -- but a bad pointer must not crash the
 // emulator, hence the guard.
-static bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size, bool RecordInput = true)
+bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size, bool RecordInput)
 {
     if(Address == 0 || Dst == NULL || Size == 0)
         return false;
@@ -9780,16 +9447,6 @@ static bool EmuNv2aLoadDmaObject(ULONG* BaseAddress, ULONG* Limit)
     return true;
 }
 
-static bool EmuNv2aReadDmaWord(ULONG BaseAddress, ULONG Offset, ULONG* Value)
-{
-    ULONG PhysicalAddress = BaseAddress + Offset;
-
-    if(!EmuIsPhysicalMapAddress(PhysicalAddress))
-        PhysicalAddress = EmuPhysicalMapBase + (PhysicalAddress & (EmuPhysicalMapEnd - EmuPhysicalMapBase));
-
-    return EmuReadPhysicalMap(PhysicalAddress, 4, Value);
-}
-
 static ULONG g_EmuNv2aPusherRunCount = 0;
 // True once the guest has submitted at least one pushbuffer, i.e. it finished
 // render-state init and reached its frame loop. The vblank thread waits for this
@@ -9797,17 +9454,6 @@ static ULONG g_EmuNv2aPusherRunCount = 0;
 extern "C" int EmuNv2aRenderStarted()
 {
     return g_EmuNv2aPusherRunCount > 0 ? 1 : 0;
-}
-
-// Fetch a pushbuffer word. In host mode the pushbuffer lives in a host
-// contiguous block and Address is an absolute host pointer; otherwise it is an
-// offset into the DMA object read from the physical-map shadow (probe path).
-static bool EmuNv2aFetchPushWord(bool HostMode, ULONG BaseAddress, ULONG Address, ULONG* Value)
-{
-    if(HostMode)
-        return EmuTryReadHost(Address, Value, 4);
-
-    return EmuNv2aReadDmaWord(BaseAddress, Address, Value);
 }
 
 static void EmuNv2aSetPusherError(cxbx::nv2a::PfifoPusherError Error)
@@ -9910,11 +9556,7 @@ static void EmuNv2aRunPusher()
     g_EmuNv2aPusherRunCount++;
 
     ULONG GuardLimit = HostMode ? 0x100000 : 4096;
-    // CALL/JUMP can leave the ring for a long prebuilt command list. Cache
-    // the current readable region, refreshing on transitions in either
-    // direction so one out-of-ring call does not query every payload word.
-    ULONG RunHostBase = 0;
-    ULONG RunHostSize = 0;
+    cxbx::nv2a::PushReader reader;
     // The per-word flight record attaches a thread, reads the tick, and stores
     // into the crash ring -- hundreds of thousands of times per second at frame
     // rate. Unless the nv2a channel is actually tracing, skip it: the ring
@@ -9979,36 +9621,10 @@ static void EmuNv2aRunPusher()
             QueryPerformanceCounter(&WordStart);
         }
 
-        bool Fetched = false;
-        if(HostMode)
+        ULONG Remaining = 0;
+        if(!reader.Read(HostMode, BaseAddress, PusherState.get, Limit, FetchAddress, Word, Remaining))
         {
-            if(RunHostSize < sizeof(Word) || FetchAddress < RunHostBase ||
-               FetchAddress - RunHostBase > RunHostSize - sizeof(Word))
-            {
-                MEMORY_BASIC_INFORMATION Info{};
-                RunHostSize = 0;
-                if(VirtualQuery(reinterpret_cast<LPCVOID>(FetchAddress), &Info, sizeof(Info)) == sizeof(Info) &&
-                   Info.State == MEM_COMMIT && (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0)
-                {
-                    RunHostBase = reinterpret_cast<ULONG>(Info.BaseAddress);
-                    RunHostSize = Info.RegionSize;
-                }
-            }
-            if(RunHostSize >= sizeof(Word) && FetchAddress >= RunHostBase &&
-               FetchAddress - RunHostBase <= RunHostSize - sizeof(Word))
-            {
-                memcpy(&Word, reinterpret_cast<const void*>(FetchAddress), sizeof(Word));
-                Fetched = true;
-            }
-        }
-        if(!Fetched &&
-           (!cxbx::nv2a::IsPfifoDmaWordInRange(
-                PusherState.get, static_cast<std::uint32_t>(Limit)) ||
-            !EmuNv2aFetchPushWord(
-                HostMode, BaseAddress, FetchAddress, &Word)))
-        {
-            EmuNv2aSetPusherError(
-                cxbx::nv2a::PfifoPusherError::Protection);
+            EmuNv2aSetPusherError(cxbx::nv2a::PfifoPusherError::Protection);
             break;
         }
 
@@ -10069,7 +9685,7 @@ static void EmuNv2aRunPusher()
                 const bool Packed = Step.method == cxbx::nv2a::PgraphDrawMethod::ArrayElement16;
                 constexpr auto Constants = cxbx::nv2a::PgraphTransformMethod::SetTransformConstant0;
                 const bool Upload = Step.method == Constants;
-                if(BatchPayload && Fetched && (Inline || Packed || Upload) &&
+                if(BatchPayload && Remaining >= sizeof(Word) && (Inline || Packed || Upload) &&
                    g_EmuNv2aSubchannelClass[Step.subchannel] == NV_CLASS_KELVIN &&
                    g_EmuNv2aTextureMethodLogCount >= g_EmuNv2aMethodLogBudget)
                 {
@@ -10079,7 +9695,6 @@ static void EmuNv2aRunPusher()
                                            : Inline ? Vertices.inlineWords.size() - Vertices.inlineWordCount
                                                     : (Draw.elementIndices.size() - Draw.elementIndexCount) / 2;
                     const ULONG Next = PusherState.get;
-                    const ULONG Remaining = RunHostSize - (FetchAddress - RunHostBase) - sizeof(Word);
                     const auto Available = std::min<ULONG>({ Remaining / sizeof(Word), (Put - Next) / sizeof(Word),
                                                              GuardLimit - Guard - 1, Capacity });
                     const ULONG Words = Upload ? cxbx::nv2a::ConsumePfifoIncreasingWords(PusherState, Available)
@@ -10199,11 +9814,6 @@ enum class MemorySpace
     Physical,
     Mmio
 };
-
-static bool IsRegisterMemoryTestOrCompare(BYTE opcode)
-{
-    return opcode == 0x85 || opcode == 0x39 || opcode == 0x3B;
-}
 
 static bool EmulateRegisterMemoryFlags(CONTEXT* context, const BYTE* instruction,
                                        ULONG fault, MemorySpace space)

@@ -15,3 +15,7 @@ bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction
 // Operands have already been fetched from the correct address space.
 // 39 compares memory to the register, 3B reverses them, 85 tests their bits.
 void EmuApplyMemoryFlags(CONTEXT* context, BYTE opcode, ULONG memory, ULONG reg);
+
+bool EmuReadContextXmmRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value[16]);
+bool EmuPushContextFloat32(CONTEXT* ContextRecord, ULONG Value);
+bool IsRegisterMemoryTestOrCompare(BYTE opcode);

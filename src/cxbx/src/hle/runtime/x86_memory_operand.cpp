@@ -242,3 +242,115 @@ void EmuApplyMemoryFlags(CONTEXT* context, BYTE opcode, ULONG memory, ULONG reg)
     const ULONG right = opcode == 0x39 ? reg : memory;
     EmuSetSubtractFlags(context, left, right, left - right, 0x80000000);
 }
+
+bool EmuReadContextXmmRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value[16])
+{
+#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
+    static const ULONG EmuFxSaveXmmBase = 160;
+    static const ULONG EmuFxSaveXmmRegisterSize = 16;
+
+    if(ContextRecord == NULL || Value == NULL || RegisterIndex >= 8 ||
+       EmuFxSaveXmmBase + ((RegisterIndex + 1) * EmuFxSaveXmmRegisterSize) > MAXIMUM_SUPPORTED_EXTENSION)
+    {
+        return false;
+    }
+
+    CopyMemory(Value,
+               &ContextRecord->ExtendedRegisters[EmuFxSaveXmmBase + (RegisterIndex * EmuFxSaveXmmRegisterSize)],
+               EmuFxSaveXmmRegisterSize);
+    return true;
+#else
+    (void)ContextRecord;
+    (void)RegisterIndex;
+    (void)Value;
+    return false;
+#endif
+}
+
+static void EmuFloat32ToExtended(ULONG Value, BYTE Extended[10], WORD* Tag)
+{
+    const ULONGLONG Sign = (ULONGLONG)(Value >> 31) << 15;
+    const ULONG Exponent = (Value >> 23) & 0xFF;
+    const ULONG Fraction = Value & 0x7FFFFF;
+    ULONGLONG Significand = 0;
+    WORD ExtendedExponent = 0;
+
+    if(Exponent == 0)
+    {
+        if(Fraction == 0)
+        {
+            *Tag = 1; // zero
+        }
+        else
+        {
+            ULONG HighestBit = 22;
+            while((Fraction & (1UL << HighestBit)) == 0)
+            {
+                HighestBit--;
+            }
+
+            ExtendedExponent = (WORD)(16383 - 149 + HighestBit);
+            Significand = (ULONGLONG)Fraction << (63 - HighestBit);
+            *Tag = 0; // valid
+        }
+    }
+    else if(Exponent == 0xFF)
+    {
+        ExtendedExponent = 0x7FFF;
+        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
+        if(Fraction != 0)
+            Significand |= 0x4000000000000000ULL;
+        *Tag = 2; // special
+    }
+    else
+    {
+        ExtendedExponent = (WORD)(Exponent - 127 + 16383);
+        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
+        *Tag = 0; // valid
+    }
+
+    CopyMemory(Extended, &Significand, sizeof(Significand));
+    const WORD SignAndExponent = (WORD)(Sign | ExtendedExponent);
+    CopyMemory(Extended + sizeof(Significand), &SignAndExponent, sizeof(SignAndExponent));
+}
+
+bool EmuPushContextFloat32(CONTEXT* ContextRecord, ULONG Value)
+{
+    if(ContextRecord == NULL)
+        return false;
+
+    BYTE Extended[10];
+    WORD Tag = 0;
+    EmuFloat32ToExtended(Value, Extended, &Tag);
+
+    WORD StatusWord = (WORD)ContextRecord->FloatSave.StatusWord;
+    const WORD Top = (WORD)(((StatusWord >> 11) - 1) & 0x07);
+    StatusWord = (WORD)((StatusWord & ~(0x07 << 11)) | (Top << 11));
+    ContextRecord->FloatSave.StatusWord = StatusWord;
+
+    WORD TagWord = (WORD)ContextRecord->FloatSave.TagWord;
+    TagWord = (WORD)((TagWord & ~(0x03 << (Top * 2))) | (Tag << (Top * 2)));
+    ContextRecord->FloatSave.TagWord = TagWord;
+    MoveMemory(ContextRecord->FloatSave.RegisterArea + 10,
+               ContextRecord->FloatSave.RegisterArea, 70);
+    CopyMemory(ContextRecord->FloatSave.RegisterArea, Extended, sizeof(Extended));
+
+#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
+    if((ContextRecord->ContextFlags & CONTEXT_EXTENDED_REGISTERS) != 0)
+    {
+        BYTE* FxSave = ContextRecord->ExtendedRegisters;
+        CopyMemory(FxSave + 2, &StatusWord, sizeof(StatusWord));
+        FxSave[4] |= (BYTE)(1 << Top);
+        MoveMemory(FxSave + 48, FxSave + 32, 7 * 16);
+        ZeroMemory(FxSave + 32, 16);
+        CopyMemory(FxSave + 32, Extended, sizeof(Extended));
+    }
+#endif
+
+    return true;
+}
+
+bool IsRegisterMemoryTestOrCompare(BYTE opcode)
+{
+    return opcode == 0x85 || opcode == 0x39 || opcode == 0x3B;
+}
