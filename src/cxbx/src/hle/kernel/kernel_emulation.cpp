@@ -68,7 +68,6 @@ namespace NtDll
 #include "emulation_runtime.h"
 #include <psapi.h>
 #include "fs_emulation.h"
-#include "file_emulation.h"
 #include "core/trace.h"
 #include "core/xbox_memory.h"
 #include "core/system_memory_arena.h"
@@ -10061,15 +10060,9 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     // ******************************************************************
     // * tolerate guest-object 'handles'
     // ******************************************************************
-    // A value above 0x80000000 is not a host handle: on real hardware that
-    // range holds kernel-object pointers and physical-map aliases, and titles
-    // do pass such values to NtClose (Turok Evolution does at its video
-    // teardown). Nothing in this tree creates the legacy 'EmuHandle' wrappers
-    // any more, so the old `delete EmuHandleToPtr(Handle)` here freed an
-    // ARBITRARY decoded address on the host heap -- a deferred heap
-    // corruption that surfaced as random RtlFreeHeap crashes much later.
-    // There is no host resource behind these values; just report success.
-    if(IsEmuHandle(Handle))
+    // Titles can pass kernel pointers or physical aliases during teardown.
+    // These have no host handle to release.
+    if(EmuIsGuestObjectHandle(Handle))
     {
         printf("EmuKrnl (0x%X): NtClose ignored a guest-object handle 0x%.08X.\n",
                (uint32)GetCurrentThreadId(), (uint32)Handle);

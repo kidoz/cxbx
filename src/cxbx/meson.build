@@ -427,7 +427,6 @@ cxbx_disc_dep = declare_dependency(link_with : cxbx_disc,
 
 cxbx_hle_kernel = static_library(
   'cxbx_hle_kernel',
-  'src/hle/kernel/file_emulation.cpp',
   'src/hle/kernel/file_handles.cpp',
   'src/hle/kernel/io_completion.cpp',
   'src/hle/kernel/xbe_sections.cpp',
