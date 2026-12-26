@@ -1,0 +1,11 @@
+# Center-row samples from original Xbox hardware. Only the interior RGB is compared.
+# PNG SHA-256 87e5075e0e2fc90f087d01f91ef3d92c317ab598c0034f079bbf29d0d96ee1b7
+title_id = "FFFF0002"
+size = [640, 480]
+source = "https://github.com/abaire/nxdk_pgraph_tests_golden_results/blob/91ff0b66d25e571989e6ef43ada23cb128653aec/results/Clear/C00000000_Depth_n.png"
+
+[[scene]]
+name = "Clear with fragment color and depth writes disabled"
+frames = [2, 2]
+samples = [[32, 240, 0x7F7F7F], [160, 240, 0x7F7F7F], [320, 240, 0x7F7F7F],
+           [480, 240, 0x7F7F7F], [600, 240, 0x7F7F7F]]

@@ -1,0 +1,12 @@
+# Build nv2a_clear_mask with xtest before running this plan.
+[[scenario]]
+name = "clear-mask"
+xbe = "../tests/suite/probes/nv2a_clear_mask/bin/default.xbe"
+title_id = "FFFF0002"
+profile = "nv2a"
+expect = "reboot"
+seconds = 10
+repeat = 2
+checkpoints = ["CHK clear.center_rgb", "#result nv2a_clear_mask verdict=PASS"]
+visual_frames = [2]
+scene_checks = "clear_mask.reference.toml"

@@ -1,0 +1,8 @@
+#suite xbox-conformance v1
+#probe nv2a_clear_mask
+CHK clear.init PASS
+CHK clear.surface PASS
+CHK clear.completed PASS
+CHK clear.center_rgb PASS
+CHK clear.border_rgb PASS
+#result nv2a_clear_mask verdict=PASS checks=5 fail=0
