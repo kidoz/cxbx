@@ -82,6 +82,13 @@ state CRC. The CRC covers method registers, reset defaults, object bindings,
 transform program and constants, viewport and composite transforms, index and
 inline data, and complete immediate-vertex history. Comparing two replays
 reports the first checkpoint whose command or pixel-relevant state differs.
+When both sides have that checkpoint, the comparison replays up to it again
+to capture the state before any end-of-batch reset. The JSON field
+`first_divergence.state_diff` contains the total changed word count and up
+to 64 changes. Register labels give byte offsets in the Kelvin method space.
+Other arrays use zero-based word indices. A missing word is null. A final
+state mismatch after matching checkpoints uses the same format. When one
+stream ends early, there is no corresponding state to compare.
 
 The PGRAPH command uses the same automation exit codes as capture comparison:
 `0` for a valid replay or match, `1` for a valid replay difference, and `2` for

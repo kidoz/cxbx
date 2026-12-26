@@ -16,6 +16,18 @@ import nv2a_capture  # noqa: E402
 from nv2a.resolve import replay_resolve, resolve_2x2  # noqa: E402
 
 
+def report_field(value: object, *keys: str | int) -> object:
+    """Check each container in a nested replay report before reading the field."""
+    for key in keys:
+        if isinstance(key, int):
+            assert isinstance(value, list), f"expected a list before index {key}"
+            value = value[key]
+        else:
+            assert isinstance(value, dict), f"expected an object before field {key}"
+            value = value[key]
+    return value
+
+
 def record(record_type: int, payload: bytes) -> bytes:
     return struct.pack("<II", record_type, len(payload)) + payload
 
@@ -573,7 +585,7 @@ class Nv2aCaptureTests(unittest.TestCase):
                     build_pixel_capture(path, execute_clear=False, initial=data)
                     result = nv2a_capture.replay_pixels(path)
                     self.assertEqual(result["match"], expected)
-                    self.assertEqual(result["scanouts"][0]["complete"], expected)
+                    self.assertEqual(report_field(result, "scanouts", 0, "complete"), expected)
 
     def test_dual_texture_product_reads_two_stages_and_checks_shared_coordinates(self) -> None:
         state = nv2a_capture.PgraphReplayState()
@@ -777,8 +789,8 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         self.assertEqual(result["clears_executed"], 1)
         self.assertEqual(result["presents_executed"], 1)
         self.assertTrue(result["conflict_free"])
-        self.assertTrue(result["scanouts"][0]["complete"])
-        self.assertTrue(result["scanouts"][0]["match"])
+        self.assertTrue(report_field(result, "scanouts", 0, "complete"))
+        self.assertTrue(report_field(result, "scanouts", 0, "match"))
 
     def test_pixel_replay_excludes_scanout_read_from_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -790,8 +802,8 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         self.assertEqual(exit_code, 1)
         self.assertEqual(result["excluded_scanout_reads"], 1)
         self.assertEqual(result["input_memory_records"], 0)
-        self.assertFalse(result["scanouts"][0]["complete"])
-        self.assertFalse(result["scanouts"][0]["match"])
+        self.assertFalse(report_field(result, "scanouts", 0, "complete"))
+        self.assertFalse(report_field(result, "scanouts", 0, "match"))
 
     def test_dxt_color_indices_and_explicit_alpha(self) -> None:
         # Select each of the four palette entries in the first row.
@@ -881,7 +893,7 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         self.assertEqual(result["draws_executed"], 1)
         self.assertEqual(result["triangles_executed"], 1)
         self.assertEqual(result["unsupported_checkpoints"], {})
-        self.assertTrue(result["scanouts"][0]["match"])
+        self.assertTrue(report_field(result, "scanouts", 0, "match"))
 
     def test_replays_retained_indexed_batch_pixels(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -889,11 +901,13 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
             build_draw_capture(path, indexed=True)
             pixels = nv2a_capture.replay_pixels(path)
             pgraph = nv2a_capture.replay_pgraph(path)
-        indexed = next(item for item in pgraph["checkpoints"] if item["kind"] == "indexed_batch")
+        checkpoints = pgraph["checkpoints"]
+        assert isinstance(checkpoints, list)
+        indexed = next(item for item in checkpoints if item["kind"] == "indexed_batch")
         self.assertEqual(indexed["index_count"], 3)
         self.assertEqual(pixels["status"], "pass")
         self.assertEqual(pixels["draws_executed"], 1)
-        self.assertTrue(pixels["scanouts"][0]["match"])
+        self.assertTrue(report_field(pixels, "scanouts", 0, "match"))
 
     def test_replays_linear_point_and_paletted_bilinear_textures(self) -> None:
         cases = ((False, False), (True, True))
@@ -910,7 +924,7 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
             self.assertEqual(result["textured_draws_executed"], 1)
             self.assertEqual(result["triangles_executed"], 2)
             self.assertEqual(result["unsupported_checkpoints"], {})
-            self.assertTrue(result["scanouts"][0]["match"])
+            self.assertTrue(report_field(result, "scanouts", 0, "match"))
 
     def test_texture_addressing_and_bilinear_sampling(self) -> None:
         source = struct.pack("<4I", 0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF)
@@ -974,7 +988,7 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["draws_executed"], 2)
             self.assertEqual(result["triangles_executed"], 2)
-            self.assertTrue(result["scanouts"][0]["match"])
+            self.assertTrue(report_field(result, "scanouts", 0, "match"))
 
     def test_applies_fixed_function_matrix_and_viewport_transform(self) -> None:
         state = nv2a_capture.PgraphReplayState()
@@ -1284,8 +1298,8 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         rendered.known[:] = bytes([1, 1, 0, 1])
         state.apply_method(0, 0, 0x17FC, 5, 0, 0, {})
         for x, y in ((0, 0), (4, 0), (0, 4)):
-            for reg, value in ((0x18C8, 0.5), (0x18CC, 0.5), (0x1880, x), (0x1884, y)):
-                word = struct.unpack("<I", struct.pack("<f", value))[0]
+            for reg, coordinate in ((0x18C8, 0.5), (0x18CC, 0.5), (0x1880, x), (0x1884, y)):
+                word = struct.unpack("<I", struct.pack("<f", coordinate))[0]
                 state.apply_method(0, 0, reg, word, 0, 0, {})
         checkpoint = state.apply_method(0, 0, 0x17FC, 0, 0, 0, {})
         assert checkpoint is not None
@@ -1330,12 +1344,14 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         self.assertEqual(exit_code, 0)
         self.assertEqual(result["methods"], 10)
         self.assertEqual(result["checkpoint_count"], 3)
+        checkpoints = result["checkpoints"]
+        assert isinstance(checkpoints, list)
         self.assertEqual(
-            [checkpoint["kind"] for checkpoint in result["checkpoints"]],
+            [checkpoint["kind"] for checkpoint in checkpoints],
             ["clear", "draw_arrays", "present"],
         )
-        self.assertEqual(result["checkpoints"][1]["primitive"], 5)
-        self.assertEqual(result["checkpoints"][1]["count"], 3)
+        self.assertEqual(checkpoints[1]["primitive"], 5)
+        self.assertEqual(checkpoints[1]["count"], 3)
 
     def test_pgraph_comparison_reports_state_divergence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1348,8 +1364,14 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
                 different_exit = nv2a_capture.pgraph_main([str(baseline), str(candidate)])
                 match_exit = nv2a_capture.pgraph_main([str(baseline), str(baseline)])
         self.assertFalse(result["equal"])
-        self.assertEqual(result["first_divergence"]["index"], 0)
-        self.assertEqual(result["first_divergence"]["candidate"]["pipeline"]["blend"], 1)
+        self.assertEqual(report_field(result, "first_divergence", "index"), 0)
+        self.assertEqual(
+            report_field(result, "first_divergence", "candidate", "pipeline", "blend"), 1
+        )
+        self.assertEqual(
+            report_field(result, "first_divergence", "state_diff"),
+            {"count": 1, "changes": [{"field": "method 0x0304", "baseline": 0, "candidate": 1}]},
+        )
         self.assertEqual(different_exit, 1)
         self.assertEqual(match_exit, 0)
 
@@ -1379,7 +1401,7 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
             result = nv2a_capture.analyze_capture(path)
         self.assertEqual(result["replay"], "pass")
         self.assertEqual(result["methods"], 2)
-        self.assertEqual(result["scanouts"][0]["width"], 2)
+        self.assertEqual(report_field(result, "scanouts", 0, "width"), 2)
 
     def test_detects_method_divergence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1410,7 +1432,9 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
         self.assertFalse(strict["equal"])
         self.assertEqual(match_exit, 0)
         self.assertEqual(strict_exit, 1)
-        self.assertEqual(strict["first_divergence"]["baseline"]["category"], "push_runs")
+        self.assertEqual(
+            report_field(strict, "first_divergence", "baseline", "category"), "push_runs"
+        )
 
     def test_comparison_reports_valid_method_change(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1426,9 +1450,9 @@ raster_vertex[2] x=0 y=2 rhw=1 u=0 v=1 color=0xFFFFFFFF
                     [str(baseline), str(Path(directory) / "missing.nv2acap")]
                 )
         self.assertFalse(result["equal"])
-        self.assertFalse(result["categories"]["methods"]["equal"])
+        self.assertFalse(report_field(result, "categories", "methods", "equal"))
         self.assertEqual(
-            result["categories"]["methods"]["first_divergence"]["candidate"]["data"],
+            report_field(result, "categories", "methods", "first_divergence", "candidate", "data"),
             0xDEADBEEF,
         )
         self.assertEqual(exit_code, 1)

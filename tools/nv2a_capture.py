@@ -11,6 +11,7 @@ import sys
 import zlib
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import zip_longest
 from pathlib import Path
 
 MAGIC = b"CXNVCAP\0"
@@ -208,6 +209,8 @@ class PgraphCheckpoint:
 
 @dataclass
 class PgraphReplayState:
+    snapshot_index: int | None = field(default=None, kw_only=True)
+    snapshot: dict[str, list[int]] = field(default_factory=dict, init=False)
     registers: list[int] = field(default_factory=default_pgraph_registers)
     subchannel_classes: list[int] = field(default_factory=lambda: [0] * 8)
     vertex_program: list[int] = field(default_factory=lambda: [0] * PGRAPH_VERTEX_PROGRAM_WORDS)
@@ -252,9 +255,9 @@ class PgraphReplayState:
         if 0 <= index < 192 and len(words) == 4:
             self.transform_constants[index * 4 : index * 4 + 4] = words
 
-    def state_crc32(self) -> int:
-        crc = 0
-        scalar = (
+    def state_groups(self) -> dict[str, list[int]]:
+        # Preserve the CRC word order, including the version word.
+        scalar = [
             1,
             self.begin_op,
             self.immediate_vertices,
@@ -265,22 +268,26 @@ class PgraphReplayState:
             self.vp_start,
             self.vp_execution_mode,
             self.constant_write_word,
-        )
-        for values in (
-            scalar,
-            self.subchannel_classes,
-            self.registers,
-            self.vertex_program,
-            self.transform_constants,
-            self.immediate_attributes,
-            self.immediate_formats,
-            self.composite_matrix,
-            self.viewport_offset,
-            self.viewport_scale,
-            self.element_indices,
-            self.inline_words,
-            self.immediate_words,
-        ):
+        ]
+        return {
+            "scalar": scalar,
+            "subchannel_classes": self.subchannel_classes,
+            "registers": self.registers,
+            "vertex_program": self.vertex_program,
+            "transform_constants": self.transform_constants,
+            "immediate_attributes": self.immediate_attributes,
+            "immediate_formats": self.immediate_formats,
+            "composite_matrix": self.composite_matrix,
+            "viewport_offset": self.viewport_offset,
+            "viewport_scale": self.viewport_scale,
+            "element_indices": self.element_indices,
+            "inline_words": self.inline_words,
+            "immediate_words": self.immediate_words,
+        }
+
+    def state_crc32(self) -> int:
+        crc = 0
+        for values in self.state_groups().values():
             crc = zlib.crc32(struct.pack(f"<{len(values)}I", *values), crc)
         return crc & 0xFFFFFFFF
 
@@ -295,6 +302,9 @@ class PgraphReplayState:
         count: int,
         indices: tuple[int, ...] = (),
     ) -> PgraphCheckpoint:
+        if self.snapshot_index == self.checkpoint_count:
+            # END clears the batch before apply_method returns.
+            self.snapshot = {key: words.copy() for key, words in self.state_groups().items()}
         surface = {
             "clip_horizontal": self.registers[NV097_SET_SURFACE_CLIP_HORIZONTAL // 4],
             "clip_vertical": self.registers[NV097_SET_SURFACE_CLIP_VERTICAL // 4],
@@ -2379,7 +2389,7 @@ def checkpoint_json(checkpoint: PgraphCheckpoint | None) -> dict[str, object] | 
     }
 
 
-def replay_pgraph(path: Path) -> dict[str, object]:
+def replay_pgraph(path: Path, *, snapshot_index: int | None = None) -> dict[str, object]:
     analysis = analyze_capture(path)
     ramin = b""
     events: list[tuple[int, ...]] = []
@@ -2402,7 +2412,7 @@ def replay_pgraph(path: Path) -> dict[str, object]:
             record_index += 1
 
     objects = discover_ramin_objects(ramin)
-    state = PgraphReplayState()
+    state = PgraphReplayState(snapshot_index=snapshot_index)
     checkpoints: list[PgraphCheckpoint] = []
     kelvin_methods = 0
     method_index = 0
@@ -2427,9 +2437,15 @@ def replay_pgraph(path: Path) -> dict[str, object]:
         if class_before == NV_CLASS_KELVIN:
             kelvin_methods += 1
         if checkpoint is not None:
+            if state.snapshot:
+                return {"snapshot": state.snapshot}
             checkpoints.append(checkpoint)
         method_index += 1
 
+    if snapshot_index is not None:
+        if snapshot_index != len(checkpoints):
+            raise CaptureError("checkpoint unavailable during state comparison")
+        return {"snapshot": state.state_groups()}
     counts: dict[str, int] = {}
     for checkpoint in checkpoints:
         counts[checkpoint.kind] = counts.get(checkpoint.kind, 0) + 1
@@ -2628,6 +2644,23 @@ def pgraph_checkpoint_signature(checkpoint: dict[str, object]) -> tuple[object, 
     )
 
 
+def state_differences(baseline: Path, candidate: Path, index: int) -> dict[str, object]:
+    left = replay_pgraph(baseline, snapshot_index=index)["snapshot"]
+    right = replay_pgraph(candidate, snapshot_index=index)["snapshot"]
+    assert isinstance(left, dict) and isinstance(right, dict)
+    changes = []
+    count = 0
+    for group, words in left.items():
+        for offset, (old, new) in enumerate(zip_longest(words, right[group])):
+            if old == new:
+                continue
+            count += 1
+            if count <= 64:
+                key = f"method 0x{offset * 4:04X}" if group == "registers" else f"{group}[{offset}]"
+                changes.append({"field": key, "baseline": old, "candidate": new})
+    return {"count": count, "changes": changes}
+
+
 def compare_pgraph_replays(baseline_path: Path, candidate_path: Path) -> dict[str, object]:
     baseline = replay_pgraph(baseline_path)
     candidate = replay_pgraph(candidate_path)
@@ -2663,6 +2696,10 @@ def compare_pgraph_replays(baseline_path: Path, candidate_path: Path) -> dict[st
             "baseline": {"final_state_crc32": baseline["final_state_crc32"]},
             "candidate": {"final_state_crc32": candidate["final_state_crc32"]},
         }
+    if divergence and divergence["baseline"] and divergence["candidate"]:
+        divergence["state_diff"] = state_differences(
+            baseline_path, candidate_path, divergence["index"]
+        )
     return {
         "schema_version": 1,
         "equal": divergence is None,
@@ -2725,6 +2762,10 @@ def pgraph_main(argv: list[str]) -> int:
         print(f"nv2a_capture pgraph: DIFFER at checkpoint {divergence['index']}")
         print(f"  baseline : {format_pgraph_checkpoint(divergence['baseline'])}")
         print(f"  candidate: {format_pgraph_checkpoint(divergence['candidate'])}")
+        if diff := divergence.get("state_diff"):
+            print(f"  Changed state words: {diff['count']}")
+            for change in diff["changes"]:
+                print(f"  {change['field']}: {change['baseline']} -> {change['candidate']}")
     return 0 if args.candidate is None or result["equal"] else 1
 
 
