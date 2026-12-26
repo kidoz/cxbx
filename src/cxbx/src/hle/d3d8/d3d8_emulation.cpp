@@ -8377,8 +8377,8 @@ struct EmuSwizzledSurfaceLink
     XTL::IDirect3DBaseTexture8* pHostTexture;
     DWORD dwLevel;
     void* pGuestTexture;
+    XTL::X_D3DResource* retainedOwner;
 };
-
 static std::vector<EmuSwizzledSurfaceLink> g_EmuSwizzledSurfaceLinks;
 
 static void EmuLinkSwizzledSurface(XTL::IDirect3DSurface8* pHostSurface,
@@ -8388,18 +8388,19 @@ static void EmuLinkSwizzledSurface(XTL::IDirect3DSurface8* pHostSurface,
 {
     if(pHostSurface == nullptr || pHostTexture == nullptr)
         return;
-    for(auto& link : g_EmuSwizzledSurfaceLinks)
-    {
-        if(link.pHostSurface == pHostSurface)
-        {
-            link.pHostTexture = pHostTexture;
-            link.dwLevel = dwLevel;
-            link.pGuestTexture = pGuestTexture;
-            return;
-        }
-    }
+    // Texture::GetSurfaceLevel creates a fresh native wrapper per call.
+    // Native surfaces share level storage, but the emulator also needs
+    // the parent wrapper to survive until the last surface reference.
+    // Registered headers may be temporary guest memory. Only retain a
+    // parent whose lifetime is managed by the emulator.
+    auto* owner = static_cast<XTL::X_D3DResource*>(pGuestTexture);
+    if(std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), owner) !=
+       g_EmuOwnedGuestResources.end())
+        pHostTexture->AddRef();
+    else
+        owner = nullptr;
     g_EmuSwizzledSurfaceLinks.push_back(
-        { pHostSurface, pHostTexture, dwLevel, pGuestTexture });
+        { pHostSurface, pHostTexture, dwLevel, pGuestTexture, owner });
 }
 
 static const EmuSwizzledSurfaceLink* EmuFindSwizzledSurfaceLink(
@@ -12947,10 +12948,20 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
         if(uRet == 0)
         {
             EmuForgetHostResource(pResource8);
-            std::erase_if(g_EmuSwizzledSurfaceLinks, [pResource8](const auto& link) {
-                return static_cast<const void*>(link.pHostSurface) == pResource8 ||
-                       static_cast<const void*>(link.pHostTexture) == pResource8;
-            });
+            X_D3DResource* owner = nullptr;
+            std::erase_if(g_EmuSwizzledSurfaceLinks, [&](const auto& link)
+                          {
+                if(static_cast<const void*>(link.pHostSurface) == pResource8)
+                {
+                    owner = link.retainedOwner;
+                    return true;
+                }
+                return static_cast<const void*>(link.pHostTexture) == pResource8; });
+            for(auto& mapping : g_EmuRtDataTargetKeys)
+            {
+                if(mapping.targetKey == pThis)
+                    mapping = {};
+            }
 #ifdef _DEBUG_TRACE
             printf("EmuIDirect3DResource8_Release (0x%X): Cleaned up a Resource!\n", GetCurrentThreadId());
 #endif
@@ -13024,6 +13035,8 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
                 // from the resolved Data address on the next bind.
                 pThis->Lock = 0;
             }
+            if(owner)
+                EmuReleaseHostBackedResource(owner);
         }
     }
 
