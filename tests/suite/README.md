@@ -284,7 +284,7 @@ after locking the backbuffer.
 |--------------|----------------------|------------------------------------------------------------|
 | `smoke`      | harness              | trace channels + clean exit                                |
 | `cpu_flags`  | CPU / x86            | value + EFLAGS (CF/PF/AF/ZF/SF/OF) for add/sub/and/or/xor   |
-| `memory`     | RAM / allocator      | contiguous alloc, page alignment, byte/word write-readback |
+| `memory`     | RAM / allocator      | contiguous RAM, system allocation sizes and statistics, page protection and decommit, kernel stack guards and readback |
 | `fileio`     | FATX / file system   | create/write/reopen/size/read/seek/delete on `D:`          |
 | `fileio_vfs` | FATX / VFS metadata | File size, directory creation and removal, drive links to partitions and subdirectories, cleanup and the remaining rename gap |
 | `kernel_cov` | kernel HLE           | monotonic clocks, idle IDE queue, debugger image notifications, `Rtl` strings and memory, interrupt layout |

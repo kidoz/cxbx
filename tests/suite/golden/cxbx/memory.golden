@@ -5,4 +5,25 @@ CHK mm.alloc_page_aligned PASS
 CHK mm.readback_pattern PASS
 CHK mm.word_first PASS
 CHK mm.word_last PASS
-#result memory verdict=PASS checks=5 fail=0
+CHK system.stats PASS
+CHK system.alloc PASS
+CHK system.valid PASS
+CHK system.size PASS
+CHK system.interior PASS
+CHK system.committed PASS
+CHK system.first.rw PASS
+CHK system.second.ro PASS
+CHK system.protect PASS
+CHK system.previous PASS
+CHK system.readback PASS
+CHK system.freed PASS
+CHK system.invalid PASS
+CHK system.retired PASS
+CHK system.query PASS
+CHK system.decommitted PASS
+CHK system.reclaimed PASS
+CHK stack.alloc PASS
+CHK stack.guard PASS
+CHK stack.usable PASS
+CHK stack.readback PASS
+#result memory verdict=PASS checks=26 fail=0
