@@ -97,6 +97,7 @@ struct RendererTexture
     bool cube = false;
     bool volume = false;
     bool linearLayout = false;
+    unsigned int paletteKey = 0;
     void* key = nullptr;
     unsigned long long lastUse = 0;
     bool uploaded = false;
@@ -349,6 +350,7 @@ struct RendererStateSnapshot
     unsigned int stageMagFilter[4] = {};
     unsigned int stageMinFilter[4] = {};
     void* stageTextureKey[4] = {};
+    unsigned int stagePaletteKey[4] = {};
     void* stageRenderTargetKey[4] = {};
     bool useCombiner = false;
     std::uint32_t lastConfig[128] = {};
@@ -4190,10 +4192,15 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     VkFormat format = VK_FORMAT_UNDEFINED;
     unsigned int bytesPerPixel =
         TextureFormatBytesPerPixel(hostFormat, &format);
+    // Raw P8 draws can alternate palettes over an unchanged index plane.
+    // Keep distinct images in the existing bounded pool. The guest can
+    // edit either source, so a key match still requires the byte checks.
+    if(hostFormat != 41 || !palette || !offsets)
+        paletteKey = 0;
     RendererTexture* entry = nullptr;
     for(unsigned int i = 0; i < kMaxTextures; ++i)
     {
-        if(g_R.textures[i].key == key)
+        if(g_R.textures[i].key == key && g_R.textures[i].paletteKey == paletteKey)
         {
             entry = &g_R.textures[i];
             break;
@@ -4496,7 +4503,7 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
     RendererTexture* entry = nullptr;
     for(unsigned int i = 0; i < kMaxTextures; ++i)
     {
-        if(g_R.textures[i].key == key)
+        if(g_R.textures[i].key == key && !g_R.textures[i].paletteKey)
         {
             entry = &g_R.textures[i];
             break;
@@ -4750,7 +4757,7 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
     RendererTexture* entry = nullptr;
     for(unsigned int i = 0; i < kMaxTextures; ++i)
     {
-        if(g_R.textures[i].key == key)
+        if(g_R.textures[i].key == key && !g_R.textures[i].paletteKey)
         {
             entry = &g_R.textures[i];
             break;
@@ -5474,6 +5481,7 @@ bool RendererStateBlockCapture(unsigned int token)
         snapshot.stageTextureKey[i] = g_R.stageTexture[i] != nullptr
                                           ? g_R.stageTexture[i]->key
                                           : nullptr;
+        snapshot.stagePaletteKey[i] = g_R.stageTexture[i] ? g_R.stageTexture[i]->paletteKey : 0;
         snapshot.stageRenderTargetKey[i] = g_R.stageOverrideKey[i];
     }
     snapshot.stencil = g_R.stencil;
@@ -5551,7 +5559,7 @@ bool RendererStateBlockApply(unsigned int token)
         {
             for(auto& entry : g_R.textures)
             {
-                if(entry.key == snapshot.stageTextureKey[i])
+                if(entry.key == snapshot.stageTextureKey[i] && entry.paletteKey == snapshot.stagePaletteKey[i])
                 {
                     entry.lastUse = ++g_R.textureUseCounter;
                     g_R.stageTexture[i] = &entry;
@@ -5614,7 +5622,7 @@ bool RendererRebindStageTexture(unsigned int stage, void* key)
     }
     for(auto& entry : g_R.textures)
     {
-        if(entry.key == key)
+        if(entry.key == key && !entry.paletteKey)
         {
             entry.lastUse = ++g_R.textureUseCounter;
             g_R.stageTexture[stage] = &entry;

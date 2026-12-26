@@ -504,13 +504,13 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            unsigned int width, unsigned int height,
                            unsigned int hostFormat,
                            const unsigned long* palette,
-                           const unsigned long* offsets, bool linearLayout)
+                           const unsigned long* offsets, bool linearLayout, unsigned int paletteKey)
 {
     if(HostBackendRenders())
     {
         RecordStateOp(RecordedStateOp::Kind::Texture, stage, 0, 0, hostTexture);
         vulkan::RendererSetTexture(stage, hostTexture, pixels, pitch, width,
-                                   height, hostFormat, palette, offsets, linearLayout);
+                                   height, hostFormat, palette, offsets, linearLayout, paletteKey);
     }
 }
 

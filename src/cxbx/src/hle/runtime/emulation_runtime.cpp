@@ -9436,7 +9436,8 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
         if(!Resolve || !HostBackendSetStageRenderTargetTexture(Stage, Key))
             HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
                                   S->Kind == 5 ? S->Palette : nullptr,
-                                  S->Kind == 5 ? S->Pixels : nullptr);
+                                  S->Kind == 5 ? S->Pixels : nullptr, false,
+                                  S->Kind == 5 ? Texture.palette : 0);
         HostBackendSetSamplerState(Stage, 0, S->Address & 7);
         HostBackendSetSamplerState(Stage, 1, (S->Address >> 8) & 7);
         HostBackendSetSamplerState(Stage, 2, Mag);

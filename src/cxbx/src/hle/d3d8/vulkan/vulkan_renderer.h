@@ -132,7 +132,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int height, unsigned int hostFormat,
                         const unsigned long* palette = nullptr,
                         const unsigned long* offsets = nullptr,
-                        bool linearLayout = false);
+                        bool linearLayout = false, unsigned int paletteKey = 0);
 
 // Binds a cube map on the stage: pixels hold six square faces face-major
 // (face order +X, -X, +Y, -Y, +Z, -Z; each face's rows at the given pitch);

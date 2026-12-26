@@ -1149,6 +1149,23 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // A state block identifies the palette as well as the index plane.
+        // The second palette can be edited in place without touching the first.
+        const auto bindSwizzledPalette = [&](unsigned slot, unsigned long color)
+        {
+            index = 0;
+            palette[0] = color;
+            return vk::RendererSetTexture(0, &indexedKey, &index, 1, 1, 1, 41,
+                                          palette, offsets, false, slot);
+        };
+        if(!bindSwizzledPalette(1, Red) || !vk::RendererStateBlockCapture(3) ||
+           !bindSwizzledPalette(2, Blue) || !Draw(104, 80, 0xFFFFFFFFu) ||
+           !bindSwizzledPalette(2, Green) || !Draw(136, 80, 0xFFFFFFFFu) ||
+           !vk::RendererStateBlockApply(3) || !Draw(168, 80, 0xFFFFFFFFu) ||
+           !Pixel(112, 88, Blue) || !Pixel(144, 88, Green) || !Pixel(176, 88, Red))
+            return false;
+        vk::RendererStateBlockDelete(3);
+        vk::RendererReleaseTexture(&indexedKey);
         // Rebinding identical DXT data after an unbind must restore the
         // stage. Changing the same source buffer must invalidate the image.
         int dxtKey = 0;
