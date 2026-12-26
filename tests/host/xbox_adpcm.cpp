@@ -1,4 +1,5 @@
 #include "core/xbox_adpcm_decoder.h"
+#include "core/apu_mixer.h"
 
 #include <array>
 #include <cstdint>
@@ -86,6 +87,58 @@ int main()
     {
         return 7;
     }
+
+    using namespace cxbx::audio;
+    VoicePages pages{};
+    pages[0] = 0x3000;
+    pages[1] = 0x1000;
+    std::array<std::uint8_t, 0x4000> ram{};
+    const auto read = [&](unsigned address, std::span<std::uint8_t> bytes)
+    {
+        return ReadVoiceBytes(pages, address, bytes,
+            [&](unsigned physical, std::span<std::uint8_t> part)
+            {
+                if(physical + part.size() > ram.size())
+                    return false;
+                std::copy_n(ram.data() + physical, part.size(), part.data());
+                return true;
+            });
+    };
+    // Interleaved 16-bit samples cross two nonadjacent pages. Half speed
+    // interpolates between stereo frames, then loops at the second frame.
+    ram[0x3ffc] = 1;
+    ram[0x3ffe] = 2;
+    ram[0x1000] = 3;
+    ram[0x1002] = 4;
+    VoiceBuffer voice{ 0x5a01e0e6, 4092, 1, 1, 0x20, 0, -4096 };
+    double cursor = 0;
+    std::array<StereoSample, 5> output{};
+    if(!MixVoice(voice, cursor, output, read) || output[0].left != 1 ||
+       output[1].right != 3 || output[2].left != 3 || output[4].right != 4)
+        return 9;
+    voice = { 0xa000e0a4, 0, 0, 63, 0x20, 0xfff00000, 0 };
+    std::copy(mono.begin(), mono.end(), ram.begin() + 0x3000);
+    cursor = 0;
+    if(!MixVoice(voice, cursor, output, read) || output[0].left != 1235 ||
+       output[0].right != 2 || cursor != 5)
+        return 10;
+    cursor = 63;
+    if(MixVoice(voice, cursor, output, read) || cursor != 64)
+        return 11;
+    cursor = 0;
+    voice.base = 8192;
+    if(MixVoice(voice, cursor, output, read) || cursor != 0 ||
+       ReadVoiceBytes(pages, 0x1000000, mono, [](auto, auto) { return true; }))
+        return 12;
+
+    std::copy(twoBlocks.begin(), twoBlocks.end(), ram.begin() + 0x3000);
+    voice = { 0xa000e0a4 | VoiceLoop, 0, 0, 64, 0x20, 0, -4096 };
+    cursor = 63;
+    output = {};
+    if(!MixVoice(voice, cursor, output, read) || output[0].left != 10 ||
+       output[1].right != 15 || output[2].left != 20 || output[3].left != 15 ||
+       output[4].right != 10 || cursor != 0.5)
+        return 13;
 
     mono[2] = 89;
     if(cxbx::audio::DecodeXboxAdpcm(

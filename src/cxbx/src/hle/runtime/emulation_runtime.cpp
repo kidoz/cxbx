@@ -45,8 +45,11 @@ namespace xboxkrnl
 #include "emulation_runtime.h"
 #include "../d3d8/host_backend.h"
 #include "fs_emulation.h"
+#include "fs_content_swap_policy.h"
 #include "seh_chain_policy.h"
 #include "nv2a_logging.h"
+#include "core/apu_voice.h"
+#include "../audio/apu_output.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_texture.h"
 #include "core/nv2a_capture.h"
@@ -922,14 +925,16 @@ static void EmuApuMirrorVoiceMethod(ULONG Method, ULONG Value)
     else
     {
         *(ULONG*)(State + StateOffset) = Value;
+        if(g_EmuApuOutput && StateOffset == 0x60)
+            cxbx::audio::SetBufferVolume(g_EmuApuSelectedVoice, Value);
     }
 }
 
+static DWORD g_EmuVoiceLastTick[256] = {};
+static unsigned __int64 g_EmuVoiceRemainder[256] = {};
+
 static void EmuApuAdvanceSelectedVoice()
 {
-    static DWORD LastTick[256] = {};
-    static unsigned __int64 Remainder[256] = {};
-
     const ULONG Voice = g_EmuApuSelectedVoice;
     BYTE* State = EmuApuGetVoiceState(Voice);
     if(State == NULL)
@@ -938,7 +943,7 @@ static void EmuApuAdvanceSelectedVoice()
     }
 
     const DWORD Now = GetTickCount();
-    DWORD& Previous = LastTick[Voice];
+    DWORD& Previous = g_EmuVoiceLastTick[Voice];
     if(Previous == 0)
     {
         Previous = Now;
@@ -963,12 +968,14 @@ static void EmuApuAdvanceSelectedVoice()
     const ULONG BytesPerSample = ContainerBytes[(Format >> 30) & 3];
     const ULONG Channels = (Format & 0x08000000) != 0 ? 2 : 1;
     const double SamplesPerSecond = 48000.0 * pow(2.0, Pitch / 4096.0);
-    const unsigned __int64 BytesPerSecond =
-        (unsigned __int64)(SamplesPerSecond * BytesPerSample * Channels);
+    // VP CBO and EBO are sample indices, including for stereo PCM.
+    const unsigned __int64 UnitsPerSecond = cxbx::runtime::Current().profile.soulCalibur
+        ? static_cast<unsigned __int64>(SamplesPerSecond)
+        : static_cast<unsigned __int64>(SamplesPerSecond * BytesPerSample * Channels);
     const unsigned __int64 Numerator =
-        BytesPerSecond * ElapsedMs + Remainder[Voice];
+        UnitsPerSecond * ElapsedMs + g_EmuVoiceRemainder[Voice];
     ULONG Advance = (ULONG)(Numerator / 1000);
-    Remainder[Voice] = Numerator % 1000;
+    g_EmuVoiceRemainder[Voice] = Numerator % 1000;
     if(Advance == 0)
     {
         return;
@@ -989,24 +996,13 @@ static void EmuApuAdvanceSelectedVoice()
                LoopStart, End, Advance);
         fflush(stdout);
     }
-    if(End < LoopStart)
+    const auto Step = cxbx::audio::AdvanceVoice(Format, Current, LoopStart, End, Advance);
+    OffsetAndLevel = (OffsetAndLevel & 0xFF000000) | Step.offset;
+    if(Step.ended && cxbx::runtime::Current().profile.soulCalibur)
     {
-        return;
+        *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
+        InterlockedOr(&g_EmuApuVoiceOffPending[Voice >> 5], 1u << (Voice & 31));
     }
-    ULONG Next = Current + Advance;
-    if(End >= LoopStart && Next > End)
-    {
-        if((Format & 0x02000000) != 0)
-        {
-            const ULONG LoopBytes = End - LoopStart + 1;
-            Next = LoopStart + (Next - LoopStart) % LoopBytes;
-        }
-        else
-        {
-            Next = End;
-        }
-    }
-    OffsetAndLevel = (OffsetAndLevel & 0xFF000000) | (Next & 0x00FFFFFF);
 }
 
 static ULONG EmuApuReadRegister32(ULONG Address)
@@ -1043,6 +1039,14 @@ static ULONG EmuApuReadRegister32(ULONG Address)
 static const ULONG EmuApuInterruptStatus = 0x00001000; // NV_PAPU ISTS: W1C
 static const ULONG EmuApuIstsClaimBit = 0x00000001;    // "our interrupt"
 static const ULONG EmuApuIstsVoiceBit = 0x00000040;    // voice event pending
+static constexpr ULONG EmuApuIstsTrapBit = 0x10;
+static constexpr ULONG EmuApuFeControl = 0x1100;
+static constexpr ULONG EmuApuFeMethod = 0x1300;
+static constexpr ULONG EmuApuFeParameter = 0x1304;
+static constexpr ULONG EmuApuFeMemAddress = 0x1324;
+static constexpr ULONG EmuApuFeMemData = 0x1334;
+static constexpr ULONG EmuApuFeTrapForce1 = 0x1504;
+static constexpr ULONG EmuApuIdleVoice = 0x8000;
 
 // VP PIO command capture. Live traces settled the encoding by REGISTER, not
 // command-word bits: every submission is strobed via 0x202F8 (voice select)
@@ -1055,14 +1059,48 @@ extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice)
 {
     if(Voice >= 256)
         return 0;
-    LONG Mask = 1 << (Voice & 31);
+    LONG Mask = 1u << (Voice & 31);
     return (InterlockedAnd(&g_EmuApuVoiceOffPending[Voice >> 5], ~Mask) & Mask) != 0;
+}
+
+extern "C" ULONG EmuApuPendingVoices(ULONG Group)
+{
+    return Group < 8 ? InterlockedCompareExchange(&g_EmuApuVoiceOffPending[Group], 0, 0) : 0;
+}
+
+extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
+extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
+
+// DSOUND polls this writeback to fence submitted methods. Never treat a
+// guest-provided physical address as a host pointer or wrap a bad address.
+static void EmuApuWriteFence(ULONG Value)
+{
+    const ULONG Physical = EmuApuCachedRegister(EmuApuMmioBase + EmuApuFeMemAddress, 0);
+    if(Physical >= cxbx::runtime::alias::PhysicalEnd || Physical % sizeof(Value) != 0)
+        return;
+
+    const ULONG Host = EmuContiguousHostFromPhysical(Physical);
+    ULONG Size = 0;
+    const ULONG Base = EmuContiguousBlockBase(Host, &Size);
+    if(Base && Host >= Base && Size >= sizeof(Value) && Host - Base <= Size - sizeof(Value))
+    {
+        memcpy(reinterpret_cast<void*>(Host), &Value, sizeof(Value));
+    }
 }
 
 static void EmuApuWriteRegister32(ULONG Address, ULONG Value)
 {
     ULONG Offset = EmuApuOffset(Address);
-    if(Offset == EmuApuVpVoiceSelect)
+    if(Offset == EmuApuFeMemData && cxbx::runtime::Current().profile.soulCalibur)
+    {
+        EmuApuWriteFence(Value);
+    }
+    else if(g_EmuApuOutput && Offset == EmuApuVpBase + 0x808)
+    {
+        const auto page = EmuApuCachedRegister(EmuApuMmioBase + EmuApuVpBase + 0x804, ~0u);
+        cxbx::audio::SetVoicePage(page, Value);
+    }
+    else if(Offset == EmuApuVpVoiceSelect)
     {
         g_EmuApuSelectedVoice = Value & 0xFFFF;
     }
@@ -1071,19 +1109,35 @@ static void EmuApuWriteRegister32(ULONG Address, ULONG Value)
         BYTE* State = EmuApuGetVoiceState(Value & 0xFFFF);
         if(State != NULL)
         {
-            *(ULONG*)(State + 0x54) |= 0x00200000;
+            const ULONG Voice = Value & 0xFFFF;
+            if(cxbx::runtime::Current().profile.soulCalibur)
+            {
+                EmuApuConsumeOffPendingVoice(Voice);
+                g_EmuVoiceLastTick[Voice] = GetTickCount();
+                g_EmuVoiceRemainder[Voice] = 0;
+            }
+            *(ULONG*)(State + 0x54) |= cxbx::audio::VoiceActive;
             *(ULONG*)(State + 0x58) &= 0xFF000000;
+            if(g_EmuApuOutput)
+            {
+                const auto* words = reinterpret_cast<const ULONG*>(State);
+                cxbx::audio::PlayBuffer(Voice, { words[1], words[8] & 0xFFFFFFu,
+                    words[9] & 0xFFFFFFu, words[23] & 0xFFFFFFu, words[0], words[24],
+                    static_cast<short>(words[31] >> 16) });
+            }
         }
     }
     else if(Offset == EmuApuVpVoiceOff && (Value & 0xFFFF) < 256)
     {
         ULONG Voice = Value & 0xFFFF;
+        if(g_EmuApuOutput)
+            cxbx::audio::StopBuffer(Voice);
         BYTE* State = EmuApuGetVoiceState(Voice);
         if(State != NULL)
         {
-            *(ULONG*)(State + 0x54) &= ~0x00200000;
+            *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
         }
-        InterlockedOr(&g_EmuApuVoiceOffPending[Voice >> 5], 1 << (Voice & 31));
+        InterlockedOr(&g_EmuApuVoiceOffPending[Voice >> 5], 1u << (Voice & 31));
         if(EmuMmioTraceEnabled())
         {
             printf("Emu (0x%lX): APU voice 0x%02lX commanded off.\n",
@@ -1127,6 +1181,22 @@ extern "C" void EmuApuRaiseVoiceInterrupt()
     ULONG Status = 0;
     EmuLookupMmioRegister(Address, &Status);
     EmuStoreMmioRegister(Address, Status | EmuApuIstsClaimBit | EmuApuIstsVoiceBit);
+}
+
+extern "C" bool EmuApuRaiseIdleTrap(ULONG Voice)
+{
+    const ULONG Control = EmuApuMmioBase + EmuApuFeControl;
+    if(!(EmuApuCachedRegister(EmuApuMmioBase + EmuApuFeTrapForce1, 0) & (1u << 15)))
+    {
+        return false;
+    }
+    // FETRAPREASON = requested, FEMETHMODE = trapped.
+    EmuStoreMmioRegister(Control, EmuApuCachedRegister(Control, 0) | 0xF00 | 0xE0);
+    EmuStoreMmioRegister(EmuApuMmioBase + EmuApuFeMethod, EmuApuIdleVoice);
+    EmuStoreMmioRegister(EmuApuMmioBase + EmuApuFeParameter, Voice);
+    const ULONG Status = EmuApuMmioBase + EmuApuInterruptStatus;
+    EmuStoreMmioRegister(Status, EmuApuCachedRegister(Status, 0) | EmuApuIstsClaimBit | EmuApuIstsTrapBit);
+    return true;
 }
 
 extern "C" ULONG EmuApuReadInterruptStatus()
@@ -15601,9 +15671,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 // that use them, before later submissions change the matrix.
                 const bool nativeGraphics = nativeD3D && (!snkProfile || BuildVersion == 5849) &&
                                             strcmp(szLibraryName, "D3D8") == 0;
+                const bool nativeSound = profile.nativeDsound && strcmp(szLibraryName, "DSOUND") == 0;
                 const bool skipped_by_env = skip && strstr(skip, szLibraryName);
 
-                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics; d++)
+                for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics && !nativeSound; d++)
                 {
                     if(BuildVersion != HLEDataBase[d].BuildVersion || MinorVersion != HLEDataBase[d].MinorVersion || MajorVersion != HLEDataBase[d].MajorVersion || strcmp(szLibraryName, HLEDataBase[d].Library) != 0)
                         continue;
@@ -15685,6 +15756,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 else if(nativeGraphics)
                 {
                     printf("Skipped (native D3D submission)\n");
+                }
+                else if(nativeSound)
+                {
+                    printf("Skipped (native DSOUND)\n");
                 }
                 else if(!found)
                 {
@@ -15869,6 +15944,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // titles do not program this device, and creating an unnecessary worker at
     // guest entry can perturb their startup ordering.
     EmuAciStartDmaThread();
+    char mute[2]{};
+    g_EmuApuOutput = soulCalibur &&
+        !(GetEnvironmentVariableA("CXBX_APU_MUTE", mute, sizeof(mute)) == 1 && mute[0] == '1');
+    if(g_EmuApuOutput)
+        cxbx::audio::StartApuOutput();
     EmuApuStartVoiceThread(soulCalibur || EmuIsNestopiaX13(pXbeHeader));
     EmuStartTimerDpcThread();
 

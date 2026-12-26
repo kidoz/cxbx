@@ -6102,6 +6102,8 @@ extern "C" void EmuStartTimerDpcThread()
 // patch), latch the voice-interrupt status, and fire the connected ISR.
 extern "C" ULONG g_EmuDsoundApuContextTable;              // emulation_runtime.cpp (pattern scan)
 extern "C" void EmuApuRaiseVoiceInterrupt();              // emulation_runtime.cpp (ISTS latch)
+extern "C" bool EmuApuRaiseIdleTrap(ULONG Voice);
+extern "C" ULONG EmuApuPendingVoices(ULONG Group);
 extern "C" ULONG EmuApuReadInterruptStatus();             // emulation_runtime.cpp (ISTS peek, diagnostics)
 extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice); // emulation_runtime.cpp (VP PIO capture)
 static volatile LONG g_EmuApuVoiceThreadStarted = 0;
@@ -6346,6 +6348,10 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
 
 extern "C" void EmuApuStartVoiceThread(bool EnableByDefault)
 {
+    if(cxbx::runtime::Current().profile.soulCalibur)
+    {
+        return;
+    }
     char enabled[8] = { 0 };
     if(!EnableByDefault &&
        GetEnvironmentVariableA("CXBX_APU_VOICE", enabled, sizeof(enabled)) == 0)
@@ -6988,13 +6994,51 @@ extern "C" UCHAR __fastcall EmuKfRaiseIrql(UCHAR NewIrql)
     return PreviousIrql;
 }
 
+// Native DSOUND 5455 owns both the voice slots and their free counts.
+// Deliver requested idle traps on the guest CPU after its list updates.
+// Running the ISR on a separate host thread can race these updates.
+static void EmuServiceApuIdleTraps()
+{
+    if(!cxbx::runtime::Current().profile.soulCalibur)
+    {
+        return;
+    }
+    EmuKInterrupt* interrupt = (EmuKInterrupt*)g_EmuInterruptList[5];
+    if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
+    {
+        return;
+    }
+    // A guest ISR can itself lower IRQL. Serialize dispatch across CPUs
+    // without holding a lock while guest code runs.
+    static volatile LONG servicing = 0;
+    if(InterlockedCompareExchange(&servicing, 1, 0) != 0)
+    {
+        return;
+    }
+    for(ULONG group = 0; group < 8; ++group)
+    {
+        ULONG pending = EmuApuPendingVoices(group);
+        for(ULONG voice = group * 32; pending; ++voice, pending >>= 1)
+        {
+            if((pending & 1) && EmuApuConsumeOffPendingVoice(voice) && EmuApuRaiseIdleTrap(voice))
+            {
+                interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext);
+            }
+        }
+    }
+    InterlockedExchange(&servicing, 0);
+}
+
 extern "C" VOID __fastcall EmuKfLowerIrql(UCHAR NewIrql)
 {
     UCHAR PreviousIrql = g_EmuCurrentIrql;
     g_EmuCurrentIrql = NewIrql;
 
     if(PreviousIrql >= 2 && NewIrql < 2)
+    {
+        EmuServiceApuIdleTraps();
         EmuDispatchPendingDpc();
+    }
 }
 
 extern "C" xboxkrnl::PKTHREAD NTAPI EmuKeGetCurrentThread()
@@ -7410,17 +7454,27 @@ static DWORD WINAPI PCSTProxy(
     {
         // The movie decoder and loader exchange state assuming a single
         // Xbox CPU. Serialize guest threads only, leaving host workers free.
-        DWORD_PTR Available = 0;
-        DWORD_PTR System = 0;
-        if(GetProcessAffinityMask(GetCurrentProcess(), &Available, &System) && Available)
+        // Keep the CPU Windows chose for the first guest instead of forcing
+        // simultaneous title runs to contend for the first system CPU.
+        static const DWORD_PTR GuestCpu = []() -> DWORD_PTR
         {
-            SetThreadAffinityMask(GetCurrentThread(), Available & (0u - Available));
+            DWORD_PTR Available = 0;
+            DWORD_PTR System = 0;
+            if(!GetProcessAffinityMask(GetCurrentProcess(), &Available, &System) || !Available)
+                return 0;
+            const DWORD Cpu = GetCurrentProcessorNumber();
+            const DWORD_PTR Mask = Cpu < sizeof(DWORD_PTR) * 8 ? DWORD_PTR{1} << Cpu : 0;
+            return (Mask & Available) ? Mask : Available & (0u - Available);
+        }();
+        if(GuestCpu)
+        {
+            SetThreadAffinityMask(GetCurrentThread(), GuestCpu);
         }
     }
     if(profile.soulCalibur)
     {
         // The 5455 idle routine increments a counter until shutdown. Its
-        // guest priority is otherwise lost in KeSetBasePriorityThread.
+        // guest idle priority needs to apply even before its first call.
         if(StartContext1 == 0x00109E70u)
         {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
@@ -9437,6 +9491,27 @@ struct EmuLockedBufferWindow
 };
 static EmuLockedBufferWindow g_EmuLockedBuffers[32];
 static SRWLOCK g_EmuLockedBufferLock = SRWLOCK_INIT;
+
+// Keep the window registered for the whole read. A voice may outlive
+// the backing buffer when the title changes scenes or reuses a slot.
+extern "C" bool EmuCopyLockedAudioBytes(ULONG physical, void* dest, ULONG bytes)
+{
+    bool copied = false;
+    AcquireSRWLockShared(&g_EmuLockedBufferLock);
+    for(const auto& window : g_EmuLockedBuffers)
+    {
+        if(physical >= window.Physical && bytes <= window.Size &&
+           physical - window.Physical <= window.Size - bytes)
+        {
+            const auto address = window.VirtualBase + (physical - window.Physical);
+            copied = ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
+                                       dest, bytes, nullptr) != FALSE;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_EmuLockedBufferLock);
+    return copied;
+}
 
 // Reverse-map a physical address into a currently locked buffer window.
 // Returns the host-addressable guest virtual address, or 0 when the physical

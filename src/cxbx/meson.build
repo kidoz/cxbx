@@ -363,6 +363,7 @@ cxbx_trace_dep = declare_dependency(
 
 cxbx_hle_audio = static_library(
   'cxbx_hle_audio',
+  'src/hle/audio/apu_output.cpp',
   'src/hle/audio/dsound_emulation.cpp',
   'src/hle/audio/xact_emulation.cpp',
   include_directories : [
