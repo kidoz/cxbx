@@ -42,6 +42,10 @@ cxbx_yuy2_dep = declare_dependency(
 )
 
 thread_dep = dependency('threads')
+cxbx_sockets = static_library('cxbx_sockets', 'src/platform/host_sockets.cpp',
+  include_directories : cxbx_public_inc)
+cxbx_sockets_dep = declare_dependency(link_with : cxbx_sockets,
+  include_directories : cxbx_public_inc, link_args : portable_host_only ? [] : ['-lws2_32'])
 kernel_inc = include_directories('src/hle/kernel')
 cxbx_thread_registry = static_library(
   'cxbx_thread_registry',
@@ -634,8 +638,7 @@ cxbx_hle_xonline = static_library(
 
 cxbx_hle_xonline_dep = declare_dependency(
   link_whole : cxbx_hle_xonline,
-  dependencies : cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
-  link_args : '-lws2_32',
+  dependencies : [cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true), cxbx_sockets_dep],
 )
 
 cxbx_hle_xg = static_library(

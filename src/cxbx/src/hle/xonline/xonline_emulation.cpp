@@ -36,6 +36,8 @@
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
+#include "core/host_sockets.h"
+#include <cstring>
 
 // ******************************************************************
 // * prevent name collisions
@@ -76,17 +78,12 @@ int WINAPI XTL::EmuWSAStartup(
     }
 #endif
 
-    // Xbox winsock performs no desktop-style version negotiation: titles pass
-    // request words like 0x0200 (Samurai Shodown V's XOnlineStartup) whose
-    // LOBYTE-major of 0 host WSAStartup rejects with WSAVERNOTSUPPORTED,
-    // failing the title's whole online/audio platform init. Negotiate 2.2
-    // with the host and report the caller's requested word back as accepted.
-    WSADATA HostData = {};
-    int ret = WSAStartup(MAKEWORD(2, 2), &HostData);
-    if(ret == 0 && lpWSAData != NULL)
+    cxbx::net::StartupData data{};
+    const int ret = cxbx::net::Startup(wVersionRequested, data);
+    if(ret == 0 && lpWSAData != nullptr)
     {
-        *lpWSAData = HostData;
-        lpWSAData->wVersion = wVersionRequested;
+        static_assert(sizeof(data) == sizeof(*lpWSAData));
+        std::memcpy(lpWSAData, &data, sizeof(data));
     }
 
     EmuSwapFS(); // XBox FS
@@ -169,7 +166,7 @@ SOCKET XTL::EmuThis::Emusocket(
     }
 #endif
 
-    SOCKET ret = socket(af, type, protocol);
+    SOCKET ret = cxbx::net::Open(af, type, protocol);
 
     EmuSwapFS(); // XBox FS
 
@@ -199,9 +196,7 @@ int XTL::EmuThis::Emubind(SOCKET s, const struct sockaddr FAR* name, int namelen
     }
 #endif
 
-    // TODO: Host-To-Network order if necessary (probably not?)
-
-    int ret = bind(s, name, namelen);
+    int ret = cxbx::net::Bind(s, name, namelen);
 
     EmuSwapFS(); // XBox FS
 
@@ -230,9 +225,7 @@ int XTL::EmuThis::Emulisten(SOCKET s, int backlog)
     }
 #endif
 
-    // TODO: Host-To-Network order if necessary (probably not?)
-
-    int ret = listen(s, backlog);
+    int ret = cxbx::net::Listen(s, backlog);
 
     EmuSwapFS(); // XBox FS
 
@@ -262,7 +255,7 @@ int XTL::EmuThis::Emuioctlsocket(SOCKET s, long cmd, u_long FAR* argp)
     }
 #endif
 
-    int ret = ioctlsocket(s, cmd, argp);
+    const int ret = cxbx::net::Control(s, static_cast<std::uint32_t>(cmd), argp);
 
     EmuSwapFS(); // XBox FS
 
