@@ -142,61 +142,6 @@ bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle)
 bool EmuResumeThreadState(
     HANDLE ThreadHandle, EmuThreadSuspendState& SuspendState)
 {
-    if(SuspendState.LogicalCount == 0)
-    {
-        return true;
-    }
-
-    if(SuspendState.SelfSuspendPending)
-    {
-        // The suspending thread publishes its intent before calling the host
-        // API. A resumer can arrive in that narrow interval, so wait until the
-        // host count becomes observable rather than losing the resume.
-        DWORD HostPreviousCount = 0;
-        do
-        {
-            HostPreviousCount = ResumeThread(ThreadHandle);
-            if(HostPreviousCount == (DWORD)-1)
-            {
-                return false;
-            }
-            if(HostPreviousCount == 0)
-            {
-                SwitchToThread();
-            }
-        } while(HostPreviousCount == 0);
-
-        SuspendState.SelfSuspendPending = false;
-    }
-    // Logical-only suspensions sit above any real host suspension. Resume the
-    // host only when the final logical layer covering it is removed.
-    else if(SuspendState.HostCount == SuspendState.LogicalCount &&
-            SuspendState.HostCount != 0)
-    {
-        if(ResumeThread(ThreadHandle) == (DWORD)-1)
-        {
-            return false;
-        }
-        SuspendState.HostCount--;
-    }
-
-    SuspendState.LogicalCount--;
-    return true;
-}
-
-bool EmuSuspendCurrentThread(
-    HANDLE ThreadHandle, std::unique_lock<std::mutex>& Lock,
-    EmuThreadSuspendState& SuspendState)
-{
-    SuspendState.SelfSuspendPending = true;
-    Lock.unlock();
-    const DWORD HostPreviousCount = SuspendThread(ThreadHandle);
-    Lock.lock();
-    if(HostPreviousCount == (DWORD)-1)
-    {
-        SuspendState.SelfSuspendPending = false;
-        return false;
-    }
-
-    return true;
+    return SuspendState.Resume([ThreadHandle]
+                               { return ResumeThread(ThreadHandle) != (DWORD)-1; });
 }

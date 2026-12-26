@@ -5858,22 +5858,13 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
     if(ThreadId == GetCurrentThreadId())
     {
         EmuTraceSuspendLocked("Ke-self<", ThreadId, SuspendState);
-        SuspendState.LogicalCount++;
-        if(!EmuSuspendCurrentThread(
-               handle, Lock, SuspendState))
-        {
-            SuspendState.LogicalCount--;
-        }
-        // Reached once the thread is running again.
+        SuspendState.SuspendSelf(Lock);
         EmuTraceSuspendLocked("Ke-self>", ThreadId, SuspendState);
     }
     else
     {
-        if(EmuSuspendThreadAtGuestBoundary(handle))
-        {
-            SuspendState.HostCount++;
-        }
-        SuspendState.LogicalCount++;
+        SuspendState.SuspendOther([handle]
+                                  { return EmuSuspendThreadAtGuestBoundary(handle); });
         EmuTraceSuspendLocked("Ke-susp", ThreadId, SuspendState);
     }
     Lock.unlock();
@@ -10842,23 +10833,13 @@ extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
             if(ThreadId == GetCurrentThreadId())
             {
                 EmuTraceSuspendLocked("Nt-self<", ThreadId, SuspendState);
-                SuspendState.LogicalCount++;
-                if(!EmuSuspendCurrentThread(
-                       ThreadHandle, Lock, SuspendState))
-                {
-                    SuspendState.LogicalCount--;
-                    ret = 0xC0000008;
-                }
-                // Reached once the thread is running again.
+                SuspendState.SuspendSelf(Lock);
                 EmuTraceSuspendLocked("Nt-self>", ThreadId, SuspendState);
             }
             else
             {
-                if(EmuSuspendThreadAtGuestBoundary(ThreadHandle))
-                {
-                    SuspendState.HostCount++;
-                }
-                SuspendState.LogicalCount++;
+                SuspendState.SuspendOther([ThreadHandle]
+                                          { return EmuSuspendThreadAtGuestBoundary(ThreadHandle); });
                 EmuTraceSuspendLocked("Nt-susp", ThreadId, SuspendState);
             }
         }

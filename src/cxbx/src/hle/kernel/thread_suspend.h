@@ -1,13 +1,13 @@
 #pragma once
 
+#include "thread_suspension.h"
 #include <windows.h>
-#include <mutex>
 
-struct EmuThreadSuspendState
+struct EmuThreadSuspendState : cxbx::kernel::ThreadSuspension
 {
-    ULONG LogicalCount = 0;
-    ULONG HostCount = 0;
-    bool SelfSuspendPending = false;
+    explicit EmuThreadSuspendState(ULONG count, bool liveGuest = false)
+        : ThreadSuspension(count), LiveGuest(liveGuest) {}
+
     LONG BaseIncrement = 0;
     // Looking up a host thread for suspension must not create a guest thread.
     bool LiveGuest = false;
@@ -28,6 +28,3 @@ EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle);
 bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle);
 bool EmuResumeThreadState(
     HANDLE ThreadHandle, EmuThreadSuspendState& SuspendState);
-bool EmuSuspendCurrentThread(
-    HANDLE ThreadHandle, std::unique_lock<std::mutex>& Lock,
-    EmuThreadSuspendState& SuspendState);

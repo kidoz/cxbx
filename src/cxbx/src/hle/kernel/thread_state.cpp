@@ -18,7 +18,8 @@ EmuThreadSuspendState* EmuFindThreadStateLocked(DWORD id)
 void EmuRegisterThreadStateLocked(DWORD id, ULONG count)
 {
     // A recycled Windows ID starts with no priority or suspension history.
-    g_EmuThreadSuspendCounts[id] = { count, count, false, 0, true };
+    g_EmuThreadSuspendCounts.erase(id);
+    g_EmuThreadSuspendCounts.try_emplace(id, count, true);
 }
 
 ULONG EmuTrackedThreadCountLocked()
@@ -99,7 +100,7 @@ void EmuTraceSuspendLocked(
     if(!EmuSuspendTraceEnabled())
         return;
 
-    printf("SUSP| %-10s target=0x%.04lX by=0x%.04lX logical=%lu host=%lu selfpending=%d\n",
+    printf("SUSP| %-10s target=0x%.04lX by=0x%.04lX logical=%u host=%u selfpending=%d\n",
            Operation, TargetThreadId, GetCurrentThreadId(),
            SuspendState.LogicalCount, SuspendState.HostCount,
            SuspendState.SelfSuspendPending ? 1 : 0);
@@ -109,7 +110,7 @@ void EmuTraceSuspendLocked(
     {
         if(Entry.second.LogicalCount != 0)
         {
-            printf("SUSP|   outstanding tid=0x%.04lX logical=%lu host=%lu\n",
+            printf("SUSP|   outstanding tid=0x%.04lX logical=%u host=%u\n",
                    Entry.first, Entry.second.LogicalCount,
                    Entry.second.HostCount);
             Outstanding++;
@@ -130,10 +131,7 @@ EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle)
     {
         const ULONG SuspendCount =
             EmuProbeThreadSuspendCount(ThreadHandle);
-        Entry = g_EmuThreadSuspendCounts.emplace(
-                                            ThreadId,
-                                            EmuThreadSuspendState{ SuspendCount, SuspendCount })
-                    .first;
+        Entry = g_EmuThreadSuspendCounts.try_emplace(ThreadId, SuspendCount).first;
     }
 
     return Entry->second;
