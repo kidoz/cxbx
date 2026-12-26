@@ -832,6 +832,7 @@ cxbx_hle_runtime = static_library(
   'src/hle/runtime/nv2a_gpu_trace.cpp',
   'src/hle/runtime/runtime_log.cpp',
   'src/hle/runtime/usb_ohci.cpp',
+  'src/platform/win32/usb_memory.cpp',
   include_directories : openxdk_inc,
   dependencies : [
     cxbx_console_settings_dep,

@@ -2,8 +2,9 @@
 #include "core/xid_input_report.h"
 #include "core/usb_options.h"
 #include "core/usb_gamepad.h"
-#define POINTER_64 __ptr64
-#include <windows.h>
+#include "usb_memory.h"
+#include <algorithm>
+#include <utility>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,18 +14,18 @@
 // A guest memory access may re-enter MMIO through the exception handler.
 static std::recursive_mutex controllerMutex;
 
-static const ULONG EmuUsb0MmioBase = 0xFED00000u;
-static const ULONG EmuUsb0MmioEnd = 0xFED00000u + 0x00000FFF;
-static const ULONG EmuUsbOhciRevision = 0x00000010;
+static const std::uint32_t EmuUsb0MmioBase = 0xFED00000u;
+static const std::uint32_t EmuUsb0MmioEnd = 0xFED00000u + 0x00000FFF;
+static const std::uint32_t EmuUsbOhciRevision = 0x00000010;
 // OHCI host-controller registers the root-hub model reacts to (offsets from the
 // USB0 MMIO base). HcCommandStatus's reset bit self-clears; the four
 // HcRhPortStatus registers implement real read/write-to-clear semantics so the
 // guest's port poll terminates instead of spinning on stale change bits.
-static const ULONG EmuUsbHcCommandStatus = 0x00000008;
-static const ULONG EmuUsbHcCommandStatusReset = 0x00000001; // HCR (self-clearing)
-static const ULONG EmuUsbHcRhDescriptorA = 0x00000048;
-static const ULONG EmuUsbHcRhPortStatus0 = 0x00000054;
-static const ULONG EmuUsbPortCount = 4;
+static const std::uint32_t EmuUsbHcCommandStatus = 0x00000008;
+static const std::uint32_t EmuUsbHcCommandStatusReset = 0x00000001; // HCR (self-clearing)
+static const std::uint32_t EmuUsbHcRhDescriptorA = 0x00000048;
+static const std::uint32_t EmuUsbHcRhPortStatus0 = 0x00000054;
+static const std::uint32_t EmuUsbPortCount = 4;
 // HcRhDescriptorA carries the downstream-port count in its low byte. The field
 // is read-only on real hardware, but this model only had a write-through cache
 // behind the offset, so it read back as 0 -- and a driver that does
@@ -33,54 +34,54 @@ static const ULONG EmuUsbPortCount = 4;
 // port count this model actually implements. NPS/NOCP advertise always-on power
 // and no over-current reporting, and POTPGT stays 0 so the driver's
 // power-on-to-power-good delay is a no-op.
-static const ULONG EmuUsbRhDescriptorANdpMask = 0x000000FF;
-static const ULONG EmuUsbRhDescriptorANps = 1u << 9;   // NoPowerSwitching
-static const ULONG EmuUsbRhDescriptorANocp = 1u << 12; // NoOverCurrentProtection
+static const std::uint32_t EmuUsbRhDescriptorANdpMask = 0x000000FF;
+static const std::uint32_t EmuUsbRhDescriptorANps = 1u << 9;   // NoPowerSwitching
+static const std::uint32_t EmuUsbRhDescriptorANocp = 1u << 12; // NoOverCurrentProtection
 // HcRhPortStatus bit fields.
-static const ULONG EmuUsbPortCCS = 1u << 0;   // CurrentConnectStatus
-static const ULONG EmuUsbPortPES = 1u << 1;   // PortEnableStatus
-static const ULONG EmuUsbPortPRS = 1u << 4;   // PortResetStatus
-static const ULONG EmuUsbPortPPS = 1u << 8;   // PortPowerStatus
-static const ULONG EmuUsbPortCSC = 1u << 16;  // ConnectStatusChange
-static const ULONG EmuUsbPortPESC = 1u << 17; // PortEnableStatusChange
-static const ULONG EmuUsbPortPSSC = 1u << 18; // PortSuspendStatusChange
-static const ULONG EmuUsbPortOCIC = 1u << 19; // OverCurrentIndicatorChange
-static const ULONG EmuUsbPortPRSC = 1u << 20; // PortResetStatusChange
-static const ULONG EmuUsbPortChangeMask =
+static const std::uint32_t EmuUsbPortCCS = 1u << 0;   // CurrentConnectStatus
+static const std::uint32_t EmuUsbPortPES = 1u << 1;   // PortEnableStatus
+static const std::uint32_t EmuUsbPortPRS = 1u << 4;   // PortResetStatus
+static const std::uint32_t EmuUsbPortPPS = 1u << 8;   // PortPowerStatus
+static const std::uint32_t EmuUsbPortCSC = 1u << 16;  // ConnectStatusChange
+static const std::uint32_t EmuUsbPortPESC = 1u << 17; // PortEnableStatusChange
+static const std::uint32_t EmuUsbPortPSSC = 1u << 18; // PortSuspendStatusChange
+static const std::uint32_t EmuUsbPortOCIC = 1u << 19; // OverCurrentIndicatorChange
+static const std::uint32_t EmuUsbPortPRSC = 1u << 20; // PortResetStatusChange
+static const std::uint32_t EmuUsbPortChangeMask =
     EmuUsbPortCSC | EmuUsbPortPESC | EmuUsbPortPSSC | EmuUsbPortOCIC | EmuUsbPortPRSC;
-static ULONG g_EmuUsb0PortStatus[EmuUsbPortCount] = { 0, 0, 0, 0 };
+static std::uint32_t g_EmuUsb0PortStatus[EmuUsbPortCount] = { 0, 0, 0, 0 };
 // Ticks/polls remaining before an in-progress port reset (PRS high) completes.
-static ULONG g_EmuUsb0PortResetTicks[EmuUsbPortCount] = { 0, 0, 0, 0 };
+static std::uint32_t g_EmuUsb0PortResetTicks[EmuUsbPortCount] = { 0, 0, 0, 0 };
 // HcInterruptStatus (write-1-to-clear) + the frame counter, so a synthesized SOF
 // interrupt can be raised for the guest USB ISR and acknowledged by it.
-static const ULONG EmuUsbHcInterruptStatus = 0x0000000C;
-static const ULONG EmuUsbHcInterruptEnable = 0x00000010;
-static const ULONG EmuUsbHcInterruptDisable = 0x00000014;
-static const ULONG EmuUsbHcFmNumber = 0x0000003C;
-static const ULONG EmuUsbIntStatusSF = 1u << 2;   // StartOfFrame
-static const ULONG EmuUsbIntStatusRHSC = 1u << 6; // RootHubStatusChange
-static const ULONG EmuUsbIntMIE = 1u << 31;       // MasterInterruptEnable
-static ULONG g_EmuUsb0IntStatus = 0;
-static ULONG g_EmuUsb0IntEnable = 0;
-static ULONG g_EmuUsb0FmNumber = 0;
+static const std::uint32_t EmuUsbHcInterruptStatus = 0x0000000C;
+static const std::uint32_t EmuUsbHcInterruptEnable = 0x00000010;
+static const std::uint32_t EmuUsbHcInterruptDisable = 0x00000014;
+static const std::uint32_t EmuUsbHcFmNumber = 0x0000003C;
+static const std::uint32_t EmuUsbIntStatusSF = 1u << 2;   // StartOfFrame
+static const std::uint32_t EmuUsbIntStatusRHSC = 1u << 6; // RootHubStatusChange
+static const std::uint32_t EmuUsbIntMIE = 1u << 31;       // MasterInterruptEnable
+static std::uint32_t g_EmuUsb0IntStatus = 0;
+static std::uint32_t g_EmuUsb0IntEnable = 0;
+static std::uint32_t g_EmuUsb0FmNumber = 0;
 // Registers and bits the transfer-descriptor engine reacts to. HcControl gates
 // list processing (functional state + per-list enables); HcCommandStatus's
 // list-filled bits are consumed when the engine services the lists; the HCCA
 // receives the per-frame number and the retired-TD done head.
-static const ULONG EmuUsbHcControl = 0x00000004;
-static const ULONG EmuUsbHcControlPle = 1u << 2;
-static const ULONG EmuUsbHcControlCle = 1u << 4;
-static const ULONG EmuUsbHcControlBle = 1u << 5;
-static const ULONG EmuUsbHcControlHcfsMask = 3u << 6;
-static const ULONG EmuUsbHcControlHcfsOperational = 2u << 6;
-static const ULONG EmuUsbHcCommandStatusClf = 1u << 1;
-static const ULONG EmuUsbHcCommandStatusBlf = 1u << 2;
-static const ULONG EmuUsbHcHcca = 0x00000018;
-static const ULONG EmuUsbHcControlHeadEd = 0x00000020;
-static const ULONG EmuUsbHcBulkHeadEd = 0x00000028;
-static const ULONG EmuUsbIntStatusWDH = 1u << 1; // WritebackDoneHead
-static const ULONG EmuUsbHccaFrameNumberOffset = 0x80;
-static const ULONG EmuUsbHccaDoneHeadOffset = 0x84;
+static const std::uint32_t EmuUsbHcControl = 0x00000004;
+static const std::uint32_t EmuUsbHcControlPle = 1u << 2;
+static const std::uint32_t EmuUsbHcControlCle = 1u << 4;
+static const std::uint32_t EmuUsbHcControlBle = 1u << 5;
+static const std::uint32_t EmuUsbHcControlHcfsMask = 3u << 6;
+static const std::uint32_t EmuUsbHcControlHcfsOperational = 2u << 6;
+static const std::uint32_t EmuUsbHcCommandStatusClf = 1u << 1;
+static const std::uint32_t EmuUsbHcCommandStatusBlf = 1u << 2;
+static const std::uint32_t EmuUsbHcHcca = 0x00000018;
+static const std::uint32_t EmuUsbHcControlHeadEd = 0x00000020;
+static const std::uint32_t EmuUsbHcBulkHeadEd = 0x00000028;
+static const std::uint32_t EmuUsbIntStatusWDH = 1u << 1; // WritebackDoneHead
+static const std::uint32_t EmuUsbHccaFrameNumberOffset = 0x80;
+static const std::uint32_t EmuUsbHccaDoneHeadOffset = 0x84;
 
 static void EmuUsb0RunTransferEngine(bool tick = false);
 
@@ -100,31 +101,31 @@ static bool EmuUsb0InterruptPending()
 }
 
 // The opt-in HID gamepad uses the same root hub as the XID devices.
-static LONG EmuUsb0ConfiguredConnectPorts()
+static int EmuUsb0ConfiguredConnectPorts()
 {
-    static const LONG count = []() -> LONG
+    static const int count = []() -> int
     {
         if(cxbx::usb::HidEnabled())
             return 1;
         const auto* value = std::getenv("CXBX_USB_CONNECT");
         const auto ports = value ? std::strtoul(value, nullptr, 0) : 0;
-        return static_cast<LONG>(ports < EmuUsbPortCount ? ports : EmuUsbPortCount);
+        return static_cast<int>(ports < EmuUsbPortCount ? ports : EmuUsbPortCount);
     }();
     return count;
 }
 
 static void EmuUsb0MaybeSyntheticConnect(void)
 {
-    const LONG ConfiguredPorts = EmuUsb0ConfiguredConnectPorts();
+    const int ConfiguredPorts = EmuUsb0ConfiguredConnectPorts();
 
-    for(LONG Port = 0; Port < ConfiguredPorts; ++Port)
+    for(int Port = 0; Port < ConfiguredPorts; ++Port)
     {
         if((g_EmuUsb0PortStatus[Port] & EmuUsbPortCCS) == 0)
         {
             g_EmuUsb0PortStatus[Port] |= EmuUsbPortCCS | EmuUsbPortCSC | EmuUsbPortPPS;
-            printf("Emu (0x%lX): USB0 synthetic connect on port %ld (CCS+CSC set).\n",
-                   GetCurrentThreadId(), Port);
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 synthetic connect on port %d (CCS+CSC set).\n",
+                         UsbThreadId(), Port);
+            std::fflush(UsbTraceStream());
         }
     }
 }
@@ -136,7 +137,7 @@ static void EmuUsb0MaybeSyntheticConnect(void)
 // second interrupt -> reset handling) without any timer of its own.
 static void EmuUsb0UpdateRhscSource(void)
 {
-    for(ULONG Port = 0; Port < EmuUsbPortCount; ++Port)
+    for(std::uint32_t Port = 0; Port < EmuUsbPortCount; ++Port)
     {
         if((g_EmuUsb0PortStatus[Port] & EmuUsbPortChangeMask) != 0)
         {
@@ -156,7 +157,7 @@ static void EmuUsb0UpdateRhscSource(void)
 // hardware the disable write is a no-op while the reset is still running.
 static void EmuUsb0AdvancePortResets(void)
 {
-    for(ULONG Port = 0; Port < EmuUsbPortCount; ++Port)
+    for(std::uint32_t Port = 0; Port < EmuUsbPortCount; ++Port)
     {
         if((g_EmuUsb0PortStatus[Port] & EmuUsbPortPRS) == 0)
         {
@@ -170,9 +171,9 @@ static void EmuUsb0AdvancePortResets(void)
         g_EmuUsb0PortStatus[Port] =
             (g_EmuUsb0PortStatus[Port] | EmuUsbPortPES | EmuUsbPortPRSC) &
             ~EmuUsbPortPRS;
-        printf("Emu (0x%lX): USB0 port %lu reset complete (PES+PRSC).\n",
-               GetCurrentThreadId(), Port);
-        fflush(stdout);
+        std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 port %u reset complete (PES+PRSC).\n",
+                     UsbThreadId(), Port);
+        std::fflush(UsbTraceStream());
     }
 }
 
@@ -186,10 +187,10 @@ void EmuUsb0SignalInterrupt(void (*service)())
     // from, so it is where the stub gamepad's input reports are refreshed
     // (polling the host XInput backend is not safe from a guest thread's MMIO
     // exception path).
-    const LONG ConnectedPorts = EmuUsb0ConfiguredConnectPorts();
+    const int ConnectedPorts = EmuUsb0ConfiguredConnectPorts();
     if(ConnectedPorts > 0)
     {
-        EmuXidRefreshInputReports((ULONG)ConnectedPorts);
+        EmuXidRefreshInputReports((std::uint32_t)ConnectedPorts);
     }
 
     std::unique_lock lock(controllerMutex);
@@ -212,25 +213,25 @@ void EmuUsb0SignalInterrupt(void (*service)())
         lock.unlock();
     service();
 }
-bool EmuUsb0IsMmioAddress(ULONG Address)
+bool EmuUsb0IsMmioAddress(std::uint32_t Address)
 {
     return Address >= EmuUsb0MmioBase && Address <= EmuUsb0MmioEnd;
 }
 
-static ULONG EmuUsb0Offset(ULONG Address)
+static std::uint32_t EmuUsb0Offset(std::uint32_t Address)
 {
     return Address - EmuUsb0MmioBase;
 }
 
 // The controller owns its latches. Other devices cannot evict them from
 // the runtime's generic MMIO register cache.
-static ULONG g_Registers[1024]{};
-static ULONG& EmuUsb0CachedRegister(ULONG address)
+static std::uint32_t g_Registers[1024]{};
+static std::uint32_t& EmuUsb0CachedRegister(std::uint32_t address)
 {
     return g_Registers[EmuUsb0Offset(address) / 4];
 }
 
-static bool EmuUsb0IsPortStatus(ULONG Offset, ULONG* PortIndex)
+static bool EmuUsb0IsPortStatus(std::uint32_t Offset, std::uint32_t* PortIndex)
 {
     if(Offset < EmuUsbHcRhPortStatus0 ||
        Offset >= EmuUsbHcRhPortStatus0 + EmuUsbPortCount * 4 || (Offset & 3) != 0)
@@ -243,102 +244,20 @@ static bool EmuUsb0IsPortStatus(ULONG Offset, ULONG* PortIndex)
 // The synthetic controller handles control and interrupt transfers with
 // contiguous guest buffers. Isochronous endpoints and disjoint page pairs
 // are outside the current model.
-extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
 
-static const ULONG EmuUsbEdSkip = 1u << 14;
-static const ULONG EmuUsbEdIsochronous = 1u << 15;
-static const ULONG EmuUsbEdHeadHalted = 1u << 0;
-static const ULONG EmuUsbEdHeadToggleCarry = 1u << 1;
-static const ULONG EmuUsbTdCcNoError = 0;
-static const ULONG EmuUsbTdCcStall = 4;
+static const std::uint32_t EmuUsbEdSkip = 1u << 14;
+static const std::uint32_t EmuUsbEdIsochronous = 1u << 15;
+static const std::uint32_t EmuUsbEdHeadHalted = 1u << 0;
+static const std::uint32_t EmuUsbEdHeadToggleCarry = 1u << 1;
+static const std::uint32_t EmuUsbTdCcNoError = 0;
+static const std::uint32_t EmuUsbTdCcStall = 4;
 
-// Defined in kernel_emulation.cpp: reverse-map a physical address into a
-// buffer window the guest pinned with MmLockUnlockBufferPages. This is the
-// only way back to a DMA buffer whose virtual address sits above the 128MB
-// physical size -- MmGetPhysicalAddress masks those (VA 0x097700C2 reports
-// physical 0x017700C2), so identity translation would land in unrelated (or
-// unmapped) memory.
-extern "C" ULONG EmuLockedBufferHostFromPhysical(ULONG Physical);
-
-// The driver programs the controller with physical addresses. A fake physical
-// handed out by MmGetPhysicalAddress reverse-maps to its contiguous host
-// block; a masked physical of a locked DMA buffer reverse-maps through the
-// lock registry; anything else (guest low-window RAM, an untranslated host
-// pointer) is directly addressable in this process and the SEH-guarded
-// accessors below validate it. The 0x80000000 kernel window is a cached alias
-// of physical memory, so strip it first.
-static ULONG EmuUsb0HostFromPhysical(ULONG Physical)
-{
-    ULONG Address = Physical;
-    if((Address & 0xF8000000) == 0x80000000)
-    {
-        Address &= 0x07FFFFFF;
-    }
-
-    if(Address == 0)
-    {
-        return 0;
-    }
-
-    ULONG Host = EmuContiguousHostFromPhysical(Address);
-    if(Host != 0)
-    {
-        return Host;
-    }
-
-    Host = EmuLockedBufferHostFromPhysical(Address);
-    if(Host != 0)
-    {
-        return Host;
-    }
-
-    return Address;
-}
-
-static bool EmuUsb0ReadGuest(ULONG Physical, void* Dst, ULONG Size)
-{
-    ULONG Host = EmuUsb0HostFromPhysical(Physical);
-    if(Host == 0 || Dst == NULL || Size == 0)
-    {
-        return false;
-    }
-
-    __try
-    {
-        memcpy(Dst, (const void*)Host, Size);
-        return true;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-}
-
-static bool EmuUsb0WriteGuest(ULONG Physical, const void* Src, ULONG Size)
-{
-    ULONG Host = EmuUsb0HostFromPhysical(Physical);
-    if(Host == 0 || Src == NULL || Size == 0)
-    {
-        return false;
-    }
-
-    __try
-    {
-        memcpy((void*)Host, Src, Size);
-        return true;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-}
-
-static bool EmuUsb0ReadGuestDword(ULONG Physical, ULONG* Value)
+static bool EmuUsb0ReadGuestDword(std::uint32_t Physical, std::uint32_t* Value)
 {
     return EmuUsb0ReadGuest(Physical, Value, sizeof(*Value));
 }
 
-static bool EmuUsb0WriteGuestDword(ULONG Physical, ULONG Value)
+static bool EmuUsb0WriteGuestDword(std::uint32_t Physical, std::uint32_t Value)
 {
     return EmuUsb0WriteGuest(Physical, &Value, sizeof(Value));
 }
@@ -346,12 +265,12 @@ static bool EmuUsb0WriteGuestDword(ULONG Physical, ULONG Value)
 // The stub device: an original Xbox "Duke" gamepad. XID gamepads are
 // vendor-specific (interface class 0x58, subclass 0x42), full-speed, with an
 // interrupt IN (0x81) and interrupt OUT (0x02) endpoint of 32 bytes each.
-static const UCHAR g_EmuUsb0DeviceDescriptor[18] = {
+static const std::uint8_t g_EmuUsb0DeviceDescriptor[18] = {
     0x12, 0x01, 0x10, 0x01, 0x00, 0x00, 0x00, 0x08, // USB 1.10, MPS0 = 8
     0x5E, 0x04, 0x02, 0x02, 0x00, 0x01, 0x00, 0x00, // 045E:0202 (Duke)
     0x00, 0x01
 };
-static const UCHAR g_EmuUsb0ConfigDescriptor[32] = {
+static const std::uint8_t g_EmuUsb0ConfigDescriptor[32] = {
     0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32, // config, 32 bytes total
     0x09, 0x04, 0x00, 0x00, 0x02, 0x58, 0x42, 0x00, 0x00, // interface: XID gamepad
     0x07, 0x05, 0x81, 0x03, 0x20, 0x00, 0x04,             // interrupt IN, 32 bytes
@@ -360,25 +279,25 @@ static const UCHAR g_EmuUsb0ConfigDescriptor[32] = {
 // XID descriptor (vendor GET_DESCRIPTOR 0xC1/0x06, wValue 0x4200): bcdXid 1.00,
 // bType 1 (game controller), bSubType 1 (Duke), 20-byte input / 6-byte output
 // reports, no alternate product ids.
-static const UCHAR g_EmuUsb0XidDescriptor[16] = {
+static const std::uint8_t g_EmuUsb0XidDescriptor[16] = {
     0x10, 0x42, 0x00, 0x01, 0x01, 0x01, 0x14, 0x06,
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
 
-static ULONG ReadGamepad(ULONG port, UCHAR (&report)[EmuXidInputReportSize])
+static std::uint32_t ReadGamepad(std::uint32_t port, std::uint8_t (&report)[EmuXidInputReportSize])
 {
     EmuXidGetInputReport(port, report);
     if(!cxbx::usb::HidEnabled())
         return EmuXidInputReportSize;
     const auto hid = cxbx::usb::HidInput(report);
     std::memcpy(report, hid.data(), hid.size());
-    return static_cast<ULONG>(hid.size());
+    return static_cast<std::uint32_t>(hid.size());
 }
 
 struct EmuUsb0StubDeviceState
 {
-    UCHAR Address;
-    UCHAR Configuration;
+    std::uint8_t Address;
+    std::uint8_t Configuration;
     cxbx::usb::HidIdle idle;
 };
 static EmuUsb0StubDeviceState g_EmuUsb0StubDevices[EmuUsbPortCount];
@@ -388,26 +307,26 @@ static EmuUsb0StubDeviceState g_EmuUsb0StubDevices[EmuUsbPortCount];
 // data/status TDs on the same ED consume it.
 struct EmuUsb0ControlSlot
 {
-    ULONG EdPhys;
+    std::uint32_t EdPhys;
     bool Active;
     bool Stalled;
-    UCHAR Setup[8];
-    UCHAR Response[64];
-    ULONG ResponseLength;
-    ULONG ResponseOffset;
+    std::uint8_t Setup[8];
+    std::uint8_t Response[64];
+    std::uint32_t ResponseLength;
+    std::uint32_t ResponseOffset;
 };
 static EmuUsb0ControlSlot g_EmuUsb0ControlSlots[8];
 
-static EmuUsb0ControlSlot* EmuUsb0SlotForEd(ULONG EdPhys)
+static EmuUsb0ControlSlot* EmuUsb0SlotForEd(std::uint32_t EdPhys)
 {
-    for(ULONG i = 0; i < sizeof(g_EmuUsb0ControlSlots) / sizeof(g_EmuUsb0ControlSlots[0]); ++i)
+    for(std::uint32_t i = 0; i < sizeof(g_EmuUsb0ControlSlots) / sizeof(g_EmuUsb0ControlSlots[0]); ++i)
     {
         if(g_EmuUsb0ControlSlots[i].Active && g_EmuUsb0ControlSlots[i].EdPhys == EdPhys)
         {
             return &g_EmuUsb0ControlSlots[i];
         }
     }
-    for(ULONG i = 0; i < sizeof(g_EmuUsb0ControlSlots) / sizeof(g_EmuUsb0ControlSlots[0]); ++i)
+    for(std::uint32_t i = 0; i < sizeof(g_EmuUsb0ControlSlots) / sizeof(g_EmuUsb0ControlSlots[0]); ++i)
     {
         if(!g_EmuUsb0ControlSlots[i].Active)
         {
@@ -426,13 +345,13 @@ static EmuUsb0ControlSlot* EmuUsb0SlotForEd(ULONG EdPhys)
 // Match an ED's function address to a stub device. Address 0 (the default
 // address, used before SET_ADDRESS completes) routes to the first device still
 // unaddressed, falling back to the first device.
-static EmuUsb0StubDeviceState* EmuUsb0StubDeviceForFunction(ULONG FunctionAddress)
+static EmuUsb0StubDeviceState* EmuUsb0StubDeviceForFunction(std::uint32_t FunctionAddress)
 {
-    const LONG Ports = EmuUsb0ConfiguredConnectPorts();
+    const int Ports = EmuUsb0ConfiguredConnectPorts();
 
     if(FunctionAddress != 0)
     {
-        for(LONG Port = 0; Port < Ports; ++Port)
+        for(int Port = 0; Port < Ports; ++Port)
         {
             if(g_EmuUsb0StubDevices[Port].Address == FunctionAddress)
             {
@@ -442,7 +361,7 @@ static EmuUsb0StubDeviceState* EmuUsb0StubDeviceForFunction(ULONG FunctionAddres
         return NULL;
     }
 
-    for(LONG Port = 0; Port < Ports; ++Port)
+    for(int Port = 0; Port < Ports; ++Port)
     {
         if(g_EmuUsb0StubDevices[Port].Address == 0)
         {
@@ -452,8 +371,8 @@ static EmuUsb0StubDeviceState* EmuUsb0StubDeviceForFunction(ULONG FunctionAddres
     return Ports > 0 ? &g_EmuUsb0StubDevices[0] : NULL;
 }
 
-static void EmuUsb0SlotSetResponse(EmuUsb0ControlSlot* Slot, const UCHAR* Data,
-                                   ULONG Length, ULONG RequestedLength)
+static void EmuUsb0SlotSetResponse(EmuUsb0ControlSlot* Slot, const std::uint8_t* Data,
+                                   std::uint32_t Length, std::uint32_t RequestedLength)
 {
     if(Length > RequestedLength)
     {
@@ -474,12 +393,12 @@ static void EmuUsb0SlotSetResponse(EmuUsb0ControlSlot* Slot, const UCHAR* Data,
 // Service a SETUP packet against the stub gamepad. Returns false to stall the
 // transfer's remaining stages (the reply real hardware gives to a request it
 // does not implement).
-static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddress)
+static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t FunctionAddress)
 {
-    const UCHAR RequestType = Slot->Setup[0];
-    const UCHAR Request = Slot->Setup[1];
-    const ULONG ValueW = Slot->Setup[2] | ((ULONG)Slot->Setup[3] << 8);
-    const ULONG LengthW = Slot->Setup[6] | ((ULONG)Slot->Setup[7] << 8);
+    const std::uint8_t RequestType = Slot->Setup[0];
+    const std::uint8_t Request = Slot->Setup[1];
+    const std::uint32_t ValueW = Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8);
+    const std::uint32_t LengthW = Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8);
 
     Slot->ResponseLength = 0;
     Slot->ResponseOffset = 0;
@@ -519,7 +438,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
         {
             if(!gamepadInterface || (ValueW & 0xFF) != 0 || LengthW != 0)
                 return false;
-            Device->idle.rate = static_cast<UCHAR>(ValueW >> 8);
+            Device->idle.rate = static_cast<std::uint8_t>(ValueW >> 8);
             return true;
         }
         if(RequestType == 0xA1 && Request == 2) // GET_IDLE
@@ -535,7 +454,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
 
     if(RequestType == 0x80 && Request == 6) // GET_DESCRIPTOR
     {
-        const ULONG DescriptorType = ValueW >> 8;
+        const std::uint32_t DescriptorType = ValueW >> 8;
         if(DescriptorType == 1)
         {
             EmuUsb0SlotSetResponse(Slot, g_EmuUsb0DeviceDescriptor,
@@ -553,13 +472,13 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
 
     if(RequestType == 0x00 && Request == 5) // SET_ADDRESS
     {
-        Device->Address = (UCHAR)(ValueW & 0x7F);
+        Device->Address = (std::uint8_t)(ValueW & 0x7F);
         return true;
     }
 
     if(RequestType == 0x00 && Request == 9) // SET_CONFIGURATION
     {
-        Device->Configuration = (UCHAR)(ValueW & 0xFF);
+        Device->Configuration = (std::uint8_t)(ValueW & 0xFF);
         Device->idle = {};
         return true;
     }
@@ -573,7 +492,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
     if((RequestType == 0x80 || RequestType == 0x81 || RequestType == 0x82) &&
        Request == 0) // GET_STATUS (device/interface/endpoint)
     {
-        static const UCHAR Status[2] = { 0x00, 0x00 };
+        static const std::uint8_t Status[2] = { 0x00, 0x00 };
         EmuUsb0SlotSetResponse(Slot, Status, sizeof(Status), LengthW);
         return true;
     }
@@ -591,7 +510,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
 
     if(RequestType == 0x81 && Request == 10) // GET_INTERFACE
     {
-        static const UCHAR AltSetting = 0x00;
+        static const std::uint8_t AltSetting = 0x00;
         EmuUsb0SlotSetResponse(Slot, &AltSetting, 1, LengthW);
         return true;
     }
@@ -605,7 +524,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
 
     if(RequestType == 0xC1 && Request == 1) // XID GET_CAPABILITIES
     {
-        UCHAR Capabilities[20];
+        std::uint8_t Capabilities[20];
         memset(Capabilities, 0xFF, sizeof(Capabilities));
         Capabilities[0] = 0x00;
         if((ValueW >> 8) == 1) // input capabilities: 20-byte report
@@ -626,8 +545,8 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
     if(RequestType == 0xA1 && Request == 1 && (ValueW >> 8) == 1) // GET_REPORT
     {
         // Use the same input snapshot and encoding as interrupt IN.
-        UCHAR Report[EmuXidInputReportSize] = { 0 };
-        const ULONG length = ReadGamepad(static_cast<ULONG>(Device - g_EmuUsb0StubDevices), Report);
+        std::uint8_t Report[EmuXidInputReportSize] = { 0 };
+        const std::uint32_t length = ReadGamepad(static_cast<std::uint32_t>(Device - g_EmuUsb0StubDevices), Report);
         EmuUsb0SlotSetResponse(Slot, Report, length, LengthW);
         return true;
     }
@@ -640,8 +559,23 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, ULONG FunctionAddre
     return false;
 }
 
-static ULONG g_EmuUsb0DoneQueueHead = 0;
-static volatile LONG g_EmuUsb0EngineBusy = 0;
+static std::uint32_t g_EmuUsb0DoneQueueHead = 0;
+// Only accessed under controllerMutex, including recursive MMIO.
+static bool g_EmuUsb0EngineBusy = false;
+
+void EmuUsb0Reset()
+{
+    const std::lock_guard lock(controllerMutex);
+    std::fill_n(g_Registers, 1024, 0);
+    std::fill_n(g_EmuUsb0PortStatus, EmuUsbPortCount, 0);
+    std::fill_n(g_EmuUsb0PortResetTicks, EmuUsbPortCount, 0);
+    std::fill_n(g_EmuUsb0StubDevices, EmuUsbPortCount, EmuUsb0StubDeviceState{});
+    std::fill_n(g_EmuUsb0ControlSlots, 8, EmuUsb0ControlSlot{});
+    g_EmuUsb0IntStatus = 0;
+    g_EmuUsb0IntEnable = 0;
+    g_EmuUsb0FmNumber = 0;
+    g_EmuUsb0DoneQueueHead = 0;
+}
 
 // Opt-in engine trace (CXBX_USB_TD_TRACE=1): reports what the list walk
 // actually sees -- list heads, each ED's raw dwords and the resolved host
@@ -649,14 +583,12 @@ static volatile LONG g_EmuUsb0EngineBusy = 0;
 // run log. State-change gated, so the 125 Hz idle walk stays quiet.
 static bool EmuUsb0TdTraceEnabled(void)
 {
-    static LONG s_Enabled = -1;
-    if(s_Enabled < 0)
+    static const bool enabled = []
     {
-        char Value[8] = { 0 };
-        s_Enabled =
-            GetEnvironmentVariableA("CXBX_USB_TD_TRACE", Value, sizeof(Value)) != 0 ? 1 : 0;
-    }
-    return s_Enabled != 0;
+        const auto* value = std::getenv("CXBX_USB_TD_TRACE");
+        return value && *value;
+    }();
+    return enabled;
 }
 
 // Retire one TD: write back its condition code and buffer pointer, push it on
@@ -664,24 +596,24 @@ static bool EmuUsb0TdTraceEnabled(void)
 // advance the ED's head past it -- halting the endpoint on error. Quiet
 // suppresses the per-TD log line: periodic interrupt endpoints retire a TD
 // every few frames forever, unlike the finite enumeration traffic.
-static void EmuUsb0RetireTd(ULONG EdPhys, ULONG TdPhys, ULONG TdControl,
-                            ULONG NewBufferPointer, ULONG ConditionCode,
+static void EmuUsb0RetireTd(std::uint32_t EdPhys, std::uint32_t TdPhys, std::uint32_t TdControl,
+                            std::uint32_t NewBufferPointer, std::uint32_t ConditionCode,
                             bool HaltEndpoint, bool Quiet = false)
 {
-    ULONG NextTd = 0;
+    std::uint32_t NextTd = 0;
     static_cast<void>(EmuUsb0ReadGuestDword(TdPhys + 8, &NextTd));
 
-    ULONG HeadP = 0;
+    std::uint32_t HeadP = 0;
     static_cast<void>(EmuUsb0ReadGuestDword(EdPhys + 8, &HeadP));
 
     // Preserve the transfer fields, clear the error count, set the condition.
-    const ULONG UpdatedControl = (TdControl & 0x03FFFFFF) | (ConditionCode << 28);
+    const std::uint32_t UpdatedControl = (TdControl & 0x03FFFFFF) | (ConditionCode << 28);
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 0, UpdatedControl));
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 4, NewBufferPointer));
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 8, g_EmuUsb0DoneQueueHead));
     g_EmuUsb0DoneQueueHead = TdPhys;
 
-    ULONG NewHead = (NextTd & ~0xFu) | (HeadP & EmuUsbEdHeadToggleCarry);
+    std::uint32_t NewHead = (NextTd & ~0xFu) | (HeadP & EmuUsbEdHeadToggleCarry);
     if(HaltEndpoint)
     {
         NewHead |= EmuUsbEdHeadHalted;
@@ -690,10 +622,10 @@ static void EmuUsb0RetireTd(ULONG EdPhys, ULONG TdPhys, ULONG TdControl,
 
     if(!Quiet)
     {
-        printf("Emu (0x%lX): USB0 TD 0x%.08lX retired cc=%lu%s.\n",
-               GetCurrentThreadId(), TdPhys, ConditionCode,
-               HaltEndpoint ? " (endpoint halted)" : "");
-        fflush(stdout);
+        std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TD 0x%.08X retired cc=%u%s.\n",
+                     UsbThreadId(), TdPhys, ConditionCode,
+                     HaltEndpoint ? " (endpoint halted)" : "");
+        std::fflush(UsbTraceStream());
     }
 }
 
@@ -704,44 +636,44 @@ static void EmuUsb0RetireTd(ULONG EdPhys, ULONG TdPhys, ULONG TdControl,
 // ED's D field (01 OUT / 10 IN); the 00/11 "get from TD" encodings fall back
 // to the TD's DP bits. Data toggles are not modeled: nothing in this engine
 // consumes them, and the guest driver only ever sees the carry bit it wrote.
-static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
-                                            ULONG TailP)
+static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t EdControl,
+                                            std::uint32_t TailP)
 {
-    const ULONG FunctionAddress = EdControl & 0x7F;
+    const std::uint32_t FunctionAddress = EdControl & 0x7F;
     EmuUsb0StubDeviceState* Device = EmuUsb0StubDeviceForFunction(FunctionAddress);
     if(Device == NULL)
     {
         return; // no stub device at this address: TDs stay pending (a NAK)
     }
 
-    ULONG HeadP = 0;
+    std::uint32_t HeadP = 0;
     if(!EmuUsb0ReadGuestDword(EdPhys + 8, &HeadP) ||
        (HeadP & EmuUsbEdHeadHalted) != 0)
     {
         return;
     }
 
-    const ULONG TdPhys = HeadP & ~0xFu;
+    const std::uint32_t TdPhys = HeadP & ~0xFu;
     if(TdPhys == 0 || TdPhys == (TailP & ~0xFu))
     {
         return; // queue empty
     }
 
-    ULONG Td[4];
+    std::uint32_t Td[4];
     if(!EmuUsb0ReadGuest(TdPhys, Td, sizeof(Td)))
     {
         return;
     }
 
-    ULONG Direction = (EdControl >> 11) & 3;
+    std::uint32_t Direction = (EdControl >> 11) & 3;
     if(Direction != 1 && Direction != 2)
     {
         Direction = (Td[0] >> 19) & 3;
     }
 
-    const ULONG Cbp = Td[1];
-    const ULONG BufferEnd = Td[3];
-    const ULONG BufferLength =
+    const std::uint32_t Cbp = Td[1];
+    const std::uint32_t BufferEnd = Td[3];
+    const std::uint32_t BufferLength =
         (Cbp != 0 && BufferEnd >= Cbp) ? BufferEnd - Cbp + 1 : 0;
     const bool Quiet = !EmuUsb0TdTraceEnabled();
 
@@ -754,8 +686,8 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
 
     if(Direction == 2) // interrupt IN: deliver a gamepad report
     {
-        UCHAR Report[EmuXidInputReportSize] = { 0 };
-        const ULONG length = ReadGamepad(static_cast<ULONG>(Device - g_EmuUsb0StubDevices), Report);
+        std::uint8_t Report[EmuXidInputReportSize] = { 0 };
+        const std::uint32_t length = ReadGamepad(static_cast<std::uint32_t>(Device - g_EmuUsb0StubDevices), Report);
 
         const auto frame = static_cast<std::uint16_t>(g_EmuUsb0FmNumber);
         cxbx::usb::HidReport input{};
@@ -766,7 +698,7 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
                 return;
         }
 
-        const ULONG Copy =
+        const std::uint32_t Copy =
             BufferLength < length ? BufferLength : length;
         if(Copy != 0 && !EmuUsb0WriteGuest(Cbp, Report, Copy))
         {
@@ -779,14 +711,14 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
 
         if(!Quiet)
         {
-            printf("Emu (0x%lX): USB0 TDT intr-IN ep 0x%lX report "
-                   "btn=%.02X%.02X copy=%lu -> TD 0x%.08lX.\n",
-                   GetCurrentThreadId(), (EdControl >> 7) & 0xF, Report[3],
-                   Report[2], Copy, TdPhys);
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT intr-IN ep 0x%X report "
+                                           "btn=%.02X%.02X copy=%u -> TD 0x%.08X.\n",
+                         UsbThreadId(), (EdControl >> 7) & 0xF, Report[3],
+                         Report[2], Copy, TdPhys);
+            std::fflush(UsbTraceStream());
         }
 
-        const ULONG NewCbp = (Copy == BufferLength) ? 0 : Cbp + Copy;
+        const std::uint32_t NewCbp = (Copy == BufferLength) ? 0 : Cbp + Copy;
         EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], NewCbp, EmuUsbTdCcNoError, false,
                         Quiet);
         return;
@@ -797,28 +729,28 @@ static void EmuUsb0ProcessInterruptEndpoint(ULONG EdPhys, ULONG EdControl,
 }
 
 // Service every ready TD queued on one endpoint descriptor.
-static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
+static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
 {
-    ULONG EdControl = 0;
-    ULONG TailP = 0;
+    std::uint32_t EdControl = 0;
+    std::uint32_t TailP = 0;
     if(!EmuUsb0ReadGuestDword(EdPhys + 0, &EdControl) ||
        !EmuUsb0ReadGuestDword(EdPhys + 4, &TailP))
     {
         if(EmuUsb0TdTraceEnabled())
         {
-            printf("Emu (0x%lX): USB0 TDT ED 0x%.08lX unreadable (host 0x%.08lX).\n",
-                   GetCurrentThreadId(), EdPhys, EmuUsb0HostFromPhysical(EdPhys));
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT ED 0x%.08X unreadable (host 0x%.08X).\n",
+                         UsbThreadId(), EdPhys, EmuUsb0HostFromPhysical(EdPhys));
+            std::fflush(UsbTraceStream());
         }
         return;
     }
 
     if(EmuUsb0TdTraceEnabled())
     {
-        ULONG HeadNow = 0;
+        std::uint32_t HeadNow = 0;
         static_cast<void>(EmuUsb0ReadGuestDword(EdPhys + 8, &HeadNow));
-        static ULONG s_LastReported[8][4];
-        const ULONG Slot = (EdPhys >> 4) & 7;
+        static std::uint32_t s_LastReported[8][4];
+        const std::uint32_t Slot = (EdPhys >> 4) & 7;
         if(s_LastReported[Slot][0] != EdPhys || s_LastReported[Slot][1] != EdControl ||
            s_LastReported[Slot][2] != TailP || s_LastReported[Slot][3] != HeadNow)
         {
@@ -826,11 +758,11 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
             s_LastReported[Slot][1] = EdControl;
             s_LastReported[Slot][2] = TailP;
             s_LastReported[Slot][3] = HeadNow;
-            printf("Emu (0x%lX): USB0 TDT ED 0x%.08lX (host 0x%.08lX) ctrl=0x%.08lX "
-                   "tail=0x%.08lX head=0x%.08lX.\n",
-                   GetCurrentThreadId(), EdPhys, EmuUsb0HostFromPhysical(EdPhys),
-                   EdControl, TailP, HeadNow);
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT ED 0x%.08X (host 0x%.08X) ctrl=0x%.08X "
+                                           "tail=0x%.08X head=0x%.08X.\n",
+                         UsbThreadId(), EdPhys, EmuUsb0HostFromPhysical(EdPhys),
+                         EdControl, TailP, HeadNow);
+            std::fflush(UsbTraceStream());
         }
     }
 
@@ -839,17 +771,17 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
         return;
     }
 
-    const ULONG FunctionAddress = EdControl & 0x7F;
-    const ULONG EndpointNumber = (EdControl >> 7) & 0xF;
+    const std::uint32_t FunctionAddress = EdControl & 0x7F;
+    const std::uint32_t EndpointNumber = (EdControl >> 7) & 0xF;
     if(EndpointNumber != 0)
     {
         EmuUsb0ProcessInterruptEndpoint(EdPhys, EdControl, TailP);
         return;
     }
 
-    for(ULONG Processed = 0; Processed < 32; ++Processed)
+    for(std::uint32_t Processed = 0; Processed < 32; ++Processed)
     {
-        ULONG HeadP = 0;
+        std::uint32_t HeadP = 0;
         if(!EmuUsb0ReadGuestDword(EdPhys + 8, &HeadP))
         {
             return;
@@ -859,22 +791,22 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
             return;
         }
 
-        const ULONG TdPhys = HeadP & ~0xFu;
+        const std::uint32_t TdPhys = HeadP & ~0xFu;
         if(TdPhys == 0 || TdPhys == (TailP & ~0xFu))
         {
             return; // queue empty
         }
 
-        ULONG Td[4];
+        std::uint32_t Td[4];
         if(!EmuUsb0ReadGuest(TdPhys, Td, sizeof(Td)))
         {
             return;
         }
 
-        const ULONG Direction = (Td[0] >> 19) & 3; // 0=SETUP, 1=OUT, 2=IN
-        const ULONG Cbp = Td[1];
-        const ULONG BufferEnd = Td[3];
-        const ULONG BufferLength =
+        const std::uint32_t Direction = (Td[0] >> 19) & 3; // 0=SETUP, 1=OUT, 2=IN
+        const std::uint32_t Cbp = Td[1];
+        const std::uint32_t BufferEnd = Td[3];
+        const std::uint32_t BufferLength =
             (Cbp != 0 && BufferEnd >= Cbp) ? BufferEnd - Cbp + 1 : 0;
 
         EmuUsb0ControlSlot* Slot = EmuUsb0SlotForEd(EdPhys);
@@ -890,14 +822,14 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
             Slot->Active = true;
             Slot->Stalled = !EmuUsb0StubHandleSetup(Slot, FunctionAddress);
 
-            printf("Emu (0x%lX): USB0 SETUP fa=%lu bmReq=0x%.02X bReq=0x%.02X "
-                   "wValue=0x%.04lX wLength=%lu -> %s.\n",
-                   GetCurrentThreadId(), FunctionAddress, Slot->Setup[0],
-                   Slot->Setup[1],
-                   (ULONG)(Slot->Setup[2] | ((ULONG)Slot->Setup[3] << 8)),
-                   (ULONG)(Slot->Setup[6] | ((ULONG)Slot->Setup[7] << 8)),
-                   Slot->Stalled ? "STALL" : "ok");
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 SETUP fa=%u bmReq=0x%.02X bReq=0x%.02X "
+                                           "wValue=0x%.04X wLength=%u -> %s.\n",
+                         UsbThreadId(), FunctionAddress, Slot->Setup[0],
+                         Slot->Setup[1],
+                         (std::uint32_t)(Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8)),
+                         (std::uint32_t)(Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8)),
+                         Slot->Stalled ? "STALL" : "ok");
+            std::fflush(UsbTraceStream());
 
             EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], 0, EmuUsbTdCcNoError, false);
         }
@@ -909,20 +841,20 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
                 continue;
             }
 
-            ULONG Remaining = 0;
+            std::uint32_t Remaining = 0;
             if(Slot->Active && Slot->ResponseLength > Slot->ResponseOffset)
             {
                 Remaining = Slot->ResponseLength - Slot->ResponseOffset;
             }
-            ULONG Copy = Remaining < BufferLength ? Remaining : BufferLength;
+            std::uint32_t Copy = Remaining < BufferLength ? Remaining : BufferLength;
             if(EmuUsb0TdTraceEnabled() && Copy != 0)
             {
-                printf("Emu (0x%lX): USB0 TDT IN data phys 0x%.08lX -> host 0x%.08lX "
-                       "copy=%lu first=%.02X%.02X.\n",
-                       GetCurrentThreadId(), Cbp, EmuUsb0HostFromPhysical(Cbp), Copy,
-                       Slot->Response[Slot->ResponseOffset],
-                       Copy > 1 ? Slot->Response[Slot->ResponseOffset + 1] : 0);
-                fflush(stdout);
+                std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT IN data phys 0x%.08X -> host 0x%.08X "
+                                               "copy=%u first=%.02X%.02X.\n",
+                             UsbThreadId(), Cbp, EmuUsb0HostFromPhysical(Cbp), Copy,
+                             Slot->Response[Slot->ResponseOffset],
+                             Copy > 1 ? Slot->Response[Slot->ResponseOffset + 1] : 0);
+                std::fflush(UsbTraceStream());
             }
             if(Copy != 0 &&
                !EmuUsb0WriteGuest(Cbp, Slot->Response + Slot->ResponseOffset, Copy))
@@ -940,7 +872,7 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
             // Fully-filled buffer reads back CBP=0; a short packet leaves CBP
             // just past the last byte written (lenient: short IN completes
             // NoError regardless of the TD's bufferRounding bit).
-            const ULONG NewCbp = (Copy == BufferLength) ? 0 : Cbp + Copy;
+            const std::uint32_t NewCbp = (Copy == BufferLength) ? 0 : Cbp + Copy;
             EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], NewCbp, EmuUsbTdCcNoError, false);
         }
         else if(Direction == 1) // OUT: data stage or status of an IN request
@@ -964,30 +896,30 @@ static void EmuUsb0ProcessEndpoint(ULONG EdPhys)
     }
 }
 
-static void EmuUsb0ProcessEndpointList(ULONG HeadRegisterOffset)
+static void EmuUsb0ProcessEndpointList(std::uint32_t HeadRegisterOffset)
 {
-    ULONG EdPhys =
+    std::uint32_t EdPhys =
         EmuUsb0CachedRegister(EmuUsb0MmioBase + HeadRegisterOffset) & ~0xFu;
 
     if(EmuUsb0TdTraceEnabled())
     {
-        static ULONG s_LastHead[2] = { 0xFFFFFFFF, 0xFFFFFFFF };
-        const ULONG Index = HeadRegisterOffset == EmuUsbHcControlHeadEd ? 0 : 1;
+        static std::uint32_t s_LastHead[2] = { 0xFFFFFFFF, 0xFFFFFFFF };
+        const std::uint32_t Index = HeadRegisterOffset == EmuUsbHcControlHeadEd ? 0 : 1;
         if(s_LastHead[Index] != EdPhys)
         {
             s_LastHead[Index] = EdPhys;
-            printf("Emu (0x%lX): USB0 TDT %s list head now 0x%.08lX.\n",
-                   GetCurrentThreadId(),
-                   Index == 0 ? "control" : "bulk", EdPhys);
-            fflush(stdout);
+            std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT %s list head now 0x%.08X.\n",
+                         UsbThreadId(),
+                         Index == 0 ? "control" : "bulk", EdPhys);
+            std::fflush(UsbTraceStream());
         }
     }
 
-    for(ULONG Count = 0; Count < 32 && EdPhys != 0; ++Count)
+    for(std::uint32_t Count = 0; Count < 32 && EdPhys != 0; ++Count)
     {
         EmuUsb0ProcessEndpoint(EdPhys);
 
-        ULONG NextEd = 0;
+        std::uint32_t NextEd = 0;
         if(!EmuUsb0ReadGuestDword(EdPhys + 12, &NextEd))
         {
             return;
@@ -1002,24 +934,24 @@ static void EmuUsb0ProcessEndpointList(ULONG HeadRegisterOffset)
 // the ED address -- otherwise one pass would service the same endpoint many
 // times over and flood it with duplicate reports. Chains converge: once an
 // already-visited ED shows up, the rest of that chain was walked too.
-static void EmuUsb0ProcessPeriodicLists(ULONG Hcca)
+static void EmuUsb0ProcessPeriodicLists(std::uint32_t Hcca)
 {
-    ULONG Visited[64];
-    ULONG VisitedCount = 0;
+    std::uint32_t Visited[64];
+    std::uint32_t VisitedCount = 0;
 
-    for(ULONG Entry = 0; Entry < 32; ++Entry)
+    for(std::uint32_t Entry = 0; Entry < 32; ++Entry)
     {
-        ULONG EdPhys = 0;
+        std::uint32_t EdPhys = 0;
         if(!EmuUsb0ReadGuestDword(Hcca + Entry * 4, &EdPhys))
         {
             continue;
         }
         EdPhys &= ~0xFu;
 
-        for(ULONG Count = 0; Count < 32 && EdPhys != 0; ++Count)
+        for(std::uint32_t Count = 0; Count < 32 && EdPhys != 0; ++Count)
         {
             bool AlreadyVisited = false;
-            for(ULONG i = 0; i < VisitedCount; ++i)
+            for(std::uint32_t i = 0; i < VisitedCount; ++i)
             {
                 if(Visited[i] == EdPhys)
                 {
@@ -1038,7 +970,7 @@ static void EmuUsb0ProcessPeriodicLists(ULONG Hcca)
 
             EmuUsb0ProcessEndpoint(EdPhys);
 
-            ULONG NextEd = 0;
+            std::uint32_t NextEd = 0;
             if(!EmuUsb0ReadGuestDword(EdPhys + 12, &NextEd))
             {
                 break;
@@ -1058,7 +990,7 @@ static void EmuUsb0FlushDoneQueue(void)
         return;
     }
 
-    const ULONG Hcca =
+    const std::uint32_t Hcca =
         EmuUsb0CachedRegister(EmuUsb0MmioBase + EmuUsbHcHcca) & ~0xFFu;
     if(Hcca == 0)
     {
@@ -1074,22 +1006,22 @@ static void EmuUsb0FlushDoneQueue(void)
     // Enumeration produces a handful of these; a live interrupt endpoint
     // produces one per pass forever. Log the first stretch, then go quiet
     // unless the TD trace is on.
-    static LONG s_LoggedFlushes = 0;
+    static int s_LoggedFlushes = 0;
     if(s_LoggedFlushes < 64 || EmuUsb0TdTraceEnabled())
     {
         ++s_LoggedFlushes;
-        printf("Emu (0x%lX): USB0 done head 0x%.08lX -> HCCA, WDH raised.\n",
-               GetCurrentThreadId(), g_EmuUsb0DoneQueueHead);
-        fflush(stdout);
+        std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 done head 0x%.08X -> HCCA, WDH raised.\n",
+                     UsbThreadId(), g_EmuUsb0DoneQueueHead);
+        std::fflush(UsbTraceStream());
     }
 
     g_EmuUsb0DoneQueueHead = 0;
     g_EmuUsb0IntStatus |= EmuUsbIntStatusWDH;
 }
 
-static void EmuUsb0ProcessEndpointListAt(ULONG slot)
+static void EmuUsb0ProcessEndpointListAt(std::uint32_t slot)
 {
-    ULONG address = 0;
+    std::uint32_t address = 0;
     for(unsigned i = 0; i < 32 && EmuUsb0ReadGuestDword(slot, &address); ++i)
     {
         address &= ~0xFu;
@@ -1107,7 +1039,7 @@ static void EmuUsb0RunTransferEngine(bool tick)
         return;
     }
 
-    const ULONG Control =
+    const std::uint32_t Control =
         EmuUsb0CachedRegister(EmuUsb0MmioBase + EmuUsbHcControl);
     if((Control & EmuUsbHcControlHcfsMask) != EmuUsbHcControlHcfsOperational)
     {
@@ -1115,7 +1047,7 @@ static void EmuUsb0RunTransferEngine(bool tick)
     }
 
     // Do not retire a TD twice on an MMIO re-entry.
-    if(InterlockedCompareExchange(&g_EmuUsb0EngineBusy, 1, 0) != 0)
+    if(std::exchange(g_EmuUsb0EngineBusy, true))
     {
         return;
     }
@@ -1127,7 +1059,7 @@ static void EmuUsb0RunTransferEngine(bool tick)
     EmuXidRefreshInjectedReports(EmuUsb0ConfiguredConnectPorts());
 
     // Mirror the frame number into the HCCA like the hardware's per-frame write.
-    const ULONG Hcca =
+    const std::uint32_t Hcca =
         EmuUsb0CachedRegister(EmuUsb0MmioBase + EmuUsbHcHcca) & ~0xFFu;
     if(Hcca != 0)
     {
@@ -1155,7 +1087,7 @@ static void EmuUsb0RunTransferEngine(bool tick)
     }
 
     // The lists were serviced; consume the list-filled bits like hardware does.
-    const ULONG CommandStatus =
+    const std::uint32_t CommandStatus =
         EmuUsb0CachedRegister(EmuUsb0MmioBase + EmuUsbHcCommandStatus);
     if((CommandStatus & (EmuUsbHcCommandStatusClf | EmuUsbHcCommandStatusBlf)) != 0)
     {
@@ -1164,15 +1096,15 @@ static void EmuUsb0RunTransferEngine(bool tick)
 
     EmuUsb0FlushDoneQueue();
 
-    InterlockedExchange(&g_EmuUsb0EngineBusy, 0);
+    g_EmuUsb0EngineBusy = false;
 }
 
-ULONG EmuUsb0ReadRegister32(ULONG Address)
+std::uint32_t EmuUsb0ReadRegister32(std::uint32_t Address)
 {
     const std::lock_guard lock(controllerMutex);
-    ULONG Offset = EmuUsb0Offset(Address);
-    ULONG PortIndex = 0;
-    ULONG Value;
+    std::uint32_t Offset = EmuUsb0Offset(Address);
+    std::uint32_t PortIndex = 0;
+    std::uint32_t Value;
 
     // A polling driver must see the synthetic connect too, not only one that
     // enables the interrupt delivery thread. Likewise its port resets and
@@ -1220,9 +1152,9 @@ ULONG EmuUsb0ReadRegister32(ULONG Address)
         Value = EmuUsb0CachedRegister(Address);
     }
 
-    printf("Emu (0x%lX): USB0 MMIO read 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Address, Value);
-    fflush(stdout);
+    std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 MMIO read 0x%.08X = 0x%.08X.\n",
+                 UsbThreadId(), Address, Value);
+    std::fflush(UsbTraceStream());
 
     return Value;
 }
@@ -1231,9 +1163,9 @@ ULONG EmuUsb0ReadRegister32(ULONG Address)
 // and write-1-to-clear the change bits. With no device attached (CCS clear) the
 // enable/reset writes are no-ops and the change bits simply clear, so the
 // guest's "clear change, re-read" hub poll terminates.
-static void EmuUsb0WritePortStatus(ULONG PortIndex, ULONG Value)
+static void EmuUsb0WritePortStatus(std::uint32_t PortIndex, std::uint32_t Value)
 {
-    ULONG Status = g_EmuUsb0PortStatus[PortIndex];
+    std::uint32_t Status = g_EmuUsb0PortStatus[PortIndex];
 
     if(Value & (1u << 0)) // ClearPortEnable
         Status &= ~EmuUsbPortPES;
@@ -1257,11 +1189,11 @@ static void EmuUsb0WritePortStatus(ULONG PortIndex, ULONG Value)
     g_EmuUsb0PortStatus[PortIndex] = Status;
 }
 
-void EmuUsb0WriteRegister32(ULONG Address, ULONG Value)
+void EmuUsb0WriteRegister32(std::uint32_t Address, std::uint32_t Value)
 {
     const std::lock_guard lock(controllerMutex);
-    ULONG Offset = EmuUsb0Offset(Address);
-    ULONG PortIndex = 0;
+    std::uint32_t Offset = EmuUsb0Offset(Address);
+    std::uint32_t PortIndex = 0;
 
     if(EmuUsb0IsPortStatus(Offset, &PortIndex))
         EmuUsb0WritePortStatus(PortIndex, Value);
@@ -1282,7 +1214,7 @@ void EmuUsb0WriteRegister32(ULONG Address, ULONG Value)
         EmuUsb0RunTransferEngine();
     }
 
-    printf("Emu (0x%lX): USB0 MMIO write 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Address, Value);
-    fflush(stdout);
+    std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 MMIO write 0x%.08X = 0x%.08X.\n",
+                 UsbThreadId(), Address, Value);
+    std::fflush(UsbTraceStream());
 }
