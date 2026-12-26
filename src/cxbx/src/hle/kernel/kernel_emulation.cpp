@@ -11181,8 +11181,16 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
         EmuSwapFS();
         return EmuStatusInsufficientResources;
     }
-    alignas(NtDll::FILE_DIRECTORY_INFORMATION) BYTE storage[headerBytes + MAX_PATH * sizeof(wchar_t)]{};
-    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage);
+    // A pending directory read needs backing outside the guest thread stack.
+    constexpr ULONG capacity = headerBytes + MAX_PATH * sizeof(wchar_t);
+    std::unique_ptr<BYTE[]> storage(new(std::nothrow) BYTE[capacity]{});
+    if(!storage)
+    {
+        CloseHandle(completion);
+        EmuSwapFS();
+        return EmuStatusInsufficientResources;
+    }
+    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage.get());
     char name[MAX_PATH * MB_LEN_MAX + 1]{};
     ULONG written = 0;
     BOOLEAN restart = RestartScan;
@@ -11191,7 +11199,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
         NtDll::IO_STATUS_BLOCK hostStatus{};
         // Request one entry so the host cursor never skips the rest of a batch.
         ret = NtDll::NtQueryDirectoryFile(
-            FileHandle, completion, nullptr, nullptr, &hostStatus, entry, sizeof(storage),
+            FileHandle, completion, nullptr, nullptr, &hostStatus, entry, capacity,
             static_cast<NtDll::FILE_INFORMATION_CLASS>(FileInformationClass), TRUE, &NtFileMask, restart);
         restart = FALSE;
         if(ret == STATUS_PENDING)
@@ -11234,6 +11242,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
         memcpy(FileInformation->FileName, name, bytes + (written < Length ? 1 : 0));
         break;
     }
+    storage.reset();
     CloseHandle(completion);
     EmuFinishFileIo(IoStatusBlock, ret, written, Event, ApcRoutine, ApcContext);
 

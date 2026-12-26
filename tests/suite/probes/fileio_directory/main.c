@@ -86,6 +86,41 @@ static void enumerate(const char* pattern, unsigned expected, const char* check)
              expected, first, restart);
 }
 
+static BOOL query_with_event(void)
+{
+    ANSI_STRING path, mask;
+    RtlInitAnsiString(&path, ROOT);
+    RtlInitAnsiString(&mask, "*.txt");
+    OBJECT_ATTRIBUTES attr;
+    InitializeObjectAttributes(&attr, &path, OBJ_CASE_INSENSITIVE, ObDosDevicesDirectory(), NULL);
+    HANDLE dir;
+    IO_STATUS_BLOCK io;
+    if(!NT_SUCCESS(NtOpenFile(&dir, FILE_LIST_DIRECTORY | SYNCHRONIZE, &attr, &io,
+                              FILE_SHARE_READ, FILE_DIRECTORY_FILE)))
+    {
+        return FALSE;
+    }
+
+    HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
+    BOOL passed = FALSE;
+    if(event)
+    {
+        struct
+        {
+            FILE_DIRECTORY_INFORMATION info;
+            char tail[256];
+        } row = { 0 };
+        NTSTATUS status = NtQueryDirectoryFile(dir, event, NULL, NULL, &io, &row, sizeof(row),
+                                               FileDirectoryInformation, &mask, TRUE);
+        passed = NT_SUCCESS(status) && WaitForSingleObject(event, 1000) == WAIT_OBJECT_0 &&
+                 io.Status == 0 && io.Information == offsetof(FILE_DIRECTORY_INFORMATION, FileName) + 8 &&
+                 row.info.FileNameLength == 8 && memcmp(row.info.FileName, "skip.txt", 8) == 0;
+        CloseHandle(event);
+    }
+    NtClose(dir);
+    return passed;
+}
+
 int main(void)
 {
     xt_begin("v1", "fileio_directory");
@@ -108,6 +143,8 @@ int main(void)
     xt_check_bool("directory.fixtures", 1, ready);
     enumerate("*", 31, "directory.complete");
     enumerate("*.dat", 7, "directory.filtered");
+
+    xt_check_bool("directory.event", 1, query_with_event());
 
     HANDLE src = CreateFile(files[0], GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
     HANDLE copy = NULL;

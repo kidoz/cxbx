@@ -6,7 +6,8 @@ CHK directory.short_buffer PASS
 CHK directory.complete PASS
 CHK directory.exact_fit PASS
 CHK directory.filtered PASS
+CHK directory.event PASS
 CHK duplicate.created PASS
 CHK duplicate.shared_offset_after_close PASS
 CHK directory.cleanup PASS
-#result fileio_directory verdict=PASS checks=9 fail=0
+#result fileio_directory verdict=PASS checks=10 fail=0
