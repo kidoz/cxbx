@@ -10,8 +10,10 @@ CHK all.first PASS
 CHK all.second PASS
 CHK nt.first PASS
 CHK nt.second PASS
+CHK nt.signal_and_wait PASS
+CHK nt.signal_consumed PASS
 CHK nt.all.timeout PASS
 CHK nt.any.second PASS
 CHK nt.any.timeout PASS
 CHK nt.all.ready PASS
-#result kernel_wait_multiple verdict=PASS checks=14 fail=0
+#result kernel_wait_multiple verdict=PASS checks=16 fail=0

@@ -9,8 +9,10 @@ CHK apc.deferred PASS
 CHK apc.woke PASS
 CHK apc.delivered PASS
 CHK apc.arguments PASS
+CHK apc.nested PASS
+CHK apc.guest_fs PASS
 CHK duplicate.close PASS
 CHK self.status PASS
 CHK self.identity PASS
 CHK self.restored PASS
-#result kernel_thread_reference verdict=PASS checks=13 fail=0
+#result kernel_thread_reference verdict=PASS checks=15 fail=0

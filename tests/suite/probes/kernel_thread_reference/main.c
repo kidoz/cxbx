@@ -14,6 +14,30 @@ static VOID NTAPI on_apc(PVOID first, PVOID second, PVOID third)
     ++deliveries;
 }
 
+static unsigned current_pcr(void)
+{
+    unsigned pcr;
+    __asm__ volatile("movl %%fs:0x1c, %0" : "=r"(pcr));
+    return pcr;
+}
+
+// Ordinary thread APCs may nest at an alertable wait. Both callbacks
+// and the interrupted guest must see the same guest PCR.
+static volatile unsigned nested_calls, nested, expected_pcr, wrong_fs;
+static VOID NTAPI nested_apc(PVOID thread, PVOID second, PVOID third)
+{
+    wrong_fs |= current_pcr() != expected_pcr;
+    if(++nested_calls == 1)
+    {
+        LARGE_INTEGER delay;
+        delay.QuadPart = -100000;
+        NtQueueApcThread(thread, nested_apc, thread, NULL, NULL);
+        KeDelayExecutionThread(UserMode, TRUE, &delay);
+        nested = nested_calls == 2;
+        wrong_fs |= current_pcr() != expected_pcr;
+    }
+}
+
 int main(void)
 {
     xt_begin("v1", "kernel_thread_reference");
@@ -44,6 +68,12 @@ int main(void)
         xt_check_u32("apc.woke", 0xC0, (uint32_t)status);
         xt_check_u32("apc.delivered", 1, deliveries);
         xt_check_bool("apc.arguments", 1, arguments_ok);
+        expected_pcr = current_pcr();
+        NtQueueApcThread(handle, nested_apc, handle, NULL, NULL);
+        delay.QuadPart = -1000000;
+        KeDelayExecutionThread(UserMode, TRUE, &delay);
+        xt_check_bool("apc.nested", 1, nested && nested_calls == 2);
+        xt_check_bool("apc.guest_fs", 1, expected_pcr && !wrong_fs && current_pcr() == expected_pcr);
         xt_check_u32("duplicate.close", 0, (uint32_t)NtClose(handle));
     }
     PVOID self = NULL;

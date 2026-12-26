@@ -79,6 +79,8 @@ namespace NtDll
 #include "file_handles.h"
 #include "io_completion.h"
 #include "file_io.h"
+#include "thread_suspend.h"
+#include "object_wait.h"
 #include "guest_memory_range.h"
 #include "guest_object_name.h"
 #include "xbe_sections.h"
@@ -156,41 +158,8 @@ static bool EmuIsThreadObjectType(PVOID ObjectType)
            ObjectType == &xboxkrnl::PsThreadObjectType;
 }
 
-static ULONG EmuProbeThreadSuspendCount(HANDLE ThreadHandle)
-{
-    if(GetThreadId(ThreadHandle) == GetCurrentThreadId())
-    {
-        return 0;
-    }
-
-    DWORD Previous = SuspendThread(ThreadHandle);
-    if(Previous == (DWORD)-1)
-    {
-        return 0;
-    }
-
-    if(ResumeThread(ThreadHandle) == (DWORD)-1)
-    {
-        return 0;
-    }
-    return Previous;
-}
-
-struct EmuThreadSuspendState
-{
-    ULONG LogicalCount = 0;
-    ULONG HostCount = 0;
-    bool SelfSuspendPending = false;
-    LONG BaseIncrement = 0;
-};
-
 static bool EmuFileIoTraceEnabled();
-static bool EmuSyncTraceEnabled(); // defined near the file-IO trace helpers
 
-// Handles can be duplicated, so suspend state is shared by host thread ID.
-// Keep each logical count change and its host transition atomic.
-static std::mutex g_EmuThreadSuspendCountsMutex;
-static std::map<DWORD, EmuThreadSuspendState> g_EmuThreadSuspendCounts;
 static std::map<std::string, std::string> g_EmuSymbolicLinks;
 static std::mutex g_EmuSymbolicLinksMutex;
 static std::map<PVOID, BYTE*> g_EmuObjectAllocations;
@@ -265,12 +234,10 @@ static ULONG g_EmuFscCachePages = 0;
 
 static const NTSTATUS EmuStatusInvalidParameter = (NTSTATUS)0xC000000D;
 static const NTSTATUS EmuStatusInvalidDeviceRequest = (NTSTATUS)0xC0000010;
-static const NTSTATUS EmuStatusObjectNameInvalid = (NTSTATUS)0xC0000033;
 static const NTSTATUS EmuStatusObjectPathNotFound = (NTSTATUS)0xC000003A;
 static const NTSTATUS EmuStatusObjectTypeMismatch = (NTSTATUS)0xC0000024;
 static const NTSTATUS EmuStatusSuspendCountExceeded = (NTSTATUS)0xC000004A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
-static const NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
 static constexpr NTSTATUS EmuStatusIoDeviceError = static_cast<NTSTATUS>(0xC0000185u);
 
@@ -513,278 +480,6 @@ static bool EmuObjectNameExists(const std::string& Name)
     return cxbx::kernel::IsKnownDirectoryObject(Name) ||
            cxbx::kernel::IsKnownDeviceObject(Name) ||
            g_EmuSymbolicLinks.find(Name) != g_EmuSymbolicLinks.end();
-}
-
-static bool EmuIsValidHostThread(HANDLE ThreadHandle)
-{
-    return ThreadHandle != NULL &&
-           ThreadHandle != INVALID_HANDLE_VALUE &&
-           GetThreadId(ThreadHandle) != 0;
-}
-
-// Opt-in suspend/resume audit (CXBX_SUSPEND_TRACE=1). A title that uses
-// self-suspend as a scheduler primitive parks its worker threads and relies on
-// a dispatcher to resume them; a single lost resume strands one thread forever
-// and the log goes quiet with no fault. One line per transition, plus a
-// snapshot of every thread still carrying a logical count, is enough to name
-// the thread whose count never returns to zero.
-static bool EmuSuspendTraceEnabled()
-{
-    static int Enabled = -1;
-
-    if(Enabled < 0)
-    {
-        char Buffer[8] = {};
-        const ::DWORD Length =
-            GetEnvironmentVariableA("CXBX_SUSPEND_TRACE", Buffer, sizeof(Buffer));
-        Enabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-    }
-
-    return Enabled == 1;
-}
-
-// Callers hold g_EmuThreadSuspendCountsMutex.
-static void EmuTraceSuspendLocked(
-    const char* Operation, DWORD TargetThreadId,
-    const EmuThreadSuspendState& SuspendState)
-{
-    if(!EmuSuspendTraceEnabled())
-        return;
-
-    printf("SUSP| %-10s target=0x%.04lX by=0x%.04lX logical=%lu host=%lu selfpending=%d\n",
-           Operation, TargetThreadId, GetCurrentThreadId(),
-           SuspendState.LogicalCount, SuspendState.HostCount,
-           SuspendState.SelfSuspendPending ? 1 : 0);
-
-    ULONG Outstanding = 0;
-    for(const auto& Entry : g_EmuThreadSuspendCounts)
-    {
-        if(Entry.second.LogicalCount != 0)
-        {
-            printf("SUSP|   outstanding tid=0x%.04lX logical=%lu host=%lu\n",
-                   Entry.first, Entry.second.LogicalCount,
-                   Entry.second.HostCount);
-            Outstanding++;
-        }
-    }
-    if(Outstanding == 0)
-        printf("SUSP|   outstanding none\n");
-
-    fflush(stdout);
-}
-
-static EmuThreadSuspendState&
-EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle)
-{
-    const DWORD ThreadId = GetThreadId(ThreadHandle);
-    auto Entry = g_EmuThreadSuspendCounts.find(ThreadId);
-    if(Entry == g_EmuThreadSuspendCounts.end())
-    {
-        const ULONG SuspendCount =
-            EmuProbeThreadSuspendCount(ThreadHandle);
-        Entry = g_EmuThreadSuspendCounts.emplace(
-                                            ThreadId,
-                                            EmuThreadSuspendState{ SuspendCount, SuspendCount })
-                    .first;
-    }
-
-    return Entry->second;
-}
-
-static bool EmuIsGuestExecutionAddress(ULONG Address)
-{
-    if(Address < 0x00010000 || Address >= 0x80000000)
-    {
-        return false;
-    }
-
-    MEMORY_BASIC_INFORMATION Memory = {};
-    if(VirtualQuery(reinterpret_cast<const void*>(Address), &Memory,
-                    sizeof(Memory)) != sizeof(Memory) ||
-       Memory.State != MEM_COMMIT)
-    {
-        return false;
-    }
-
-    const DWORD Protection = Memory.Protect & 0xFF;
-    if(Protection != PAGE_EXECUTE &&
-       Protection != PAGE_EXECUTE_READ &&
-       Protection != PAGE_EXECUTE_READWRITE &&
-       Protection != PAGE_EXECUTE_WRITECOPY)
-    {
-        return false;
-    }
-
-    // The loaded XBE image is guest code even though it is a real module: the
-    // XBE is converted to a PE and run as the main executable, so every address
-    // in it answers GetModuleFileNameA. Testing "has no module" alone therefore
-    // rejected all ordinary guest code and no suspension could ever take
-    // effect -- the guest saw its suspend counts rise while the target kept
-    // running. Accept the image range first.
-    if(g_pXbeHeader != NULL &&
-       Address >= g_pXbeHeader->dwBaseAddr &&
-       Address < g_pXbeHeader->dwBaseAddr + g_pXbeHeader->dwSizeofImage)
-    {
-        return true;
-    }
-
-    // Guest code also lives in executable anonymous mappings (thunks and
-    // memory the title generates itself). Host modules must still run to a
-    // guest boundary before they can be suspended safely.
-    char ModulePath[MAX_PATH] = {};
-    return GetModuleFileNameA(
-               static_cast<HMODULE>(Memory.AllocationBase),
-               ModulePath, sizeof(ModulePath)) == 0;
-}
-
-static bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle)
-{
-    // Escape hatch (CXBX_SUSPEND_LOGICAL=1): record every suspension as
-    // logical-only, the pre-boundary-fix behavior. Soul Calibur 2's
-    // self-suspend scheduler wedges black once suspends take real effect --
-    // even with the critical-region deferral below -- and needs this while
-    // the wedge is investigated.
-    {
-        static int LogicalOnly = -1;
-        if(LogicalOnly < 0)
-        {
-            char Buffer[8] = {};
-            const ::DWORD Length = GetEnvironmentVariableA(
-                "CXBX_SUSPEND_LOGICAL", Buffer, sizeof(Buffer));
-            LogicalOnly = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-        }
-        if(LogicalOnly == 1)
-            return false;
-    }
-
-    // Suspending host-side emulator or CRT code can strand a lock forever.
-    // Retry briefly until the target is executing guest code. If no safe
-    // boundary is observed, the caller records a logical-only suspension.
-    if(GetThreadId(ThreadHandle) == GetCurrentThreadId())
-    {
-        return false;
-    }
-
-    constexpr ULONG MaximumAttempts = 64;
-    ULONG LastEip = 0;
-    for(ULONG Attempt = 0; Attempt < MaximumAttempts; ++Attempt)
-    {
-        const DWORD HostPreviousCount = SuspendThread(ThreadHandle);
-        if(HostPreviousCount == (DWORD)-1)
-        {
-            return false;
-        }
-
-        CONTEXT Context = {};
-        Context.ContextFlags = CONTEXT_CONTROL;
-        if(GetThreadContext(ThreadHandle, &Context) &&
-           EmuIsGuestExecutionAddress(Context.Eip) &&
-           EmuGetThreadKernelApcDisable(GetThreadId(ThreadHandle)) == 0)
-        {
-            // Guest code AND outside any critical region. On hardware a
-            // suspend is a kernel apc, and apc delivery is deferred while the
-            // target holds KernelApcDisable (KeEnterCriticalRegion /
-            // RtlEnterCriticalSectionAndRegion) -- suspending such a thread
-            // here froze it INSIDE a critical section and wedged every other
-            // thread that needed the lock (Soul Calibur 2's self-suspend
-            // scheduler went permanently black once suspends took real
-            // effect). If no safe window is observed the caller records a
-            // logical-only suspension, which is exactly the deferral the
-            // hardware would perform.
-            return true;
-        }
-        LastEip = Context.Eip;
-
-        if(ResumeThread(ThreadHandle) == (DWORD)-1)
-        {
-            return false;
-        }
-        SwitchToThread();
-    }
-
-    // Name where the target was parked instead. A thread that is never caught
-    // at a guest boundary is sitting in host code -- usually a wait entered on
-    // the guest's behalf -- and the caller then records a logical-only
-    // suspension that the guest cannot observe as taking effect.
-    if(EmuSuspendTraceEnabled())
-    {
-        MEMORY_BASIC_INFORMATION Memory = {};
-        char ModulePath[MAX_PATH] = "<guest/anonymous>";
-        if(VirtualQuery(reinterpret_cast<const void*>(LastEip), &Memory,
-                        sizeof(Memory)) == sizeof(Memory))
-        {
-            GetModuleFileNameA(static_cast<HMODULE>(Memory.AllocationBase),
-                               ModulePath, sizeof(ModulePath));
-        }
-
-        printf("SUSP| no-boundary target=0x%.04lX eip=0x%.08lX in=%s\n",
-               GetThreadId(ThreadHandle), LastEip, ModulePath);
-        fflush(stdout);
-    }
-
-    return false;
-}
-
-static bool EmuResumeThreadState(
-    HANDLE ThreadHandle, EmuThreadSuspendState& SuspendState)
-{
-    if(SuspendState.LogicalCount == 0)
-    {
-        return true;
-    }
-
-    if(SuspendState.SelfSuspendPending)
-    {
-        // The suspending thread publishes its intent before calling the host
-        // API. A resumer can arrive in that narrow interval, so wait until the
-        // host count becomes observable rather than losing the resume.
-        DWORD HostPreviousCount = 0;
-        do
-        {
-            HostPreviousCount = ResumeThread(ThreadHandle);
-            if(HostPreviousCount == (DWORD)-1)
-            {
-                return false;
-            }
-            if(HostPreviousCount == 0)
-            {
-                SwitchToThread();
-            }
-        } while(HostPreviousCount == 0);
-
-        SuspendState.SelfSuspendPending = false;
-    }
-    // Logical-only suspensions sit above any real host suspension. Resume the
-    // host only when the final logical layer covering it is removed.
-    else if(SuspendState.HostCount == SuspendState.LogicalCount &&
-            SuspendState.HostCount != 0)
-    {
-        if(ResumeThread(ThreadHandle) == (DWORD)-1)
-        {
-            return false;
-        }
-        SuspendState.HostCount--;
-    }
-
-    SuspendState.LogicalCount--;
-    return true;
-}
-
-static bool EmuSuspendCurrentThread(
-    HANDLE ThreadHandle, std::unique_lock<std::mutex>& Lock,
-    EmuThreadSuspendState& SuspendState)
-{
-    SuspendState.SelfSuspendPending = true;
-    Lock.unlock();
-    const DWORD HostPreviousCount = SuspendThread(ThreadHandle);
-    Lock.lock();
-    if(HostPreviousCount == (DWORD)-1)
-    {
-        SuspendState.SelfSuspendPending = false;
-        return false;
-    }
-
-    return true;
 }
 
 static EmuThreadObjectHeader* EmuThreadHeaderFromThread(xboxkrnl::PKTHREAD Thread)
@@ -6762,11 +6457,12 @@ static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increme
 
     const DWORD Id = GetThreadId(Handle);
     const std::lock_guard<std::mutex> Lock(g_EmuThreadSuspendCountsMutex);
-    auto Entry = g_EmuThreadSuspendCounts.find(Id);
-    if(Entry == g_EmuThreadSuspendCounts.end())
+    auto* state = EmuFindThreadStateLocked(Id);
+    if(!state)
+    {
         return 0;
-
-    LONG& Base = Entry->second.BaseIncrement;
+    }
+    LONG& Base = state->BaseIncrement;
     const LONG Previous = Base;
     if(Increment)
     {
@@ -10017,21 +9713,6 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     return ret;
 }
 
-// Opt-in guest sync-object audit (CXBX_SYNC_TRACE=1). One line per Nt-level
-// object create/signal/wait with the guest caller, to answer "which handle is
-// this thread parked on and who was supposed to signal it".
-static bool EmuSyncTraceEnabled()
-{
-    static const bool Enabled = []
-    {
-        char Buffer[8] = {};
-        const ::DWORD Length =
-            GetEnvironmentVariableA("CXBX_SYNC_TRACE", Buffer, sizeof(Buffer));
-        return Length > 0 && Length < sizeof(Buffer) && Buffer[0] == '1';
-    }();
-    return Enabled;
-}
-
 // ******************************************************************
 // * 0x00BD - NtCreateEvent
 // ******************************************************************
@@ -10846,70 +10527,6 @@ extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(
     return Ok ? STATUS_SUCCESS : EmuStatusInvalidHandle;
 }
 
-extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObject(
-    IN HANDLE SignalHandle,
-    IN HANDLE WaitHandle,
-    IN BOOLEAN Alertable,
-    IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    DWORD Milliseconds = INFINITE;
-    if(Timeout != NULL && Timeout->QuadPart == 0)
-        Milliseconds = 0;
-
-    DWORD Wait = SignalObjectAndWait(SignalHandle, WaitHandle, Milliseconds, Alertable);
-
-    EmuSwapFS(); // Xbox FS
-
-    return (Wait == WAIT_OBJECT_0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-}
-
-// 0x00E6 - NtSignalAndWaitForSingleObjectEx: as NtSignalAndWaitForSingleObject but
-// with an explicit wait mode; atomically signals one object then waits on another.
-extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObjectEx(
-    IN HANDLE SignalHandle,
-    IN HANDLE WaitHandle,
-    IN UCHAR WaitMode,
-    IN BOOLEAN Alertable,
-    IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    DWORD Milliseconds = INFINITE;
-    if(Timeout != NULL && Timeout->QuadPart == 0)
-        Milliseconds = 0;
-
-    DWORD Wait = SignalObjectAndWait(SignalHandle, WaitHandle, Milliseconds, Alertable);
-
-    EmuSwapFS(); // Xbox FS
-
-    return (Wait == WAIT_OBJECT_0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
-    IN ULONG Count,
-    IN HANDLE Handles[],
-    IN ULONG WaitType,
-    IN ULONG WaitMode,
-    IN BOOLEAN Alertable,
-    IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
-{
-    (void)WaitMode;
-
-    EmuSwapFS(); // Win2k/XP FS
-
-    // Both kernels use WaitAll = 0 and WaitAny = 1. Preserve NT timeout
-    // units, the signaled index, and timeout/abandoned/APC statuses.
-    const NTSTATUS Status = NtDll::NtWaitForMultipleObjects(
-        Count, Handles, WaitType, Alertable && EmuCanDeliverIoApc(),
-        reinterpret_cast<NtDll::PLARGE_INTEGER>(Timeout));
-
-    EmuSwapFS(); // Xbox FS
-
-    return Status;
-}
-
 // ******************************************************************
 // * 0x00C5 - NtDuplicateObject
 // ******************************************************************
@@ -11066,106 +10683,6 @@ extern "C" NTSTATUS NTAPI EmuNtProtectVirtualMemory(
     return ret;
 }
 
-// Release all cursor and scratch storage references in host FS, before
-// signaling the guest or allowing an I/O completion to run.
-static NTSTATUS ReadDirectoryEntry(HANDLE FileHandle, NtDll::UNICODE_STRING& NtFileMask,
-                                   BOOLEAN restart, xboxkrnl::FILE_DIRECTORY_INFORMATION* FileInformation,
-                                   ULONG Length, ULONG& written, char (&name)[MAX_PATH * MB_LEN_MAX + 1])
-{
-    constexpr ULONG headerBytes = offsetof(xboxkrnl::FILE_DIRECTORY_INFORMATION, FileName);
-    constexpr ULONG capacity = headerBytes + MAX_PATH * sizeof(wchar_t);
-    std::shared_ptr<EmuDirectoryCursor> cursor;
-    try
-    {
-        cursor = EmuDirectoryCursorForHandle(FileHandle);
-    }
-    catch(const std::bad_alloc&)
-    {
-        return EmuStatusInsufficientResources;
-    }
-    const std::lock_guard lock(cursor->mutex);
-    if(restart)
-    {
-        cursor->pending.reset();
-    }
-    // A native read advances the cursor even if the converted name is too
-    // large. Retry that same entry until the guest can accept it.
-    auto storage = std::move(cursor->pending);
-    const bool cached = storage != nullptr;
-    HANDLE completion = nullptr;
-    if(!cached)
-    {
-        storage.reset(new(std::nothrow) BYTE[capacity]{});
-        if(!storage)
-        {
-            return EmuStatusInsufficientResources;
-        }
-        completion = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-        if(!completion)
-        {
-            return EmuStatusInsufficientResources;
-        }
-    }
-    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage.get());
-    NTSTATUS ret = STATUS_SUCCESS;
-    for(;;)
-    {
-        if(!cached)
-        {
-            NtDll::IO_STATUS_BLOCK hostStatus{};
-            // Request one entry so the host cursor never skips the rest of a batch.
-            ret = NtDll::NtQueryDirectoryFile(
-                FileHandle, completion, nullptr, nullptr, &hostStatus, entry, capacity,
-                NtDll::FileDirectoryInformation, TRUE, &NtFileMask, restart);
-            restart = FALSE;
-            if(ret == STATUS_PENDING)
-            {
-                ret = NtDll::NtWaitForSingleObject(completion, FALSE, nullptr);
-                if(ret == STATUS_SUCCESS)
-                {
-                    ret = hostStatus.Status;
-                }
-            }
-            if(ret != STATUS_SUCCESS)
-            {
-                break;
-            }
-        }
-        if(entry->FileNameLength >= MAX_PATH * sizeof(wchar_t))
-        {
-            ret = EmuStatusObjectNameInvalid;
-            break;
-        }
-        entry->FileName[entry->FileNameLength / sizeof(wchar_t)] = L'\0';
-        const auto bytes = wcstombs(name, entry->FileName, sizeof(name));
-        if(bytes >= sizeof(name))
-        {
-            ret = EmuStatusObjectNameInvalid;
-            break;
-        }
-        if(!cached && (strcmp(name, ".") == 0 || strcmp(name, "..") == 0))
-        {
-            continue;
-        }
-        if(bytes > Length - headerBytes)
-        {
-            cursor->pending = std::move(storage);
-            ret = EmuStatusBufferTooSmall;
-            break;
-        }
-        written = headerBytes + static_cast<ULONG>(bytes);
-        memcpy(FileInformation, entry, headerBytes);
-        FileInformation->FileNameLength = static_cast<ULONG>(bytes);
-        memcpy(FileInformation->FileName, name, bytes + (written < Length ? 1 : 0));
-        break;
-    }
-    if(completion)
-    {
-        CloseHandle(completion);
-    }
-    return ret;
-}
-
 // ******************************************************************
 // * 0x00CF - NtQueryDirectoryFile
 // ******************************************************************
@@ -11258,7 +10775,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 
     char name[MAX_PATH * MB_LEN_MAX + 1]{};
     ULONG written = 0;
-    ret = ReadDirectoryEntry(FileHandle, NtFileMask, RestartScan, FileInformation, Length, written, name);
+    ret = EmuReadDirectoryEntry(FileHandle, NtFileMask, RestartScan, FileInformation, Length, written, name);
     EmuFinishFileIo(IoStatusBlock, ret, written, Event, ApcRoutine, ApcContext);
 
     if(EmuFileIoTraceEnabled())
@@ -12024,89 +11541,6 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
     return ret;
 }
 
-static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID Timeout,
-                                        void* caller, volatile LONG& WaitCount)
-{
-    LONG TraceCall = 0;
-    if(EmuSyncTraceEnabled())
-    {
-        const LONG Call = InterlockedIncrement(&WaitCount);
-        if(Call <= 400 || (Call & 0x3FF) == 0)
-        {
-            printf("SYNC| wait tid=0x%lX handle=0x%X timeout=%s caller=0x%08lX (call %ld)\n",
-                   GetCurrentThreadId(), (uint32)(uintptr_t)Handle,
-                   Timeout != NULL ? "yes" : "inf",
-                   (ULONG)(uintptr_t)caller, Call);
-            fflush(stdout);
-        }
-        TraceCall = Call;
-    }
-
-    // Honor Alertable only outside an apc routine (APC_LEVEL serialization,
-    // see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
-
-    if(TraceCall != 0)
-    {
-        printf("SYNC| wait-exit  tid=0x%lX handle=0x%X status=0x%08lX (call %ld)\n",
-               GetCurrentThreadId(), (uint32)(uintptr_t)Handle, (ULONG)ret, TraceCall);
-        fflush(stdout);
-    }
-
-    return ret;
-}
-
-// ******************************************************************
-// * 0x00E9 - NtWaitForSingleObject
-// ******************************************************************
-XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
-    IN HANDLE Handle,
-    IN BOOLEAN Alertable,
-    IN PVOID Timeout)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    static volatile LONG waitCount = 0;
-    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
-}
-
-// ******************************************************************
-// * 0x00EA - NtWaitForSingleObjectEx
-// ******************************************************************
-XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
-    IN HANDLE Handle,
-    IN DWORD WaitMode,
-    IN BOOLEAN Alertable,
-    IN PLARGE_INTEGER Timeout)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        printf("EmuKrnl (0x%X): NtWaitForSingleObjectEx\n"
-               "(\n"
-               "   Handle               : 0x%.08X\n"
-               "   WaitMode             : 0x%.08X\n"
-               "   Alertable            : 0x%.08X\n"
-               "   Timeout              : 0x%.08X\n"
-               ");\n",
-               GetCurrentThreadId(), Handle, WaitMode, Alertable, Timeout);
-    }
-#endif
-
-    static volatile LONG waitCount = 0;
-    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
-}
-
 // ******************************************************************
 // * 0x00EC - NtWriteFile
 // ******************************************************************
@@ -12232,7 +11666,7 @@ extern "C" NTSTATUS NTAPI EmuPsQueryStatistics(PULONG Statistics)
     {
         const std::lock_guard<std::mutex> Lock(
             g_EmuThreadSuspendCountsMutex);
-        Statistics[2] = (ULONG)g_EmuThreadSuspendCounts.size();
+        Statistics[2] = EmuTrackedThreadCountLocked();
     }
 
     EmuSwapFS(); // Xbox FS
@@ -12374,7 +11808,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         }
         {
             const ULONG SuspendCount = CreateSuspended ? 1 : 0;
-            g_EmuThreadSuspendCounts[dwThreadId] = { SuspendCount, SuspendCount };
+            EmuRegisterThreadStateLocked(dwThreadId, SuspendCount);
         }
         ThreadLock.unlock();
 

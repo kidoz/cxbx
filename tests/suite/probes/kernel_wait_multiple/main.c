@@ -35,6 +35,9 @@ int main(void)
     xt_check_u32("nt.second", 0, NtCreateEvent(&events[1], NULL, SynchronizationEvent, TRUE));
     if(events[0] && events[1])
     {
+        xt_check_u32("nt.signal_and_wait", 0, NtSignalAndWaitForSingleObjectEx(events[0], events[1], KernelMode, TRUE, &zero));
+        xt_check_u32("nt.signal_consumed", 0, NtWaitForSingleObject(events[0], FALSE, &zero));
+        NtSetEvent(events[1], NULL);
         xt_check_u32("nt.all.timeout", 0x102, NtWaitForMultipleObjectsEx(
             2, events, WaitAll, KernelMode, FALSE, &zero));
         xt_check_u32("nt.any.second", 1, NtWaitForMultipleObjectsEx(
