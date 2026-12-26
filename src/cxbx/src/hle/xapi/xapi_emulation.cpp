@@ -1647,11 +1647,7 @@ VOID WINAPI XTL::EmuXapiBootDash(DWORD UnknownA, DWORD UnknownB, DWORD UnknownC)
     }
 #endif
 
-    EmuCleanup("Emulation Terminated (XapiBootDash)");
-
-    EmuSwapFS(); // XBox FS
-
-    return;
+    EmuCleanup(nullptr);
 }
 
 // ******************************************************************

@@ -16177,7 +16177,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
 // ******************************************************************
 // * func: EmuCleanup
 // ******************************************************************
-extern "C" CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...)
+extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...)
 {
     // ******************************************************************
     // * Print out ErrorMessage (if exists)
@@ -16228,9 +16228,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...)
             freopen("nul", "w", stdout);
     }
 
-    TerminateProcess(GetCurrentProcess(), 0);
-
-    return;
+    // A null diagnostic is a normal shutdown (window close, firmware or dashboard).
+    const UINT exitCode = szErrorMessage == nullptr ? 0u : 3u;
+    TerminateProcess(GetCurrentProcess(), exitCode);
+    ExitProcess(exitCode);
 }
 
 // ******************************************************************

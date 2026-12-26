@@ -71,7 +71,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
 // ******************************************************************
 // * func: EmuCleanup
 // ******************************************************************
-extern "C" CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...);
+extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...);
 
 // ******************************************************************
 // * func: EmuPanic

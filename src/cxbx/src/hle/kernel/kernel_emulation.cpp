@@ -7860,8 +7860,7 @@ XBSYSAPI EXPORTNUM(37) xboxkrnl::LONG NTAPI xboxkrnl::FscSetCacheSize(ULONG uCac
 // ******************************************************************
 // * 0x0031 - HalReturnToFirmware
 // ******************************************************************
-XBSYSAPI EXPORTNUM(49) VOID DECLSPEC_NORETURN xboxkrnl::HalReturnToFirmware(
-    RETURN_FIRMWARE Routine)
+extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine)
 {
     void* CallerRet = __builtin_return_address(0);
     EmuSwapFS(); // Win2k/XP FS
@@ -7933,9 +7932,7 @@ XBSYSAPI EXPORTNUM(49) VOID DECLSPEC_NORETURN xboxkrnl::HalReturnToFirmware(
         return;
     }
 
-    EmuCleanup("Xbe has rebooted : HalReturnToFirmware(%d)", Routine);
-
-    EmuSwapFS(); // Xbox FS
+    EmuCleanup(nullptr);
 }
 
 // ******************************************************************

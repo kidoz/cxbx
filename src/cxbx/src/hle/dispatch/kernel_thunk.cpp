@@ -49,6 +49,7 @@ namespace xboxkrnl
 #include <cstdarg>
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...);
+extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine);
 extern "C" VOID NTAPI EmuDbgBreakPoint();
 extern "C" VOID NTAPI EmuDbgBreakPointWithStatus(ULONG Status);
 extern "C" VOID NTAPI EmuDbgLoadImageSymbols(xboxkrnl::PSTRING fileName, PVOID imageBase, ULONG_PTR processId);
@@ -493,7 +494,7 @@ extern "C" CXBXKRNL_API uint32 KernelThunkTable[367] = {
     (uint32)&xboxkrnl::HalReadWritePCISpace,         // 0x002E (46)
     (uint32)&EmuHalRegisterShutdownNotification,     // 0x002F (47)
     (uint32)&EmuHalRequestSoftwareInterrupt,         // 0x0030 (48)
-    (uint32)&xboxkrnl::HalReturnToFirmware,          // 0x0031 (49)
+    (uint32)&EmuHalReturnToFirmware,                 // 0x0031 (49)
     (uint32)&xboxkrnl::HalWriteSMBusValue,           // 0x0032 (50)
     (uint32)&EmuInterlockedCompareExchange,          // 0x0033 (51)
     (uint32)&EmuInterlockedDecrement,                // 0x0034 (52)

@@ -149,7 +149,9 @@ See the [trust model](../explanation/trust-model.md#isolation-options).
 ## Automation
 
 `--run` constructs no NodalKit application, waits for the guest, and returns its
-exit code. A missing game argument returns 2. An open, conversion or launch error
+exit code. Normal shutdown, including returning to firmware or the dashboard,
+returns 0. Fatal emulator cleanup (including a guest bug check) returns 3.
+Unhandled faults may return a Windows exception code. A missing game argument returns 2. An open, conversion or launch error
 returns 1. Without `--log`, batch output goes to `cxbx-run.log` beside the
 launcher. A positional XBE or Xbox ISO starts the UI and launches using temporary EXE
 generation, preserving the existing command-line behavior.
