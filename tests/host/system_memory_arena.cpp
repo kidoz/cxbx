@@ -1,7 +1,5 @@
-// Host coverage for the MmAllocateSystemMemory arena range check: the
-// kernel emulation adopts an arena the launcher reserved, and must refuse
-// every other shape of range (the loader's mapped shim database inside it
-// is what made every MmAllocateSystemMemory fail before the fence existed).
+// Check the diagnostic walk used when the system arena cannot be reserved.
+// The live host-virtual-memory tests cover ownership and launcher handoff.
 #include "core/system_memory_arena.h"
 
 #ifdef _WIN32
@@ -104,7 +102,7 @@ int main()
             return 1;
     }
 
-    // A fence left in 16 MiB chunks is the same reservation.
+    // Separate reserved chunks still cover every page for diagnostics.
     {
         Script script{ { Reserved(Base, Chunk), Reserved(Base + Chunk, Chunk),
                          Reserved(Base + 2 * Chunk, Limit - Base - 2 * Chunk) } };
@@ -140,6 +138,19 @@ int main()
         if(!Expect("committed block", ReservedRangeVerdict::Blocking,
                    CheckReservedRange(Base, Limit, QueryScript, &script),
                    Base + 0x10000))
+            return 1;
+    }
+
+    {
+        const auto skipsPage = [](void*, std::uint32_t address, MemoryRegion* region)
+        {
+            *region = Reserved(address + 4096, Chunk);
+            return true;
+        };
+        if(!Expect("skipped page", ReservedRangeVerdict::Unqueryable,
+                   CheckReservedRange(Base, Limit, skipsPage, nullptr), Base) ||
+           !Expect("empty range", ReservedRangeVerdict::Unqueryable,
+                   CheckReservedRange(Base, Base, skipsPage, nullptr), Base))
             return 1;
     }
 

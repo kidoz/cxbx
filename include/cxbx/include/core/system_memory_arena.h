@@ -1,9 +1,10 @@
-#pragma once
+#ifndef CXBX_CORE_SYSTEM_MEMORY_ARENA_H
+#define CXBX_CORE_SYSTEM_MEMORY_ARENA_H
 
 #include <cstdint>
 
-// The MmAllocateSystemMemory arena: its address range, and how to tell a
-// range that is already reserved for it from one something else occupies.
+// The MmAllocateSystemMemory address range and startup diagnostics.
+// Only the launch snapshot and the host backend can establish ownership.
 //
 // The kernel emulation carves a title's MmAllocateSystemMemory allocations
 // out of one reserved range. It used to reserve that range lazily, at the
@@ -48,8 +49,7 @@ using MemoryRegionQuery = bool (*)(void* context, std::uint32_t address,
 
 enum class ReservedRangeVerdict
 {
-    // Every page of the range is reserved, uncommitted, private memory:
-    // ready to be committed page by page.
+    // All pages are private and reserved. This does not imply common ownership.
     Reserved,
     // A page of the range is not that. Region describes the first one.
     Blocking,
@@ -60,7 +60,7 @@ enum class ReservedRangeVerdict
 
 struct ReservedRangeCheck
 {
-    ReservedRangeVerdict Verdict;
+    ReservedRangeVerdict Verdict = ReservedRangeVerdict::Unqueryable;
     MemoryRegion Region;
 };
 
@@ -69,14 +69,14 @@ inline ReservedRangeCheck CheckReservedRange(std::uint32_t base,
                                              MemoryRegionQuery query,
                                              void* context)
 {
+    if(base >= limit || !query)
+        return { ReservedRangeVerdict::Unqueryable, { base } };
     std::uint32_t cursor = base;
     while(cursor < limit)
     {
         MemoryRegion region = {};
-        const std::uint32_t next = query(context, cursor, &region)
-                                       ? region.Base + region.Size
-                                       : cursor;
-        if(next <= cursor)
+        if(!query(context, cursor, &region) || region.Base > cursor || region.Size <= cursor - region.Base ||
+           region.Size > UINT32_MAX - region.Base)
         {
             return { ReservedRangeVerdict::Unqueryable, { cursor } };
         }
@@ -84,9 +84,11 @@ inline ReservedRangeCheck CheckReservedRange(std::uint32_t base,
         {
             return { ReservedRangeVerdict::Blocking, region };
         }
-        cursor = next;
+        cursor = region.Base + region.Size;
     }
     return { ReservedRangeVerdict::Reserved, {} };
 }
 
 } // namespace cxbx::core
+
+#endif // CXBX_CORE_SYSTEM_MEMORY_ARENA_H
