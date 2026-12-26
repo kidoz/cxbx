@@ -19712,20 +19712,21 @@ static void SubmitDrawIndexedVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL
     // from its start (the SetIndices base vertex offsets the indices),
     // or the indexed span transformed into its own block.
     EmuD3DDrawBlock block;
+    int drawVertexOffset = 0;
     if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) != 0)
     {
         ready = EmuD3DPretransformedBlock(vertexBytes, streamBinding.stride, block);
+        drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
     }
-    int drawVertexOffset = static_cast<int>(indexBinding.baseVertex);
-    if(ready && (g_EmuCurrentFvf & D3DFVF_XYZRHW) == 0)
+    else if(ready)
     {
-        if(EmuD3DTransformFixedFunction(
+        // Transform from the bound base so the original indices are relative
+        // to the new block. The capacity check above bounds the byte offset.
+        drawVertexCount -= indexBinding.baseVertex;
+        const BYTE* first = vertexBytes + indexBinding.baseVertex * streamBinding.stride;
+        if(!EmuD3DTransformFixedFunction(
                "DrawIndexedVertices under the Vulkan render path",
-               vertexBytes, streamBinding.stride, drawVertexCount, block))
-        {
-            drawVertexOffset = 0;
-        }
-        else
+               first, streamBinding.stride, drawVertexCount, block))
         {
             return;
         }

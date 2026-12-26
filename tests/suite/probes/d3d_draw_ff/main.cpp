@@ -18,6 +18,7 @@
 //                          to 120x60 (six vertices after a six-vertex gap)
 //   380..500 x 90..150     green   DrawIndexedVertices, same rectangle,
 //                          indices through a 6-byte index offset
+//   500..620 x 210..270    green   DrawIndexedVertices with base vertex 12
 //   140..260 x 330..390    yellow  DrawVerticesUP, same rectangle
 //   380..500 x 330..390    white   DrawIndexedVerticesUP, same rectangle
 //   260..380 x 120..360    cyan    DrawIndexedVerticesUP quad list,
@@ -71,7 +72,7 @@ static const VERTEX VERTICES[18] = {
 };
 
 // Three unused indices, then the green rectangle (drawn from byte offset 6).
-static const WORD INDICES[9] = {
+static const WORD INDICES[15] = {
     0,
     0,
     0,
@@ -81,6 +82,13 @@ static const WORD INDICES[9] = {
     15,
     16,
     17,
+    // Same vertices with SetIndices base 12 and a byte offset of 18.
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
 };
 
 static const VERTEX UP_YELLOW[6] = { TALL_RECT(COL_YELLOW) };
@@ -214,6 +222,12 @@ void __cdecl main()
     D3DDevice_SetTransform(D3DTS_WORLD, (const D3DMATRIX*)WORLD_GREEN);
     D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 6, (CONST WORD*)6);
 
+    static const float WORLD_BASE[4][4] = WORLD_QUARTER_TURN(4.0f, 0.0f);
+    D3DDevice_SetIndices(pIB, 12);
+    D3DDevice_SetTransform(D3DTS_WORLD, (const D3DMATRIX*)WORLD_BASE);
+    D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, 6, (CONST WORD*)18);
+    D3DDevice_SetIndices(pIB, 0);
+
     // DrawVerticesUP.
     static const float WORLD_YELLOW[4][4] = WORLD_QUARTER_TURN(-2.0f, -2.0f);
     D3DDevice_SetTransform(D3DTS_WORLD, (const D3DMATRIX*)WORLD_YELLOW);
@@ -279,6 +293,10 @@ void __cdecl main()
                        read_pixel(lr.pBits, lr.Pitch, 440, 120));
             xt_chk_u32("ff.drawindexed_rotated_green", COL_GREEN & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 490, 120));
+            xt_chk_u32("ff.drawindexed_base", COL_GREEN & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 560, 240));
+            xt_chk_u32("ff.drawindexed_rotated_base", COL_GREEN & 0xFFFFFF,
+                       read_pixel(lr.pBits, lr.Pitch, 610, 240));
             xt_chk_u32("ff.clear_above_drawindexed", COL_CLEAR & 0xFFFFFF,
                        read_pixel(lr.pBits, lr.Pitch, 440, 80));
             xt_chk_u32("ff.drawverticesup_yellow", COL_YELLOW & 0xFFFFFF,
