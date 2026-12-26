@@ -84,6 +84,10 @@ is still reported. Process capture never switches to the endpoint mix.
 4. Runs the full suite (`--all`, capability filter bypassed) against the target.
 5. Exits non-zero on any failed check, build, probe, or golden comparison.
 
+The gate normally captures the default Windows output mix. To isolate
+guest audio on a shared machine, use `python xtest.py gate --audio-source process`.
+This uses the same process loopback requirements and tone checks as `run`.
+
 For a mixed XDK build, set `CXBX_XDK_ROOT` to the 5849 SDK and
 `CXBX_XDK_4627` to the 4627 SDK. If MSYS2 is installed without Make, run
 the following from the project root using Meson with Python 3.15.

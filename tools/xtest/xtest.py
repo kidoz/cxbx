@@ -1041,6 +1041,7 @@ def cmd_gate(cfg: Config, args: argparse.Namespace) -> int:
         cmd=args.cmd,
         probe=None,
         timeout=args.timeout,
+        audio_source=args.audio_source,
         no_build=False,
         capability=None,
         all=True,
@@ -1051,6 +1052,15 @@ def cmd_gate(cfg: Config, args: argparse.Namespace) -> int:
         show_host_trace=False,
     )
     return cmd_run(cfg, run_args)
+
+
+def add_audio_source(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--audio-source",
+        choices=("endpoint", "process"),
+        default="endpoint",
+        help="capture the default output mix or only the launched Cxbx guest",
+    )
 
 
 def main() -> int:
@@ -1098,12 +1108,7 @@ def main() -> int:
         action="store_true",
         help="print decoded host-channel captures after the report",
     )
-    r.add_argument(
-        "--audio-source",
-        choices=("endpoint", "process"),
-        default="endpoint",
-        help="capture the default output mix or only the launched Cxbx guest",
-    )
+    add_audio_source(r)
     r.add_argument(
         "--keep-audio",
         action="store_true",
@@ -1115,6 +1120,7 @@ def main() -> int:
     g.add_argument("--emulator", default="cxbx", help="cxbx | custom")
     g.add_argument("--cmd", help="custom emulator command template")
     g.add_argument("--timeout", type=int, help="per-probe timeout seconds")
+    add_audio_source(g)
     g.set_defaults(func=cmd_gate)
 
     args = ap.parse_args()

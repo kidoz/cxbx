@@ -203,6 +203,23 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(attempts, 2)
         self.assertFalse(directory.exists())
 
+    def test_gate_forwards_audio_source(self) -> None:
+        success = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        for options, expected in (([], "endpoint"), (["--audio-source", "process"], "process")):
+            with (
+                self.subTest(source=expected),
+                patch.object(sys, "argv", ["xtest.py", "gate", *options]),
+                patch.object(xtest, "load_config", return_value={"emulator": {"cxbx": {}}}),
+                patch.object(xtest.subprocess, "run", return_value=success),
+                patch.object(xtest, "cmd_run", return_value=0) as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(xtest.main(), 0)
+                args = run.call_args.args[1]
+                self.assertEqual(args.audio_source, expected)
+                self.assertTrue(args.all)
+                self.assertFalse(args.no_build)
+
     def test_cxbx_trace_and_process_must_both_succeed(self) -> None:
         for channel, code, timeout, failure in (
             ("trace", 0, False, ""),
