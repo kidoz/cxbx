@@ -182,6 +182,18 @@ cxbx_vsh_host_dep = declare_dependency(
   include_directories : [cxbx_public_inc, cxbx_vsh_private_inc],
 )
 
+# The device and CPU resources are independent of guest TLS and the GPU.
+cxbx_native_device = static_library(
+  'cxbx_native_device',
+  'src/hle/d3d8/native_resource.cpp',
+  'src/hle/d3d8/native_device.cpp',
+  include_directories : cxbx_dxsdk_inc,
+)
+cxbx_native_device_dep = declare_dependency(
+  link_with : cxbx_native_device,
+  include_directories : [cxbx_dxsdk_inc, include_directories('src/hle/d3d8')],
+)
+
 if build_host_asan
   subdir_done()
 endif
@@ -652,8 +664,7 @@ cxbx_hle_d3d8 = static_library(
   'src/hle/d3d8/d3d8_emulation.cpp',
   'src/hle/d3d8/d3d8_conversion.cpp',
   'src/hle/d3d8/host_backend.cpp',
-  'src/hle/d3d8/native_resource.cpp',
-  'src/hle/d3d8/native_device.cpp',
+  dependencies : cxbx_native_device_dep,
   include_directories : cxbx_d3d8_public_inc + [cxbx_vsh_private_inc, openxdk_inc],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -699,6 +710,7 @@ cxbx_hle_d3d8_vulkan_dep = declare_dependency(
 cxbx_hle_d3d8_dep = declare_dependency(
   link_whole : cxbx_hle_d3d8,
   dependencies : [
+    cxbx_native_device_dep.partial_dependency(links : true),
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_input_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_xg_dep.partial_dependency(link_args : true, links : true),

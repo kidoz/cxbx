@@ -784,11 +784,8 @@ endif
 # with no guest runtime, no render backend and no d3d8.dll behind it.
 host_native_device_test = executable(
   'host_native_device_test',
-  ['native_device.cpp',
-   '../../src/cxbx/src/hle/d3d8/native_resource.cpp',
-   '../../src/cxbx/src/hle/d3d8/native_device.cpp'],
-  include_directories : [cxbx_dxsdk_inc,
-                         include_directories('../../src/cxbx/src/hle/d3d8')],
+  'native_device.cpp',
+  dependencies : cxbx_native_device_dep,
   install : false,
 )
 
