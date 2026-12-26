@@ -29,6 +29,22 @@ void EmuCompleteIoStatus(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Stat
     IoStatusBlock->Information = (xboxkrnl::ULONG_PTR)(::ULONG_PTR)Information;
 }
 
+void EmuFinishFileIo(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, ::ULONG_PTR Information,
+                     HANDLE Event, PVOID ApcRoutine, PVOID ApcContext)
+{
+    EmuCompleteIoStatus(IoStatusBlock, Status, Information);
+    if(Event != NULL)
+    {
+        const HANDLE GuestEvent = reinterpret_cast<HANDLE>(
+            reinterpret_cast<uintptr_t>(Event) & ~static_cast<uintptr_t>(1));
+        SetEvent(GuestEvent);
+    }
+    if(ApcRoutine != NULL)
+    {
+        EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
+    }
+}
+
 static NTSTATUS EmuSegmentedFileIo(
     IN bool ReadFromFile,
     IN HANDLE FileHandle,
@@ -128,17 +144,7 @@ static NTSTATUS EmuSegmentedFileIo(
         }
     }
 
-    EmuCompleteIoStatus(IoStatusBlock, Status, Information);
-    if(Event != NULL)
-    {
-        const HANDLE GuestEvent = reinterpret_cast<HANDLE>(
-            reinterpret_cast<uintptr_t>(Event) & ~static_cast<uintptr_t>(1));
-        SetEvent(GuestEvent);
-    }
-    if(ApcRoutine != NULL)
-    {
-        EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
-    }
+    EmuFinishFileIo(IoStatusBlock, Status, Information, Event, ApcRoutine, ApcContext);
     return Status;
 }
 

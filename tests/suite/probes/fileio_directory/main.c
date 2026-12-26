@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 #include <string.h>
+#include <stddef.h>
 
 #define ROOT "D:\\xtest_directory"
 static const char* names[] = { "a.dat", "b.dat", "c.dat", "skip.txt", "sub" };
@@ -64,6 +65,18 @@ static void enumerate(const char* pattern, unsigned expected, const char* check)
                 bounded &= small[i] == 0x55;
             }
             xt_check_bool("directory.short_buffer", 1, bounded);
+        }
+        if(expected == 7)
+        {
+            // All three matching names are five bytes, regardless of enumeration order.
+            ANSI_STRING mask;
+            RtlInitAnsiString(&mask, pattern);
+            const ULONG exact = offsetof(FILE_DIRECTORY_INFORMATION, FileName) + 5;
+            unsigned char row[128] __attribute__((aligned(8)));
+            memset(row, 0x55, sizeof(row));
+            status = NtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, row, exact,
+                                          FileDirectoryInformation, &mask, TRUE);
+            xt_check_bool("directory.exact_fit", 1, NT_SUCCESS(status) && io.Information == exact && row[exact - 1] == 't' && row[exact] == 0x55);
         }
         first = scan(dir, pattern);
         restart = scan(dir, pattern);

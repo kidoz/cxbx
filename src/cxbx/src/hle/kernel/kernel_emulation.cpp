@@ -11164,59 +11164,86 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 
     NtDll::RtlInitUnicodeString(&NtFileMask, wszObjectName);
 
-    NtDll::FILE_DIRECTORY_INFORMATION* FileDirInfo = (NtDll::FILE_DIRECTORY_INFORMATION*)malloc(0x40 + 160 * 2);
-    if(FileDirInfo == NULL)
+    constexpr ULONG headerBytes = offsetof(FILE_DIRECTORY_INFORMATION, FileName);
+    static_assert(headerBytes == offsetof(NtDll::FILE_DIRECTORY_INFORMATION, FileName));
+    if(Length < headerBytes)
     {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInsufficientResources;
+        EmuCompleteIoStatus(IoStatusBlock, EmuStatusBufferTooSmall, 0);
+        EmuSwapFS();
+        return EmuStatusBufferTooSmall;
     }
 
-    char* mbstr = FileInformation->FileName;
-    wchar_t* wcstr = FileDirInfo->FileName;
-
-    BOOLEAN bFirstIteration = RestartScan;
-
-    do
+    // Only signal the guest after conversion. A pending host read must
+    // complete before its scratch buffer can be inspected or released.
+    HANDLE completion = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if(!completion)
     {
-        ZeroMemory(wcstr, 160 * 2);
-
-        // ReturnSingleEntry must be TRUE on every host call: with FALSE the
-        // host packs several entries into the buffer and advances the
-        // directory position past all of them, but only the first is copied
-        // to the guest -- the rest were silently dropped (NestopiaX's ROM
-        // browser saw one file per directory and listed "No games found").
+        EmuSwapFS();
+        return EmuStatusInsufficientResources;
+    }
+    alignas(NtDll::FILE_DIRECTORY_INFORMATION) BYTE storage[headerBytes + MAX_PATH * sizeof(wchar_t)]{};
+    auto* entry = reinterpret_cast<NtDll::FILE_DIRECTORY_INFORMATION*>(storage);
+    char name[MAX_PATH * MB_LEN_MAX + 1]{};
+    ULONG written = 0;
+    BOOLEAN restart = RestartScan;
+    for(;;)
+    {
+        NtDll::IO_STATUS_BLOCK hostStatus{};
+        // Request one entry so the host cursor never skips the rest of a batch.
         ret = NtDll::NtQueryDirectoryFile(
-            FileHandle, Event, (NtDll::PIO_APC_ROUTINE)ApcRoutine, ApcContext, (NtDll::IO_STATUS_BLOCK*)IoStatusBlock, FileDirInfo,
-            0x40 + 160 * 2, (NtDll::FILE_INFORMATION_CLASS)FileInformationClass, TRUE, &NtFileMask, bFirstIteration);
-
-        bFirstIteration = FALSE;
-
-        if(FAILED(ret))
-            break; // e.g. STATUS_NO_MORE_FILES: FileDirInfo holds no entry
-
-        // ******************************************************************
-        // * Convert from PC to Xbox
-        // ******************************************************************
+            FileHandle, completion, nullptr, nullptr, &hostStatus, entry, sizeof(storage),
+            static_cast<NtDll::FILE_INFORMATION_CLASS>(FileInformationClass), TRUE, &NtFileMask, restart);
+        restart = FALSE;
+        if(ret == STATUS_PENDING)
         {
-            memcpy(FileInformation, FileDirInfo, 0x40);
-
-            wcstombs(mbstr, wcstr, 160);
-
-            FileInformation->FileNameLength /= 2;
+            ret = NtDll::NtWaitForSingleObject(completion, FALSE, nullptr);
+            if(ret == STATUS_SUCCESS)
+            {
+                ret = hostStatus.Status;
+            }
         }
-    } // Xbox does not return . and ..
-    while(strcmp(mbstr, ".") == 0 || strcmp(mbstr, "..") == 0);
+        if(ret != STATUS_SUCCESS)
+        {
+            break;
+        }
+
+        if(entry->FileNameLength >= MAX_PATH * sizeof(wchar_t))
+        {
+            ret = EmuStatusObjectNameInvalid;
+            break;
+        }
+        entry->FileName[entry->FileNameLength / sizeof(wchar_t)] = L'\0';
+        const auto bytes = wcstombs(name, entry->FileName, sizeof(name));
+        if(bytes >= sizeof(name))
+        {
+            ret = EmuStatusObjectNameInvalid;
+            break;
+        }
+        if(strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        {
+            continue;
+        }
+        if(bytes > Length - headerBytes)
+        {
+            ret = EmuStatusBufferTooSmall;
+            break;
+        }
+        written = headerBytes + static_cast<ULONG>(bytes);
+        memcpy(FileInformation, entry, headerBytes);
+        FileInformation->FileNameLength = static_cast<ULONG>(bytes);
+        memcpy(FileInformation->FileName, name, bytes + (written < Length ? 1 : 0));
+        break;
+    }
+    CloseHandle(completion);
+    EmuFinishFileIo(IoStatusBlock, ret, written, Event, ApcRoutine, ApcContext);
 
     if(EmuFileIoTraceEnabled())
     {
         printf("FIO| querydir tid=0x%X handle=0x%X mask=\"%s\" class=%u restart=%u status=0x%.08X name=\"%s\"\n",
                (uint32)GetCurrentThreadId(), (uint32)FileHandle,
                HasFileMask ? szFileMask : "", (uint32)FileInformationClass,
-               (uint32)RestartScan, (uint32)ret, FAILED(ret) ? "" : FileInformation->FileName);
+               (uint32)RestartScan, (uint32)ret, ret == STATUS_SUCCESS ? name : "");
     }
-
-    // TODO: Cache the last search result for quicker access with CreateFile (xbox does this internally!)
-    free(FileDirInfo);
 
     EmuSwapFS(); // Xbox FS
 
