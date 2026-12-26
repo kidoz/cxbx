@@ -20,4 +20,7 @@ struct Options
 
 const Options& Configure(std::uint32_t titleId);
 const Options& Current();
+
+// Maximum BMP files per scanout diagnostic in this guest process.
+unsigned ScanoutDumpBudget();
 } // namespace cxbx::runtime

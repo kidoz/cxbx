@@ -4520,19 +4520,6 @@ static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
 // second of the session -- Samurai Shodown V's 16 dumps all captured the dark
 // boot fade and none of the screens after it. A minimum interval of ~1 dump
 // per second makes a raised budget sample the whole session instead.
-static ULONG EmuNv2aScanoutDumpBudget()
-{
-    static LONG s_Budget = -1;
-    if(s_Budget < 0)
-    {
-        char Value[16] = { 0 };
-        s_Budget = GetEnvironmentVariableA("CXBX_NV2A_SCANOUT_LOG", Value, sizeof(Value)) != 0
-                       ? (LONG)strtoul(Value, NULL, 0)
-                       : 0;
-    }
-    return s_Budget > 0 ? (ULONG)s_Budget : 16;
-}
-
 // Opaque full-screen YUY2 overlays with a 1:1 source and destination.
 // Keep the converted image in the display snapshot, outside guest RAM.
 static void EmuNv2aCompositePvideo(ULONG* pixels, ULONG width, ULONG height)
@@ -4581,7 +4568,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     bool WantOverlay = XTL::g_hEmuWindow != NULL;
     static DWORD s_LastDumpTick = 0;
     const DWORD NowTick = GetTickCount();
-    bool WantBmp = g_EmuNv2aScanoutDumpIndex < EmuNv2aScanoutDumpBudget() &&
+    bool WantBmp = g_EmuNv2aScanoutDumpIndex < cxbx::runtime::ScanoutDumpBudget() &&
                    (s_LastDumpTick == 0 || NowTick - s_LastDumpTick >= 1000);
     bool WantCrc = EmuNv2aCrcEnabled();
     cxbx::nv2a::PushbufferCaptureWriter* Capture =

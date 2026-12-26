@@ -1,6 +1,7 @@
 #include "runtime_options.h"
 
 #include <atomic>
+#include <cstdlib>
 #define POINTER_64 __ptr64
 #include <windows.h>
 
@@ -30,5 +31,22 @@ const Options& Configure(std::uint32_t titleId)
 const Options& Current()
 {
     return *active.load(std::memory_order_acquire);
+}
+
+unsigned ScanoutDumpBudget()
+{
+    static const unsigned budget = []
+    {
+        char value[16]{};
+        const auto size = GetEnvironmentVariableA("CXBX_NV2A_SCANOUT_LOG", value, sizeof(value));
+        if(size && size < sizeof(value))
+        {
+            const auto count = std::strtoul(value, nullptr, 0);
+            if(count > 0 && count <= LONG_MAX)
+                return static_cast<unsigned>(count);
+        }
+        return 16u;
+    }();
+    return budget;
 }
 } // namespace cxbx::runtime
