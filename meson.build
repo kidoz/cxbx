@@ -108,7 +108,8 @@ openxdk_root_inc = include_directories('include/open-xdk')
 openxdk_inc = include_directories('include/open-xdk/include')
 cxbx_win32_inc = include_directories('include/cxbx/include/win32')
 cxbx_krnl_inc = include_directories('include/cxbx/include/win32/cxbxkrnl')
-cxbx_dxsdk_inc = include_directories('3rdparty/dxsdk/Include')
+# Preserve the legacy SDK's include order relative to the Win32 headers.
+cxbx_dxsdk_inc = subproject('dxsdk').get_variable('dxsdk_inc')
 
 # The xusb library is a Linux-kernel-derived USB stack. Its sources use
 # quote-includes rooted at the xusb/ and open-xdk/ header directories

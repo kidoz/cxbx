@@ -1,0 +1,10 @@
+[wrap-file]
+# Local DirectX 8.1 SDK snapshot from 0227f33f49cdb799461b5a3e1b760db7ab78cf14:3rdparty/dxsdk.
+# Keep the full set of headers, IDL, type libraries and the dxfile.h correction.
+directory = dxsdk
+source_filename = dxsdk-8.1.tar.xz
+source_hash = a5efa00d54c0b3fa854ce387117794d3af9ab3a4da276252aac368ddb2c8bbb6
+patch_directory = dxsdk
+
+[provide]
+dxsdk = dxsdk_dep
