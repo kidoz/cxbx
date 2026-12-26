@@ -7,6 +7,8 @@ portable_tests = {
     dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/audio')),
   'host-thread-suspension' : executable('host_thread_suspension_test', 'thread_suspension.cpp',
     dependencies : thread_dep, include_directories : kernel_inc),
+  'host-guest-thread-registry' : executable('host_guest_thread_registry_test', 'guest_thread_registry.cpp',
+    dependencies : cxbx_thread_registry_dep),
   'host-pcm-conversion' : executable('host_pcm_test', 'pcm_conversion.cpp', dependencies : cxbx_pcm_dep),
   'host-xbox-adpcm' : executable('host_xbox_adpcm_test', 'xbox_adpcm.cpp', dependencies : cxbx_xbox_adpcm_dep),
   'host-yuy2-conversion' : executable('host_yuy2_test', 'yuy2_conversion.cpp', dependencies : cxbx_yuy2_dep),
@@ -122,7 +124,7 @@ endif
 
 host_guest_thread_state_test = executable('host_guest_thread_state_test',
   'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
+  dependencies : cxbx_thread_registry_dep,
   install : false)
 if build_host_asan
   test('host-guest-thread-state', host_guest_thread_state_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')

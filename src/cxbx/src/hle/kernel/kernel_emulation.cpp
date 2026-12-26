@@ -5789,7 +5789,7 @@ extern "C" ULONG NTAPI EmuKeResumeThread(xboxkrnl::PKTHREAD Thread)
     ULONG previous = 0;
     if(HANDLE handle = EmuReferencedThreadHandle(Thread))
     {
-        const std::lock_guard lock(g_EmuThreadSuspendCountsMutex);
+        const std::lock_guard lock(g_EmuThreads.mutex);
         auto& state = EmuThreadSuspendStateForHandleLocked(handle);
         previous = state.LogicalCount;
         EmuResumeThreadState(handle, state);
@@ -5830,7 +5830,7 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
     }
 
     std::unique_lock<std::mutex> Lock(
-        g_EmuThreadSuspendCountsMutex);
+        g_EmuThreads.mutex);
     EmuThreadSuspendState& SuspendState =
         EmuThreadSuspendStateForHandleLocked(handle);
     const ULONG PreviousCount = SuspendState.LogicalCount;
@@ -5963,13 +5963,13 @@ static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increme
     }
 
     const DWORD Id = GetThreadId(Handle);
-    const std::lock_guard<std::mutex> Lock(g_EmuThreadSuspendCountsMutex);
-    auto* state = EmuFindThreadStateLocked(Id);
+    const std::lock_guard<std::mutex> Lock(g_EmuThreads.mutex);
+    auto* state = g_EmuThreads.FindLocked(Id);
     if(!state)
     {
         return 0;
     }
-    LONG& Base = state->BaseIncrement;
+    auto& Base = state->BaseIncrement;
     const LONG Previous = Base;
     if(Increment)
     {
@@ -10781,7 +10781,7 @@ XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
     else
     {
         const std::lock_guard<std::mutex> Lock(
-            g_EmuThreadSuspendCountsMutex);
+            g_EmuThreads.mutex);
         EmuThreadSuspendState& SuspendState =
             EmuThreadSuspendStateForHandleLocked(ThreadHandle);
         const ULONG PreviousCount = SuspendState.LogicalCount;
@@ -10821,7 +10821,7 @@ extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
     else
     {
         std::unique_lock<std::mutex> Lock(
-            g_EmuThreadSuspendCountsMutex);
+            g_EmuThreads.mutex);
         EmuThreadSuspendState& SuspendState =
             EmuThreadSuspendStateForHandleLocked(ThreadHandle);
         const ULONG PreviousCount = SuspendState.LogicalCount;
@@ -11064,8 +11064,8 @@ extern "C" NTSTATUS NTAPI EmuPsQueryStatistics(PULONG Statistics)
 
     {
         const std::lock_guard<std::mutex> Lock(
-            g_EmuThreadSuspendCountsMutex);
-        Statistics[1] = EmuTrackedThreadCountLocked();
+            g_EmuThreads.mutex);
+        Statistics[1] = g_EmuThreads.LiveCountLocked();
         Statistics[2] = EmuGuestHandleCount();
     }
 
@@ -11190,7 +11190,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         const SIZE_T GuestThreadStackReserve = 2 * 1024 * 1024;
         // A running child can immediately query or change its own base
         // priority. Publish its state before allowing that lookup.
-        std::unique_lock<std::mutex> ThreadLock(g_EmuThreadSuspendCountsMutex);
+        std::unique_lock<std::mutex> ThreadLock(g_EmuThreads.mutex);
         *ThreadHandle = CreateThread(NULL, GuestThreadStackReserve, &PCSTProxy,
                                      iPCSTProxyParam,
                                      (CreateSuspended ? CREATE_SUSPENDED : 0) |
@@ -11208,7 +11208,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         }
         {
             const ULONG SuspendCount = CreateSuspended ? 1 : 0;
-            EmuRegisterThreadStateLocked(dwThreadId, SuspendCount);
+            g_EmuThreads.RegisterLocked(dwThreadId, SuspendCount);
             EmuRecordGuestHandle(*ThreadHandle);
         }
         ThreadLock.unlock();

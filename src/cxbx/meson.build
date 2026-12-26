@@ -33,6 +33,16 @@ cxbx_yuy2_dep = declare_dependency(
 
 thread_dep = dependency('threads')
 kernel_inc = include_directories('src/hle/kernel')
+cxbx_thread_registry = static_library(
+  'cxbx_thread_registry',
+  'src/hle/kernel/guest_thread_registry.cpp',
+  dependencies : thread_dep,
+)
+cxbx_thread_registry_dep = declare_dependency(
+  link_with : cxbx_thread_registry,
+  include_directories : kernel_inc,
+  dependencies : thread_dep,
+)
 
 if portable_host_only
   subdir_done()
@@ -470,7 +480,10 @@ cxbx_hle_kernel = static_library(
     cxbx_krnl_inc,
     openxdk_inc,
   ],
-  dependencies : [cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep],
+  dependencies : [
+    cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep,
+    cxbx_thread_registry_dep,
+  ],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',

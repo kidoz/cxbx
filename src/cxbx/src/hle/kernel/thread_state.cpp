@@ -2,46 +2,19 @@
 #include "thread_suspend.h"
 #include "kernel_lifecycle.h"
 #include <cstdio>
-#include <map>
 
-// Handles can be duplicated, so suspend state is shared by host thread ID.
-// Keep each logical count change and its host transition atomic.
-std::mutex g_EmuThreadSuspendCountsMutex;
-static std::map<DWORD, EmuThreadSuspendState> g_EmuThreadSuspendCounts;
-
-EmuThreadSuspendState* EmuFindThreadStateLocked(DWORD id)
-{
-    const auto entry = g_EmuThreadSuspendCounts.find(id);
-    return entry == g_EmuThreadSuspendCounts.end() ? nullptr : &entry->second;
-}
-
-void EmuRegisterThreadStateLocked(DWORD id, ULONG count)
-{
-    // A recycled Windows ID starts with no priority or suspension history.
-    g_EmuThreadSuspendCounts.erase(id);
-    g_EmuThreadSuspendCounts.try_emplace(id, count, true);
-}
-
-ULONG EmuTrackedThreadCountLocked()
-{
-    ULONG count = 0;
-    for(const auto& [id, state] : g_EmuThreadSuspendCounts)
-    {
-        count += state.LiveGuest;
-    }
-    return count;
-}
+cxbx::kernel::GuestThreadRegistry g_EmuThreads;
 
 void EmuRegisterInitialThread()
 {
-    const std::lock_guard lock(g_EmuThreadSuspendCountsMutex);
-    EmuRegisterThreadStateLocked(GetCurrentThreadId(), 0);
+    const std::lock_guard lock(g_EmuThreads.mutex);
+    g_EmuThreads.RegisterLocked(GetCurrentThreadId(), 0);
 }
 
 void EmuRetireCurrentThread()
 {
-    const std::lock_guard lock(g_EmuThreadSuspendCountsMutex);
-    g_EmuThreadSuspendCounts.erase(GetCurrentThreadId());
+    const std::lock_guard lock(g_EmuThreads.mutex);
+    g_EmuThreads.RetireLocked(GetCurrentThreadId());
 }
 
 static ULONG EmuProbeThreadSuspendCount(HANDLE ThreadHandle)
@@ -92,7 +65,7 @@ bool EmuSuspendTraceEnabled()
     return Enabled == 1;
 }
 
-// Callers hold g_EmuThreadSuspendCountsMutex.
+// Callers hold g_EmuThreads.mutex.
 void EmuTraceSuspendLocked(
     const char* Operation, DWORD TargetThreadId,
     const EmuThreadSuspendState& SuspendState)
@@ -106,11 +79,11 @@ void EmuTraceSuspendLocked(
            SuspendState.SelfSuspendPending ? 1 : 0);
 
     ULONG Outstanding = 0;
-    for(const auto& Entry : g_EmuThreadSuspendCounts)
+    for(const auto& Entry : g_EmuThreads.EntriesLocked())
     {
         if(Entry.second.LogicalCount != 0)
         {
-            printf("SUSP|   outstanding tid=0x%.04lX logical=%u host=%u\n",
+            printf("SUSP|   outstanding tid=0x%.04X logical=%u host=%u\n",
                    Entry.first, Entry.second.LogicalCount,
                    Entry.second.HostCount);
             Outstanding++;
@@ -126,13 +99,9 @@ EmuThreadSuspendState&
 EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle)
 {
     const DWORD ThreadId = GetThreadId(ThreadHandle);
-    auto Entry = g_EmuThreadSuspendCounts.find(ThreadId);
-    if(Entry == g_EmuThreadSuspendCounts.end())
+    if(auto* state = g_EmuThreads.FindLocked(ThreadId))
     {
-        const ULONG SuspendCount =
-            EmuProbeThreadSuspendCount(ThreadHandle);
-        Entry = g_EmuThreadSuspendCounts.try_emplace(ThreadId, SuspendCount).first;
+        return *state;
     }
-
-    return Entry->second;
+    return g_EmuThreads.ObserveLocked(ThreadId, EmuProbeThreadSuspendCount(ThreadHandle));
 }
