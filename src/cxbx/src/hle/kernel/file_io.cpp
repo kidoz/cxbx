@@ -19,6 +19,7 @@ namespace NtDll
 #include "io_completion.h"
 #include "file_io.h"
 #include "file_handles.h"
+#include "object_handles.h"
 #include "guest_memory_range.h"
 
 void EmuCompleteIoStatus(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, ::ULONG_PTR Information)
@@ -40,7 +41,7 @@ void EmuFinishFileIo(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, 
     {
         const HANDLE GuestEvent = reinterpret_cast<HANDLE>(
             reinterpret_cast<uintptr_t>(Event) & ~static_cast<uintptr_t>(1));
-        SetEvent(GuestEvent);
+        EmuSignalGuestEvent(GuestEvent);
     }
     if(ApcRoutine != NULL)
     {

@@ -1,5 +1,6 @@
 #define _XBOXKRNL_LOCAL_
 #include "dsound_buffer.h"
+#include "../kernel/object_handles.h"
 
 namespace cxbx::dsound
 {
@@ -34,8 +35,9 @@ HRESULT ReplaceNotifications(XTL::X_CDirectSoundBuffer& buffer, DWORD dwNotifyCo
         {
             auto& entry = pending->entries[i];
             entry.dwOffset = paNotifies[i].dwOffset;
-            if(!DuplicateHandle(GetCurrentProcess(), paNotifies[i].hEventNotify, GetCurrentProcess(),
-                                &entry.hEventNotify, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            const auto event = EmuPinSyncHandle(paNotifies[i].hEventNotify);
+            if(!event || !DuplicateHandle(GetCurrentProcess(), event.get(), GetCurrentProcess(),
+                                          &entry.hEventNotify, 0, FALSE, DUPLICATE_SAME_ACCESS))
             {
                 return DSERR_INVALIDPARAM;
             }

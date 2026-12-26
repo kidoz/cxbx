@@ -8820,7 +8820,9 @@ XBSYSAPI EXPORTNUM(186) NTSTATUS NTAPI xboxkrnl::NtClearEvent(
     }
 #endif
 
-    NTSTATUS ret = NtDll::NtClearEvent(EventHandle);
+    NTSTATUS ret = EmuStatusInvalidHandle;
+    if(const auto event = EmuPinSyncHandle(EventHandle))
+        ret = NtDll::NtClearEvent(event.get());
 
     EmuSwapFS(); // Xbox FS
 
@@ -8969,7 +8971,9 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
     }
     if(SUCCEEDED(ret) && EventHandle)
     {
-        EmuRecordGuestHandle(*EventHandle);
+        const NTSTATUS published = EmuPublishSyncHandle(EventHandle);
+        if(published != STATUS_SUCCESS)
+            ret = published;
     }
 
     if(EmuSyncTraceEnabled())
@@ -9477,7 +9481,9 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     }
     if(SUCCEEDED(ret) && MutantHandle)
     {
-        EmuRecordGuestHandle(*MutantHandle);
+        const NTSTATUS published = EmuPublishSyncHandle(MutantHandle);
+        if(published != STATUS_SUCCESS)
+            ret = published;
     }
 
     if(FAILED(ret))
@@ -9499,7 +9505,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
 
     EmuSwapFS();
     *SemaphoreHandle = CreateSemaphore(NULL, InitialCount, MaximumCount, NULL);
-    EmuRecordGuestHandle(*SemaphoreHandle);
+    const NTSTATUS status = EmuPublishSyncHandle(SemaphoreHandle);
 
     if(EmuSyncTraceEnabled())
     {
@@ -9510,7 +9516,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
     }
 
     EmuSwapFS();
-    return (*SemaphoreHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
+    return status;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtCreateTimer(
@@ -9597,7 +9603,7 @@ extern "C" NTSTATUS NTAPI EmuNtDeviceIoControlFile(
 
     EmuCompleteIoStatus(IoStatusBlock, Status, Returned);
     if(Event != NULL)
-        SetEvent(Event);
+        EmuSignalGuestEvent(Event);
     if(ApcRoutine != NULL)
         EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
 
@@ -9646,7 +9652,9 @@ extern "C" NTSTATUS NTAPI EmuNtPulseEvent(
     if(PreviousState != NULL)
         *PreviousState = 0;
 
-    BOOL Ok = PulseEvent(EventHandle);
+    BOOL Ok = FALSE;
+    if(const auto event = EmuPinSyncHandle(EventHandle))
+        Ok = PulseEvent(event.get());
 
     EmuSwapFS(); // Xbox FS
 
@@ -10298,6 +10306,17 @@ XBSYSAPI EXPORTNUM(218) NTSTATUS NTAPI xboxkrnl::NtQueryVolumeInformationFile(
     return ret;
 }
 
+static bool PinFileEvent(HANDLE event, std::shared_ptr<void>& owner, HANDLE& native)
+{
+    // Bit zero suppresses completion port delivery. Retain the underlying
+    // event until native submission and any inline completion have finished.
+    const auto bits = reinterpret_cast<std::uintptr_t>(event);
+    const HANDLE id = reinterpret_cast<HANDLE>(bits & ~std::uintptr_t{ 1 });
+    owner = EmuPinSyncHandle(id);
+    native = reinterpret_cast<HANDLE>(reinterpret_cast<std::uintptr_t>(owner.get()) | (bits & 1));
+    return !id || owner;
+}
+
 // ******************************************************************
 // * 0x00DA - NtReadFile
 // ******************************************************************
@@ -10346,7 +10365,11 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
                static_cast<uint32>(Length), reinterpret_cast<uint32>(_ReturnAddress()));
     }
     const FileIoTimer timer;
-    NTSTATUS ret = NtDll::NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
+    std::shared_ptr<void> eventPin;
+    HANDLE nativeEvent = nullptr;
+    NTSTATUS ret = EmuStatusInvalidHandle;
+    if(PinFileEvent(Event, eventPin, nativeEvent))
+        ret = NtDll::NtReadFile(FileHandle, nativeEvent, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
 
     // Directory-backed host files do not reproduce the optical drive's
     // completion timing. Some titles reuse one OVERLAPPED/IO_STATUS_BLOCK as
@@ -10354,12 +10377,10 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     // when Windows reports STATUS_PENDING. Complete only this event-based,
     // non-APC form inline; immediate completion is already a valid outcome for
     // the Xbox ReadFile contract.
-    if(ret == STATUS_PENDING && Event != NULL && ApcRoutine == NULL &&
+    if(ret == STATUS_PENDING && eventPin && ApcRoutine == NULL &&
        IoStatusBlock != NULL && EmuIsUnbufferedFileHandle(FileHandle))
     {
-        const HANDLE CompletionEvent = reinterpret_cast<HANDLE>(
-            reinterpret_cast<std::uintptr_t>(Event) &
-            ~static_cast<std::uintptr_t>(1));
+        const HANDLE CompletionEvent = eventPin.get();
         const NTSTATUS WaitStatus =
             NtDll::NtWaitForSingleObject(CompletionEvent, FALSE, NULL);
         if(WaitStatus == STATUS_SUCCESS)
@@ -10429,6 +10450,7 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
         }
     }
 
+    eventPin.reset();
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -10443,11 +10465,11 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
     NTSTATUS ret = 0xC0000002;
 
     {
-        const std::lock_guard lock(g_EmuGuestHandlesMutex);
-        if(!EmuIsPublishedGuestHandleLocked(MutantHandle))
+        const auto mutant = EmuPinSyncHandle(MutantHandle);
+        if(!mutant)
             ret = EmuStatusInvalidHandle;
         else if(NtDll::NtReleaseMutant != 0)
-            ret = NtDll::NtReleaseMutant(MutantHandle, PreviousCount);
+            ret = NtDll::NtReleaseMutant(mutant.get(), PreviousCount);
     }
     if(EmuSyncTraceEnabled())
     {
@@ -10474,8 +10496,13 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
 
     NTSTATUS ret = 0xC0000002;
 
-    if(NtDll::NtReleaseSemaphore != 0)
-        ret = NtDll::NtReleaseSemaphore(SemaphoreHandle, ReleaseCount, PreviousCount);
+    if(const auto semaphore = EmuPinSyncHandle(SemaphoreHandle))
+    {
+        if(NtDll::NtReleaseSemaphore != 0)
+            ret = NtDll::NtReleaseSemaphore(semaphore.get(), ReleaseCount, PreviousCount);
+    }
+    else
+        ret = EmuStatusInvalidHandle;
     if(EmuSyncTraceEnabled())
     {
         printf("SYNC| release-semaphore tid=0x%lX handle=0x%X count=%ld caller=0x%08lX\n",
@@ -10658,7 +10685,9 @@ XBSYSAPI EXPORTNUM(225) NTSTATUS NTAPI xboxkrnl::NtSetEvent(
     }
 #endif
 
-    NTSTATUS ret = NtDll::NtSetEvent(EventHandle, PreviousState);
+    NTSTATUS ret = EmuStatusInvalidHandle;
+    if(const auto event = EmuPinSyncHandle(EventHandle))
+        ret = NtDll::NtSetEvent(event.get(), PreviousState);
 
     if(EmuSyncTraceEnabled())
     {
@@ -10765,7 +10794,11 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
 #endif
 
     const FileIoTimer timer;
-    NTSTATUS ret = NtDll::NtWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
+    std::shared_ptr<void> eventPin;
+    HANDLE nativeEvent = nullptr;
+    NTSTATUS ret = EmuStatusInvalidHandle;
+    if(PinFileEvent(Event, eventPin, nativeEvent))
+        ret = NtDll::NtWriteFile(FileHandle, nativeEvent, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, (NtDll::LARGE_INTEGER*)ByteOffset, 0);
     if(EmuFileIoTraceEnabled())
     {
         const auto elapsed = timer.ElapsedUs();
@@ -10796,6 +10829,7 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
     {
         EmuWarning("NtWriteFile Failed! (0x%.08X)", ret);
     }
+    eventPin.reset();
     EmuSwapFS(); // Xbox FS
 
     return ret;

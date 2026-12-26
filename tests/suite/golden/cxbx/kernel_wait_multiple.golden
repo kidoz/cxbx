@@ -27,4 +27,13 @@ CHK nt.all.timeout PASS
 CHK nt.any.second PASS
 CHK nt.any.timeout PASS
 CHK nt.all.ready PASS
-#result kernel_wait_multiple verdict=PASS checks=27 fail=0
+CHK nt.sem.create PASS
+CHK nt.sem.move PASS
+CHK nt.sem.release PASS
+CHK nt.sem.previous PASS
+CHK nt.mixed.any PASS
+CHK nt.sem.stale PASS
+CHK nt.closed.multiple PASS
+CHK nt.closed.signal_wait PASS
+CHK nt.closed.no_signal PASS
+#result kernel_wait_multiple verdict=PASS checks=36 fail=0

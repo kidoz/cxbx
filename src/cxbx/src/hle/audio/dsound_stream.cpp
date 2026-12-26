@@ -1,5 +1,6 @@
 #define _XBOXKRNL_LOCAL_
 #include "dsound_stream.h"
+#include "../kernel/object_handles.h"
 #include "fs_emulation.h"
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
@@ -119,7 +120,7 @@ static void FinishStreamPacketLocked(XTL::X_DSoundStreamState* state, const Stre
     }
     else if(packet.CompletionEvent != NULL)
     {
-        SetEvent(packet.CompletionEvent);
+        EmuSignalGuestEvent(packet.CompletionEvent);
     }
 }
 

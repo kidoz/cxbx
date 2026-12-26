@@ -69,6 +69,19 @@ int main(void)
         NtSetEvent(events[1], NULL);
         xt_check_u32("nt.all.ready", 0, NtWaitForMultipleObjectsEx(
             2, events, WaitAll, KernelMode, FALSE, &zero));
+        HANDLE semaphore = NULL, moved = NULL;
+        LONG previous = -1;
+        xt_check_u32("nt.sem.create", 0, NtCreateSemaphore(&semaphore, NULL, 0, 2));
+        xt_check_u32("nt.sem.move", 0, NtDuplicateObject(semaphore, &moved, 1));
+        xt_check_u32("nt.sem.release", 0, NtReleaseSemaphore(moved, 1, &previous));
+        xt_check_u32("nt.sem.previous", 0, previous);
+        HANDLE pair[] = { events[0], moved };
+        xt_check_u32("nt.mixed.any", 1, NtWaitForMultipleObjectsEx(2, pair, WaitAny, KernelMode, FALSE, &zero));
+        xt_check_u32("nt.sem.stale", 0xC0000008, NtReleaseSemaphore(semaphore, 1, NULL));
+        NtClose(moved);
+        xt_check_u32("nt.closed.multiple", 0xC0000008, NtWaitForMultipleObjectsEx(2, pair, WaitAny, KernelMode, FALSE, &zero));
+        xt_check_u32("nt.closed.signal_wait", 0xC0000008, NtSignalAndWaitForSingleObjectEx(events[0], moved, KernelMode, FALSE, &zero));
+        xt_check_u32("nt.closed.no_signal", 0x102, NtWaitForSingleObject(events[0], FALSE, &zero));
         NtClose(events[0]);
         NtClose(events[1]);
     }

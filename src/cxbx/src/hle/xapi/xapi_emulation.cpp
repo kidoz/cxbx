@@ -49,6 +49,7 @@
 #include "host_input.h"
 #include "../input/input_swap_clock.h"
 #include "../kernel/file_handles.h"
+#include "../kernel/object_handles.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -1430,7 +1431,8 @@ HANDLE WINAPI XTL::EmuCreateMutex(
 #endif
 
     HANDLE hRet = CreateMutex((SECURITY_ATTRIBUTES*)lpMutexAttributes, bInitialOwner, lpName);
-    EmuRecordGuestHandle(hRet);
+    if(hRet && EmuPublishSyncHandle(&hRet) != 0)
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
 
     EmuSwapFS(); // XBox FS
 
