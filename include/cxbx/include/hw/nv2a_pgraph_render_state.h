@@ -27,6 +27,9 @@ struct PgraphRenderStateMethod final
     static constexpr std::uint32_t SetFogScale = 0x09C4u;
     static constexpr std::uint32_t SetAlphaTestEnable = 0x0300u;
     static constexpr std::uint32_t SetBlendEnable = 0x0304u;
+    static constexpr std::uint32_t SetCullFaceEnable = 0x0308u;
+    static constexpr std::uint32_t SetCullFace = 0x039Cu;
+    static constexpr std::uint32_t SetFrontFace = 0x03A0u;
     static constexpr std::uint32_t SetDepthTestEnable = 0x030Cu;
     static constexpr std::uint32_t SetStencilTestEnable = 0x032Cu;
     static constexpr std::uint32_t SetAlphaFunc = 0x033Cu;
@@ -90,6 +93,9 @@ struct PgraphRenderState
     float fogBias = 0;
     float fogScale = 0;
     bool depthTest = false;
+    bool cullEnable = false;
+    std::uint32_t cullFace = 0x0405u;
+    std::uint32_t frontFace = 0x0901u;
     bool depthWrite = true;
     std::uint32_t colorWriteMask = 0xFu;
     std::uint32_t depthFunc = 0x0201u;

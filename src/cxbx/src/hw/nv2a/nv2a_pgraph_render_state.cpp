@@ -148,6 +148,15 @@ bool ApplyPgraphRenderStateMethod(
         case PgraphRenderStateMethod::SetBlendEnable:
             state.blendEnable = data != 0;
             break;
+        case PgraphRenderStateMethod::SetCullFaceEnable:
+            state.cullEnable = data != 0;
+            break;
+        case PgraphRenderStateMethod::SetCullFace:
+            state.cullFace = data;
+            break;
+        case PgraphRenderStateMethod::SetFrontFace:
+            state.frontFace = data;
+            break;
         case PgraphRenderStateMethod::SetBlendSourceFactor:
             state.blendSourceFactor = data;
             break;
