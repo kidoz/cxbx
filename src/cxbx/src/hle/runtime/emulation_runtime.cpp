@@ -166,6 +166,7 @@ extern "C" void EmuStartTimerDpcThread();                     // kernel_emulatio
 extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alignment);
 extern "C" ULONG g_EmuDsoundApuContextTable;
 static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe::Header* pXbeHeader);
+static uint32 EmuFindUniquePattern(Xbe::Header* pXbeHeader, const uint08* Bytes, uint32 Count);
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count);
 static bool EmuLooksLikeReturnAddress(ULONG Address);
 static const char* EmuHostAddressToModuleOffset(ULONG Address, char* Buffer, size_t BufferSize);
@@ -16486,10 +16487,15 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
         return;
     }
 
-    const uint32 SpinAddress = 0x001E4E06;
-
+    uint32 SpinAddress = 0x001E4E06;
     if(!EmuBytesMatch(SpinAddress, MailboxSpinSig, sizeof(MailboxSpinSig), pXbeHeader))
+    {
+        SpinAddress = EmuFindUniquePattern(pXbeHeader, MailboxSpinSig, sizeof(MailboxSpinSig));
+    }
+    if(SpinAddress == 0 || !EmuBytesMatch(SpinAddress, MailboxSpinSig, sizeof(MailboxSpinSig), pXbeHeader))
+    {
         return;
+    }
 
     const uint08 MailboxAckPatch[] = { 0x90, 0x90 }; // nop ; nop (was jne -5)
     EmuWriteBytes(SpinAddress + 5, MailboxAckPatch, sizeof(MailboxAckPatch));

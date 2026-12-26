@@ -1,0 +1,4 @@
+tags = ["xdk"]
+
+[env]
+CXBX_HLE_SKIP = "DSOUND"
