@@ -39,6 +39,17 @@ view consistent, so a later lock, read-back or replay sees what the title
 wrote. The `HostBackend*` call makes the same change visible in the rendered
 frame.
 
+Guest code can write directly into a locked mip level using aligned SIMD
+stores. The native device gives each level a 16-byte aligned base address.
+Rectangle locks still add the exact byte offset to that base, and the row
+pitch follows the texture format.
+
+Some games rebuild a temporary linear texture header on each frame and
+clear its host pointer. When both the registration base and data offset are
+zero, the HLE can reuse the existing texture for that same guest header and
+layout. This keeps repeated binds from allocating new full-screen images.
+Changing the format, pitch or dimensions requires a fresh registration.
+
 ## Render targets live on the GPU
 
 The backbuffer and render targets are backend images. A surface whose pixels
@@ -80,6 +91,14 @@ bytes before drawing avoids both transfers. A different
 pending update forces the previous one into staging. Releasing the
 texture discards its pending update.
 
+For swizzled P8 textures submitted by the NV2A path, the cache keys
+each image by both the index plane and the guest palette register.
+Two draws can then share indices and alternate palettes without
+re-expanding the image on each bind. The variants share the existing
+bounded pool. Each hit still compares indices, palette contents and
+swizzle offsets. State blocks restore the specific variant, and releasing
+the texture removes all its variants.
+
 Ordinary 2D uploads use a staging buffer of at least 16 MiB. When the
 buffer fills, the renderer submits the batch and waits for completion
 before reusing its memory. It tries once to grow to 32 MiB and retains
@@ -98,6 +117,57 @@ view. Clearing depth preserves stencil unless the guest requests both.
 Projected shadows illustrate why stencil matters. A game can mark the first
 triangle covering a pixel and reject later triangles with the same reference.
 Without that test, overlapping triangles repeatedly darken the floor.
+Raw NV2A draws forward the stencil operations, comparison, reference and
+masks even when the color write mask is zero. The next draw can turn off
+the test without clearing the stored stencil values.
+
+## Common register combiners
+
+The Vulkan pipeline key includes a [specialization constant](https://docs.vulkan.org/samples/latest/samples/performance/specialization_constants/README.html)
+for the fragment program. The driver can remove the register interpreter
+when a draw uses a recognized program. One variant handles primary color,
+texture copies and modulation with an optional secondary color sum.
+Two others multiply the texture by diffuse and secondary colors, optionally
+add a second texture, then blend with fog. The first stage clamps its signed
+result before the second adds detail.
+
+Another variant doubles the product of a texture and diffuse lighting.
+It can also use stage 2 for detail and the secondary color's alpha to
+weight stage 3. It handles both constant alpha and texture alpha scaled
+by vertex alpha and a constant. The `cpu_fallback` test compares all six
+instruction sequences with the interpreter by toggling the clamp flag
+on an unused final sum.
+
+The renderer checks both RGB and alpha instructions, destinations and final
+combiner inputs. A sampled cube, volume, depth comparison or bump operation
+falls back to the interpreter. Texture coordinates, fog parameters, alpha
+tests and constant colors remain draw state, so changing them does not
+require new pipelines. The `combiner_logic` test adds an empty stage to
+exercise the interpreter against the same expected RGBA values.
+
+## Raw fixed-function geometry
+
+The final combiner can read fog alpha even when distance fog is off.
+For fixed-function draws, a factor of one preserves the fragment color in
+the usual blend with fog RGB. Linear radial fog uses the length of the
+position transformed by model-view matrix 0. Planar fog still approximates
+distance with the homogeneous W coordinate.
+
+For three-float normals and directional lights, the vertex path applies the
+inverse model-view transform and optional normalization. When the material
+takes both ambient and diffuse color from the vertex, the path accumulates
+those light contributions and preserves vertex alpha. Local and spot lights,
+specular highlights and other material sources remain outside this path.
+
+For indexed fixed-function draws with at least twelve indices, the CPU
+checks the mapped span of each supported vertex array once for the draw.
+The span covers the lowest through highest referenced index. Unsupported
+formats, fragmented spans and inline vertices retain component reads.
+The renderer borrows the memory only until vertex processing finishes.
+
+Raw draws use the guest's cull enable, selected face and front winding.
+This lets separate stencil passes reject opposite faces of a shadow
+volume. GPU captures retain the resulting cull mode in the raster state.
 
 ## Fixed-function texture stages
 
@@ -166,6 +236,21 @@ memory when switching surfaces or flipping. When an anti-aliasing resolve
 will replace the whole scanout buffer, the runtime can skip copying the
 old destination. It still flushes the source and preserves the normal copy
 for overlapping ranges, partial overwrites and unresolved addresses.
+
+Raw NV2A draws set the Vulkan scissor from the guest surface clip on
+every draw. The viewport continues to describe the backing image. The
+scissor uses exclusive right and bottom edges and does not carry over to
+the next draw. Separate window clip regions remain outside this path.
+
+For indexed triangle strips, the runtime transforms unique vertices and
+keeps every index in its original order, including degenerate connectors.
+Eligible fixed-function strips can write their transformed vertices directly
+to the upload array. Linear textures still use the coordinate conversion path.
+Consecutive untextured inline XYZ strips can also share a draw. Repeated
+endpoints isolate the strips, and an extra vertex preserves winding after
+an odd length. A different method, subchannel or push run ends the batch.
+Per-draw diagnostics and capture keep the original boundaries.
+Set `CXBX_NV2A_NO_STRIP_BATCH=1` to isolate the effect of inline batching.
 
 For AA1, the main GPU image holds logical 640 by 480 color pixels.
 Each guest source row has a 5,120-byte pitch, with 2,560 bytes of color.
