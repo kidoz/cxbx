@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Bounded dispatcher checks. Every syscall uses a zero timeout.
+// Bounded dispatcher checks with polling, relative and absolute timeouts.
 #include "xtest.h"
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
@@ -37,6 +37,16 @@ int main(void)
     {
         xt_check_u32("nt.signal_and_wait", 0, NtSignalAndWaitForSingleObjectEx(events[0], events[1], KernelMode, TRUE, &zero));
         xt_check_u32("nt.signal_consumed", 0, NtWaitForSingleObject(events[0], FALSE, &zero));
+        // The second event has been consumed. The first must still be signaled
+        // on timeout. A positive value of one is an expired absolute deadline.
+        LARGE_INTEGER relative = { 0 }, past = { 0 };
+        relative.QuadPart = -100000;
+        past.QuadPart = 1;
+        xt_check_u32("nt.signal_poll", 0x102, NtSignalAndWaitForSingleObjectEx(events[0], events[1], UserMode, FALSE, &zero));
+        xt_check_u32("nt.signal_preserved", 0, NtWaitForSingleObject(events[0], FALSE, &zero));
+        xt_check_u32("nt.signal_relative", 0x102, NtSignalAndWaitForSingleObjectEx(events[0], events[1], UserMode, TRUE, &relative));
+        xt_check_u32("nt.signal_absolute", 0x102, NtSignalAndWaitForSingleObjectEx(events[0], events[1], UserMode, FALSE, &past));
+        xt_check_u32("nt.signal_after_timeout", 0, NtWaitForSingleObject(events[0], FALSE, &zero));
         NtSetEvent(events[1], NULL);
         xt_check_u32("nt.all.timeout", 0x102, NtWaitForMultipleObjectsEx(
             2, events, WaitAll, KernelMode, FALSE, &zero));

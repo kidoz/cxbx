@@ -606,6 +606,12 @@ extern "C"
         IN BOOLEAN Alertable,
         IN PLARGE_INTEGER TimeOut);
 
+    typedef NTSTATUS(NTAPI* FPTR_NtSignalAndWaitForSingleObject)(
+        IN HANDLE SignalHandle,
+        IN HANDLE WaitHandle,
+        IN BOOLEAN Alertable,
+        IN PLARGE_INTEGER TimeOut);
+
     typedef NTSTATUS(NTAPI* FPTR_NtWaitForMultipleObjects)(
         IN ULONG Count,
         IN HANDLE* Handles,
@@ -817,6 +823,7 @@ extern "C"
     extern FPTR_RtlEnterCriticalSection RtlEnterCriticalSection;
     extern FPTR_RtlLeaveCriticalSection RtlLeaveCriticalSection;
     extern FPTR_NtWaitForSingleObject NtWaitForSingleObject;
+    extern FPTR_NtSignalAndWaitForSingleObject NtSignalAndWaitForSingleObject;
     extern FPTR_NtWaitForMultipleObjects NtWaitForMultipleObjects;
     extern FPTR_NtReleaseMutant NtReleaseMutant;
     extern FPTR_NtReleaseSemaphore NtReleaseSemaphore;

@@ -37,17 +37,15 @@ static NTSTATUS SignalAndWait(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Al
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    DWORD Milliseconds = INFINITE;
-    if(Timeout != NULL && Timeout->QuadPart == 0)
-    {
-        Milliseconds = 0;
-    }
-
-    DWORD Wait = SignalObjectAndWait(SignalHandle, WaitHandle, Milliseconds, Alertable && EmuCanDeliverIoApc());
+    // Keep signal and wait atomic, with native absolute/relative NT deadlines
+    // and distinct timeout, abandoned and APC return statuses.
+    const NTSTATUS status = NtDll::NtSignalAndWaitForSingleObject(
+        SignalHandle, WaitHandle, Alertable && EmuCanDeliverIoApc(),
+        reinterpret_cast<NtDll::PLARGE_INTEGER>(Timeout));
 
     EmuSwapFS(); // Xbox FS
 
-    return (Wait == WAIT_OBJECT_0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    return status;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObject(
