@@ -56,6 +56,7 @@ namespace xboxkrnl
 #include "shared_video_config.h"
 #include "host_backend.h"
 #include "native_bridge.h"
+#include "resource_registry.h"
 #include "core/d3d_fixed_function.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
@@ -113,8 +114,7 @@ static DWORD EmuCheckAllocationSize(LPVOID);
 static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource);
 static void* EmuRenderTargetKey(XTL::X_D3DSurface* surface);
 static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport);
-static void EmuRememberHostResource(void* pHostResource);
-static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource);
+static cxbx::d3d8::ResourceRegistry<XTL::X_D3DResource> g_resources;
 static void EmuAdjustPower2(UINT* dwWidth, UINT* dwHeight);
 static void EmuFlushTiledSurfaceLock(XTL::X_D3DResource* pResource);
 static void EmuFlushTiledSurfaceLocks();
@@ -3005,7 +3005,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             {
                 g_ShaderVersions.fill(0);
                 g_pCachedRenderTarget = new XTL::X_D3DSurface();
-                EmuRememberOwnedGuestResource(g_pCachedRenderTarget);
+                g_resources.RememberGuest(g_pCachedRenderTarget);
                 g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
                 // The native device owns its main surface even while an
                 // offscreen target is bound. Both queries share one wrapper.
@@ -3013,7 +3013,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
                 g_pBackBufferSurface->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
                 // The guest lock word aliases the host interface throughout this ABI.
                 // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-                EmuRememberHostResource(g_pBackBufferSurface->EmuSurface8);
+                g_resources.RememberHost(g_pBackBufferSurface->EmuSurface8);
                 if(EmuEnsureBackbufferShadow())
                     g_pBackBufferSurface->Data = reinterpret_cast<DWORD>(g_EmuVulkanShadow);
 
@@ -3027,7 +3027,7 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
                     // The guest resource ABI aliases the lock word with the host interface.
                     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
                     g_pCachedZStencilSurface->EmuSurface8 = depth;
-                    EmuRememberOwnedGuestResource(g_pCachedZStencilSurface);
+                    g_resources.RememberGuest(g_pCachedZStencilSurface);
                 }
             }
 
@@ -3163,68 +3163,6 @@ static bool EmuD3DCopyReadableRange(const void* source, DWORD bytes,
 // ******************************************************************
 // * func: EmuVerifyResourceIsRegistered
 // ******************************************************************
-// Host-side D3D objects we created (device creates and Register). A non-zero
-// Lock that is NOT one of these belongs to a NATIVE-created Xbox resource
-// whose Lock field holds a guest lock cookie -- treating it as a host
-// interface hands garbage to the host device (silently no-ops under the SEH
-// guards) and the resource renders black.
-static std::vector<void*> g_EmuKnownHostResources;
-static std::vector<XTL::X_D3DResource*> g_EmuOwnedGuestResources;
-
-static void EmuRememberHostResource(void* pHostResource)
-{
-    if(pHostResource == nullptr)
-        return;
-    for(void* known : g_EmuKnownHostResources)
-        if(known == pHostResource)
-            return;
-    g_EmuKnownHostResources.push_back(pHostResource);
-}
-
-static bool EmuIsKnownHostResource(void* pHostResource)
-{
-    for(void* known : g_EmuKnownHostResources)
-        if(known == pHostResource)
-            return true;
-    return false;
-}
-
-static void EmuForgetHostResource(void* pHostResource)
-{
-    for(auto resource = g_EmuKnownHostResources.begin();
-        resource != g_EmuKnownHostResources.end(); ++resource)
-    {
-        if(*resource == pHostResource)
-        {
-            g_EmuKnownHostResources.erase(resource);
-            return;
-        }
-    }
-}
-
-static void EmuRememberOwnedGuestResource(XTL::X_D3DResource* pResource)
-{
-    if(pResource != NULL)
-    {
-        g_EmuOwnedGuestResources.push_back(pResource);
-    }
-}
-
-static bool EmuForgetOwnedGuestResource(XTL::X_D3DResource* pResource)
-{
-    for(auto resource = g_EmuOwnedGuestResources.begin();
-        resource != g_EmuOwnedGuestResources.end(); ++resource)
-    {
-        if(*resource == pResource)
-        {
-            g_EmuOwnedGuestResources.erase(resource);
-            return true;
-        }
-    }
-
-    return false;
-}
-
 static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
 {
     bool bNeedsRegister = pResource->Lock == 0;
@@ -3234,7 +3172,7 @@ static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
     // register it so a real host texture backs it.
     if(!bNeedsRegister &&
        (pResource->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_TEXTURE &&
-       !EmuIsKnownHostResource((void*)pResource->Lock))
+       !g_resources.KnowsHost((void*)pResource->Lock))
     {
         bNeedsRegister = true;
     }
@@ -3244,7 +3182,7 @@ static inline bool EmuVerifyResourceIsRegistered(XTL::X_D3DResource* pResource)
         EmuSwapFS(); // XBox FS;
         XTL::EmuIDirect3DResource8_Register(pResource, 0 /*(PVOID)pResource->Data*/);
         EmuSwapFS(); // Win2k/XP FS
-        EmuRememberHostResource((void*)pResource->Lock);
+        g_resources.RememberHost((void*)pResource->Lock);
     }
     return bNeedsRegister;
 }
@@ -3278,8 +3216,7 @@ static bool EmuReadTextureBinding(XTL::X_D3DResource* resource,
 
     // Only host-owned shells may have just the base header.
     return type == 0 && header.EmuResource8 != nullptr &&
-           std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), resource) !=
-               g_EmuOwnedGuestResources.end();
+           g_resources.Owns(resource);
 }
 
 static EmuYuy2TextureInfo* EmuResolveYuy2Texture(
@@ -4624,7 +4561,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateImageSurface(
 #endif
 
     *ppBackBuffer = new X_D3DSurface();
-    EmuRememberOwnedGuestResource(*ppBackBuffer);
+    g_resources.RememberGuest(*ppBackBuffer);
 
     D3DFORMAT PCFormat = EmuXB2PC_D3DFormat(Format);
 
@@ -7333,7 +7270,7 @@ static XTL::IDirect3DBaseTexture8* EmuFindUnbackedTexture(
     {
         if(entry.pGuestResource == texture &&
            cxbx::d3d::CanReuseUnbackedLinearTexture(entry.unbackedLayout, layout) &&
-           entry.pHostTexture != nullptr && EmuIsKnownHostResource(entry.pHostTexture))
+           entry.pHostTexture != nullptr && g_resources.KnowsHost(entry.pHostTexture))
         {
             return entry.pHostTexture;
         }
@@ -8440,8 +8377,7 @@ static void EmuLinkSwizzledSurface(XTL::IDirect3DSurface8* pHostSurface,
     // Registered headers may be temporary guest memory. Only retain a
     // parent whose lifetime is managed by the emulator.
     auto* owner = static_cast<XTL::X_D3DResource*>(pGuestTexture);
-    if(std::find(g_EmuOwnedGuestResources.begin(), g_EmuOwnedGuestResources.end(), owner) !=
-       g_EmuOwnedGuestResources.end())
+    if(g_resources.Owns(owner))
         pHostTexture->AddRef();
     else
         owner = nullptr;
@@ -8820,11 +8756,10 @@ XTL::X_D3DResource* WINAPI XTL::EmuIDirect3DDevice8_CreateTexture2(
         return NULL;
     }
 
-    X_D3DTexture* pTexture;
-
-    EmuIDirect3DDevice8_CreateTexture(Width, Height, Levels, Usage, Format, D3DPOOL_MANAGED, &pTexture);
-
-    return pTexture;
+    X_D3DTexture* pTexture = nullptr;
+    const HRESULT result = EmuIDirect3DDevice8_CreateTexture(
+        Width, Height, Levels, Usage, Format, D3DPOOL_MANAGED, &pTexture);
+    return SUCCEEDED(result) ? pTexture : nullptr;
 }
 
 // ******************************************************************
@@ -8841,6 +8776,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
 {
     D3D_TRACE("CreateTexture");
     EmuSwapFS(); // Win2k/XP FS
+    if(!ppTexture)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    *ppTexture = nullptr;
 
 // ******************************************************************
 // * debug trace
@@ -8916,9 +8857,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
     {
         EmuAdjustPower2(&Width, &Height);
 
-        *ppTexture = new X_D3DTexture();
-        EmuRememberOwnedGuestResource(*ppTexture);
-
+        IDirect3DTexture8* native = nullptr;
         const DWORD HostUsage = bWantDepthStencil   ? D3DUSAGE_DEPTHSTENCIL
                                 : bWantRenderTarget ? D3DUSAGE_RENDERTARGET
                                                     : 0;
@@ -8933,7 +8872,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
             hRet = g_pD3DDevice8->CreateTexture(
                 Width, Height, Levels,
                 HostUsage,
-                PCFormat, HostPool, &((*ppTexture)->EmuTexture8));
+                PCFormat, HostPool, &native);
         }
         __except(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -8945,7 +8884,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         // rather than leaving the title with an unbacked resource. The depth
         // format degrades to X8R8G8B8 as before; a colour render target keeps
         // its format and only loses the DEFAULT-pool render-target usage.
-        if(bRenderResource && (FAILED(hRet) || (*ppTexture)->EmuTexture8 == NULL))
+        if(bRenderResource && (FAILED(hRet) || native == nullptr))
         {
             EmuWarning("CreateTexture: host rejected %s texture %ux%u fmt=%d (0x%.08X); "
                        "falling back to managed",
@@ -8953,13 +8892,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
                        Width, Height, PCFormat, hRet);
 
             const D3DFORMAT FallbackFormat = bWantDepthStencil ? D3DFMT_X8R8G8B8 : PCFormat;
-            (*ppTexture)->EmuTexture8 = NULL;
+            native = nullptr;
             __try
             {
                 hRet = g_pD3DDevice8->CreateTexture(
                     Width, Height, Levels,
                     0,
-                    FallbackFormat, D3DPOOL_MANAGED, &((*ppTexture)->EmuTexture8));
+                    FallbackFormat, D3DPOOL_MANAGED, &native);
             }
             __except(EXCEPTION_EXECUTE_HANDLER)
             {
@@ -8967,13 +8906,17 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
             }
         }
 
+        hRet = g_resources.PublishTexture(hRet, native, ppTexture);
         if(FAILED(hRet))
+        {
             printf("*Warning* CreateTexture FAILED\n");
+            EmuSwapFS();
+            return hRet;
+        }
 
         DWORD dwSwizzledBPP = 0;
         const bool bSwizzled =
             !bRenderResource &&
-            SUCCEEDED(hRet) && (*ppTexture)->EmuTexture8 != NULL &&
             EmuXboxFormatIsSwizzled(static_cast<DWORD>(Format), &dwSwizzledBPP);
         if(bSwizzled)
         {
@@ -9025,31 +8968,29 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         DWORD linearBPP = 0;
         // The native D16 and D24S8 formats do not distinguish linear from
         // swizzled shadow maps. Keep the guest layout for projected sampling.
-        if(bWantDepthStencil && SUCCEEDED(hRet) && (Format == 0x30 || Format == 0x2E))
+        if(bWantDepthStencil && (Format == 0x30 || Format == 0x2E))
         {
             linearBPP = Format == 0x30 ? 2 : 4; // LIN_D16 or LIN_D24S8
             EmuTrackLinearTexture((*ppTexture)->EmuTexture8, nullptr,
                                   Width * linearBPP, Width, Height, linearBPP, false, true);
         }
-        else if(!bRenderResource && SUCCEEDED(hRet) && (*ppTexture)->EmuTexture8 != NULL &&
+        else if(!bRenderResource &&
                 EmuXboxFormatIsLinear(static_cast<DWORD>(Format), &linearBPP))
         {
             EmuTrackLinearTexture((*ppTexture)->EmuTexture8, nullptr,
                                   Width * linearBPP, Width, Height, linearBPP, Format == 0x1B);
         }
 
-        if(SUCCEEDED(hRet))
+        if(bRenderResource)
         {
-            if(bRenderResource)
-                (*ppTexture)->Common = DWORD{X_D3DCOMMON_TYPE_TEXTURE} | DWORD{X_D3DCOMMON_D3DCREATED} | 1u;
-            EmuRememberHostResource((*ppTexture)->EmuTexture8);
+            (*ppTexture)->Common = DWORD{ X_D3DCOMMON_TYPE_TEXTURE } | DWORD{ X_D3DCOMMON_D3DCREATED } | 1u;
         }
 
         if(EmuD3DTexTraceEnabled())
         {
             printf("TEX| create host=0x%.08lX %ux%u levels=%u xfmt=0x%02lX swizzled=%d status=0x%.08lX\n",
                    reinterpret_cast<unsigned long>(
-                       SUCCEEDED(hRet) ? (*ppTexture)->EmuTexture8 : NULL),
+                       native),
                    Width, Height, Levels, static_cast<unsigned long>(Format),
                    bSwizzled ? 1 : 0, static_cast<unsigned long>(hRet));
         }
@@ -9081,6 +9022,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
 {
     D3D_TRACE("CreateVolumeTexture");
     EmuSwapFS(); // Win2k/XP FS
+    if(!ppVolumeTexture)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    *ppVolumeTexture = nullptr;
 
 // ******************************************************************
 // * debug trace
@@ -9134,8 +9081,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
     {
         EmuAdjustPower2(&Width, &Height);
 
-        *ppVolumeTexture = new X_D3DVolumeTexture();
-        EmuRememberOwnedGuestResource(*ppVolumeTexture);
+        IDirect3DVolumeTexture8* native = nullptr;
 
         // ******************************************************************
         // * apply to the native device
@@ -9143,16 +9089,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
         hRet = g_pD3DDevice8->CreateVolumeTexture(
             Width, Height, Depth, Levels,
             0, // TODO: Xbox Allows a border to be drawn (maybe hack this in software ;[)
-            PCFormat, D3DPOOL_MANAGED, &((*ppVolumeTexture)->EmuVolumeTexture8));
+            PCFormat, D3DPOOL_MANAGED, &native);
 
-        if(SUCCEEDED(hRet) && (*ppVolumeTexture)->EmuVolumeTexture8 != NULL)
-        {
-            // SetTexture resolves the host object through the base-texture
-            // member; without it a bound volume reads as an unbound stage.
-            (*ppVolumeTexture)->EmuBaseTexture8 =
-                (*ppVolumeTexture)->EmuVolumeTexture8;
-        }
-
+        hRet = g_resources.PublishTexture(hRet, native, ppVolumeTexture);
         if(FAILED(hRet))
             printf("*Warning* CreateVolumeTexture FAILED\n");
     }
@@ -9182,6 +9121,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
 {
     D3D_TRACE("CreateCubeTexture");
     EmuSwapFS(); // Win2k/XP FS
+    if(!ppCubeTexture)
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    *ppCubeTexture = nullptr;
 
 // ******************************************************************
 // * debug trace
@@ -9225,8 +9170,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
         EmuCleanup("YUV not supported for cube textures");
     }
 
-    *ppCubeTexture = new X_D3DCubeTexture();
-    EmuRememberOwnedGuestResource(*ppCubeTexture);
+    IDirect3DCubeTexture8* native = nullptr;
 
     // ******************************************************************
     // * apply to the native device
@@ -9234,16 +9178,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
     HRESULT hRet = g_pD3DDevice8->CreateCubeTexture(
         EdgeLength, Levels,
         0, // TODO: Xbox Allows a border to be drawn (maybe hack this in software ;[)
-        PCFormat, D3DPOOL_MANAGED, &((*ppCubeTexture)->EmuCubeTexture8));
+        PCFormat, D3DPOOL_MANAGED, &native);
 
-    if(SUCCEEDED(hRet) && (*ppCubeTexture)->EmuCubeTexture8 != NULL)
-    {
-        // SetTexture resolves the host object through the base-texture
-        // member; without it a bound cube reads as an unbound stage.
-        (*ppCubeTexture)->EmuBaseTexture8 =
-            (*ppCubeTexture)->EmuCubeTexture8;
-    }
-
+    hRet = g_resources.PublishTexture(hRet, native, ppCubeTexture);
     if(FAILED(hRet))
         printf("*Warning* CreateCubeTexture FAILED\n");
 
@@ -11574,11 +11511,11 @@ static HRESULT EmuRegisterCubeTexture(
             return result;
         }
 
-        EmuRememberHostResource(pResource->EmuCubeTexture8);
+        g_resources.RememberHost(pResource->EmuCubeTexture8);
         return D3D_OK;
     }
 
-    EmuRememberHostResource(pResource->EmuCubeTexture8);
+    g_resources.RememberHost(pResource->EmuCubeTexture8);
 
     const DWORD sourceBytes = static_cast<DWORD>(sourceBytes64);
     std::vector<BYTE> sourceCopy;
@@ -11742,7 +11679,7 @@ static HRESULT EmuRegisterVolumeTexture(
         return result;
     }
 
-    EmuRememberHostResource(pResource->EmuVolumeTexture8);
+    g_resources.RememberHost(pResource->EmuVolumeTexture8);
 
     std::vector<BYTE> sourceCopy;
     bool copiedSource = EmuD3DCopyReadableRange(
@@ -12430,7 +12367,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         hRet = g_pD3DDevice8->CreateImageSurface(dwWidth, dwHeight, Format, &pResource->EmuSurface8);
                     if(FAILED(hRet) || !pResource->EmuSurface8)
                         break;
-                    EmuRememberHostResource(pResource->EmuSurface8);
+                    g_resources.RememberHost(pResource->EmuSurface8);
                     if(depth)
                         break;
                 }
@@ -12468,7 +12405,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                     if(SUCCEEDED(hRet))
                     {
-                        EmuRememberHostResource(pResource->EmuTexture8);
+                        g_resources.RememberHost(pResource->EmuTexture8);
                         // Register consumes the offset. A subsequent bind can
                         // rebuild the host resource with a null base, so keep
                         // the resolved backing address just as for buffers.
@@ -12499,7 +12436,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                        hRet);
                             break;
                         }
-                        EmuRememberHostResource(pResource->EmuTexture8);
+                        g_resources.RememberHost(pResource->EmuTexture8);
 
                         dwWidth = 4;
                         dwHeight = 4;
@@ -13043,8 +12980,8 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
         const ULONG count = pThis->Common & DWORD{X_D3DCOMMON_REFCOUNT_MASK};
         if(count != 0)
             --pThis->Common;
-        if(count == 1 && (pThis->Common & DWORD{X_D3DCOMMON_D3DCREATED}) &&
-           EmuForgetOwnedGuestResource(pThis))
+        if(count == 1 && (pThis->Common & DWORD{ X_D3DCOMMON_D3DCREATED }) &&
+           g_resources.ForgetGuest(pThis))
         {
             delete[] reinterpret_cast<BYTE*>(pThis->Data);
             delete static_cast<X_D3DPalette*>(pThis);
@@ -13095,7 +13032,7 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
 
         if(uRet == 0)
         {
-            EmuForgetHostResource(pResource8);
+            g_resources.ForgetHost(pResource8);
             X_D3DResource* owner = nullptr;
             std::erase_if(g_EmuSwizzledSurfaceLinks, [&](const auto& link)
                           {
@@ -13171,7 +13108,7 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
                 }
                 EmuNativeSurfaceForget(pThis);
             }
-            if(EmuForgetOwnedGuestResource(pThis))
+            if(g_resources.ForgetGuest(pThis))
             {
                 delete pThis;
             }
@@ -13468,7 +13405,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_GetDesc(
         void* pHostInterface = bCubemap
                                    ? (void*)pPixelContainer->EmuCubeTexture8
                                    : (void*)pThis->EmuSurface8;
-        if(!EmuIsKnownHostResource(pHostInterface))
+        if(!g_resources.KnowsHost(pHostInterface))
         {
             EmuWarning("Surface_GetDesc on unregistered resource 0x%.08X "
                        "(host field 0x%.08X); refusing",
@@ -14165,11 +14102,11 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel(
         IDirect3DTexture8* pTexture8 = pThis->EmuTexture8;
 
         *ppSurfaceLevel = new X_D3DSurface();
-        EmuRememberOwnedGuestResource(*ppSurfaceLevel);
+        g_resources.RememberGuest(*ppSurfaceLevel);
 
         hRet = pTexture8->GetSurfaceLevel(Level, &((*ppSurfaceLevel)->EmuSurface8));
         if(SUCCEEDED(hRet))
-            EmuRememberHostResource((*ppSurfaceLevel)->EmuSurface8);
+            g_resources.RememberHost((*ppSurfaceLevel)->EmuSurface8);
 
         // Surface writes to a swizzled texture level must trigger the same
         // Morton-order commit as texture locks; remember the association.
@@ -14380,7 +14317,7 @@ XTL::X_D3DVertexBuffer* WINAPI XTL::EmuIDirect3DDevice8_CreateVertexBuffer2(
 #endif
 
     X_D3DVertexBuffer* pD3DVertexBuffer = new X_D3DVertexBuffer();
-    EmuRememberOwnedGuestResource(pD3DVertexBuffer);
+    g_resources.RememberGuest(pD3DVertexBuffer);
 
     g_pD3DDevice8->CreateVertexBuffer(
         Length,
@@ -20219,7 +20156,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePalette(
         return D3DERR_INVALIDCALL;
     }
     *ppPalette = new X_D3DPalette();
-    EmuRememberOwnedGuestResource(*ppPalette);
+    g_resources.RememberGuest(*ppPalette);
     (*ppPalette)->Common = (static_cast<DWORD>(Size) << 30u) |
         DWORD{X_D3DCOMMON_TYPE_PALETTE} | DWORD{X_D3DCOMMON_D3DCREATED} | 1u;
     const auto entries = cxbx::d3d::PaletteEntries((*ppPalette)->Common);

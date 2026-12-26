@@ -3,6 +3,7 @@
 // counting, CPU CopyRects, the captured default state, state-block tokens
 // and shader handles, and the backend hooks that serve render targets.
 #include "native_device.h"
+#include "resource_registry.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1675,8 +1676,42 @@ void TestBridge()
           "FillCaps reports the same values");
 }
 
+static void TestTexturePublication()
+{
+    struct Native
+    {
+        unsigned releases = 0;
+        void Release() { ++releases; }
+    } native;
+    struct Wrapper
+    {
+        Native* EmuBaseTexture8;
+    };
+    struct FailedWrapper : Wrapper
+    {
+        FailedWrapper() { throw std::bad_alloc(); }
+    };
+    cxbx::d3d8::ResourceRegistry<Wrapper> resources;
+    Wrapper sentinel{};
+    Wrapper* guest = &sentinel;
+    Native* missing = nullptr;
+    CheckHr(resources.PublishTexture(D3DERR_INVALIDCALL, missing, &guest), D3DERR_INVALIDCALL, "native failure");
+    Check(!guest && !resources.Owns(&sentinel), "no guest on failure");
+    CheckHr(resources.PublishTexture(D3D_OK, missing, &guest), E_FAIL, "missing native texture");
+    FailedWrapper* failed = nullptr;
+    CheckHr(resources.PublishTexture(D3D_OK, &native, &failed), E_OUTOFMEMORY, "wrapper allocation");
+    Check(!failed && !resources.KnowsHost(&native) && native.releases == 1, "failed wrapper releases host");
+    CheckHr(resources.PublishTexture(D3D_OK, &native, &guest), D3D_OK, "publish texture");
+    Check(guest && guest->EmuBaseTexture8 == &native && resources.Owns(guest) && resources.KnowsHost(&native),
+          "published both identities");
+    resources.ForgetHost(&native);
+    Check(resources.ForgetGuest(guest) && !resources.Owns(guest) && !resources.KnowsHost(&native), "forget texture");
+    delete guest;
+}
+
 int main()
 {
+    TestTexturePublication();
     Device* device = NewDevice();
     if(device != nullptr)
     {

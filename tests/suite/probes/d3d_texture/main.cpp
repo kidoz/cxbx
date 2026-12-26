@@ -56,6 +56,10 @@ void __cdecl main()
     if(FAILED(hr) || pDevice == NULL)
         xt_end_and_exit();
 
+    // A failed native allocation must not publish a guest wrapper.
+    xt_chk("d3d.rejected_texture", 1,
+           D3DDevice_CreateTexture2(0, 8, 1, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DRTYPE_TEXTURE) == NULL);
+
     // Create + upload the 8x8 linear ARGB texture.
     D3DTexture* pTex = D3DDevice_CreateTexture2(8, 8, 1, 1, 0,
                                                 D3DFMT_LIN_A8R8G8B8,
