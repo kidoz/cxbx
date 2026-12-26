@@ -12,3 +12,4 @@ CHK hw.mcp_revision PASS
 CHK hw.mcp_revision.matches_pci PASS
 CHK hw.reserved PASS
 CHK hw.stable PASS
+#result kernel_hardware_info verdict=PASS checks=12 fail=0
