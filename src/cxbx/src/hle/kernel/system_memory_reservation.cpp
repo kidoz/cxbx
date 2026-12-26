@@ -1,5 +1,6 @@
 #include "system_memory_reservation.h"
-#include "core/system_memory_arena.h"
+#include "kernel_lifecycle.h"
+#include "shared_runtime_state.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -50,27 +51,26 @@ static void EmuReportSystemMemoryArenaFailure(ULONG Address, DWORD Error)
     fflush(stdout);
 }
 
-bool ReserveArena()
-{
-    auto* address = reinterpret_cast<void*>(EmuSystemMemoryBase);
-    if(VirtualAlloc(address, EmuSystemMemoryLimit - EmuSystemMemoryBase, MEM_RESERVE, PAGE_NOACCESS))
-    {
-        return true;
-    }
-    const DWORD error = GetLastError();
-    const auto check = cxbx::core::CheckReservedRange(EmuSystemMemoryBase, EmuSystemMemoryLimit,
-                                                      EmuQueryMemoryRegion, nullptr);
-    if(check.Verdict == cxbx::core::ReservedRangeVerdict::Reserved)
-    {
-        return true;
-    }
-    EmuReportSystemMemoryArenaFailure(check.Region.Base, error);
-    return false;
-}
 } // namespace
 
-bool EmuEnsureSystemMemoryArena()
+cxbx::kernel::SystemMemory& EmuSystemArena()
 {
-    static const bool reserved = ReserveArena();
-    return reserved;
+    static cxbx::kernel::SystemMemory arena;
+    return arena;
+}
+
+void EmuInitializeSystemMemory()
+{
+    auto* address = reinterpret_cast<void*>(EmuSystemMemoryBase);
+    using cxbx::kernel::ReservationSource;
+    const bool inherited = cxbx::platform::LauncherReservedSystemMemory();
+    const auto source = inherited ? ReservationSource::Launcher : ReservationSource::Runtime;
+    if(EmuSystemArena().Reserve(address, source))
+        return;
+
+    // The range walk explains a failure. It can never authorize adoption.
+    const DWORD error = inherited ? ERROR_INVALID_ADDRESS : GetLastError();
+    const auto check = cxbx::core::CheckReservedRange(EmuSystemMemoryBase, EmuSystemMemoryLimit,
+                                                      EmuQueryMemoryRegion, nullptr);
+    EmuReportSystemMemoryArenaFailure(check.Region.Base ? check.Region.Base : EmuSystemMemoryBase, error);
 }

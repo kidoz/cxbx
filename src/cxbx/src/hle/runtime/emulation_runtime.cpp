@@ -14173,6 +14173,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // This process runs title code from here on: never persist configuration
     // from it at exit (see EmuShared::Cleanup).
     cxbx::platform::DisableSharedRuntimePersist();
+    EmuInitializeSystemMemory();
 
     // For Unicode Conversions
     setlocale(LC_ALL, "English");

@@ -44,6 +44,21 @@ cxbx_thread_registry_dep = declare_dependency(
   dependencies : thread_dep,
 )
 
+page_backend = portable_host_only ? 'linux' : 'win32'
+cxbx_virtual_memory = static_library(
+  'cxbx_virtual_memory',
+  'src/hle/kernel/page_reservation.cpp',
+  'src/hle/kernel/system_memory.cpp',
+  'src/platform/' + page_backend + '/host_pages.cpp',
+  dependencies : thread_dep,
+  include_directories : [cxbx_public_inc, kernel_inc],
+)
+cxbx_virtual_memory_dep = declare_dependency(
+  link_with : cxbx_virtual_memory,
+  include_directories : [cxbx_public_inc, kernel_inc],
+  dependencies : thread_dep,
+)
+
 if portable_host_only
   subdir_done()
 endif
@@ -490,7 +505,7 @@ cxbx_hle_kernel = static_library(
   ],
   dependencies : [
     cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep,
-    cxbx_thread_registry_dep, cxbx_guest_memory_range_dep,
+    cxbx_thread_registry_dep, cxbx_guest_memory_range_dep, cxbx_virtual_memory_dep,
   ],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',

@@ -391,18 +391,19 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     // lazy reservation then failed for the life of the process. One
     // reservation rather than fence chunks, so a committed block may cross
     // a 16 MiB boundary.
+    bool arenaReserved = false;
     {
         const ULONG ArenaBase = cxbx::core::SystemMemoryBase;
         const ULONG ArenaSize = cxbx::core::SystemMemoryLimit - ArenaBase;
-        const bool ArenaReserved =
+        arenaReserved =
             VirtualAllocEx(pi.hProcess, (void*)(uintptr_t)ArenaBase, ArenaSize,
                            MEM_RESERVE, PAGE_NOACCESS) != NULL;
         printf("cxbx: child system-memory arena 0x%08lX size 0x%08lX %s.\n",
-               ArenaBase, ArenaSize, ArenaReserved ? "reserved" : "not reserved");
+               ArenaBase, ArenaSize, arenaReserved ? "reserved" : "not reserved");
     }
 
     if(!cxbx::platform::PublishLaunchMapping(mapping.get(), directory, state_->data_root.c_str(),
-                                             reserveBase, reserveSize, disc) ||
+                                             reserveBase, reserveSize, disc, arenaReserved) ||
        ResumeThread(thread.get()) == static_cast<DWORD>(-1))
     {
         throw std::runtime_error("Could not initialize or resume guest process.");

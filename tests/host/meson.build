@@ -5,6 +5,8 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-virtual-memory' : executable('host_virtual_memory_test', 'virtual_memory.cpp',
+    dependencies : cxbx_virtual_memory_dep),
   # Avoid the substring "patch" in a 32-bit test executable name. Windows
   # installer detection can otherwise request elevation before main runs.
   'host-guest-dispatcher' : executable('host_guest_waits_test', 'guest_dispatcher.cpp',

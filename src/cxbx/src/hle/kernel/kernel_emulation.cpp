@@ -464,7 +464,13 @@ static bool EmuObjectNameExists(const std::string& Name)
 
 extern "C" BOOLEAN NTAPI EmuMmIsAddressValid(PVOID VirtualAddress)
 {
-    return VirtualAddress != NULL;
+    const auto address = reinterpret_cast<ULONG>(VirtualAddress);
+    if(address < cxbx::core::SystemMemoryBase || address >= cxbx::core::SystemMemoryLimit)
+        return VirtualAddress != NULL;
+    EmuSwapFS();
+    const bool valid = EmuSystemArena().Translate(address, 1, cxbx::kernel::MemoryAccess::Read) != nullptr;
+    EmuSwapFS();
+    return valid;
 }
 
 extern "C" __declspec(naked) VOID NTAPI EmuRtlCaptureContext(PVOID ContextRecord)
@@ -2756,12 +2762,6 @@ extern "C" VOID NTAPI EmuRtlInitUnicodeString(xboxkrnl::PUNICODE_STRING Destinat
 
 static PVOID g_pAvSavedDataAddress = NULL;
 
-struct EmuSystemMemoryAllocation
-{
-    PVOID Address;
-    ULONG Pages;
-};
-
 struct EmuContiguousMemoryAllocation
 {
     PVOID Address;
@@ -2778,15 +2778,6 @@ struct EmuIoSpaceMapping
     bool OwnsAllocation;
 };
 
-struct EmuKernelStackAllocation
-{
-    PVOID BaseAddress;
-    PVOID StackBase;
-    PVOID StackLimit;
-    ULONG Size;
-    BOOLEAN DebuggerThread;
-};
-
 struct EmuMmStatistics
 {
     ULONG Length;
@@ -2800,12 +2791,8 @@ struct EmuMmStatistics
     ULONG ImagePagesCommitted;
 };
 
-static EmuSystemMemoryAllocation g_EmuSystemMemoryAllocations[128] = {};
 static EmuIoSpaceMapping g_EmuIoSpaceMappings[64] = {};
-static EmuKernelStackAllocation g_EmuKernelStackAllocations[64] = {};
-static const ULONG EmuSystemMemoryBase = cxbx::core::SystemMemoryBase;
-static const ULONG EmuSystemMemoryLimit = cxbx::core::SystemMemoryLimit;
-static ULONG g_EmuNextSystemMemoryAddress = EmuSystemMemoryBase;
+static cxbx::kernel::KernelStacks g_KernelStacks;
 // Fake physical addresses for standalone fallback allocations. Keep
 // the arena ABOVE every identity-mapped guest address (XBE image, 16 MiB
 // guest low window) but below the 64 MiB Xbox RAM ceiling: a fake range that
@@ -2835,7 +2822,7 @@ static bool EmuIsDmaWindow(ULONG Address)
 }
 
 static std::mutex g_EmuContiguousAllocationMutex;
-static const ULONG EmuPageSize = 0x1000;
+static constexpr ULONG EmuPageSize = cxbx::kernel::page::Size;
 static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
 // Texture and palette allocations can occupy a single page each. Keep a
 // slot per possible page and index low host addresses directly for NV2A.
@@ -2848,19 +2835,7 @@ static const ULONG EmuMmioPassthroughBase = 0xF0000000;
 
 static bool EmuIsValidSystemMemoryProtect(ULONG Protect)
 {
-    const ULONG BaseProtectMask = PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                  PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    const ULONG CacheProtectMask = PAGE_NOCACHE | PAGE_WRITECOMBINE;
-    const ULONG BaseProtect = Protect & BaseProtectMask;
-    const ULONG CacheProtect = Protect & CacheProtectMask;
-
-    if(BaseProtect == 0 || (BaseProtect & (BaseProtect - 1)) != 0)
-        return false;
-
-    if((CacheProtect & (CacheProtect - 1)) != 0)
-        return false;
-
-    return (Protect & ~(BaseProtectMask | CacheProtectMask)) == 0;
+    return cxbx::kernel::page::ValidProtection(Protect);
 }
 
 static ULONG EmuSystemMemoryPages(ULONG NumberOfBytes)
@@ -2874,71 +2849,6 @@ static ULONG EmuSystemMemoryPages(ULONG NumberOfBytes)
 static ULONG EmuRoundToPageSize(ULONG NumberOfBytes)
 {
     return EmuSystemMemoryPages(NumberOfBytes) * EmuPageSize;
-}
-
-static void EmuTrackKernelStack(PVOID BaseAddress, PVOID StackBase, PVOID StackLimit, ULONG Size, BOOLEAN DebuggerThread)
-{
-    if(BaseAddress == NULL || StackBase == NULL || StackLimit == NULL || Size == 0)
-        return;
-
-    for(ULONG i = 0; i < sizeof(g_EmuKernelStackAllocations) / sizeof(g_EmuKernelStackAllocations[0]); i++)
-    {
-        if(g_EmuKernelStackAllocations[i].BaseAddress != NULL)
-            continue;
-
-        g_EmuKernelStackAllocations[i].BaseAddress = BaseAddress;
-        g_EmuKernelStackAllocations[i].StackBase = StackBase;
-        g_EmuKernelStackAllocations[i].StackLimit = StackLimit;
-        g_EmuKernelStackAllocations[i].Size = Size;
-        g_EmuKernelStackAllocations[i].DebuggerThread = DebuggerThread;
-        return;
-    }
-
-    printf("EmuKrnl (0x%lX): MmCreateKernelStack tracking table full for base=%p size=0x%.08lX.\n",
-           GetCurrentThreadId(), BaseAddress, Size);
-}
-
-static EmuKernelStackAllocation* EmuFindKernelStack(PVOID StackBase, PVOID StackLimit)
-{
-    const ULONG_PTR Limit = (ULONG_PTR)StackLimit;
-
-    for(ULONG i = 0; i < sizeof(g_EmuKernelStackAllocations) / sizeof(g_EmuKernelStackAllocations[0]); i++)
-    {
-        EmuKernelStackAllocation* Allocation = &g_EmuKernelStackAllocations[i];
-        if(Allocation->BaseAddress == NULL)
-            continue;
-
-        const ULONG_PTR Base = (ULONG_PTR)Allocation->BaseAddress;
-        const ULONG_PTR End = Base + Allocation->Size;
-
-        if(Allocation->StackBase == StackBase || Allocation->StackLimit == StackLimit ||
-           (Limit >= Base && Limit < End))
-            return Allocation;
-    }
-
-    return NULL;
-}
-
-static void EmuUntrackKernelStack(EmuKernelStackAllocation* Allocation)
-{
-    if(Allocation == NULL)
-        return;
-
-    Allocation->BaseAddress = NULL;
-    Allocation->StackBase = NULL;
-    Allocation->StackLimit = NULL;
-    Allocation->Size = 0;
-    Allocation->DebuggerThread = FALSE;
-}
-
-static ULONG EmuCommittedKernelStackBytes()
-{
-    ULONG Total = 0;
-
-    for(ULONG i = 0; i < sizeof(g_EmuKernelStackAllocations) / sizeof(g_EmuKernelStackAllocations[0]); i++)
-        Total += g_EmuKernelStackAllocations[i].Size;
-
-    return Total;
 }
 
 static bool EmuAddressRangeContains(PVOID BaseAddress, ULONG Size, PVOID Address)
@@ -3010,6 +2920,17 @@ static NTSTATUS EmuProtectVirtualMemory(PVOID BaseAddress, ULONG NumberOfBytes, 
         return STATUS_SUCCESS;
     }
 
+    const auto address = reinterpret_cast<ULONG>(BaseAddress);
+    if(EmuSystemArena().Owns(address))
+    {
+        std::uint32_t previous = 0;
+        if(!EmuSystemArena().Protect(address, NumberOfBytes, NewProtect, previous))
+            return STATUS_UNSUCCESSFUL;
+        if(OldProtect)
+            *OldProtect = previous;
+        return STATUS_SUCCESS;
+    }
+
     DWORD PreviousProtect = 0;
     if(!VirtualProtect(BaseAddress, NumberOfBytes, NewProtect, &PreviousProtect))
         return STATUS_UNSUCCESSFUL;
@@ -3028,6 +2949,10 @@ static ULONG EmuQueryAddressProtect(PVOID VirtualAddress)
     EmuIoSpaceMapping* Mapping = EmuFindIoSpaceMapping(VirtualAddress);
     if(Mapping != NULL)
         return Mapping->Protect;
+
+    const auto address = reinterpret_cast<ULONG>(VirtualAddress);
+    if(EmuSystemArena().Owns(address))
+        return EmuSystemArena().Protection(address);
 
     MEMORY_BASIC_INFORMATION MemoryInfo;
     if(VirtualQuery(VirtualAddress, &MemoryInfo, sizeof(MemoryInfo)) != sizeof(MemoryInfo))
@@ -3304,22 +3229,6 @@ static void EmuUntrackContiguousMemoryAllocation(PVOID Address)
     }
 }
 
-static ULONG EmuQuerySystemMemoryAllocationSize(PVOID Address)
-{
-    const ULONG Value = (ULONG)Address;
-
-    for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) / sizeof(g_EmuSystemMemoryAllocations[0]); i++)
-    {
-        const ULONG Base = (ULONG)g_EmuSystemMemoryAllocations[i].Address;
-        const ULONG Size = g_EmuSystemMemoryAllocations[i].Pages * EmuPageSize;
-
-        if(Base != 0 && Value >= Base && Value < Base + Size)
-            return Size - (Value - Base);
-    }
-
-    return 0;
-}
-
 static ULONG EmuQueryContiguousMemoryPhysicalAddress(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
@@ -3429,39 +3338,7 @@ extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
 
 extern "C" ULONG EmuSystemHostFromPhysical(ULONG PhysicalAddress, ULONG Size)
 {
-    if(Size == 0 || PhysicalAddress >= EmuXboxPhysicalMemoryBytes)
-    {
-        return 0;
-    }
-
-    for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) /
-                             sizeof(g_EmuSystemMemoryAllocations[0]);
-        ++i)
-    {
-        const ULONG Base = (ULONG)g_EmuSystemMemoryAllocations[i].Address;
-        const ULONG AllocationSize =
-            g_EmuSystemMemoryAllocations[i].Pages * EmuPageSize;
-        const ULONG AllocationPhysical = Base & (EmuXboxPhysicalMemoryBytes - 1);
-        std::size_t Offset = 0;
-        if(Base != 0 &&
-           cxbx::XboxPhysicalSpanOffset(PhysicalAddress, AllocationPhysical,
-                                        AllocationSize, Size, Offset))
-        {
-            return Base + static_cast<ULONG>(Offset);
-        }
-    }
-
-    return 0;
-}
-
-static ULONG EmuCommittedSystemMemoryBytes()
-{
-    ULONG Total = 0;
-
-    for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) / sizeof(g_EmuSystemMemoryAllocations[0]); i++)
-        Total += g_EmuSystemMemoryAllocations[i].Pages * EmuPageSize;
-
-    return Total;
+    return EmuSystemArena().FromPhysical(PhysicalAddress, Size);
 }
 
 static ULONG EmuCommittedContiguousMemoryBytes()
@@ -8024,44 +7901,15 @@ XBSYSAPI EXPORTNUM(167) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateSystemMemory(
     }
 #endif
 
-    PVOID pRet = NULL;
+    PVOID pRet = reinterpret_cast<PVOID>(EmuSystemArena().Allocate(NumberOfBytes, Protect));
 
-    if(EmuIsValidSystemMemoryProtect(Protect) && EmuEnsureSystemMemoryArena())
+    if(!pRet)
     {
-        const ULONG Pages = EmuSystemMemoryPages(NumberOfBytes);
-        const ULONG Size = Pages * EmuPageSize;
-
-        if(Pages != 0 && g_EmuNextSystemMemoryAddress + Size >= g_EmuNextSystemMemoryAddress &&
-           g_EmuNextSystemMemoryAddress + Size <= EmuSystemMemoryLimit)
-        {
-            for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) / sizeof(g_EmuSystemMemoryAllocations[0]); i++)
-            {
-                if(g_EmuSystemMemoryAllocations[i].Address != NULL)
-                    continue;
-
-                pRet = VirtualAlloc((PVOID)g_EmuNextSystemMemoryAddress, Size,
-                                    MEM_COMMIT, Protect);
-                if(pRet == NULL)
-                    break;
-
-                g_EmuSystemMemoryAllocations[i].Address = pRet;
-                g_EmuSystemMemoryAllocations[i].Pages = Pages;
-                g_EmuNextSystemMemoryAddress += Size;
-                break;
-            }
-        }
-    }
-
-    if(pRet == NULL)
-    {
-        ULONG Used = 0;
-        for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) / sizeof(g_EmuSystemMemoryAllocations[0]); i++)
-            if(g_EmuSystemMemoryAllocations[i].Address != NULL)
-                Used++;
+        const auto stats = EmuSystemArena().Stats();
         printf("EmuKrnl (0x%lX): *ALLOC FAILED* MmAllocateSystemMemory bytes=0x%lX protect=0x%lX "
-               "slots=%lu/128 next=0x%.08lX\n",
-               GetCurrentThreadId(), NumberOfBytes, Protect, Used,
-               (ULONG)g_EmuNextSystemMemoryAddress);
+               "slots=%u/%zu next=0x%.08X\n",
+               GetCurrentThreadId(), NumberOfBytes, Protect, stats.count,
+               cxbx::kernel::SystemMemory::MaxAllocations, cxbx::kernel::SystemMemory::Base + stats.reserved);
         fflush(stdout);
     }
 
@@ -8120,23 +7968,7 @@ extern "C" PVOID NTAPI EmuMmCreateKernelStack(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    PVOID StackBase = NULL;
-    const ULONG StackBytes = EmuRoundToPageSize(NumberOfBytes);
-
-    if(StackBytes != 0 && StackBytes + EmuPageSize >= StackBytes)
-    {
-        const ULONG AllocationSize = StackBytes + EmuPageSize;
-        PVOID AllocationBase = VirtualAlloc(NULL, AllocationSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if(AllocationBase != NULL)
-        {
-            DWORD OldProtect = 0;
-            VirtualProtect(AllocationBase, EmuPageSize, PAGE_NOACCESS, &OldProtect);
-
-            PVOID StackLimit = (PVOID)((unsigned char*)AllocationBase + EmuPageSize);
-            StackBase = (PVOID)((unsigned char*)AllocationBase + AllocationSize);
-            EmuTrackKernelStack(AllocationBase, StackBase, StackLimit, AllocationSize, DebuggerThread);
-        }
-    }
+    PVOID StackBase = g_KernelStacks.Create(NumberOfBytes);
 
     printf("EmuKrnl (0x%lX): MmCreateKernelStack bytes=0x%.08lX debugger=%lu result=%p.\n",
            GetCurrentThreadId(), NumberOfBytes, (ULONG)DebuggerThread, StackBase);
@@ -8155,15 +7987,7 @@ extern "C" VOID NTAPI EmuMmDeleteKernelStack(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    EmuKernelStackAllocation* Allocation = EmuFindKernelStack(StackBase, StackLimit);
-    bool Freed = false;
-
-    if(Allocation != NULL)
-    {
-        PVOID AllocationBase = Allocation->BaseAddress;
-        EmuUntrackKernelStack(Allocation);
-        Freed = VirtualFree(AllocationBase, 0, MEM_RELEASE) != 0;
-    }
+    const bool Freed = g_KernelStacks.Remove(StackBase, StackLimit);
 
     printf("EmuKrnl (0x%lX): MmDeleteKernelStack stackBase=%p stackLimit=%p freed=%lu.\n",
            GetCurrentThreadId(), StackBase, StackLimit, (ULONG)Freed);
@@ -8293,20 +8117,7 @@ XBSYSAPI EXPORTNUM(172) NTSTATUS NTAPI xboxkrnl::MmFreeSystemMemory(
     }
 #endif
 
-    ULONG Pages = EmuSystemMemoryPages(NumberOfBytes);
-
-    for(ULONG i = 0; i < sizeof(g_EmuSystemMemoryAllocations) / sizeof(g_EmuSystemMemoryAllocations[0]); i++)
-    {
-        if(g_EmuSystemMemoryAllocations[i].Address != BaseAddress)
-            continue;
-
-        if(Pages == 0)
-            Pages = g_EmuSystemMemoryAllocations[i].Pages;
-
-        g_EmuSystemMemoryAllocations[i].Address = NULL;
-        g_EmuSystemMemoryAllocations[i].Pages = 0;
-        break;
-    }
+    const ULONG Pages = EmuSystemArena().Free(reinterpret_cast<ULONG>(BaseAddress), NumberOfBytes);
 
     EmuSwapFS(); // Xbox FS
 
@@ -8563,7 +8374,7 @@ extern "C" ULONG NTAPI EmuMmQueryAllocationSize(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    ULONG Size = EmuQuerySystemMemoryAllocationSize(BaseAddress);
+    ULONG Size = EmuSystemArena().Remaining(reinterpret_cast<ULONG>(BaseAddress));
     if(Size == 0)
         Size = EmuQueryContiguousMemoryAllocationSize(BaseAddress);
 
@@ -8591,15 +8402,16 @@ extern "C" NTSTATUS NTAPI EmuMmQueryStatistics(
     }
     else
     {
-        const ULONG SystemBytes = EmuCommittedSystemMemoryBytes();
+        const auto system = EmuSystemArena().Stats();
+        const ULONG SystemBytes = system.committed;
         const ULONG ContiguousBytes = EmuCommittedContiguousMemoryBytes();
-        const ULONG StackBytes = EmuCommittedKernelStackBytes();
+        const ULONG StackBytes = g_KernelStacks.CommittedBytes();
         const ULONG CommittedBytes = SystemBytes + ContiguousBytes + StackBytes;
 
         MemoryStatistics->TotalPhysicalPages = EmuXboxPhysicalMemoryBytes / EmuPageSize;
         MemoryStatistics->AvailablePages = (CommittedBytes < EmuXboxPhysicalMemoryBytes) ? (EmuXboxPhysicalMemoryBytes - CommittedBytes) / EmuPageSize : 0;
         MemoryStatistics->VirtualMemoryBytesCommitted = SystemBytes;
-        MemoryStatistics->VirtualMemoryBytesReserved = g_EmuNextSystemMemoryAddress - EmuSystemMemoryBase;
+        MemoryStatistics->VirtualMemoryBytesReserved = system.reserved;
         MemoryStatistics->CachePagesCommitted = 0;
         MemoryStatistics->PoolPagesCommitted = EmuSystemMemoryPages(ContiguousBytes);
         MemoryStatistics->StackPagesCommitted = EmuSystemMemoryPages(StackBytes);
@@ -8749,7 +8561,8 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     const ULONG RequestedBase = BaseAddress != NULL ? (ULONG)*BaseAddress : 0;
     const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
 
-    NTSTATUS ret = NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
+    // Only the system allocator may commit or decommit its reservation.
+    NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? EmuStatusInvalidParameter : NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
     // A null requested address means the host chooses a location. Only
     // fixed requests inside the converted image may use the reload path.
@@ -9796,7 +9609,7 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
     }
 #endif
 
-    NTSTATUS ret = NtDll::NtFreeVirtualMemory(GetCurrentProcess(), BaseAddress, FreeSize, FreeType);
+    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? EmuStatusInvalidParameter : NtDll::NtFreeVirtualMemory(GetCurrentProcess(), BaseAddress, FreeSize, FreeType);
 
     // Module-backed XBE image pages cannot be released on the host; report a
     // logical free so self-relocating loaders proceed (see the XBE-image

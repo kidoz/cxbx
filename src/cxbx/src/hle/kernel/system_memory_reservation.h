@@ -1,5 +1,6 @@
 #pragma once
 
-// Reserve once, or adopt the launcher's existing reservation. The allocator
-// still owns individual commits and the guest allocation records.
-bool EmuEnsureSystemMemoryArena();
+#include "system_memory.h"
+
+// Each guest process owns one session. Guest startup transfers the launch reservation.
+cxbx::kernel::SystemMemory& EmuSystemArena();

@@ -30,7 +30,7 @@ void* CreateLaunchMapping()
 }
 
 bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapacity],
-                          const char* dataRoot, std::uint32_t base, std::uint32_t size, const char* disc)
+                          const char* dataRoot, std::uint32_t base, std::uint32_t size, const char* disc, bool arenaReserved)
 {
     if(!g_EmuShared || !dataRoot || strlen(dataRoot) >= kSharedXbePathCapacity ||
        !disc || strlen(disc) >= kSharedXbePathCapacity || !memchr(path, 0, sizeof(path)))
@@ -43,7 +43,7 @@ bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapaci
         return false;
     }
     auto* snapshot = new(memory) EmuShared();
-    snapshot->PrepareLaunch(*g_EmuShared, path, dataRoot, base, size, disc);
+    snapshot->PrepareLaunch(*g_EmuShared, path, dataRoot, base, size, disc, arenaReserved);
     return UnmapViewOfFile(memory) != FALSE;
 }
 

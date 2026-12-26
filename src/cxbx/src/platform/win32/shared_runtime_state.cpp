@@ -36,6 +36,11 @@ void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity])
     g_EmuShared->GetDataRoot(path);
 }
 
+bool LauncherReservedSystemMemory()
+{
+    return g_EmuShared && g_EmuShared->SystemMemoryReserved();
+}
+
 void GetSharedContiguousWindow(std::uint32_t& base, std::uint32_t& size)
 {
     ULONG Base = 0;
