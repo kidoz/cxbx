@@ -8,6 +8,7 @@ define which dependencies reach the launcher, runtime DLL and host tests.
 | Component | Source and version | Consumer and update boundary |
 |---|---|---|
 | RtAudio | [Git wrap](../../subprojects/rtaudio.wrap), [d43b60e5](https://github.com/thestk/rtaudio/commit/d43b60e5eb61a518294a2453b19c8f55629c108a), MIT-like | The runtime uses a static WASAPI build for DirectSound HLE and MCPX output. Ship the [license notice](https://github.com/thestk/rtaudio/blob/d43b60e5eb61a518294a2453b19c8f55629c108a/LICENSE) with the runtime. |
+| SDL3 | [Source wrap](../../subprojects/sdl3.wrap), 3.4.22, [zlib](https://github.com/libsdl-org/SDL/blob/release-3.4.22/LICENSE.txt) | Linux gamepads and the optional guest window prefer system SDL3 3.2 or newer. The [CMake patch](../../subprojects/packagefiles/sdl3-library-only.diff) skips SDL's tests and install rules and supports headless builds. |
 | NodalKit | [Git wrap](../../subprojects/nodalkit.wrap), 0.7.3, MIT | Launcher presentation only. Keep the immutable revision and [library-only patch](../../subprojects/packagefiles/nodalkit-library-only.diff) together. |
 | Vulkan headers | [Khronos 1.4.350](../../subprojects/vulkan-headers.wrap), Apache-2.0 and MIT | Private to volk and the Vulkan renderer. Update together with volk. |
 | volk | [1.4.350](../../subprojects/volk.wrap), MIT | Loads `vulkan-1.dll` at runtime. The i686 emulator and x64 validation runner share the [renderer target](../../src/cxbx/src/hle/d3d8/vulkan/meson.build). |

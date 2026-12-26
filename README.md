@@ -152,15 +152,44 @@ under `src/` are covered automatically. Python tooling is managed with `uv`
 Linux builds cover guest thread state, dispatcher waits, synchronization handles,
 virtual memory, kernel stacks, memory-range checks, audio and video conversion,
 software playback buffers, voice settings, notification timing, stream
-lifetimes, device requests and exception reporting. Use a host with
+lifetimes, device requests, exception reporting, guest storage, launcher
+preferences, controller input, USB reports and NV2A presentation. Use a host with
 4 KiB pages, C and C++20 compilers, Meson 1.11 or newer, and Ninja.
-Running Xbox titles still requires the Win32 x86 emulator.
+The full emulator runs on Windows x86. Linux also has an experimental
+runner for small Xbox kernel probes.
 See the [cross-platform porting plan](docs/explanation/portability.md).
 
 ```sh
 meson setup build-linux
 meson test -C build-linux --print-errorlogs
 ```
+
+Linux builds prefer SDL3 3.2 or newer from pkg-config. If unavailable, Meson
+tries to build [SDL 3.4.22](subprojects/sdl3.wrap) from source using CMake.
+Pass `--force-fallback-for=sdl3` to use the wrap even with SDL3 installed.
+Use `-Dsdl_input=enabled` to require SDL3 and run the virtual gamepad tests,
+or `-Dsdl_input=disabled` to skip SDL3 and its download.
+The Windows emulator continues to use XInput.
+
+### Experimental Linux XBE runner
+
+Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
+On x86-64 Linux, GNU binutils and Python 3 build and run the included
+[self-checking XBE](tests/portable/storage.s).
+
+```sh
+meson setup build-guest -Dportable_guest=enabled
+meson test -C build-guest --suite guest --print-errorlogs
+build-guest/src/cxbx/cxbx-portable build-guest/tests/portable/storage.xbe \
+    --data build-guest/title-data --capture build-guest/frame.bmp --repeat
+```
+
+Each run should print `PASS portable storage and scanout`. The `--repeat`
+flag runs the guest twice in one process. With SDL3 available, `--window`
+also displays the guest framebuffer during execution. Headless output works
+without SDL3. Use trusted probes and a dedicated data directory. The
+[runner limits](docs/explanation/portability.md#experimental-linux-guest-execution)
+exclude general game startup.
 
 ## Conformance Suite
 

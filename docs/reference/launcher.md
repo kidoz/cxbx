@@ -94,10 +94,22 @@ goes to a file, and opens on an error. It offers search with a match count,
 clear, and export. File-based guest output is streamed into a bounded view
 retaining 4,000 lines. Console output remains available.
 
-Existing `HKCU\Software\cxbx` preferences and recent-file lists are retained.
-Video/controller settings continue through the shared-runtime configuration
-facades. Paths must fit the existing emulator's 260-byte Windows ANSI path
-contract; the UI rejects paths that would lose characters during conversion.
+The launcher saves general preferences and recent files to
+`%APPDATA%\cxbx\launcher.conf`. Until the first save it reads existing
+`HKCU\Software\cxbx` values. Saving leaves the registry copy unchanged.
+Set `CXBX_CONFIG_DIR` to use a separate directory without importing registry
+values. The portable library uses `$XDG_CONFIG_HOME/cxbx` or
+`$HOME/.config/cxbx` on Linux.
+
+The Windows launcher reads video settings and legacy DirectInput controller
+mappings from `devices.conf` in the same directory. With the default location,
+it imports existing `XBVideo` and `XBController` registry values if the file
+is missing. A changed configuration is saved on launcher shutdown. Each guest
+still receives its own configuration snapshot. XInput and SDL gamepads use
+the host input backend independently of the legacy mappings.
+
+Paths must fit the emulator's 260-byte Windows ANSI path contract. The UI
+rejects paths that would lose characters during conversion.
 
 ## Keyboard controls
 

@@ -5,15 +5,16 @@
 The current priority is to replace Windows-specific host services with
 standard C++20 and cross-platform libraries. Keep OS calls at the boundary
 where the host owns a device, process or native handle. Windows x86 provides
-the reference for guest-visible behavior. Headless Linux execution follows
-the host service migrations.
+the reference for guest-visible behavior. The optional Linux runner exercises
+a limited set of these services from translated x86 code.
 
 ## What builds today
 
 The [Linux build](../../README.md#portable-host-tests-on-linux) compiles the
 guest thread registry, virtual memory manager, PCM converter, Xbox ADPCM
-decoder, software mixer, playback buffers, APU output, voice model and YUY2
-converter.
+decoder, software mixer, playback buffers, APU output, voice model, YUY2
+converter, NV2A presentation, controller translation, USB reports, console
+settings, runtime options, guest drive layout and launcher file services.
 Windows and Linux link their tests to the same production targets. Both builds
 also exercise thread suspension, dispatcher waits, synchronization handles,
 audio polling, stream ownership, device requests, exception reporting, mapped
@@ -28,7 +29,10 @@ ranges and reservation diagnostics.
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
 | [Software audio](../../src/cxbx/src/core/null_audio.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. RtAudio delivers samples in the Windows runtime. |
-| Video | Convert YUY2 pixels. | Present frames and acquire devices. |
+| [Guest storage](../../src/cxbx/src/hle/kernel/guest_drive_layout.cpp) | Prepare title and cache directories and resolve dashboard paths. | Open and retain directory handles and enforce the mapped root during native file access. |
+| [Launcher](../../src/cxbx/src/frontend/launch_files.cpp) | Create staging directories, install a complete runtime copy, append logs and store preferences. | Locate the runtime module and create, monitor and stop the guest process. |
+| [Input](../../src/cxbx/src/core/host_input.cpp) | Track connections and packets, translate controllers, apply keyboard and recorded input, and publish XID reports. | XInput and raw device notifications on Windows. Optional SDL3 gamepads on Linux. |
+| [Video](../../src/cxbx/src/hle/runtime/nv2a_presentation.cpp) | Convert YUY2 pixels, select render targets, pace flips, count fields and encode BMP captures. | Read guest mappings, deliver native interrupts and create the Vulkan surface. |
 
 The runtime owns one thread registry. Callers hold its mutex across a state
 change and the corresponding host operation. A self-suspending thread releases
@@ -116,15 +120,67 @@ in-memory sink and a guest page while the production mixer handles playback
 and concurrent command updates. Windows guest probes also
 exercise the DirectSound adapter, stream completion and captured output.
 
+## Input and display
+
+The [gamepad interface](../../src/cxbx/src/platform/gamepad_backend.h)
+receives serialized requests for discovery, polling and rumble. The SDL3
+adapter keeps existing port assignments when another controller disconnects
+and leaves a configured keyboard port free. Linux tests attach a virtual
+controller and check insertion, stick direction, triggers, rumble and removal.
+Without SDL3 the same report and keyboard paths run with no physical devices.
+
+A [steady clock](../../include/cxbx/include/core/display_clock.h) supplies
+both vertical blank deadlines and field counts. Late callbacks skip elapsed
+fields. Windows still handles guest TLS transitions, the display ISR and the
+window message pump. The Linux presentation tests use a recording backend.
+
+## Experimental Linux guest execution
+
+[Build the runner](../../README.md#experimental-linux-xbe-runner) with
+`-Dportable_guest=enabled`. The default Linux build has no Unicorn dependency.
+The [image loader](../../src/cxbx/src/portable/guest_image.cpp) uses the
+same packed headers as the Windows converter. Xbox addresses and UTF-16
+code units keep their original widths on 64-bit Linux. The loader copies
+the headers and sections, zero-fills virtual tails and resolves retail or
+debug entry and import addresses.
+
+The [session](../../src/cxbx/src/portable/guest_session.cpp) runs the guest
+in Unicorn's 32-bit x86 mode. A fresh CPU, stack, file table and optional
+window belong to each invocation. Translated execution lets the guest use
+its expected low addresses without placing Linux code or the host stack
+there. The Windows emulator retains native x86 execution and guest FS
+transitions. The Linux runner stops after ten million instructions or a
+five-second CPU execution timeout. It requires a firmware exit for success.
+
+| Supported export | Current behavior |
+| --- | --- |
+| `DbgPrint` | Write a literal guest string to standard output. Formatting arguments are unsupported. |
+| `HalReturnToFirmware` | End a session on action 2. |
+| `NtCreateFile`, `NtOpenFile` | Open regular files with absolute Xbox paths. The title directory is read-only. Data and caches use `--data` and the title ID. |
+| `NtReadFile`, `NtWriteFile` | Transfer up to 16 MiB synchronously, with an explicit offset or shared file position. |
+| `NtDuplicateObject`, `NtClose` | Manage guest IDs through the shared handle table. Aliases retain the file and its position. |
+| `AvSetDisplayMode` | Copy a 640 by 480 frame with a 2,560-byte pitch and format 0x12 from guest memory. Optionally save a BMP or update an SDL3 surface. |
+
+The [guest test](../../tests/portable/run_storage.py) compares the trace on
+disk, the two debug messages and every captured pixel. It also checks that
+an unsupported import stops loading. The window test uses SDL's dummy driver.
+The guest fixture is assembled from project source without an Xbox SDK.
+
+This runner supports single-threaded probes with no guest TLS or non-kernel
+imports. It does not implement full NT file semantics, guest exception
+delivery, hardware MMIO, NV2A rendering, audio or game startup. The SDL surface
+shows only the framebuffer supplied by the guest. Use a dedicated test data
+directory and trusted input, as with the Windows emulator.
+
 ## Migration order
 
 | Work | Implementation and ownership | Completion check |
 | --- | --- | --- |
-| Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. The Linux build stops after the portable tests. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
+| Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. Guest execution is opt-in on Linux. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
 | Synchronization and handles (shared core implemented) | Use the shared Ke dispatcher and guest synchronization IDs. Retain the Windows adapter for native objects and I/O delivery. | Run contention, timeout, cancellation and last-handle tests on both hosts. Compare the kernel threading, object concurrency and process statistics probes on Windows. |
 | Guest address space (system memory and kernel stacks implemented) | Use per-session reservations with explicit ownership. Extend the mapping model to NT allocations, the XBE image and hardware ranges as headless execution needs them. | Run live mapping tests on both hosts and the memory probe on Windows. |
-| Host services (in progress) | Prefer the standard library for clocks, workers, locks and file operations. Use existing cross-platform libraries for device I/O. Software audio buffers and polling are shared. Next isolate host file and directory operations from Windows handles. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
-| Headless guest execution | Separate XBE loading, kernel dispatch and session teardown from PE launch and window creation. Evaluate native 32-bit execution against a translated CPU backend using address placement, TLS, exceptions and callback re-entry as decision criteria. | A Linux process loads a small self-checking XBE, reaches a kernel export, writes a matching trace, exits and repeats with clean state. |
+| Host services (in progress) | The shared code handles software audio, launch files, launcher preferences, guest drive layout, controller translation and presentation timing. Device settings use a portable file. Linux supports synchronous guest files and an optional SDL3 window. Windows retains native NT and process adapters. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
+| Headless guest execution (initial probe implemented) | Extend translated execution to guest TLS, thread startup, exception delivery and callback re-entry. Keep Windows PE launch separate. | Compare the same XBE trace on both systems and repeat in one Linux process. Add a guest test for each new export. |
 | Title integration | Connect the portable host services to guest execution. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
 
 ## Acceptance and rollback
