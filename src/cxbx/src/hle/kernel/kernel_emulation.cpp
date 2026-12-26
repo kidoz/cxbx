@@ -10963,7 +10963,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     }
 
     EmuSwapFS(); // Xbox FS
-    return queued ? NTSTATUS{0} : static_cast<NTSTATUS>(EmuStatusInvalidParameter);
+    return queued ? NTSTATUS{ 0 } : static_cast<NTSTATUS>(EmuStatusInvalidParameter);
 }
 
 extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(
