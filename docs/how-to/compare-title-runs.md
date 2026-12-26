@@ -15,6 +15,42 @@ with the same inputs. Add a [focused regression test](#keep-a-fast-test-for-the-
 before accepting the fix. For intermittent results, [check repeatability](#check-repeatability)
 before starting a [revision search](#find-the-first-failing-revision).
 
+## Retest a small part of a plan
+
+Use `--list` to see scenario names, repeat counts and the sum of the guest
+deadlines. It reads the plan alone. Probes can exit early, and startup and
+analysis take additional time. Use `--dry-run` for preflight checks with
+the selected binaries and baseline.
+
+```powershell
+uv run python tools/compatibility.py tools/game_regression.example.toml --list
+uv run python tools/compatibility.py tools/game_regression.example.toml --list --only soul-calibur-2 --only arx-fatalis
+```
+
+The six-game example schedules 18 attempts in 55 minutes 15 seconds.
+The two selected games schedule six attempts in 9 minutes 15 seconds.
+Choose a control that exercises the affected subsystem. These two names
+illustrate the time calculation.
+
+For a render target change, build the two probes in the
+[shared plan](../../tools/regression.example.toml). Replace the example
+baseline path with a reviewed batch from the same plan.
+
+```powershell
+uv run python tools/compatibility.py tools/regression.example.toml --only d3d-render-to-texture --only d3d-rt-copyrects --baseline path/to/batch.json
+```
+
+Each `--only` takes an exact name. The runner keeps plan order and all
+repeats. A full baseline or controller recording batch can supply the
+selected scenarios. Only names explicitly omitted from this plan are
+ignored. A typo, an unexpected baseline name or a missing selected attempt
+stops the run before launch. With `--fix-target`, select both the failing
+scenario and a passing control.
+
+The dashboard and `omitted_scenarios` in the batch identify skipped coverage.
+A focused pass covers the selected scenarios alone. Remove all `--only`
+arguments to check the full plan before accepting the change.
+
 ## Run a repeatable scenario
 
 The [example plan](../../tools/compatibility.example.toml) exercises
@@ -142,8 +178,82 @@ checks each replay transition against its recorded poll and compares the
 returned digital buttons, analog pressures and stick axes. This catches
 incorrect values even if every poll index matches. Recording a timed run
 cannot recover a button press that fell between two reads. Missing input or
-more than 256 state changes prevents recording export. Limit analog noise
-and shorten the route if it exceeds the replay buffer.
+more than 1,024 states including the initial state prevents recording export.
+The runner omits trailing zero controls when necessary to fit the 16 KiB
+replay buffer. If the sequence still exceeds that buffer, reduce analog
+noise or shorten the route. Use matching runner and emulator versions for
+recordings longer than 256 states.
+
+To continue a fight yourself, copy the [Soul Calibur 2 Arcade plan](../../tools/soul_calibur_arcade.example.toml)
+beside the original, set the local XBE path, increase `seconds` to 600
+and add `CXBX_INPUT_RELEASE_AFTER_POLL = "1"` inside the existing `env`
+table. Leave keyboard input enabled. After poll 6,775, check whether
+the game is paused before pressing Start. Opponents and fight lengths
+vary. Use a separate run without [live input](../reference/title-run.md)
+for automated comparisons.
+
+To test Extra Arcade, start each run with a fresh writable copy of a
+title data root that contains the Arcade unlock under `UDATA`. The
+[Extra Arcade recording](../../tools/soul_calibur_extra.controller.toml)
+selects Talim and sends 155 states through poll 3,353. Run from the
+repository root with your own paths.
+
+```powershell
+uv run python tools/run_title.py path/to/Default.xbe --exe path/to/cxbx.exe --data-root path/to/unlocked-copy --controller tools/soul_calibur_extra.controller.toml --env CXBX_KEYBOARD_PAD=1 --seconds 100 --shots 16 --frame-profile --audio-source process --audio-min-active-seconds 60 --audio-min-present-seconds 45
+```
+
+Check the character select and fight screenshots, `summary.json` and
+the printed audio diagnostics. Opponents vary even with identical input.
+An exit status of 2 flags a failed controller check. The audio thresholds
+produce diagnostics and are evaluated separately. For a silent control
+run, use `--env CXBX_APU_MUTE=1 --audio-levels` and omit both minimums.
+
+For a repeatable combat workload, use the
+[Practice recording](../../tools/soul_calibur_practice.controller.toml)
+with the same starting save. It selects Talim and Raphael, moves one stage
+above Random and leaves both fighters idle. Use a fresh copy for each run.
+
+```powershell
+uv run python tools/run_title.py path/to/Default.xbe --exe path/to/cxbx.exe --data-root path/to/unlocked-copy --controller tools/soul_calibur_practice.controller.toml --env CXBX_KEYBOARD_PAD=1 --frame-profile --seconds 107 --shots 16 --visual-frame 1750 --visual-frame 4200 --visual-frame 4450 --visual-frame 4700 --visual-frame 4950
+uv run python tools/frame_profile.py path/to/run --frames 4000 4999
+```
+
+Confirm both fighters, the wooden platform and the large clock mechanism
+in the background. Check that the practice damage counter stays at zero.
+Increase the duration on slower hosts if the profile ends before frame
+4,999. Compare wall times over the same scene. Batching can change the
+draw count even when the guest sends identical input.
+
+For a shorter iteration, the [quick Practice recording](../../tools/soul_calibur_quick_practice.controller.toml)
+reduces menu pauses. Use it for **both** builds, restoring the same starting
+save to the same scratch path each time. Keep the two run folders separate.
+
+```powershell
+uv run python tools/run_title.py path/to/Default.xbe --exe path/to/cxbx.exe --data-root path/to/unlocked-copy --controller tools/soul_calibur_quick_practice.controller.toml --env CXBX_KEYBOARD_PAD=1 --frame-profile --seconds 74 --shots 16 --visual-frame 1750 --visual-frame 2800 --visual-frame 3450
+uv run python tools/compare_runs.py path/to/before path/to/after --frames 2650 3649 --max-slowdown 5
+```
+
+With `--frames`, the timing section uses individual Vulkan intervals in
+the inclusive range. FPS divides the interval count by total wall time.
+The optional slowdown budget checks the median and 95th percentile and
+requires at least 384 intervals on the same host. A gap in the range,
+a reset or a malformed record invalidates the measurement. Other checks
+still cover the whole run. An animation shift can trigger a visual
+difference even when timing improves. Review the saved frames and verify
+the scene before interpreting the numbers.
+
+For an attack check, use the [combo recording](../../tools/soul_calibur_combo.controller.toml)
+in the same command with `--seconds 128` and capture frames 5,630 and
+5,650 instead. It appends 14 transitions after the idle benchmark.
+Check the on-screen total in Attack Data. The verified run showed 23
+damage at frame 5,630 and 49 at 5,650. This requires visual review.
+
+When a run samples multiple screenshots, open `shots.html` in the
+dashboard's Evidence column to review them in order. The timestamps
+measure time since launch. Open an image at full size to check fighter
+visibility, effects and on-screen results. A missing sample reduces
+the number of available images. A screenshot cannot establish what
+happened between samples.
 
 ```powershell
 uv run python tools/compatibility.py path/to/plan.toml --exe path/to/before/cxbx.exe --dry-run
@@ -340,6 +450,116 @@ drive. These counts include metadata. Verify the save contents after reload
 before claiming that saving works. With HLE draw logging enabled, follow
 **Inspect draws** to the first refused draw, review hint or captured texture
 when available. See [Inspect an HLE frame](diagnose-title.md#inspect-an-hle-frame).
+
+## Group failures across games
+
+Pass one or more saved batches to the offline report. Replace the example
+paths with local ones. Capture with `--dashboard` or `--diagnose` for file,
+kernel and draw evidence.
+
+```powershell
+uv run python tools/triage_batch.py first/batch.json second/batch.json
+uv run python tools/triage_batch.py first/batch.json second/batch.json --json
+```
+
+Look first for a signal shared by several titles. A signal seen on successful
+runs too may be routine, such as an optional file open. The same exception
+code can have several causes. Follow the example summary and compare the
+image and fault location. The JSON includes the last checkpoint, first
+missing checkpoint, input replay issue and file observations when available.
+
+The report groups repeated attempts by scenario, executable hashes, host
+and recorded settings. Use the [short Shadow plan](../../tools/shadow_startup.example.toml)
+with `--swap-input --dashboard` to investigate flaky startup separately
+from the longer Westopolis run. Keep both successes and failures. The
+command returns 0 for a readable report and 2 for invalid evidence. Use the
+batch runner's exit code for regression checks.
+
+## Check an ordered sequence of scenes
+
+Inspect the saved presenter images and choose stable details in a menu or HUD.
+For example, sample two pixels from a reviewed frame. Coordinates start at
+the top left. The tool reads the verified BMP and prints a TOML sample list.
+
+```powershell
+uv run python tools/check_scenes.py path/to/run --sample 2 --point 32 240 --point 320 240
+uv run python tools/check_scenes.py tools/clear_mask.reference.toml path/to/run
+```
+
+Set `scene_checks` in a scenario to the reference file relative to the plan.
+Include the matching `title_id` and request `visual_frames` in each inclusive
+frame interval. Each `[[scene]]` needs a unique name and one or more
+`[x, y, 0xRRGGBB]` samples. All samples must match on the same present,
+within the optional per-channel `delta` (default 0). The next scene must
+match a later present. Standalone exit codes are 0 for a match, 1 for a
+sampled difference and 2 for missing or invalid evidence. The integrated
+check also retains the ordinary controller, checkpoint and capture checks.
+
+For the [Underground reference](../../tools/nfs_underground.reference.toml),
+copy that file beside your local [game plan](../../tools/game_regression.example.toml).
+In the Underground scenario set `scene_checks = "nfs_underground.reference.toml"`
+and replace the visual frame selection with the following line.
+
+```toml
+visual_frames = [1500, 1550, 1600, 1650, 1700, 1750, 1800, 1850, 1900, 1950, 2000, 2050, 2100, 2150, 2200, 2250, 2300, 2400, 2600, 2800, 2900, 3000, 3200, 3400, 3600]
+```
+
+Check the automatic transmission option and then the race HUD. The edge
+of the rotating map arrow changed with steering, so this reference samples
+its interior. Recheck new samples on an independent run. A static HUD can
+remain visible when the car has stopped.
+
+For [Soul Calibur 2](../../tools/soul_calibur_menu.reference.toml), use
+`scene_checks = "soul_calibur_menu.reference.toml"` beside a local copy of
+the reference. Sample every 300 presents from 1,500 to 6,300 on a long
+enough run. A match confirms the Mode Select heading and button labels.
+Require a separate checkpoint for a fight or a stage transition.
+
+## Compare a clear with Xbox hardware
+
+Build the guest probes with the [suite toolchain](../../tests/suite/README.md).
+Replace the launcher path in these commands with the build under test.
+
+```powershell
+uv run python tools/xtest/xtest.py build nv2a_clear_mask save_reload
+uv run python tools/compatibility.py tools/clear_mask.example.toml --exe path/to/cxbx.exe --dashboard
+```
+
+The [reference](../../tools/clear_mask.reference.toml) records five interior
+RGB samples from a pinned [Xbox hardware capture](https://github.com/abaire/nxdk_pgraph_tests_golden_results/blob/91ff0b66d25e571989e6ef43ada23cb128653aec/results/Clear/C00000000_Depth_n.png).
+The [original test](https://github.com/abaire/nxdk_pgraph_tests/blob/main/src/tests/clear_tests.cpp)
+draws geometry and clears color, depth and stencil. Our probe checks only
+the shared color operation with fragment color writes disabled. It adds
+a border to catch an incorrect clear rectangle. The samples exclude the
+border, alpha and hardware text overlay. No download is required.
+
+## Verify a save across two launches
+
+```powershell
+uv run python tools/save_reload.py tools/save_reload.example.toml --exe path/to/cxbx.exe
+```
+
+The [paired plan](../../tools/save_reload.example.toml) runs the same XBE once
+as `save` and once as `reload`. The two launches share a new private data
+directory. A failed save stops the pair. Inspect `persistence.json` and
+the two batch reports. The runner requires matching binaries, both sets of
+checkpoints and a confirmed read of a file written on the user data drive.
+It ignores save metadata, icons and reads after a write during reload.
+Exit 1 indicates a failed scenario and 2 indicates incomplete evidence or
+a runner error. The directory retains the private data for diagnosis.
+
+The [Soul Calibur 2 save and reload plan](../../tools/soul_calibur_save_reload.example.toml)
+uses the opening controller sequence to create a save. Set both XBE
+paths to the same copy of the game. The second launch starts with that
+data. Check `bytes_by_path` for both `sc2_0.dat` and `sc2_1.dat`.
+Each transfer should cover 16,384 bytes. The level 2 file trace can
+wait up to two seconds on a pending operation's file handle to observe
+completion, so keep it off during timing comparisons.
+
+For a game, supply separate controller routes and a reload checkpoint that
+distinguishes the restored value from a default profile. A scene reference
+can verify the changed display. The probe verifies an exact four-byte value.
+File traffic alone cannot prove restoration of a career or campaign.
 
 ## Check changes before committing
 
