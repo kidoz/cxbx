@@ -153,7 +153,8 @@ Linux builds cover guest thread state, dispatcher waits, synchronization handles
 virtual memory, kernel stacks, memory-range checks, audio and video conversion,
 software playback buffers, voice settings, notification timing, stream
 lifetimes, device requests, exception reporting, guest storage, launcher
-preferences, controller input, USB reports and NV2A presentation. Use a host with
+preferences, controller input, USB reports, loopback sockets, AC97 DMA,
+PCI, NV2A state, shader translation and presentation. Use a host with
 4 KiB pages, C and C++20 compilers, Meson 1.11 or newer, and Ninja.
 The full emulator runs on Windows x86. Linux also has an experimental
 runner for small Xbox kernel probes.
@@ -175,7 +176,8 @@ The Windows emulator continues to use XInput.
 
 Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
 On x86-64 Linux, GNU binutils and Python 3 build and run the included
-[self-checking XBE](tests/portable/storage.s).
+[self-checking XBEs](tests/portable). They cover storage, scanout, thread
+startup, TLS, exceptions, clocks, memory mappings and device transfers.
 
 ```sh
 meson setup build-guest -Dportable_guest=enabled
@@ -186,8 +188,18 @@ build-guest/src/cxbx/cxbx-portable build-guest/tests/portable/storage.xbe \
 
 Each run should print `PASS portable storage and scanout`. The `--repeat`
 flag runs the guest twice in one process. With SDL3 available, `--window`
-also displays the guest framebuffer during execution. Headless output works
-without SDL3. Use trusted probes and a dedicated data directory. The
+displays the guest framebuffer and `--audio` plays AC97 PCM output. Set
+`SDL_RENDER_DRIVER=vulkan` to request Vulkan presentation. Headless frame
+and raw stereo capture work without SDL3. To exercise the controller and
+audio paths with known input, run
+
+```sh
+CXBX_USB_CONNECT=1 CXBX_INPUT_STATE=0x34,42 \
+    build-guest/src/cxbx/cxbx-portable build-guest/tests/portable/devices.xbe \
+    --data build-guest/title-data --pcm build-guest/samples.raw --repeat
+```
+
+Use trusted probes and a dedicated data directory. The
 [runner limits](docs/explanation/portability.md#experimental-linux-guest-execution)
 exclude general game startup.
 
