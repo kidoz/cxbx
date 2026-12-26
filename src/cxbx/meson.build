@@ -225,6 +225,7 @@ cxbx_core = static_library(
     cxbx_krnl_inc,
   ],
   cpp_args : [
+    '-fstack-protector-strong',
     '-DXBOXKRNL_NO_EXTERN_C',
     '-Wno-c++11-narrowing',
   ],
@@ -405,6 +406,7 @@ cxbx_disc = static_library(
   'cxbx_disc',
   '../xiso/xiso_reader.cpp',
   'src/platform/win32/disc_image.cpp',
+  cpp_args : ['-fstack-protector-strong'],
   include_directories : include_directories('../xiso', '../../include/common'),
 )
 cxbx_disc_dep = declare_dependency(link_with : cxbx_disc,
@@ -554,6 +556,7 @@ cxbx_launcher_service = static_library(
     cxbx_core_dep,
   ],
   cpp_args : [
+    '-fstack-protector-strong',
     '-DXBOXKRNL_NO_EXTERN_C',
     '-Wno-c++11-narrowing',
   ],
@@ -578,7 +581,7 @@ cxbx_frontend_nodalkit = static_library(
   'src/frontend/nodalkit/launcher_ui.cpp',
   dependencies : nodalkit_dep,
   override_options : ['cpp_std=c++23'],
-  cpp_args : ['-DWIN32_LEAN_AND_MEAN', '-DNOMINMAX',
+  cpp_args : ['-fstack-protector-strong', '-DWIN32_LEAN_AND_MEAN', '-DNOMINMAX',
               '-DCXBX_VERSION="@0@"'.format(meson.project_version())],
 )
 cxbx_frontend_nodalkit_dep = declare_dependency(
@@ -821,7 +824,7 @@ cxbx_launcher = executable(
   dependencies : [cxbx_launcher_service_dep, cxbx_frontend_nodalkit_dep,
     cxbx_platform_win32_dep.partial_dependency(includes : true, compile_args : true),
     cxbx_core_dep.partial_dependency(includes : true)],
-  cpp_args : ['-DXBOXKRNL_NO_EXTERN_C', '-Wno-c++11-narrowing'],
+  cpp_args : ['-fstack-protector-strong', '-DXBOXKRNL_NO_EXTERN_C', '-Wno-c++11-narrowing'],
   link_with : [
     cxbx_runtime,
   ],

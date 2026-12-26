@@ -114,8 +114,15 @@ struct XBCtrlObjectCfg
 // ******************************************************************
 // * class: XBController
 // ******************************************************************
-class XBController : public Error
+struct XBControllerSettings
 {
+    char m_DeviceName[XBCTRL_MAX_DEVICES][260]{};
+    XBCtrlObjectCfg m_ObjectConfig[XBCTRL_OBJECT_COUNT]{};
+};
+
+class XBController : public Error, private XBControllerSettings
+{
+    friend class EmuShared;
   public:
     // ******************************************************************
     // * Initialization
@@ -187,16 +194,6 @@ class XBController : public Error
     // ******************************************************************
     friend BOOL CALLBACK WrapEnumGameCtrlCallback(XTL::LPCDIDEVICEINSTANCE lpddi, LPVOID pvRef);
     friend BOOL CALLBACK WrapEnumObjectsCallback(XTL::LPCDIDEVICEOBJECTINSTANCE lpddoi, LPVOID pvRef);
-
-    // ******************************************************************
-    // * Device Names
-    // ******************************************************************
-    char m_DeviceName[XBCTRL_MAX_DEVICES][260];
-
-    // ******************************************************************
-    // * Object Configuration
-    // ******************************************************************
-    XBCtrlObjectCfg m_ObjectConfig[XBCTRL_OBJECT_COUNT];
 
     // ******************************************************************
     // * DirectInput

@@ -12412,10 +12412,20 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
     // * create thread, using our special proxy technique
     // ******************************************************************
     {
-        DWORD dwThreadId;
-
-        // PCSTProxy is responsible for cleaning up this pointer
-        ::PCSTProxyParam* iPCSTProxyParam = new ::PCSTProxyParam();
+        if(!EmuIsWritableMemoryRange(ThreadHandle, sizeof(*ThreadHandle)) ||
+           (ThreadId != nullptr && !EmuIsWritableMemoryRange(ThreadId, sizeof(*ThreadId))))
+        {
+            EmuSwapFS();
+            return EmuStatusAccessViolation;
+        }
+        DWORD dwThreadId = 0;
+        // PCSTProxy owns the parameters only after creation succeeds.
+        auto* iPCSTProxyParam = new(std::nothrow) ::PCSTProxyParam();
+        if(!iPCSTProxyParam)
+        {
+            EmuSwapFS();
+            return EmuStatusInsufficientResources;
+        }
 
         iPCSTProxyParam->StartContext1 = StartContext1;
         iPCSTProxyParam->StartContext2 = StartContext2;

@@ -61,7 +61,9 @@ class Error
     // ******************************************************************
     // * Protected constructor so this class must be inherited from
     // ******************************************************************
-    Error() : m_szError(0), m_bFatal(false) {}
+    Error() : m_bFatal(false), m_szError(nullptr) {}
+    Error(const Error&) = delete;
+    Error& operator=(const Error&) = delete;
 
     // ******************************************************************
     // * Protected deconstructor

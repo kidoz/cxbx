@@ -189,8 +189,12 @@ CXBXKRNL_API void EmuShared::Cleanup()
 // ******************************************************************
 CXBXKRNL_API EmuShared::EmuShared()
 {
-    m_XBController.Load("Software\\cxbx\\XBController");
-    m_XBVideo.Load("Software\\cxbx\\XBVideo");
+    XBController ctrl;
+    ctrl.Load("Software\\cxbx\\XBController");
+    SetXBController(&ctrl);
+    XBVideo video;
+    video.Load("Software\\cxbx\\XBVideo");
+    SetXBVideo(&video);
     m_ContiguousWindowBase = 0;
     m_ContiguousWindowSize = 0;
 }
@@ -200,6 +204,10 @@ CXBXKRNL_API EmuShared::EmuShared()
 // ******************************************************************
 CXBXKRNL_API EmuShared::~EmuShared()
 {
-    m_XBController.Save("Software\\cxbx\\XBController");
-    m_XBVideo.Save("Software\\cxbx\\XBVideo");
+    XBController ctrl;
+    GetXBController(&ctrl);
+    ctrl.Save("Software\\cxbx\\XBController");
+    XBVideo video;
+    GetXBVideo(&video);
+    video.Save("Software\\cxbx\\XBVideo");
 }

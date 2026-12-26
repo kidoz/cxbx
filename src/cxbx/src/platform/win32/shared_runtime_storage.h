@@ -39,6 +39,7 @@
 #include "xbox_video.h"
 
 #include <memory.h>
+#include <type_traits>
 
 // ******************************************************************
 // * EmuShared : Shared memory
@@ -75,13 +76,13 @@ class EmuShared : public Mutex
     CXBXKRNL_API void GetXBVideo(XBVideo* video)
     {
         Lock();
-        memcpy(video, &m_XBVideo, sizeof(XBVideo));
+        static_cast<XBVideoSettings&>(*video) = m_XBVideo;
         Unlock();
     }
     CXBXKRNL_API void SetXBVideo(const XBVideo* video)
     {
         Lock();
-        memcpy(&m_XBVideo, video, sizeof(XBVideo));
+        m_XBVideo = static_cast<const XBVideoSettings&>(*video);
         Unlock();
     }
 
@@ -91,13 +92,13 @@ class EmuShared : public Mutex
     CXBXKRNL_API void GetXBController(XBController* ctrl)
     {
         Lock();
-        memcpy(ctrl, &m_XBController, sizeof(XBController));
+        static_cast<XBControllerSettings&>(*ctrl) = m_XBController;
         Unlock();
     }
     CXBXKRNL_API void SetXBController(const XBController* ctrl)
     {
         Lock();
-        memcpy(&m_XBController, ctrl, sizeof(XBController));
+        m_XBController = static_cast<const XBControllerSettings&>(*ctrl);
         Unlock();
     }
 
@@ -108,8 +109,10 @@ class EmuShared : public Mutex
     void PrepareLaunch(EmuShared& configuration, const char* path, const char* dataRoot,
                        ULONG base, ULONG size, const char* disc)
     {
-        configuration.GetXBController(&m_XBController);
-        configuration.GetXBVideo(&m_XBVideo);
+        configuration.Lock();
+        m_XBController = configuration.m_XBController;
+        m_XBVideo = configuration.m_XBVideo;
+        configuration.Unlock();
         strcpy_s(m_XbePath, path);
         strcpy_s(m_DataRoot, dataRoot);
         strcpy_s(m_DiscPath, disc);
@@ -136,7 +139,7 @@ class EmuShared : public Mutex
     CXBXKRNL_API void SetXbePath(const char* path)
     {
         Lock();
-        strcpy(m_XbePath, path);
+        strcpy_s(m_XbePath, path);
         Unlock();
     }
 
@@ -162,8 +165,10 @@ class EmuShared : public Mutex
     // ******************************************************************
     // * Shared configuration
     // ******************************************************************
-    XBController m_XBController;
-    XBVideo m_XBVideo;
+    static_assert(std::is_trivially_copyable_v<XBControllerSettings>);
+    XBControllerSettings m_XBController;
+    static_assert(std::is_trivially_copyable_v<XBVideoSettings>);
+    XBVideoSettings m_XBVideo;
     char m_XbePath[260]{};
     char m_DataRoot[260]{};
     // Largest free span below the 64 MiB Xbox RAM line that the launcher

@@ -5956,7 +5956,7 @@ static bool EmuD3DPerfMarkersActive(void)
         g_D3DPerfMarkersEnabled = 0;
         if(getenv("CXBX_D3D_PERF_MARKERS") != NULL)
         {
-            const HMODULE d3d9 = LoadLibraryA("d3d9.dll");
+            const HMODULE d3d9 = LoadLibraryExA("d3d9.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             if(d3d9 != NULL)
             {
                 g_pfnD3DPerfBeginEvent = reinterpret_cast<EmuD3DPerfBeginEventProc>(

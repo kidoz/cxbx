@@ -950,6 +950,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         // ******************************************************************
         // * locate section containing kernel thunk table
         // ******************************************************************
+        bool foundTable = false;
         for(uint32 v = 0; v < XbeSectionCount; v++)
         {
             const uint32 imag_base = m_OptionalHeader.m_image_base;
@@ -1003,9 +1004,15 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
                     return;
                 }
 
+                foundTable = true;
                 printf("OK\n");
                 break;
             }
+        }
+        if(!foundTable)
+        {
+            SetError("XBE kernel thunk table is outside the image sections.", true);
+            return;
         }
     }
 

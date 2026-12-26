@@ -8,6 +8,9 @@
 #include <chrono>
 #include "core/xbe.h"
 #include "shared_runtime_state.h"
+#include "shared_controller_config.h"
+#include "xbox_controller.h"
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -387,6 +390,19 @@ int main(int argc, char** argv)
         cxbx::platform::DisableSharedRuntimePersist();
         require(argc == 2, "temporary test directory required");
         std::string root = std::string(argv[1]) + "\\";
+        struct TestController : XBController
+        {
+            using Error::SetError;
+        };
+        {
+            TestController original;
+            original.SetError(std::string(500, 'x').c_str(), false);
+            require(strlen(original.GetError()) == 255, "terminated controller error");
+            cxbx::platform::SetSharedControllerConfig(original);
+            XBController copy;
+            cxbx::platform::GetSharedControllerConfig(copy);
+            require(!copy.GetError(), "controller diagnostics leaked into settings");
+        }
         check_guest_job();
         check_guest_ownership(root);
         check_disc(root);
@@ -568,6 +584,34 @@ int main(int argc, char** argv)
             auto image = fixture_image();
             image_section(image).dwVirtualSize = 0x20000000u;
             expect_convert_rejected("huge_section.xbe", image);
+        }
+        {
+            auto image = fixture_image();
+            auto& header = image_header(image);
+            header.dwTLSAddr = header.dwBaseAddr + 0x600;
+            Xbe::TLS tls{};
+            tls.dwDataStartAddr = header.dwBaseAddr + 0x100;
+            tls.dwDataEndAddr = tls.dwDataStartAddr + 0x200;
+            memcpy(image.data() + 0x600, &tls, sizeof(tls));
+            std::fill(image.begin() + sizeof(header), image.begin() + 0x200, char{ 0x5a });
+            write_image(root + "split.xbe", image);
+            session.close();
+            session.open(root + "split.xbe");
+            session.export_exe(root + "split.exe");
+            session.close();
+            const auto pe = read(root + "split.exe");
+            // The prolog stores a copy of the complete header, then the
+            // debug filename and the TLS directory followed by the template.
+            const auto start = std::search(pe.begin(), pe.end(), image.begin(), image.begin() + sizeof(header));
+            const auto offset = header.dwSizeofHeaders + 260 + sizeof(tls);
+            require(static_cast<size_t>(pe.end() - start) >= offset + 0x200 &&
+                        std::equal(image.begin() + 0x100, image.begin() + 0x300, start + offset),
+                    "exported TLS bytes differ across the header boundary");
+        }
+        {
+            auto image = fixture_image();
+            image_header(image).dwKernelImageThunkAddr = 0x12000u ^ XOR_KT_RETAIL;
+            expect_convert_rejected("missing_thunk.xbe", image);
         }
         {
             // A kernel thunk word naming an ordinal past the thunk table must

@@ -87,7 +87,7 @@ bool InitializeUnlocked()
 
     for(const char* dllName : DllNames)
     {
-        HMODULE module = LoadLibraryA(dllName);
+        HMODULE module = LoadLibraryExA(dllName, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(module == nullptr)
         {
             continue;

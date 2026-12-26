@@ -1770,9 +1770,13 @@ bool Xbe::ReadVirtualBytes(uint32 x_dwVirtualAddress, uint08* x_Destination,
     {
         if(Current >= m_Header.dwBaseAddr && Current < HeadersEnd)
         {
-            const std::uint64_t Take =
-                (HeadersEnd - Current) < Remaining ? (HeadersEnd - Current) : Remaining;
             const std::uint64_t Offset = Current - m_Header.dwBaseAddr;
+            // Each copy must stay within one of the two backing allocations.
+            std::uint64_t Take = (HeadersEnd - Current) < Remaining ? (HeadersEnd - Current) : Remaining;
+            if(Offset < sizeof(m_Header) && Take > sizeof(m_Header) - Offset)
+            {
+                Take = sizeof(m_Header) - Offset;
+            }
             const uint08* Source = 0;
             if(Offset < sizeof(m_Header))
             {

@@ -41,8 +41,18 @@
 // ******************************************************************
 // * class: XBVideo
 // ******************************************************************
-class XBVideo : public Error
+struct XBVideoSettings
 {
+    char m_szVideoResolution[100]{};
+    DWORD m_dwDisplayAdapter{};
+    DWORD m_dwDirect3DDevice{};
+    BOOL m_bFullscreen{};
+    BOOL m_bVSync{};
+};
+
+class XBVideo : public Error, private XBVideoSettings
+{
+    friend class EmuShared;
   public:
     // ******************************************************************
     // * Initialization
@@ -71,7 +81,7 @@ class XBVideo : public Error
     // ******************************************************************
     // * SetVideoResolution
     // ******************************************************************
-    void SetVideoResolution(const char* szBuffer) { strcpy(m_szVideoResolution, szBuffer); }
+    void SetVideoResolution(const char* szBuffer) { strcpy_s(m_szVideoResolution, szBuffer); }
     const char* GetVideoResolution() { return m_szVideoResolution; }
 
     // ******************************************************************
@@ -85,16 +95,6 @@ class XBVideo : public Error
     // ******************************************************************
     void SetVSync(BOOL bVSync) { m_bVSync = bVSync; }
     BOOL GetVSync() { return m_bVSync; }
-
-  private:
-    // ******************************************************************
-    // * Configuration
-    // ******************************************************************
-    char m_szVideoResolution[100];
-    DWORD m_dwDisplayAdapter;
-    DWORD m_dwDirect3DDevice;
-    BOOL m_bFullscreen;
-    BOOL m_bVSync;
 };
 
 #endif

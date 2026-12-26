@@ -38,7 +38,7 @@
 // ******************************************************************
 // * func: XBVideo::XBVideo
 // ******************************************************************
-XBVideo::XBVideo() : m_bVSync(false), m_bFullscreen(false)
+XBVideo::XBVideo()
 {
     strcpy(m_szVideoResolution, "Automatic (Default)");
 }
@@ -59,33 +59,31 @@ void XBVideo::Load(const char* szRegistryKey)
     // * Load Configuration from Registry
     // ******************************************************************
     {
-        DWORD dwDisposition, dwType, dwSize;
         HKEY hKey;
-
-        if(RegCreateKeyEx(HKEY_CURRENT_USER, szRegistryKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE, NULL, &hKey, &dwDisposition) == ERROR_SUCCESS)
+        if(RegOpenKeyExA(HKEY_CURRENT_USER, szRegistryKey, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
         {
-            int v = 0;
-
-            dwType = REG_SZ;
-            dwSize = 100;
-            RegQueryValueEx(hKey, "VideoResolution", NULL, &dwType, (PBYTE)m_szVideoResolution, &dwSize);
-
-            dwType = REG_DWORD;
-            dwSize = sizeof(DWORD);
-            RegQueryValueEx(hKey, "DisplayAdapter", NULL, &dwType, (PBYTE)&m_dwDisplayAdapter, &dwSize);
-
-            dwType = REG_DWORD;
-            dwSize = sizeof(DWORD);
-            RegQueryValueEx(hKey, "Direct3DDevice", NULL, &dwType, (PBYTE)&m_dwDirect3DDevice, &dwSize);
-
-            dwType = REG_DWORD;
-            dwSize = sizeof(DWORD);
-            RegQueryValueEx(hKey, "Fullscreen", NULL, &dwType, (PBYTE)&m_bFullscreen, &dwSize);
-
-            dwType = REG_DWORD;
-            dwSize = sizeof(DWORD);
-            RegQueryValueEx(hKey, "VSync", NULL, &dwType, (PBYTE)&m_bVSync, &dwSize);
-
+            char resolution[sizeof(m_szVideoResolution)]{};
+            DWORD size = sizeof(resolution);
+            if(RegGetValueA(hKey, nullptr, "VideoResolution", RRF_RT_REG_SZ,
+                            nullptr, resolution, &size) == ERROR_SUCCESS && resolution[0])
+            {
+                SetVideoResolution(resolution);
+            }
+            const auto number = [hKey](const char* name) -> DWORD
+            {
+                DWORD value = 0;
+                DWORD bytes = sizeof(value);
+                if(RegGetValueA(hKey, nullptr, name, RRF_RT_REG_DWORD, nullptr, &value, &bytes) != ERROR_SUCCESS ||
+                   bytes != sizeof(value))
+                {
+                    return 0;
+                }
+                return value;
+            };
+            m_dwDisplayAdapter = number("DisplayAdapter");
+            m_dwDirect3DDevice = number("Direct3DDevice");
+            m_bFullscreen = number("Fullscreen") == 1;
+            m_bVSync = number("VSync") == 1;
             RegCloseKey(hKey);
         }
     }
@@ -108,7 +106,7 @@ void XBVideo::Save(const char* szRegistryKey)
             int v = 0;
 
             dwType = REG_SZ;
-            dwSize = 100;
+            dwSize = static_cast<DWORD>(strlen(m_szVideoResolution) + 1);
             RegSetValueEx(hKey, "VideoResolution", 0, dwType, (PBYTE)m_szVideoResolution, dwSize);
 
             dwType = REG_DWORD;
