@@ -91,6 +91,7 @@ namespace xboxkrnl
 #include "hw/nv2a_inline_strips.h"
 #include "shared_runtime_state.h"
 #include "detached_thread.h"
+#include "exception_report.h"
 #include "../../platform/win32/disc_image.h"
 
 // ******************************************************************
@@ -12587,18 +12588,32 @@ static bool EmuSehReadNextLink(void* /*Context*/, std::uint32_t Record,
     return true;
 }
 
-// Nested-fault guard for the vectored dump: a fault while dumping (bad
-// pointer chain, unreadable stack) must not cascade into a second full dump
-// and take down the process before the original dump finishes.
-static volatile LONG g_VectoredDumpDepth = 0;
+enum class ReportResult
+{
+    Suppressed,
+    Recovered,
+    Reported,
+};
 
-// Repeat collapser: once a title reaches its render loop, a recoverable
-// exception at one site (e.g. d3d8's internal per-frame D3DERR throw) fires
-// thousands of times; after a few full dumps of the same (code, EIP) pair,
-// collapse further repeats to one line each.
-static ULONG g_VectoredLastCode = 0;
-static ULONG g_VectoredLastEip = 0;
-static volatile LONG g_VectoredRepeatCount = 0;
+static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e);
+
+// Keep the scope separate from the SEH probes in the dump. In particular,
+// recovery must release the recursion guard before returning to guest FS.
+static ReportResult EmuReportVectoredException(LPEXCEPTION_POINTERS e)
+{
+    const cxbx::runtime::ExceptionReport report(e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+    if(!report.Suppressed())
+        return EmuDumpVectoredException(e) ? ReportResult::Recovered : ReportResult::Reported;
+
+    if(report.Nested())
+        printf("Emu (0x%lX): nested exception [0x%.08lX]@0x%.08lX during vectored dump -- suppressed.\n",
+               GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+    else
+        printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX repeat x%u -- dump suppressed.\n",
+               GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip, report.Count());
+    fflush(stdout);
+    return ReportResult::Suppressed;
+}
 
 // A stack probe reaches the guard page immediately below StackLimit before
 // Windows updates the TIB. Our first-chance handler must resume that access
@@ -13033,39 +13048,42 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 
-    if(InterlockedIncrement(&g_VectoredDumpDepth) > 1)
+    const ReportResult report = EmuReportVectoredException(e);
+    if(report != ReportResult::Reported)
     {
-        InterlockedDecrement(&g_VectoredDumpDepth);
-        printf("Emu (0x%lX): nested exception [0x%.08lX]@0x%.08lX during vectored dump -- suppressed.\n",
-               GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
-        fflush(stdout);
         if(WasXboxFS)
             EmuSwapFS();
-        return EXCEPTION_CONTINUE_SEARCH;
+        return report == ReportResult::Recovered ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
     }
 
-    if(e->ExceptionRecord->ExceptionCode == g_VectoredLastCode &&
-       (ULONG)e->ContextRecord->Eip == g_VectoredLastEip)
+    // Survive a worker thread's unrecoverable fault (opt-in): a fault in HLE
+    // code mid-guest-call does not reliably unwind to the PCSTProxy __except
+    // (the SEH chain / FS state at the fault is unreliable), so terminating in
+    // EmuException is not enough. Redirect the faulting thread's execution to a
+    // clean ExitThread instead -- an unrelated subsystem crash (e.g. a DSOUND
+    // mixer thread, or a partial-HLE resource helper) then loses only its own
+    // thread rather than tearing down a title reaching its render loop. The
+    // FS role was re-anchored to the faulting EIP at entry, so ExitThread runs
+    // in the correct role.
+    if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
+       getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
     {
-        if(InterlockedIncrement(&g_VectoredRepeatCount) > 3)
-        {
-            printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX repeat x%ld -- dump suppressed.\n",
-                   GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip,
-                   g_VectoredRepeatCount);
-            fflush(stdout);
-            InterlockedDecrement(&g_VectoredDumpDepth);
-            if(WasXboxFS)
-                EmuSwapFS();
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
-    }
-    else
-    {
-        g_VectoredLastCode = e->ExceptionRecord->ExceptionCode;
-        g_VectoredLastEip = (ULONG)e->ContextRecord->Eip;
-        g_VectoredRepeatCount = 1;
+        extern void EmuThreadFaultExit();
+        printf("Emu (0x%lX): worker thread fault survived -- exiting this thread only.\n",
+               GetCurrentThreadId());
+        fflush(stdout);
+        e->ContextRecord->Eip = (ULONG)(uintptr_t)&EmuThreadFaultExit;
+        return EXCEPTION_CONTINUE_EXECUTION;
     }
 
+    if(WasXboxFS)
+        EmuSwapFS();
+
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
+{
     printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX\n",
            GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
     printf("Emu (0x%lX): Vectored ESP=0x%.08lX EBP=0x%.08lX\n",
@@ -13281,9 +13299,7 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
             e->ContextRecord->Eip = ResumeAddress;
             e->ContextRecord->Esp = ResumeEsp;
             e->ContextRecord->Eax = 0; // callback "returned" 0/void
-            if(WasXboxFS)
-                EmuSwapFS();
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return true;
         }
 
         printf("Emu (0x%lX): Vectored EIP is near-null (0x%.08lX) -- guest called/jumped "
@@ -13407,33 +13423,7 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
     }
 
     fflush(stdout);
-
-    InterlockedDecrement(&g_VectoredDumpDepth);
-
-    // Survive a worker thread's unrecoverable fault (opt-in): a fault in HLE
-    // code mid-guest-call does not reliably unwind to the PCSTProxy __except
-    // (the SEH chain / FS state at the fault is unreliable), so terminating in
-    // EmuException is not enough. Redirect the faulting thread's execution to a
-    // clean ExitThread instead -- an unrelated subsystem crash (e.g. a DSOUND
-    // mixer thread, or a partial-HLE resource helper) then loses only its own
-    // thread rather than tearing down a title reaching its render loop. The
-    // FS role was re-anchored to the faulting EIP at entry, so ExitThread runs
-    // in the correct role.
-    if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
-       getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
-    {
-        extern void EmuThreadFaultExit();
-        printf("Emu (0x%lX): worker thread fault survived -- exiting this thread only.\n",
-               GetCurrentThreadId());
-        fflush(stdout);
-        e->ContextRecord->Eip = (ULONG)(uintptr_t)&EmuThreadFaultExit;
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(WasXboxFS)
-        EmuSwapFS();
-
-    return EXCEPTION_CONTINUE_SEARCH;
+    return false;
 }
 
 // Redirect target for a survived worker-thread fault: end the thread cleanly.

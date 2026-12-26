@@ -82,6 +82,16 @@ else
   test('host-guest-drives', import('python').find_installation(), args : guest_drives_args)
 endif
 
+host_exception_report_test = executable('host_exception_report_test',
+  'exception_report.cpp',
+  include_directories : include_directories('../../src/cxbx/src/hle/runtime'),
+  install : false)
+if build_host_asan
+  test('host-exception-report', host_exception_report_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+else
+  test('host-exception-report', host_exception_report_test)
+endif
+
 host_guest_thread_state_test = executable('host_guest_thread_state_test',
   'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
