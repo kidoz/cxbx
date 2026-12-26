@@ -1,7 +1,7 @@
 // Host coverage for the vectored exception handler's SEH chain repair: the
 // walk that decides which records of the inherited chain are dead and where
 // the handler's own frame must link instead.
-#include "seh_chain_policy.h"
+#include "win32/cxbxkrnl/seh_chain_policy.h"
 
 #include <cstdint>
 #include <cstdio>

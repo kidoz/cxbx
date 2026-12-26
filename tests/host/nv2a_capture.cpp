@@ -8,29 +8,20 @@
 #include <string>
 #include <vector>
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "launch_files.h"
+#include <filesystem>
 
 namespace
 {
-
-class RemoveFileOnExit final
+struct Directory
 {
-  public:
-    explicit RemoveFileOnExit(const char* path) noexcept : path_(path)
+    std::filesystem::path path = cxbx::frontend::CreateLaunchDirectory(std::filesystem::temp_directory_path(), 74);
+    ~Directory()
     {
+        std::error_code error;
+        std::filesystem::remove(path / "capture.bin", error);
+        std::filesystem::remove(path, error);
     }
-
-    ~RemoveFileOnExit()
-    {
-        std::remove(path_);
-    }
-
-    RemoveFileOnExit(const RemoveFileOnExit&) = delete;
-    RemoveFileOnExit& operator=(const RemoveFileOnExit&) = delete;
-
-  private:
-    const char* path_;
 };
 
 std::uint32_t ReadU32(const std::vector<unsigned char>& bytes,
@@ -107,27 +98,17 @@ int RunCaptureTest(const char* path)
 
 int main() noexcept
 {
-    std::array<char, MAX_PATH> temporaryDirectory{};
-    const DWORD directoryLength = GetTempPathA(
-        static_cast<DWORD>(temporaryDirectory.size()), temporaryDirectory.data());
-    if(directoryLength == 0 || directoryLength >= temporaryDirectory.size())
-    {
-        std::fputs("could not resolve the temporary directory\n", stderr);
-        return 1;
-    }
-
-    std::array<char, MAX_PATH> path{};
-    if(GetTempFileNameA(temporaryDirectory.data(), "cxn", 0, path.data()) == 0)
-    {
-        std::fputs("could not create a unique capture path\n", stderr);
-        return 1;
-    }
-
-    int result = 1;
     try
     {
-        const RemoveFileOnExit cleanup(path.data());
-        result = RunCaptureTest(path.data());
+        const Directory dir;
+        const auto path = dir.path / "capture.bin";
+        const int result = RunCaptureTest(path.string().c_str());
+        if(!std::filesystem::remove(path))
+        {
+            std::fputs("capture test did not remove its temporary file\n", stderr);
+            return 1;
+        }
+        return result;
     }
     catch(const std::exception& exception)
     {
@@ -139,10 +120,5 @@ int main() noexcept
         std::fputs("capture test raised an unknown exception\n", stderr);
     }
 
-    if(GetFileAttributesA(path.data()) != INVALID_FILE_ATTRIBUTES)
-    {
-        std::fputs("capture test did not remove its temporary file\n", stderr);
-        return 1;
-    }
-    return result;
+    return 1;
 }

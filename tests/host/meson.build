@@ -5,9 +5,58 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-console-hardware-info' : executable('host_console_hardware_info_test', 'console_hardware_info.cpp',
+    dependencies : cxbx_pci_dep),
+  'host-xbe-logo' : executable('host_xbe_logo_test', 'xbe_logo.cpp',
+    include_directories : include_directories('../../src/cxbx/src/core')),
+  'host-seh-chain-policy' : executable('host_seh_chain_policy_test', 'seh_chain_policy.cpp',
+    include_directories : cxbx_public_inc),
+  'host-d3d-present' : executable('host_d3d_present_test', 'd3d_present.cpp',
+    include_directories : cxbx_public_inc),
+  'host-d3d-push-buffer' : executable('host_d3d_push_buffer_test', 'd3d_push_buffer.cpp',
+    include_directories : cxbx_public_inc),
+  'host-nv2a-raster' : executable('host_nv2a_raster_test', 'nv2a_raster.cpp',
+    include_directories : cxbx_public_inc),
+  'host-nv2a-capture' : executable('host_nv2a_capture_test', 'nv2a_capture.cpp',
+    dependencies : [cxbx_nv2a_capture_dep, cxbx_launch_files_dep]),
+  'host-psh-translate' : executable('host_psh_translate_test', 'psh_translate.cpp',
+    include_directories : cxbx_public_inc),
+  'host-vsh-recompiler' : executable('host_vsh_recompiler_test', 'vsh_recompiler.cpp',
+    dependencies : cxbx_vsh_host_dep),
+  'host-vsh-shader-creation' : executable('host_vsh_shader_creation_test', 'vsh_shader_creation.cpp',
+    dependencies : cxbx_vsh_host_dep),
+  'host-d3d-fixed-function' : executable('host_d3d_fixed_function_test', 'd3d_fixed_function.cpp',
+    include_directories : cxbx_public_inc),
   'host-sockets' : executable('host_sockets_test', 'sockets.cpp', dependencies : cxbx_sockets_dep),
+  'host-nvnet' : executable('host_nvnet_test', 'nvnet.cpp', include_directories : cxbx_public_inc),
   'host-ac97' : executable('host_ac97_test', 'ac97.cpp', include_directories : cxbx_public_inc,
     dependencies : thread_dep),
+  'host-nv2a-device-state' : executable('host_nv2a_device_state_test', 'nv2a_device_state.cpp',
+    dependencies : cxbx_nv2a_device_dep),
+  'host-nv2a-pfifo' : executable('host_nv2a_pfifo_test', 'nv2a_pfifo.cpp',
+    dependencies : cxbx_nv2a_pfifo_dep),
+  'host-nv2a-pgraph-surface' : executable('host_nv2a_pgraph_surface_test', 'nv2a_pgraph_surface.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-render-state' : executable('host_nv2a_pgraph_render_state_test', 'nv2a_pgraph_render_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-combiner-state' : executable('host_nv2a_pgraph_combiner_state_test', 'nv2a_pgraph_combiner_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-draw-state' : executable('host_nv2a_pgraph_draw_state_test', 'nv2a_pgraph_draw_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-vertex-submission-state' : executable('host_nv2a_pgraph_vertex_submission_state_test', 'nv2a_pgraph_vertex_submission_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-texture-state' : executable('host_nv2a_pgraph_texture_state_test', 'nv2a_pgraph_texture_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-vertex-state' : executable('host_nv2a_pgraph_vertex_state_test', 'nv2a_pgraph_vertex_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-transform-state' : executable('host_nv2a_pgraph_transform_state_test', 'nv2a_pgraph_transform_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-semaphore-state' : executable('host_nv2a_pgraph_semaphore_state_test', 'nv2a_pgraph_semaphore_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-nv2a-pgraph-flip-state' : executable('host_nv2a_pgraph_flip_state_test', 'nv2a_pgraph_flip_state.cpp',
+    dependencies : cxbx_nv2a_pgraph_state_dep),
+  'host-pci-config-space' : executable('host_pci_config_space_test', 'pci_config_space.cpp',
+    dependencies : cxbx_pci_dep, include_directories : kernel_inc),
   'host-portable-guest' : executable('host_portable_guest_test', 'portable_guest.cpp',
     dependencies : [cxbx_portable_guest_dep, cxbx_launch_files_dep]),
   'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
@@ -129,19 +178,7 @@ if not build_host_asan
 
 endif
 
-# The stale-record walk of the vectored exception handler's SEH chain
-# repair.
-host_seh_chain_policy_test = executable(
-  'host_seh_chain_policy_test',
-  'seh_chain_policy.cpp',
-  include_directories : cxbx_krnl_inc,
-  install : false,
-)
-
-if build_host_asan
-  test('host-seh-chain-policy', host_seh_chain_policy_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-seh-chain-policy', host_seh_chain_policy_test)
+if not build_host_asan
   host_image_alias_test = executable('host_image_alias_test',
     'image_alias.cpp', '../../src/cxbx/src/hle/kernel/image_alias.cpp',
     include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
@@ -172,115 +209,6 @@ else
   test('host-guest-thread-state', host_guest_thread_state_test)
 endif
 
-host_nv2a_device_state_test = executable(
-  'host_nv2a_device_state_test',
-  'nv2a_device_state.cpp',
-  dependencies : cxbx_nv2a_device_dep,
-  install : false,
-)
-
-host_nv2a_pfifo_test = executable(
-  'host_nv2a_pfifo_test',
-  'nv2a_pfifo.cpp',
-  dependencies : cxbx_nv2a_pfifo_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_surface_test = executable(
-  'host_nv2a_pgraph_surface_test',
-  'nv2a_pgraph_surface.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_render_state_test = executable(
-  'host_nv2a_pgraph_render_state_test',
-  'nv2a_pgraph_render_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_combiner_state_test = executable(
-  'host_nv2a_pgraph_combiner_state_test',
-  'nv2a_pgraph_combiner_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_draw_state_test = executable(
-  'host_nv2a_pgraph_draw_state_test',
-  'nv2a_pgraph_draw_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_vertex_submission_state_test = executable(
-  'host_nv2a_pgraph_vertex_submission_state_test',
-  'nv2a_pgraph_vertex_submission_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_texture_state_test = executable(
-  'host_nv2a_pgraph_texture_state_test',
-  'nv2a_pgraph_texture_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_vertex_state_test = executable(
-  'host_nv2a_pgraph_vertex_state_test',
-  'nv2a_pgraph_vertex_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_transform_state_test = executable(
-  'host_nv2a_pgraph_transform_state_test',
-  'nv2a_pgraph_transform_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_semaphore_state_test = executable(
-  'host_nv2a_pgraph_semaphore_state_test',
-  'nv2a_pgraph_semaphore_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-host_nv2a_pgraph_flip_state_test = executable(
-  'host_nv2a_pgraph_flip_state_test',
-  'nv2a_pgraph_flip_state.cpp',
-  dependencies : cxbx_nv2a_pgraph_state_dep,
-  install : false,
-)
-
-# The boot-time PCI configuration space behind HalReadWritePCISpace, and the
-# retail kernel's buffer transfer over it.
-host_pci_config_space_test = executable(
-  'host_pci_config_space_test',
-  'pci_config_space.cpp',
-  dependencies : cxbx_pci_dep,
-  include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
-  install : false,
-)
-
-host_xbe_logo_test = executable(
-  'host_xbe_logo_test',
-  'xbe_logo.cpp',
-  include_directories : include_directories('../../src/cxbx/src/core'),
-  install : false,
-)
-
-# What the kernel reports about the console through XboxHardwareInfo.
-host_console_hardware_info_test = executable(
-  'host_console_hardware_info_test',
-  'console_hardware_info.cpp',
-  dependencies : cxbx_pci_dep,
-  install : false,
-)
-
 # The D3D8 HLE's host-runtime-free device and resources: pure host code
 # with no guest runtime, no render backend and no d3d8.dll behind it.
 host_native_device_test = executable(
@@ -291,235 +219,6 @@ host_native_device_test = executable(
 )
 
 if build_host_asan
-  test(
-    'host-xbe-logo',
-    host_xbe_logo_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-pci-config-space',
-    host_pci_config_space_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-console-hardware-info',
-    host_console_hardware_info_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-device-state',
-    host_nv2a_device_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pfifo',
-    host_nv2a_pfifo_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-surface',
-    host_nv2a_pgraph_surface_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-render-state',
-    host_nv2a_pgraph_render_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-combiner-state',
-    host_nv2a_pgraph_combiner_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-draw-state',
-    host_nv2a_pgraph_draw_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-vertex-submission-state',
-    host_nv2a_pgraph_vertex_submission_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-texture-state',
-    host_nv2a_pgraph_texture_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-vertex-state',
-    host_nv2a_pgraph_vertex_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-transform-state',
-    host_nv2a_pgraph_transform_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-semaphore-state',
-    host_nv2a_pgraph_semaphore_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  test(
-    'host-nv2a-pgraph-flip-state',
-    host_nv2a_pgraph_flip_state_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_nv2a_capture_test = executable(
-    'host_nv2a_capture_test',
-    'nv2a_capture.cpp',
-    dependencies : cxbx_nv2a_capture_dep,
-    install : false,
-  )
-
-  test(
-    'host-nv2a-capture',
-    host_nv2a_capture_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_d3d_present_test = executable(
-    'host_d3d_present_test',
-    'd3d_present.cpp',
-    include_directories : cxbx_public_inc,
-    install : false,
-  )
-
-  test(
-    'host-d3d-present',
-    host_d3d_present_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_d3d_push_buffer_test = executable(
-    'host_d3d_push_buffer_test',
-    'd3d_push_buffer.cpp',
-    include_directories : cxbx_public_inc,
-    install : false,
-  )
-
-  test(
-    'host-d3d-push-buffer',
-    host_d3d_push_buffer_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_nv2a_raster_test = executable(
-    'host_nv2a_raster_test',
-    'nv2a_raster.cpp',
-    include_directories : cxbx_public_inc,
-    install : false,
-  )
-
-  test(
-    'host-nv2a-raster',
-    host_nv2a_raster_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_nvnet_test = executable(
-    'host_nvnet_test',
-    'nvnet.cpp',
-    include_directories : cxbx_public_inc,
-    install : false,
-  )
-
-  test(
-    'host-nvnet',
-    host_nvnet_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_psh_translate_test = executable(
-    'host_psh_translate_test',
-    'psh_translate.cpp',
-    include_directories : cxbx_public_inc,
-    install : false,
-  )
-
-  test(
-    'host-psh-translate',
-    host_psh_translate_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_vsh_recompiler_test = executable(
-    'host_vsh_recompiler_test',
-    'vsh_recompiler.cpp',
-    dependencies : cxbx_vsh_host_dep,
-  )
-
-  test(
-    'host-vsh-recompiler',
-    host_vsh_recompiler_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  host_vsh_shader_creation_test = executable(
-    'host_vsh_shader_creation_test',
-    'vsh_shader_creation.cpp',
-    dependencies : cxbx_vsh_host_dep,
-  )
-
-  test(
-    'host-vsh-shader-creation',
-    host_vsh_shader_creation_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
-  # The unlit fixed-function vertex transform the HLE draw calls share.
-  host_d3d_fixed_function_test = executable(
-    'host_d3d_fixed_function_test',
-    'd3d_fixed_function.cpp',
-    include_directories : cxbx_public_inc,
-  )
-
-  test(
-    'host-d3d-fixed-function',
-    host_d3d_fixed_function_test,
-    env : cxbx_host_asan_test_env,
-    suite : 'sanitizer',
-  )
-
   host_asan_runtime_probe = executable(
     'host_asan_runtime_probe',
     'asan_runtime_probe.cpp',
@@ -546,79 +245,7 @@ if build_host_asan
   subdir_done()
 else
   test('host-d3d-native-device', host_native_device_test)
-  test('host-pci-config-space', host_pci_config_space_test)
-  test('host-xbe-logo', host_xbe_logo_test)
-  test('host-console-hardware-info', host_console_hardware_info_test)
-  test('host-nv2a-device-state', host_nv2a_device_state_test)
-  test('host-nv2a-pfifo', host_nv2a_pfifo_test)
-  test('host-nv2a-pgraph-surface', host_nv2a_pgraph_surface_test)
-  test('host-nv2a-pgraph-render-state', host_nv2a_pgraph_render_state_test)
-  test('host-nv2a-pgraph-combiner-state', host_nv2a_pgraph_combiner_state_test)
-  test('host-nv2a-pgraph-draw-state', host_nv2a_pgraph_draw_state_test)
-  test(
-    'host-nv2a-pgraph-vertex-submission-state',
-    host_nv2a_pgraph_vertex_submission_state_test,
-  )
-  test('host-nv2a-pgraph-texture-state', host_nv2a_pgraph_texture_state_test)
-  test('host-nv2a-pgraph-vertex-state', host_nv2a_pgraph_vertex_state_test)
-  test('host-nv2a-pgraph-transform-state', host_nv2a_pgraph_transform_state_test)
-  test('host-nv2a-pgraph-semaphore-state', host_nv2a_pgraph_semaphore_state_test)
-  test('host-nv2a-pgraph-flip-state', host_nv2a_pgraph_flip_state_test)
 endif
-
-host_d3d_present_test = executable(
-  'host_d3d_present_test',
-  'd3d_present.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-d3d-present', host_d3d_present_test)
-
-host_d3d_push_buffer_test = executable(
-  'host_d3d_push_buffer_test',
-  'd3d_push_buffer.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-d3d-push-buffer', host_d3d_push_buffer_test)
-
-host_nv2a_raster_test = executable(
-  'host_nv2a_raster_test',
-  'nv2a_raster.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-nv2a-raster', host_nv2a_raster_test)
-
-host_nv2a_capture_test = executable(
-  'host_nv2a_capture_test',
-  'nv2a_capture.cpp',
-  dependencies : cxbx_nv2a_capture_dep,
-  install : false,
-)
-
-test('host-nv2a-capture', host_nv2a_capture_test)
-
-host_nvnet_test = executable(
-  'host_nvnet_test',
-  'nvnet.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-nvnet', host_nvnet_test)
-
-host_psh_translate_test = executable(
-  'host_psh_translate_test',
-  'psh_translate.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-psh-translate', host_psh_translate_test)
 
 host_dsound_null_host_test = executable(
   'host_dsound_null_host_test',
@@ -635,33 +262,6 @@ host_dsound_null_host_test = executable(
 )
 
 test('host-dsound-null-host', host_dsound_null_host_test)
-
-host_vsh_recompiler_test = executable(
-  'host_vsh_recompiler_test',
-  'vsh_recompiler.cpp',
-  dependencies : cxbx_vsh_host_dep,
-)
-
-test('host-vsh-recompiler', host_vsh_recompiler_test)
-
-# The creation plan when only the CPU executes vertex programs.
-host_vsh_shader_creation_test = executable(
-  'host_vsh_shader_creation_test',
-  'vsh_shader_creation.cpp',
-  dependencies : cxbx_vsh_host_dep,
-)
-
-test('host-vsh-shader-creation', host_vsh_shader_creation_test)
-
-# The unlit fixed-function vertex transform the HLE draw calls share.
-host_d3d_fixed_function_test = executable(
-  'host_d3d_fixed_function_test',
-  'd3d_fixed_function.cpp',
-  include_directories : cxbx_public_inc,
-  install : false,
-)
-
-test('host-d3d-fixed-function', host_d3d_fixed_function_test)
 
 host_trace_core_test = executable(
   'host_trace_core_test',

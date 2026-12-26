@@ -176,35 +176,6 @@ cxbx_xid_reports = static_library('cxbx_xid_reports', 'src/hle/input/xid_input_r
 cxbx_xid_reports_dep = declare_dependency(link_with : cxbx_xid_reports,
   dependencies : cxbx_host_input_dep)
 
-if portable_host_only
-  unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
-    required : get_option('portable_guest'))
-  have_portable_guest = unicorn_dep.found()
-  if have_portable_guest
-    guest_deps = [cxbx_portable_guest_dep]
-    guest_args = []
-    if have_sdl_input
-      guest_deps += sdl_input_dep
-      guest_args += '-DCXBX_SDL_WINDOW'
-    endif
-    portable_runner = executable('cxbx-portable',
-      'src/portable/guest_session.cpp', 'src/portable/guest_window.cpp', 'src/portable/main.cpp',
-      cpp_args : guest_args, dependencies : guest_deps + [unicorn_dep])
-  endif
-  subdir_done()
-endif
-
-cxbx_nv2a_capture = static_library(
-  'cxbx_nv2a_capture',
-  'src/core/nv2a_capture.cpp',
-  include_directories : cxbx_public_inc,
-)
-
-cxbx_nv2a_capture_dep = declare_dependency(
-  link_with : cxbx_nv2a_capture,
-  include_directories : cxbx_public_inc,
-)
-
 cxbx_nv2a_device = static_library(
   'cxbx_nv2a_device',
   'src/hw/nv2a/nv2a_device_state.cpp',
@@ -266,6 +237,17 @@ cxbx_nv2a_pgraph_state_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_nv2a_capture = static_library(
+  'cxbx_nv2a_capture',
+  'src/core/nv2a_capture.cpp',
+  include_directories : cxbx_public_inc,
+)
+
+cxbx_nv2a_capture_dep = declare_dependency(
+  link_with : cxbx_nv2a_capture,
+  include_directories : cxbx_public_inc,
+)
+
 cxbx_vsh_private_inc = include_directories('src/hw/nv2a/vsh')
 
 cxbx_vsh_components = static_library(
@@ -300,6 +282,24 @@ cxbx_vsh_host_dep = declare_dependency(
   dependencies : cxbx_vsh_components_dep.partial_dependency(links : true),
   include_directories : [cxbx_public_inc, cxbx_vsh_private_inc],
 )
+
+if portable_host_only
+  unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
+    required : get_option('portable_guest'))
+  have_portable_guest = unicorn_dep.found()
+  if have_portable_guest
+    guest_deps = [cxbx_portable_guest_dep]
+    guest_args = []
+    if have_sdl_input
+      guest_deps += sdl_input_dep
+      guest_args += '-DCXBX_SDL_WINDOW'
+    endif
+    portable_runner = executable('cxbx-portable',
+      'src/portable/guest_session.cpp', 'src/portable/guest_window.cpp', 'src/portable/main.cpp',
+      cpp_args : guest_args, dependencies : guest_deps + [unicorn_dep])
+  endif
+  subdir_done()
+endif
 
 # The device and CPU resources are independent of guest TLS and the GPU.
 cxbx_native_device = static_library(
