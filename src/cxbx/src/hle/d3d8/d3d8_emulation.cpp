@@ -57,6 +57,7 @@ namespace xboxkrnl
 #include "detached_thread.h"
 #include "host_backend.h"
 #include "vertical_blank.h"
+#include "device_request.h"
 #include "native_bridge.h"
 #include "resource_registry.h"
 #include "resource_bindings.h"
@@ -2321,16 +2322,13 @@ DWORD* XTL::EmuD3DGuestCullMode;
 // ******************************************************************
 DWORD* XTL::EmuD3DDeferredTextureState;
 
-// ******************************************************************
-// * EmuD3D8CreateDeviceProxyData
-// ******************************************************************
-struct EmuD3D8CreateDeviceProxyData
+struct DeviceRequest
 {
-    XTL::X_D3DPRESENT_PARAMETERS* pPresentationParameters;
-    XTL::IDirect3DDevice8** ppReturnedDeviceInterface;
-    volatile bool bReady;
-    volatile HRESULT hRet;
-} g_EmuD3D8CreateDeviceProxyData = { 0 };
+    XTL::X_D3DPRESENT_PARAMETERS* parameters;
+    XTL::IDirect3DDevice8** output;
+    HRESULT result;
+};
+static cxbx::d3d8::DeviceRequestProxy<DeviceRequest> g_deviceRequests;
 
 // ******************************************************************
 // * func: XTL::EmuD3DInit
@@ -2721,178 +2719,167 @@ static HRESULT EmuCreateNativeDevice(const XTL::X_D3DPRESENT_PARAMETERS* present
     return static_cast<HRESULT>(result);
 }
 
-// ******************************************************************
-// * func: EmuCreateDeviceProxy
-// ******************************************************************
+static void EmuCreateDeviceOnProxy(DeviceRequest& request)
+{
+    printf("EmuD3D8 (0x%X): CreateDevice proxy thread received request.\n", GetCurrentThreadId());
+    auto* pPresentationParameters = request.parameters;
+
+    // The native device is owned, not reference-counted: its
+    // Release() never reaches zero. Destroying it detaches the
+    // resources that outlive it.
+    if(g_pNativeDevice != NULL)
+    {
+        printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", GetCurrentThreadId());
+
+        cxbx::d3d8::native::DestroyDevice(g_pNativeDevice);
+        g_pNativeDevice = NULL;
+        g_pD3DDevice8 = 0;
+    }
+
+    // ******************************************************************
+    // * verify no ugly circumstances
+    // ******************************************************************
+    if(pPresentationParameters->BufferSurfaces[0] != NULL || pPresentationParameters->DepthStencilSurface != NULL)
+        EmuWarning("DepthStencilSurface != NULL and/or BufferSurfaces[0] != NULL");
+
+    // ******************************************************************
+    // * make adjustments to the parameters: the device takes the
+    // * request as the Xbox made it, with the backbuffer sized from
+    // * the configured video resolution
+    // ******************************************************************
+    {
+        pPresentationParameters->Windowed = !EmuHostFullscreen();
+
+        sscanf(g_XBVideo.GetVideoResolution(), "%d x %d", &pPresentationParameters->BackBufferWidth, &pPresentationParameters->BackBufferHeight);
+
+        pPresentationParameters->BackBufferFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->BackBufferFormat);
+        pPresentationParameters->AutoDepthStencilFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->AutoDepthStencilFormat);
+
+        // TODO: Support Xbox extensions if possible
+        if(pPresentationParameters->MultiSampleType != 0)
+        {
+            EmuWarning("MultiSampleType 0x%.08X is not supported!", pPresentationParameters->MultiSampleType);
+
+            pPresentationParameters->MultiSampleType = XTL::D3DMULTISAMPLE_NONE;
+
+            // TODO: Check card for multisampling abilities
+            //            if(pPresentationParameters->MultiSampleType == 0x00001121)
+            //                pPresentationParameters->MultiSampleType = D3DMULTISAMPLE_2_SAMPLES;
+            //            else
+            //                EmuCleanup("Unknown MultiSampleType (0x%.08X)", pPresentationParameters->MultiSampleType);
+        }
+    }
+
+    // ******************************************************************
+    // * create the device
+    // ******************************************************************
+    const HRESULT hRet = EmuCreateNativeDevice(
+        pPresentationParameters,
+        request.output);
+
+    // ******************************************************************
+    // * report error
+    // ******************************************************************
+    if(FAILED(hRet))
+    {
+        printf("EmuD3D8 (0x%X): CreateDevice params: %ux%u fmt=%u count=%u swap=%u windowed=%u "
+               "zenable=%u zfmt=%u flags=0x%X msaa=0x%X\n",
+               GetCurrentThreadId(), pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight,
+               (UINT)pPresentationParameters->BackBufferFormat, pPresentationParameters->BackBufferCount, (UINT)pPresentationParameters->SwapEffect,
+               pPresentationParameters->Windowed, pPresentationParameters->EnableAutoDepthStencil, (UINT)pPresentationParameters->AutoDepthStencilFormat,
+               pPresentationParameters->Flags, (UINT)pPresentationParameters->MultiSampleType);
+        fflush(stdout);
+
+        if(hRet == D3DERR_INVALIDCALL)
+            EmuCleanup("IDirect3D8::CreateDevice failed (Invalid Call)");
+        else if(hRet == D3DERR_NOTAVAILABLE)
+            EmuCleanup("IDirect3D8::CreateDevice failed (Not Available)");
+        else if(hRet == D3DERR_OUTOFVIDEOMEMORY)
+            EmuCleanup("IDirect3D8::CreateDevice failed (Out of Video Memory)");
+
+        EmuCleanup("IDirect3D8::CreateDevice failed (Unknown 0x%.08X)", hRet);
+    }
+
+    // ******************************************************************
+    // * it is necessary to store this pointer globally for emulation
+    // ******************************************************************
+    g_pD3DDevice8 = *request.output;
+
+    // Native-Vulkan migration P2: size the backend render target to
+    // the emulated device's backbuffer.
+    cxbx::d3d8::HostBackendSetTargetSize(
+        pPresentationParameters->BackBufferWidth,
+        pPresentationParameters->BackBufferHeight);
+
+    // The backbuffer is the backend's main target: the device serves
+    // the backbuffer's copies and clears through it.
+    {
+        XTL::IDirect3DSurface8* pBackBuffer = NULL;
+        if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
+               0, XTL::D3DBACKBUFFER_TYPE_MONO, &pBackBuffer)) &&
+           pBackBuffer != NULL)
+        {
+            cxbx::d3d8::native::SetSurfaceBackendTarget(pBackBuffer, NULL);
+            pBackBuffer->Release();
+        }
+    }
+
+    // Xbox D3D starts fixed-function lighting disabled, unlike host
+    // Direct3D 8. Titles may rely on this default before their first
+    // render-state write.
+    g_pD3DDevice8->SetRenderState(XTL::D3DRS_LIGHTING, FALSE);
+
+    // ******************************************************************
+    // * Update Caches
+    // ******************************************************************
+    {
+        g_ShaderVersions.fill(0);
+        g_pCachedRenderTarget = new XTL::X_D3DSurface();
+        g_resources.RememberGuest(g_pCachedRenderTarget);
+        g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
+        // The native device owns its main surface even while an
+        // offscreen target is bound. Both queries share one wrapper.
+        g_pBackBufferSurface = g_pCachedRenderTarget;
+        g_pBackBufferSurface->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
+        // The guest lock word aliases the host interface throughout this ABI.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+        g_resources.RememberHost(g_pBackBufferSurface->EmuSurface8);
+        if(EmuEnsureBackbufferShadow())
+            g_pBackBufferSurface->Data = reinterpret_cast<DWORD>(g_EmuVulkanShadow);
+
+        // A missing depth buffer must stay null. Returning a blank
+        // wrapper causes a later restore to register a phantom surface.
+        XTL::IDirect3DSurface8* depth = nullptr;
+        g_pCachedZStencilSurface = nullptr;
+        if(SUCCEEDED(g_pD3DDevice8->GetDepthStencilSurface(&depth)) && depth != nullptr)
+        {
+            g_pCachedZStencilSurface = new XTL::X_D3DSurface();
+            // The guest resource ABI aliases the lock word with the host interface.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
+            g_pCachedZStencilSurface->EmuSurface8 = depth;
+            g_resources.RememberGuest(g_pCachedZStencilSurface);
+        }
+    }
+
+    // ******************************************************************
+    // * Begin Scene
+    // ******************************************************************
+    g_pD3DDevice8->BeginScene();
+
+    // ******************************************************************
+    // * Initially, show a black screen
+    // ******************************************************************
+    g_pD3DDevice8->Clear(0, 0, D3DCLEAR_TARGET, 0, 0, 0);
+    EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
+    request.result = hRet;
+}
+
 static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
 {
     printf("EmuD3D8 (0x%X): CreateDevice proxy thread is running.\n", GetCurrentThreadId());
 
-    while(true)
-    {
-        // if we have been signalled, create the device with cached parameters
-        if(g_EmuD3D8CreateDeviceProxyData.bReady)
-        {
-            printf("EmuD3D8 (0x%X): CreateDevice proxy thread recieved request.\n", GetCurrentThreadId());
-
-            XTL::X_D3DPRESENT_PARAMETERS* pPresentationParameters =
-                g_EmuD3D8CreateDeviceProxyData.pPresentationParameters;
-
-            // The native device is owned, not reference-counted: its
-            // Release() never reaches zero. Destroying it detaches the
-            // resources that outlive it.
-            if(g_pNativeDevice != NULL)
-            {
-                printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", GetCurrentThreadId());
-
-                cxbx::d3d8::native::DestroyDevice(g_pNativeDevice);
-                g_pNativeDevice = NULL;
-                g_pD3DDevice8 = 0;
-            }
-
-            // ******************************************************************
-            // * verify no ugly circumstances
-            // ******************************************************************
-            if(pPresentationParameters->BufferSurfaces[0] != NULL || pPresentationParameters->DepthStencilSurface != NULL)
-                EmuWarning("DepthStencilSurface != NULL and/or BufferSurfaces[0] != NULL");
-
-            // ******************************************************************
-            // * make adjustments to the parameters: the device takes the
-            // * request as the Xbox made it, with the backbuffer sized from
-            // * the configured video resolution
-            // ******************************************************************
-            {
-                pPresentationParameters->Windowed = !EmuHostFullscreen();
-
-                sscanf(g_XBVideo.GetVideoResolution(), "%d x %d", &pPresentationParameters->BackBufferWidth, &pPresentationParameters->BackBufferHeight);
-
-                pPresentationParameters->BackBufferFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->BackBufferFormat);
-                pPresentationParameters->AutoDepthStencilFormat = XTL::EmuXB2PC_D3DFormat(pPresentationParameters->AutoDepthStencilFormat);
-
-                // TODO: Support Xbox extensions if possible
-                if(pPresentationParameters->MultiSampleType != 0)
-                {
-                    EmuWarning("MultiSampleType 0x%.08X is not supported!", pPresentationParameters->MultiSampleType);
-
-                    pPresentationParameters->MultiSampleType = XTL::D3DMULTISAMPLE_NONE;
-
-                    // TODO: Check card for multisampling abilities
-                    //            if(pPresentationParameters->MultiSampleType == 0x00001121)
-                    //                pPresentationParameters->MultiSampleType = D3DMULTISAMPLE_2_SAMPLES;
-                    //            else
-                    //                EmuCleanup("Unknown MultiSampleType (0x%.08X)", pPresentationParameters->MultiSampleType);
-                }
-            }
-
-            // ******************************************************************
-            // * create the device
-            // ******************************************************************
-            const HRESULT hRet = EmuCreateNativeDevice(
-                pPresentationParameters,
-                g_EmuD3D8CreateDeviceProxyData.ppReturnedDeviceInterface);
-            g_EmuD3D8CreateDeviceProxyData.hRet = hRet;
-
-            // ******************************************************************
-            // * report error
-            // ******************************************************************
-            if(FAILED(hRet))
-            {
-                printf("EmuD3D8 (0x%X): CreateDevice params: %ux%u fmt=%u count=%u swap=%u windowed=%u "
-                       "zenable=%u zfmt=%u flags=0x%X msaa=0x%X\n",
-                       GetCurrentThreadId(), pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight,
-                       (UINT)pPresentationParameters->BackBufferFormat, pPresentationParameters->BackBufferCount, (UINT)pPresentationParameters->SwapEffect,
-                       pPresentationParameters->Windowed, pPresentationParameters->EnableAutoDepthStencil, (UINT)pPresentationParameters->AutoDepthStencilFormat,
-                       pPresentationParameters->Flags, (UINT)pPresentationParameters->MultiSampleType);
-                fflush(stdout);
-
-                if(hRet == D3DERR_INVALIDCALL)
-                    EmuCleanup("IDirect3D8::CreateDevice failed (Invalid Call)");
-                else if(hRet == D3DERR_NOTAVAILABLE)
-                    EmuCleanup("IDirect3D8::CreateDevice failed (Not Available)");
-                else if(hRet == D3DERR_OUTOFVIDEOMEMORY)
-                    EmuCleanup("IDirect3D8::CreateDevice failed (Out of Video Memory)");
-
-                EmuCleanup("IDirect3D8::CreateDevice failed (Unknown 0x%.08X)", hRet);
-            }
-
-            // ******************************************************************
-            // * it is necessary to store this pointer globally for emulation
-            // ******************************************************************
-            g_pD3DDevice8 = *g_EmuD3D8CreateDeviceProxyData.ppReturnedDeviceInterface;
-
-            // Native-Vulkan migration P2: size the backend render target to
-            // the emulated device's backbuffer.
-            cxbx::d3d8::HostBackendSetTargetSize(
-                pPresentationParameters->BackBufferWidth,
-                pPresentationParameters->BackBufferHeight);
-
-            // The backbuffer is the backend's main target: the device serves
-            // the backbuffer's copies and clears through it.
-            {
-                XTL::IDirect3DSurface8* pBackBuffer = NULL;
-                if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
-                       0, XTL::D3DBACKBUFFER_TYPE_MONO, &pBackBuffer)) &&
-                   pBackBuffer != NULL)
-                {
-                    cxbx::d3d8::native::SetSurfaceBackendTarget(pBackBuffer, NULL);
-                    pBackBuffer->Release();
-                }
-            }
-
-            // Xbox D3D starts fixed-function lighting disabled, unlike host
-            // Direct3D 8. Titles may rely on this default before their first
-            // render-state write.
-            g_pD3DDevice8->SetRenderState(XTL::D3DRS_LIGHTING, FALSE);
-
-            // ******************************************************************
-            // * Update Caches
-            // ******************************************************************
-            {
-                g_ShaderVersions.fill(0);
-                g_pCachedRenderTarget = new XTL::X_D3DSurface();
-                g_resources.RememberGuest(g_pCachedRenderTarget);
-                g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
-                // The native device owns its main surface even while an
-                // offscreen target is bound. Both queries share one wrapper.
-                g_pBackBufferSurface = g_pCachedRenderTarget;
-                g_pBackBufferSurface->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
-                // The guest lock word aliases the host interface throughout this ABI.
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-                g_resources.RememberHost(g_pBackBufferSurface->EmuSurface8);
-                if(EmuEnsureBackbufferShadow())
-                    g_pBackBufferSurface->Data = reinterpret_cast<DWORD>(g_EmuVulkanShadow);
-
-                // A missing depth buffer must stay null. Returning a blank
-                // wrapper causes a later restore to register a phantom surface.
-                XTL::IDirect3DSurface8* depth = nullptr;
-                g_pCachedZStencilSurface = nullptr;
-                if(SUCCEEDED(g_pD3DDevice8->GetDepthStencilSurface(&depth)) && depth != nullptr)
-                {
-                    g_pCachedZStencilSurface = new XTL::X_D3DSurface();
-                    // The guest resource ABI aliases the lock word with the host interface.
-                    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-                    g_pCachedZStencilSurface->EmuSurface8 = depth;
-                    g_resources.RememberGuest(g_pCachedZStencilSurface);
-                }
-            }
-
-            // ******************************************************************
-            // * Begin Scene
-            // ******************************************************************
-            g_pD3DDevice8->BeginScene();
-
-            // ******************************************************************
-            // * Initially, show a black screen
-            // ******************************************************************
-            g_pD3DDevice8->Clear(0, 0, D3DCLEAR_TARGET, 0, 0, 0);
-            EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
-
-            // signal completion
-            g_EmuD3D8CreateDeviceProxyData.bReady = false;
-        }
-
-        Sleep(1);
-    }
+    for(;;)
+        g_deviceRequests.ProcessOne(EmuCreateDeviceOnProxy);
 }
 
 // ******************************************************************
@@ -3652,21 +3639,10 @@ HRESULT WINAPI XTL::EmuIDirect3D8_CreateDevice(
     }
 #endif
 
-    // Cache parameters. The adapter, device type, focus window and behavior
-    // flags were host Direct3D8's: the native device takes the presentation
-    // parameters only.
-    g_EmuD3D8CreateDeviceProxyData.pPresentationParameters = pPresentationParameters;
-    g_EmuD3D8CreateDeviceProxyData.ppReturnedDeviceInterface = ppReturnedDeviceInterface;
-
-    // Signal proxy thread, and wait for completion
-    g_EmuD3D8CreateDeviceProxyData.bReady = true;
-
-    while(g_EmuD3D8CreateDeviceProxyData.bReady)
-        Sleep(10);
-
+    DeviceRequest request{ pPresentationParameters, ppReturnedDeviceInterface, E_FAIL };
+    g_deviceRequests.Submit(request);
     EmuSwapFS(); // XBox FS
-
-    return g_EmuD3D8CreateDeviceProxyData.hRet;
+    return request.result;
 }
 
 // ******************************************************************
