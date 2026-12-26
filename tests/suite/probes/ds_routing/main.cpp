@@ -40,6 +40,8 @@
 static short g_mono[BUFFER_SAMPLES];
 static short g_packets[PACKETS][PACKET_FRAMES];
 static DWORD g_status[PACKETS];
+// The stream writes completion sizes asynchronously, after submit returns.
+static DWORD g_completed[PACKETS];
 
 static VOID CALLBACK stream_callback(LPVOID stream_context, LPVOID packet_context, DWORD status)
 {
@@ -92,12 +94,12 @@ static void sound(LPDIRECTSOUNDBUFFER pBuffer)
 
 static void submit(LPDIRECTSOUNDSTREAM pStream, DWORD index)
 {
-    DWORD completed = 0xFFFFFFFF;
+    g_completed[index] = 0xFFFFFFFF;
     XMEDIAPACKET packet;
     ZeroMemory(&packet, sizeof(packet));
     packet.pvBuffer = g_packets[index];
     packet.dwMaxSize = sizeof(g_packets[index]);
-    packet.pdwCompletedSize = &completed;
+    packet.pdwCompletedSize = &g_completed[index];
     packet.pdwStatus = &g_status[index];
     packet.pContext = (LPVOID)index;
     IDirectSoundStream_Process(pStream, &packet, NULL);
