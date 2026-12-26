@@ -11,4 +11,5 @@ CHK scatter.completion PASS
 CHK scatter.fs PASS
 CHK gather.raw_apc PASS
 CHK gather.serial_apcs PASS
-#result fileio_segments verdict=PASS checks=11 fail=0
+CHK gather.signal_in_apc PASS
+#result fileio_segments verdict=PASS checks=12 fail=0

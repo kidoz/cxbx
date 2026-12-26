@@ -41,7 +41,7 @@ static void NTAPI raw_apc(PVOID context, PIO_STATUS_BLOCK io, ULONG reserved)
 // The next completion must run only after the first callback has returned.
 struct completion_chain
 {
-    HANDLE file, event;
+    HANDLE file, event, signal;
     FILE_SEGMENT_ELEMENT* segments;
     IO_STATUS_BLOCK second;
     LARGE_INTEGER offset;
@@ -62,6 +62,11 @@ static void NTAPI chained_apc(PVOID context, PIO_STATUS_BLOCK io, ULONG reserved
         chain->active = TRUE;
         NtWriteFileGather(chain->file, NULL, chained_apc, chain, &chain->second,
                           chain->segments, sizeof(contiguous), &chain->offset);
+        // Each alertable poll must defer the queued I/O APC until this one
+        // returns. Use a separate event so signaling cannot wake the outer wait.
+        LARGE_INTEGER zero = { 0 };
+        NtSignalAndWaitForSingleObjectEx(chain->signal, chain->event, UserMode, TRUE, &zero);
+        NtWaitForSingleObjectEx(chain->event, UserMode, TRUE, &zero);
         LARGE_INTEGER delay = { 0 };
         delay.QuadPart = -100000;
         NtWaitForSingleObject(chain->event, TRUE, &delay);
@@ -132,7 +137,8 @@ int main(void)
     status = NtWriteFileGather(file, NULL, raw_apc, (PVOID)&calls, &io, segments, sizeof(contiguous), &offset);
     NtWaitForSingleObject(event, TRUE, &timeout);
     xt_check_bool("gather.raw_apc", 1, NT_SUCCESS(status) && calls == 2 && completed == &io && callback_pcr == pcr && current_pcr() == pcr);
-    struct completion_chain chain = { file, event, segments };
+    HANDLE signal = CreateEvent(NULL, FALSE, FALSE, NULL);
+    struct completion_chain chain = { file, event, signal, segments };
     status = NtWriteFileGather(file, NULL, chained_apc, &chain, &io, segments, sizeof(contiguous), &offset);
     NtWaitForSingleObject(event, TRUE, &timeout);
     if(chain.count == 1)
@@ -141,6 +147,8 @@ int main(void)
     }
     xt_check("gather.serial_apcs", NT_SUCCESS(status) && chain.count == 2 && !chain.nested && chain.second.Status == 0 && chain.second.Information == sizeof(contiguous),
              "calls=%u nested=%u", chain.count, chain.nested);
+    xt_check_bool("gather.signal_in_apc", 1, WaitForSingleObject(signal, 0) == WAIT_OBJECT_0);
+    CloseHandle(signal);
     CloseHandle(event);
     CloseHandle(file);
     DeleteFile(path);
