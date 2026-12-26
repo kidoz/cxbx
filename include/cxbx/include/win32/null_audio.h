@@ -1,12 +1,9 @@
-// A sound buffer that plays nothing: what the emulator has of a host buffer
-// on a machine with no usable audio endpoint. A title's audio logic needs
-// more of a buffer than sound: memory it can lock and fill, a play cursor
-// that advances at the buffer's rate, a status, and position notifications.
-// This part has no interface types and is unit-tested on the host; the HLE
-// wraps it in the host DirectSound interfaces.
+// Shared buffer storage, cursor and notification model. Buffers can run
+// silently on the performance counter or publish PCM to the output mixer.
 
 #pragma once
 
+#include "core/audio_mixer.h"
 #include <cstdint>
 #include <memory>
 
@@ -59,6 +56,14 @@ class NullAudioBuffer final
     ~NullAudioBuffer();
 
     [[nodiscard]] std::uint32_t Bytes() const noexcept;
+
+    // Called before publishing the buffer to its owner. Only Commit copies
+    // from guest-writable lock memory into the mixer's private snapshot.
+    bool EnableMixing(PcmVoice voice, NullAudioClock playbackClock) noexcept;
+    bool Commit(const void* first, std::uint32_t firstBytes, const void* second,
+                std::uint32_t secondBytes) noexcept;
+    void SetGain(int volume, int pan) noexcept;
+    static void MixAll(MixBlock& output, std::uint64_t endTicks) noexcept;
 
     // IDirectSoundBuffer::Lock: the bytes from `offset`, in two parts when
     // the region wraps. From the write cursor, or the whole buffer, by the

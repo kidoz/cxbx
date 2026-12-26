@@ -9,6 +9,16 @@ cxbx_pcm_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
+cxbx_audio_mixer = static_library(
+  'cxbx_audio_mixer',
+  'src/core/audio_mixer.cpp',
+  dependencies : cxbx_pcm_dep,
+)
+cxbx_audio_mixer_dep = declare_dependency(
+  link_with : cxbx_audio_mixer,
+  dependencies : cxbx_pcm_dep,
+)
+
 cxbx_xbox_adpcm = static_library(
   'cxbx_xbox_adpcm',
   'src/core/xbox_adpcm_decoder.cpp',
@@ -161,11 +171,13 @@ cxbx_dsound_voice_model_dep = declare_dependency(
 cxbx_null_audio = static_library(
   'cxbx_null_audio',
   'src/platform/win32/null_audio.cpp',
+  dependencies : cxbx_audio_mixer_dep,
   include_directories : cxbx_public_inc,
 )
 
 cxbx_null_audio_dep = declare_dependency(
   link_with : cxbx_null_audio,
+  dependencies : cxbx_audio_mixer_dep,
   include_directories : cxbx_public_inc,
 )
 

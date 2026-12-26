@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <cstring>
 #include <new>
 #include <utility>
 
@@ -20,6 +21,12 @@ struct NullAudioState
 {
     SRWLOCK Lock = SRWLOCK_INIT;
     std::unique_ptr<std::uint8_t[]> Memory;
+
+    std::unique_ptr<std::uint8_t[]> Committed;
+    PcmVoice Voice{};
+    NullAudioClock PlaybackClock = nullptr;
+    NullAudioState* NextMixed = nullptr;
+    std::uint64_t MixedUntil = 0;
 
     // The memory, as it was asked for, and the whole frames in it: the
     // cursor never leaves them.
@@ -93,6 +100,17 @@ std::uint64_t PerformanceCounterClock() noexcept
 }
 
 NullAudioClock g_Clock = PerformanceCounterClock;
+
+std::uint64_t Now(const NullAudioState& state) noexcept
+{
+    return state.PlaybackClock ? state.PlaybackClock() : g_Clock();
+}
+
+// The mixer takes this lock before the per-buffer lock. Unlinking under
+// exclusive ownership ensures a render pass cannot outlive a buffer.
+SRWLOCK g_MixLock = SRWLOCK_INIT;
+NullAudioState* g_Mixed = nullptr;
+std::uint64_t g_MixedUntil = 0;
 
 // The buffers that have notifications, and the timer that polls them.
 SRWLOCK g_PolledLock = SRWLOCK_INIT;
@@ -214,7 +232,10 @@ bool Settle(NullAudioState& state, std::uint64_t now) noexcept
 {
     bool playing = false;
     state.Position = Cursor(state, now, playing);
-    state.StartClock = now;
+    if(!playing || now > state.StartClock)
+    {
+        state.StartClock = now;
+    }
     if(!playing)
     {
         state.Playing = false;
@@ -266,6 +287,18 @@ NullAudioBuffer::NullAudioBuffer(std::unique_ptr<NullAudioState> state) noexcept
 
 NullAudioBuffer::~NullAudioBuffer()
 {
+    if(state_->Committed)
+    {
+        AcquireSRWLockExclusive(&g_MixLock);
+        auto** link = &g_Mixed;
+        while(*link != state_.get())
+        {
+            link = &(*link)->NextMixed;
+        }
+        *link = state_->NextMixed;
+        ReleaseSRWLockExclusive(&g_MixLock);
+    }
+
     // Off the list before the memory goes: a poll on its way finds nothing.
     AcquireSRWLockExclusive(&g_PolledLock);
     Unpoll(*state_);
@@ -305,6 +338,83 @@ std::unique_ptr<NullAudioBuffer> NullAudioBuffer::Create(std::uint32_t bytes,
 std::uint32_t NullAudioBuffer::Bytes() const noexcept
 {
     return state_->Bytes;
+}
+
+bool NullAudioBuffer::EnableMixing(PcmVoice voice, NullAudioClock playbackClock) noexcept
+{
+    auto& state = *state_;
+    if(!voice.Valid() || !playbackClock || state.Committed ||
+       voice.channels * (voice.bits / 8) != state.BlockAlign)
+    {
+        return false;
+    }
+    state.Committed.reset(new(std::nothrow) std::uint8_t[state.Bytes]);
+    if(!state.Committed)
+    {
+        return false;
+    }
+    const int silence = voice.bits == 8 ? 128 : 0;
+    std::memset(state.Memory.get(), silence, state.Bytes);
+    std::memset(state.Committed.get(), silence, state.Bytes);
+    state.Voice = voice;
+    state.PlaybackClock = playbackClock;
+    AcquireSRWLockExclusive(&g_MixLock);
+    // Include blocks queued before this buffer was allocated. A short
+    // packet must not complete while its first block is still queued.
+    state.MixedUntil = g_MixedUntil;
+    state.NextMixed = g_Mixed;
+    g_Mixed = &state;
+    ReleaseSRWLockExclusive(&g_MixLock);
+    return true;
+}
+
+bool NullAudioBuffer::Commit(const void* first, std::uint32_t firstBytes,
+                             const void* second, std::uint32_t secondBytes) noexcept
+{
+    auto& state = *state_;
+    if(!state.Committed)
+    {
+        return first != nullptr;
+    }
+    const auto base = reinterpret_cast<std::uintptr_t>(state.Memory.get());
+    const auto offset = reinterpret_cast<std::uintptr_t>(first) - base;
+    if(!first || offset >= state.Bytes || firstBytes > state.Bytes - offset ||
+       (secondBytes && (second != state.Memory.get() || secondBytes > offset)))
+    {
+        return false;
+    }
+    AcquireSRWLockExclusive(&state.Lock);
+    std::memcpy(state.Committed.get() + offset, state.Memory.get() + offset, firstBytes);
+    if(secondBytes)
+    {
+        std::memcpy(state.Committed.get(), state.Memory.get(), secondBytes);
+    }
+    ReleaseSRWLockExclusive(&state.Lock);
+    return true;
+}
+
+void NullAudioBuffer::SetGain(int volume, int pan) noexcept
+{
+    AcquireSRWLockExclusive(&state_->Lock);
+    state_->Voice.SetGain(volume, pan);
+    ReleaseSRWLockExclusive(&state_->Lock);
+}
+
+void NullAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
+{
+    AcquireSRWLockExclusive(&g_MixLock);
+    g_MixedUntil = endTicks;
+    for(auto* state = g_Mixed; state; state = state->NextMixed)
+    {
+        AcquireSRWLockExclusive(&state->Lock);
+        state->MixedUntil = endTicks;
+        if(state->Playing)
+        {
+            state->Voice.Mix({ state->Committed.get(), state->PlayableBytes }, state->Looping, output);
+        }
+        ReleaseSRWLockExclusive(&state->Lock);
+    }
+    ReleaseSRWLockExclusive(&g_MixLock);
 }
 
 bool NullAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint32_t flags,
@@ -349,8 +459,8 @@ bool NullAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint3
 void NullAudioBuffer::Play(bool looping) noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
 
     Pass(state, now, state.WasPlaying);
     const bool playing = Settle(state, now);
@@ -359,7 +469,9 @@ void NullAudioBuffer::Play(bool looping) noexcept
     if(!playing)
     {
         state.Playing = looping || state.Position < state.PlayableBytes;
-        state.StartClock = now;
+        // A newly started voice first reaches the next unmixed block.
+        state.StartClock = now > state.MixedUntil ? now : state.MixedUntil;
+        state.Voice.phase = static_cast<std::uint64_t>(state.Position / state.BlockAlign) * OutputRate;
 
         // Nothing passed before now is fired; all passed after it, to a
         // buffer that ends before the next poll.
@@ -373,8 +485,8 @@ void NullAudioBuffer::Play(bool looping) noexcept
 void NullAudioBuffer::Stop() noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
 
     // Account for complete loops before settling to a wrapped position.
     Pass(state, now, state.WasPlaying);
@@ -396,13 +508,14 @@ bool NullAudioBuffer::SetPosition(std::uint32_t position) noexcept
         return false;
     }
 
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
     Pass(state, now, state.WasPlaying);
     Settle(state, now);
+    state.Voice.phase = static_cast<std::uint64_t>(aligned / state.BlockAlign) * OutputRate;
     state.Position = aligned;
     state.LastPolled = aligned;
-    state.StartClock = now;
+    state.StartClock = now > state.MixedUntil ? now : state.MixedUntil;
     ReleaseSRWLockExclusive(&state.Lock);
     return true;
 }
@@ -410,24 +523,30 @@ bool NullAudioBuffer::SetPosition(std::uint32_t position) noexcept
 void NullAudioBuffer::GetPosition(std::uint32_t& play, std::uint32_t& write) const noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockShared(&state.Lock);
+    const std::uint64_t now = Now(state);
 
     bool playing = false;
     const std::uint32_t cursor = Cursor(state, now, playing);
     play = cursor;
-    write = playing
-                ? Wrap(state, static_cast<std::uint64_t>(cursor) +
-                                  kWriteCursorLeadTicks * state.BytesPerSecond / kTicksPerSecond)
-                : cursor;
+    if(playing && state.Committed)
+    {
+        const auto mixed = state.Voice.phase / OutputRate;
+        write = Wrap(state, mixed * state.BlockAlign);
+    }
+    else
+    {
+        const auto lead = kWriteCursorLeadTicks * state.BytesPerSecond / kTicksPerSecond;
+        write = playing ? Wrap(state, cursor + lead) : cursor;
+    }
     ReleaseSRWLockShared(&state.Lock);
 }
 
 bool NullAudioBuffer::IsPlaying() const noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockShared(&state.Lock);
+    const std::uint64_t now = Now(state);
     bool playing = false;
     Cursor(state, now, playing);
     ReleaseSRWLockShared(&state.Lock);
@@ -437,14 +556,22 @@ bool NullAudioBuffer::IsPlaying() const noexcept
 void NullAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
 
+    // Reapplying pan or volume also sends the current rate. Do not lose
+    // a fractional frame by settling the cursor at every such update.
+    if(state.Frequency == frequency && state.FormatRate == formatRate)
+    {
+        ReleaseSRWLockExclusive(&state.Lock);
+        return;
+    }
     // The new rate applies from here.
     Pass(state, now, state.WasPlaying);
     Settle(state, now);
     state.LastPolled = state.Position;
 
+    state.Voice.frequency = frequency;
     state.Frequency = frequency;
     state.FormatRate = formatRate;
     ReleaseSRWLockExclusive(&state.Lock);
@@ -509,8 +636,8 @@ bool NullAudioBuffer::SetNotifications(const NullAudioNotification* notification
 
     ReleaseSRWLockExclusive(&g_PolledLock);
 
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
     for(std::uint32_t i = 0; i < state.NotificationCount; ++i)
     {
         CloseHandle(static_cast<HANDLE>(state.Notifications[i].event));
@@ -530,8 +657,8 @@ bool NullAudioBuffer::SetNotifications(const NullAudioNotification* notification
 void NullAudioBuffer::Poll() noexcept
 {
     NullAudioState& state = *state_;
-    const std::uint64_t now = g_Clock();
     AcquireSRWLockExclusive(&state.Lock);
+    const std::uint64_t now = Now(state);
     Pass(state, now, state.WasPlaying);
     ReleaseSRWLockExclusive(&state.Lock);
 }
@@ -541,8 +668,8 @@ void NullAudioBuffer::PollAll() noexcept
     AcquireSRWLockShared(&g_PolledLock);
     for(NullAudioState* state = g_Polled; state != nullptr; state = state->NextPolled)
     {
-        const std::uint64_t now = g_Clock();
         AcquireSRWLockExclusive(&state->Lock);
+        const std::uint64_t now = Now(*state);
         Pass(*state, now, state->WasPlaying);
         ReleaseSRWLockExclusive(&state->Lock);
     }

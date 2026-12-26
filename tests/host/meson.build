@@ -5,6 +5,7 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-audio-mixer' : executable('host_audio_mixer_test', 'audio_mixer.cpp', dependencies : cxbx_audio_mixer_dep),
   'host-virtual-memory' : executable('host_virtual_memory_test', 'virtual_memory.cpp',
     dependencies : cxbx_virtual_memory_dep),
   # Avoid the substring "patch" in a 32-bit test executable name. Windows
