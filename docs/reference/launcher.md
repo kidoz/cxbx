@@ -101,9 +101,10 @@ contract; the UI rejects paths that would lose characters during conversion.
 
 ## Keyboard controls
 
-Set `CXBX_KEYBOARD_PAD=1` before launch to use the guest window's keyboard
-as controller 1. This replaces the first physical pad for that launch.
-Other ports keep their usual XInput mapping. Switching focus away from the
+Set `CXBX_KEYBOARD_PAD` to a controller number from `1` through `4` before
+launch. The keyboard replaces the physical pad on that port only. For
+two-player games with one XInput controller on port 1, use
+`CXBX_KEYBOARD_PAD=2` for the second player. Switching focus away from the
 guest releases all keys. Leave the variable unset for physical controllers.
 
 ```powershell

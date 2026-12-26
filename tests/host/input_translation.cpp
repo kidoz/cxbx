@@ -282,6 +282,23 @@ int main()
     Check("keyboard rumble ignored", HostInput::SetRumble(0, 1, 1), 0u);
     HostInput::Shutdown();
 
+    for(std::uint32_t port = 1; port < HostInput::MaxPorts; ++port)
+    {
+        const auto number = std::to_string(port + 1);
+        Check("select keyboard port", _putenv_s("CXBX_KEYBOARD_PAD", number.c_str()), 0);
+        Check("alternate keyboard initialize", HostInput::Initialize(), true);
+        HostInput::NotifyDeviceChange();
+        const auto mask = 1u << port;
+        Check("keyboard survives device change", HostInput::GetConnectedMask() & mask, mask);
+        Check("alternate keyboard poll", HostInput::Poll(port, keyboardState), true);
+        Check("new port starts neutral", keyboardState.leftThumbY, 0);
+        HostInput::SetKeyboardKey('W', true);
+        Check("alternate keyboard movement", HostInput::Poll(port, keyboardState), true);
+        Check("selected port moves", keyboardState.leftThumbY, 32767);
+        Check("alternate keyboard rumble ignored", HostInput::SetRumble(port, 1, 1), 0u);
+        HostInput::Shutdown();
+    }
+
     if(g_failures == 0)
     {
         std::puts("PASS host input translation");

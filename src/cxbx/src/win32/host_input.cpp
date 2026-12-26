@@ -52,7 +52,7 @@ std::array<std::uint32_t, HostInput::MaxPorts> g_packetNumber{};
 std::array<DWORD, HostInput::MaxPorts> g_lastConnectionProbe{};
 HostInput::ConnectionTracker g_connections;
 HostInput::KeyboardPad g_keyboard;
-bool g_keyboardEnabled = false;
+std::uint32_t g_keyboardPort = HostInput::MaxPorts;
 HWND g_notificationWindow = nullptr;
 std::mutex g_mutex;
 
@@ -124,9 +124,9 @@ void ObservePortConnectionUnlocked(std::uint32_t port, bool connected)
 
 void RefreshConnectionsUnlocked(bool force)
 {
-    if(g_keyboardEnabled)
+    if(g_keyboardPort < HostInput::MaxPorts)
     {
-        ObservePortConnectionUnlocked(0, true);
+        ObservePortConnectionUnlocked(g_keyboardPort, true);
     }
     if(g_xinputGetState == nullptr)
     {
@@ -137,7 +137,7 @@ void RefreshConnectionsUnlocked(bool force)
     std::uint32_t observedMask = g_connections.Snapshot().currentMask;
     for(std::uint32_t port = 0; port < HostInput::MaxPorts; ++port)
     {
-        if(port == 0 && g_keyboardEnabled)
+        if(port == g_keyboardPort)
         {
             continue;
         }
@@ -518,7 +518,7 @@ HostInput::XInputGamepad HostInput::KeyboardPad::Sample() const
 void HostInput::SetKeyboardKey(std::uint32_t key, bool pressed)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(g_keyboardEnabled)
+    if(g_keyboardPort < MaxPorts)
     {
         g_keyboard.SetKey(key, pressed);
     }
@@ -534,9 +534,13 @@ bool HostInput::Initialize()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     char mode[2]{};
-    g_keyboardEnabled = GetEnvironmentVariableA("CXBX_KEYBOARD_PAD", mode, sizeof(mode)) == 1 &&
-                        mode[0] == '1';
-    if(!InitializeUnlocked() && !g_keyboardEnabled)
+    g_keyboardPort = MaxPorts;
+    if(GetEnvironmentVariableA("CXBX_KEYBOARD_PAD", mode, sizeof(mode)) == 1 &&
+       mode[0] >= '1' && mode[0] < '1' + MaxPorts)
+    {
+        g_keyboardPort = static_cast<std::uint32_t>(mode[0] - '1');
+    }
+    if(!InitializeUnlocked() && g_keyboardPort == MaxPorts)
     {
         return false;
     }
@@ -548,13 +552,13 @@ bool HostInput::Initialize()
 bool HostInput::IsInitialized()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_keyboardEnabled || (g_xinputGetState != nullptr && g_xinputSetState != nullptr);
+    return g_keyboardPort < MaxPorts || (g_xinputGetState != nullptr && g_xinputSetState != nullptr);
 }
 
 bool HostInput::AttachWindow(void* nativeWindow)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if((!g_keyboardEnabled && g_xinputGetState == nullptr) || nativeWindow == nullptr)
+    if((g_keyboardPort == MaxPorts && g_xinputGetState == nullptr) || nativeWindow == nullptr)
     {
         return false;
     }
@@ -630,7 +634,7 @@ bool HostInput::Poll(std::uint32_t port, GamepadState& state)
 
     std::lock_guard<std::mutex> lock(g_mutex);
     NativeXInputState nativeState{};
-    if(port == 0 && g_keyboardEnabled)
+    if(port == g_keyboardPort)
     {
         nativeState.gamepad = g_keyboard.Sample();
     }
@@ -677,7 +681,7 @@ std::uint32_t HostInput::SetRumble(std::uint32_t port,
     }
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    if(port == 0 && g_keyboardEnabled)
+    if(port == g_keyboardPort)
     {
         return ERROR_SUCCESS;
     }
@@ -710,7 +714,7 @@ void HostInput::Shutdown()
     g_packetNumber.fill(0);
     g_lastConnectionProbe.fill(0);
     g_connections.Reset();
-    g_keyboardEnabled = false;
+    g_keyboardPort = MaxPorts;
     g_keyboard.ReleaseAll();
 
     if(g_xinputModule != nullptr)
