@@ -81,6 +81,12 @@ bool RectInside(const RECT* rect, UINT width, UINT height)
            static_cast<UINT>(rect->bottom) <= height;
 }
 
+struct IndexBinding
+{
+    ::IDirect3DIndexBuffer8* buffer;
+    UINT baseVertexIndex;
+};
+
 constexpr std::size_t BytesPerItem(StateKind kind)
 {
     switch(kind)
@@ -100,14 +106,15 @@ constexpr std::size_t BytesPerItem(StateKind kind)
         case StateKind::Stream:
             return sizeof(DeviceState::Stream);
         case StateKind::Indices:
-            return sizeof(::IDirect3DIndexBuffer8*) + sizeof(UINT);
+            return sizeof(IndexBinding);
+        case StateKind::Texture:
+            return sizeof(::IDirect3DBaseTexture8*);
         case StateKind::VertexShaderConstant:
         case StateKind::PixelShaderConstant:
             return kConstantBytes;
         case StateKind::RenderState:
         case StateKind::TextureStageState:
         case StateKind::LightEnable:
-        case StateKind::Texture:
         case StateKind::VertexShader:
         case StateKind::PixelShader:
             break;
@@ -872,12 +879,7 @@ void Device::CaptureInto(StateBlock& block)
     }
     if(m_state.indices != nullptr)
     {
-        const struct
-        {
-            ::IDirect3DIndexBuffer8* buffer;
-            UINT baseVertexIndex;
-        } indices = { m_state.indices, m_state.baseVertexIndex };
-        static_assert(sizeof(indices) == BytesPerItem(StateKind::Indices));
+        const IndexBinding indices{ m_state.indices, m_state.baseVertexIndex };
         AppendEntry(&fresh, StateKind::Indices, 0, 1, &indices);
     }
     if(m_state.vertexShader != 0)
@@ -1004,12 +1006,10 @@ void Device::Replay(const StateBlock& block)
                 break;
             case StateKind::Indices:
             {
-                ::IDirect3DIndexBuffer8* buffer = nullptr;
-                UINT baseVertexIndex = 0;
-                std::memcpy(&buffer, value, sizeof(buffer));
-                std::memcpy(&baseVertexIndex, value + sizeof(buffer), sizeof(baseVertexIndex));
-                m_state.indices = buffer;
-                m_state.baseVertexIndex = baseVertexIndex;
+                IndexBinding binding{};
+                std::memcpy(&binding, value, sizeof(binding));
+                m_state.indices = binding.buffer;
+                m_state.baseVertexIndex = binding.buffer ? binding.baseVertexIndex : 0;
                 break;
             }
             case StateKind::VertexShader:
@@ -2456,12 +2456,7 @@ HRESULT STDMETHODCALLTYPE Device::SetIndices(::IDirect3DIndexBuffer8* indexData,
     std::lock_guard<std::mutex> lock(m_stateMutex);
     m_state.indices = indexData;
     m_state.baseVertexIndex = indexData != nullptr ? baseVertexIndex : 0;
-    const struct
-    {
-        ::IDirect3DIndexBuffer8* buffer;
-        UINT baseVertexIndex;
-    } indices = { indexData, m_state.baseVertexIndex };
-    static_assert(sizeof(indices) == BytesPerItem(StateKind::Indices));
+    const IndexBinding indices{ indexData, m_state.baseVertexIndex };
     Record(StateKind::Indices, 0, &indices, 1);
     return D3D_OK;
 }

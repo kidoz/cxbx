@@ -220,6 +220,15 @@ host_console_hardware_info_test = executable(
   install : false,
 )
 
+# The D3D8 HLE's host-runtime-free device and resources: pure host code
+# with no guest runtime, no render backend and no d3d8.dll behind it.
+host_native_device_test = executable(
+  'host_native_device_test',
+  'native_device.cpp',
+  dependencies : cxbx_native_device_dep,
+  install : false,
+)
+
 if build_host_asan
   test(
     'host-xbe-logo',
@@ -542,8 +551,13 @@ if build_host_asan
     timeout : 30,
   )
 
+  test('host-d3d-native-device', host_native_device_test,
+    env : cxbx_host_asan_test_env,
+    suite : 'sanitizer',
+  )
   subdir_done()
 else
+  test('host-d3d-native-device', host_native_device_test)
   test('host-yuy2-conversion', host_yuy2_test)
   test('host-pci-config-space', host_pci_config_space_test)
   test('host-guest-file-path', host_guest_file_path_test)
@@ -779,17 +793,6 @@ if not build_host_asan
 
   test('host-fs-content-swap-policy', host_fs_content_swap_policy_test)
 endif
-
-# The D3D8 HLE's host-runtime-free device and resources: pure host code
-# with no guest runtime, no render backend and no d3d8.dll behind it.
-host_native_device_test = executable(
-  'host_native_device_test',
-  'native_device.cpp',
-  dependencies : cxbx_native_device_dep,
-  install : false,
-)
-
-test('host-d3d-native-device', host_native_device_test)
 
 if not build_host_asan
   executable(

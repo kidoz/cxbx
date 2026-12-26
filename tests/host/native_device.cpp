@@ -1266,8 +1266,25 @@ void TestBindingsAndForgetting(Device* device)
     DWORD token = 0;
     CheckHr(device->BeginStateBlock(), D3D_OK, "BeginStateBlock");
     CheckHr(device->SetTexture(3, texture), D3D_OK, "SetTexture while recording");
+    CheckHr(device->SetIndices(indexBuffer, 17), D3D_OK, "SetIndices while recording");
     CheckHr(device->EndStateBlock(&token), D3D_OK, "EndStateBlock");
     Check(Refs(texture) == 1, "a recorded block keeps no reference");
+
+    CheckHr(device->SetTexture(3, nullptr), D3D_OK, "Clear texture before replay");
+    CheckHr(device->SetIndices(nullptr, 0), D3D_OK, "Clear indices before replay");
+    CheckHr(device->ApplyStateBlock(token), D3D_OK, "Replay resource bindings");
+    CheckHr(device->GetTexture(3, &bound), D3D_OK, "Read replayed texture");
+    Check(bound == texture, "a recorded texture retains its full pointer");
+    if(bound)
+    {
+        bound->Release();
+    }
+    CheckHr(device->GetIndices(&indices, &base), D3D_OK, "Read replayed indices");
+    Check(indices == indexBuffer && base == 17, "replay restores both index binding fields");
+    if(indices)
+    {
+        indices->Release();
+    }
 
     // The guest releases everything: Release() must reach zero, as the
     // HLE's release hub requires.
@@ -1284,6 +1301,8 @@ void TestBindingsAndForgetting(Device* device)
     CheckHr(device->ApplyStateBlock(token), D3D_OK, "ApplyStateBlock with a dead texture");
     CheckHr(device->GetTexture(3, &bound), D3D_OK, "GetTexture after applying the block");
     Check(bound == nullptr, "a dead texture is not replayed from a block");
+    CheckHr(device->GetIndices(&indices, &base), D3D_OK, "Read indices after replaying a dead buffer");
+    Check(indices == nullptr && base == 0, "a forgotten index binding has no base offset");
     Release(surface);
 }
 
