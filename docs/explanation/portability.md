@@ -10,19 +10,20 @@ Windows x86 provides the reference for guest-visible behavior throughout the por
 ## What builds today
 
 The [Linux build](../../README.md#portable-host-tests-on-linux) compiles the
-guest thread registry, PCM converter, Xbox ADPCM decoder and YUY2 converter
-as static libraries. Windows and Linux link their tests to the same production
+guest thread registry, virtual memory manager, PCM converter, Xbox ADPCM
+decoder and YUY2 converter as static libraries. Windows and Linux link their tests to the same production
 targets. Both builds also exercise the header implementations for thread
 suspension, dispatcher waits, synchronization handles, stream ownership,
-device requests, exception reporting, mapped ranges and the system memory arena.
+device requests, exception reporting, mapped ranges and reservation diagnostics.
 
 | Boundary | Shared behavior | Host responsibility |
 | --- | --- | --- |
 | [Guest threads](../../src/cxbx/src/hle/kernel/guest_thread_registry.h) | Track priority, suspend counts and live guest membership by ID. Reset state on ID reuse. | Resolve aliases, create and join native threads, install guest TLS and stop a running thread at a guest boundary. |
 | [Dispatcher](../../src/cxbx/src/hle/kernel/guest_dispatcher.h) | Coordinate recursive locks, event and timer reset rules, semaphore counts, deadlines, cancellation and atomic wait sets. | Supply guest dispatcher headers, service I/O completion callbacks and pace native display waits. |
 | [Synchronization handles](../../src/cxbx/src/hle/kernel/guest_handle_table.h) | Allocate 32-bit guest IDs, share ownership across aliases, retain private references and transfer or close handles. | Back NT objects with host resources and perform alertable waits. |
-| [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Walk the complete byte range, check access across region boundaries and reject gaps, wraparound or stalled queries. | Translate each host mapping into a readable region and its write permission. Windows uses VirtualQuery. Linux tests supply scripted regions. |
-| [System memory arena](../../include/cxbx/include/core/system_memory_arena.h) | Decide whether an existing reservation can be adopted. | Reserve and commit pages. The Windows test also exercises a live reservation. |
+| [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Supply region information from the owned page table or from VirtualQuery for other Windows mappings. |
+| [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
+| [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
 | Media | Convert PCM channels and YUY2 pixels, decode Xbox ADPCM and manage stream lifetimes. | Deliver samples, present frames and acquire devices. |
 
 The runtime owns one thread registry. Callers hold its mutex across a state
@@ -64,10 +65,31 @@ handle lifetimes. Windows guest probes exercise their integration.
 
 ## Guest address space
 
-The range walker uses host-sized addresses after translation. Keep Xbox
-addresses and handles 32 bits at the guest boundary. A successful query
-describes the mapping at that instant. The allocation owner must keep the
-memory alive for the operation that follows.
+Each guest process owns a 512 MiB system memory arena at Xbox addresses
+`0xD0000000` through `0xEFFFFFFF`. Windows x86 needs the same host addresses.
+The launcher reserves the range before the child starts and records success
+in the child's launch snapshot. The child checks the entire reservation
+before accepting it. Without a handoff, the runtime requests a fresh mapping.
+An occupied range fails that request even if all its pages are inaccessible.
+
+The portable allocator can place the arena anywhere and translate 32-bit
+guest addresses into host pointers. The range walker checks every page
+touched by a read or write. The caller must keep the allocation alive and
+accessible while using the result. Freeing system memory decommits its
+pages and retires the allocation record. A zero size frees the whole block.
+An explicit size must round to the same page count. Allocation records can
+be reused while guest addresses continue to increase.
+
+Both backends require 4 KiB host pages. Linux uses anonymous mappings and
+rejects unsupported cache and write-copy requests. The live
+`host-virtual-memory` test inspects host permissions through VirtualQuery or
+`/proc/self/maps` and exercises address collisions, guard pages, recommit,
+concurrent allocation and teardown. The Windows `memory` guest probe also
+checks the launcher handoff, memory statistics and kernel exports.
+
+Arbitrary NT virtual allocations, XBE image reloads, contiguous physical RAM
+and MMIO mappings still use Windows code. A headless Linux guest will need
+those mappings and a CPU execution backend.
 
 ## Migration order
 
@@ -75,7 +97,7 @@ memory alive for the operation that follows.
 | --- | --- | --- |
 | Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. The Linux build stops after the portable tests. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
 | Synchronization and handles (shared core implemented) | Use the shared Ke dispatcher and guest synchronization IDs. Retain the Windows adapter for native objects and I/O delivery. | Run contention, timeout, cancellation and last-handle tests on both hosts. Compare the kernel threading, object concurrency and process statistics probes on Windows. |
-| Guest address space | Give the runtime a per-session mapping owner. Add Linux reservation, commit, protection and release operations. Feed the range walker from owned mappings. Track reservation provenance explicitly because inaccessible pages alone do not identify an arena. | Verify collisions, partial commits, read-only boundaries, decommit, failed setup and teardown with live mappings on each host. |
+| Guest address space (system memory and kernel stacks implemented) | Use per-session reservations with explicit ownership. Extend the mapping model to NT allocations, the XBE image and hardware ranges as headless execution needs them. | Run live mapping tests on both hosts and the memory probe on Windows. |
 | Headless guest execution | Separate XBE loading, kernel dispatch and session teardown from PE launch and window creation. Evaluate native 32-bit execution against a translated CPU backend using address placement, TLS, exceptions and callback re-entry as decision criteria. | A Linux process loads a small self-checking XBE, reaches a kernel export, writes a matching trace, exits and repeats with clean state. |
 | Host services and titles | Add file, clock, controller, audio and Vulkan presentation adapters behind the existing subsystem interfaces. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
 
