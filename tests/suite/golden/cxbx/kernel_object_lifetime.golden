@@ -1,0 +1,22 @@
+#suite xbox-conformance v1
+#probe kernel_object_lifetime
+CHK initial PASS
+CHK thread.duplicate PASS
+CHK thread.reference PASS
+CHK thread.retained PASS
+CHK thread.reopen PASS
+CHK thread.again PASS
+CHK thread.identity PASS
+CHK event.create PASS
+CHK event.mismatch PASS
+CHK event.reference PASS
+CHK event.reopen PASS
+CHK event.signaled PASS
+CHK directory.create PASS
+CHK directory.collision PASS
+CHK directory.duplicate PASS
+CHK directory.transfer PASS
+CHK directory.lookup PASS
+CHK directory.retired PASS
+CHK closed PASS
+#result kernel_object_lifetime verdict=PASS checks=19 fail=0

@@ -294,6 +294,7 @@ after locking the backbuffer.
 | `mmio_poll` | NV2A MMIO | Repeated 32-bit RAMIN comparisons at one instruction with two value changes |
 | `kernel_hal` | kernel HLE (HAL) | Interrupt vectors and IRQL, stack balance on secure tray eject, SMC tray, AV pack and scratch byte, EEPROM reads and missing-device status |
 | `kernel_sections` | Kernel HLE (Xe) | Section references, shared page counts, unload and reload data, MOVSS and MOVS through the physical alias |
+| `kernel_object_lifetime` | Kernel object lifetime | Thread and event references after close, typed reopen, named directory collisions, duplication, transfer and final release |
 | `kernel_process_statistics` | Kernel process statistics | Guest handle counts through creation, duplication, transfer and closure, plus live thread counts before resume and after exit |
 | `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |
 | `kernel_thread` | kernel HLE (threading) | `KeGetCurrentThread`, event lifecycle (`KeInitializeEvent`/`Set`/`Reset`), non-blocking `KeWaitForSingleObject`, `KeDelayExecutionThread`; documents the `PsCreateSystemThread` spawn gap (spawned threads get no Xbox FS selector on Cxbx) |

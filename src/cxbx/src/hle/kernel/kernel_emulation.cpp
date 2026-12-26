@@ -81,6 +81,7 @@ namespace NtDll
 #include "file_io.h"
 #include "thread_suspend.h"
 #include "object_wait.h"
+#include "object_manager.h"
 #include "guest_memory_range.h"
 #include "guest_object_name.h"
 #include "xbe_sections.h"
@@ -130,44 +131,10 @@ extern "C" VOID NTAPI EmuExFreePool(PVOID P);
 extern "C" EmuObjectType g_EmuPsThreadObjectType;
 extern "C" ULONG g_EmuDisplayPitch; // defined in emulation_runtime.cpp; scanout capture width
 
-struct EmuObjectHeader
-{
-    LONG PointerCount;
-    LONG HandleCount;
-    PVOID Type;
-    ULONG Flags;
-    ULONGLONG Body;
-};
-
-static const ULONG EmuGenericObjectMagic = 0x4F626A48;
-static const ULONG EmuThreadObjectMagic = 0x54687264;
-static const ULONG EmuObjectBodyOffset = 16;
-struct EmuThreadObjectHeader
-{
-    LONG PointerCount;
-    LONG HandleCount;
-    PVOID Type;
-    ULONG Flags;
-    xboxkrnl::ETHREAD Thread;
-    HANDLE HostHandle;
-    ULONG SuspendCount;
-};
-
-static bool EmuIsThreadObjectType(PVOID ObjectType)
-{
-    return ObjectType == &g_EmuPsThreadObjectType ||
-           ObjectType == xboxkrnl::PsThreadObjectType ||
-           ObjectType == &xboxkrnl::PsThreadObjectType;
-}
-
 static bool EmuFileIoTraceEnabled();
 
 static std::map<std::string, std::string> g_EmuSymbolicLinks;
 static std::mutex g_EmuSymbolicLinksMutex;
-static std::map<PVOID, BYTE*> g_EmuObjectAllocations;
-static std::map<PVOID, HANDLE> g_EmuObjectHandles;
-static std::map<PVOID, std::string> g_EmuObjectNames;
-static std::map<std::string, PVOID> g_EmuNamedObjects;
 static PVOID g_EmuPsThreadNotifyRoutines[8] = {};
 static ULONG g_EmuPsThreadNotifyRoutineCount = 0;
 
@@ -447,7 +414,7 @@ static bool EmuRaiseGuestException(NTSTATUS Status, ULONG GuestEip, ULONG GuestE
     return EmuRaiseGuestExceptionRecord(&ExceptionRecord, GuestEip, GuestEsp, GuestEbp);
 }
 
-static bool EmuObjectStringToStdString(xboxkrnl::PSTRING ObjectName, std::string* Value)
+bool EmuObjectStringToStdString(xboxkrnl::PSTRING ObjectName, std::string* Value)
 {
     if(ObjectName == NULL || Value == NULL ||
        !EmuIsReadableMemoryRange(ObjectName, sizeof(*ObjectName)) ||
@@ -484,427 +451,9 @@ static bool EmuObjectNameExists(const std::string& Name)
            g_EmuSymbolicLinks.find(Name) != g_EmuSymbolicLinks.end();
 }
 
-static EmuThreadObjectHeader* EmuThreadHeaderFromThread(xboxkrnl::PKTHREAD Thread)
-{
-    EmuThreadObjectHeader* Header = (EmuThreadObjectHeader*)((BYTE*)Thread - 16);
-    if(Header->Flags != EmuThreadObjectMagic)
-        return NULL;
-
-    return Header;
-}
-
-static EmuObjectHeader* EmuObjectHeaderFromObject(PVOID Object)
-{
-    if(Object == NULL || Object == EmuGetCurrentThread())
-        return NULL;
-
-    EmuObjectHeader* Header = (EmuObjectHeader*)((BYTE*)Object - EmuObjectBodyOffset);
-    if(!EmuIsWritableMemoryRange(Header, sizeof(*Header)))
-        return NULL;
-
-    if(Header->Flags != EmuGenericObjectMagic && Header->Flags != EmuThreadObjectMagic)
-        return NULL;
-
-    return Header;
-}
-
-static bool EmuObjectTypeMatches(PVOID Object, PVOID ObjectType)
-{
-    if(ObjectType == NULL)
-        return true;
-
-    if(Object == EmuGetCurrentThread())
-        return EmuIsThreadObjectType(ObjectType);
-
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Header == NULL)
-        return false;
-
-    return Header->Type == ObjectType || (Header->Flags == EmuThreadObjectMagic && EmuIsThreadObjectType(ObjectType));
-}
-
-static void EmuReleaseObjectStorage(PVOID Object, EmuObjectHeader* Header)
-{
-    g_EmuObjectHandles.erase(Object);
-
-    auto NameEntry = g_EmuObjectNames.find(Object);
-    if(NameEntry != g_EmuObjectNames.end())
-    {
-        g_EmuNamedObjects.erase(NameEntry->second);
-        g_EmuObjectNames.erase(NameEntry);
-    }
-
-    auto AllocationEntry = g_EmuObjectAllocations.find(Object);
-    if(AllocationEntry != g_EmuObjectAllocations.end())
-    {
-        BYTE* Allocation = AllocationEntry->second;
-        g_EmuObjectAllocations.erase(AllocationEntry);
-        delete[] Allocation;
-        return;
-    }
-
-    if(Header->Flags == EmuThreadObjectMagic)
-        delete(EmuThreadObjectHeader*)Header;
-    else
-        delete Header;
-}
-
-static NTSTATUS EmuOpenHandleForObject(PVOID Object, HANDLE* Handle)
-{
-    if(Handle == NULL)
-        return EmuStatusInvalidParameter;
-
-    *Handle = INVALID_HANDLE_VALUE;
-
-    if(Object == NULL)
-        return EmuStatusInvalidParameter;
-
-    HANDLE SourceHandle = NULL;
-    if(Object == EmuGetCurrentThread())
-        SourceHandle = GetCurrentThread();
-    else
-    {
-        auto ExistingHandle = g_EmuObjectHandles.find(Object);
-        if(ExistingHandle != g_EmuObjectHandles.end())
-            SourceHandle = ExistingHandle->second;
-
-        EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-        if(Header != NULL && Header->Flags == EmuThreadObjectMagic)
-            SourceHandle = ((EmuThreadObjectHeader*)Header)->HostHandle;
-    }
-
-    HANDLE NewHandle = NULL;
-    if(SourceHandle != NULL && SourceHandle != INVALID_HANDLE_VALUE &&
-       DuplicateHandle(GetCurrentProcess(), SourceHandle, GetCurrentProcess(), &NewHandle, 0, FALSE, DUPLICATE_SAME_ACCESS))
-    {
-        *Handle = NewHandle;
-        EmuRecordGuestHandle(NewHandle);
-        return STATUS_SUCCESS;
-    }
-
-    NewHandle = CreateEventA(NULL, TRUE, FALSE, NULL);
-    if(NewHandle == NULL)
-        return EmuStatusInsufficientResources;
-
-    *Handle = NewHandle;
-    EmuRecordGuestHandle(NewHandle);
-    g_EmuObjectHandles[Object] = NewHandle;
-
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Header != NULL)
-        Header->HandleCount++;
-
-    return STATUS_SUCCESS;
-}
-
-static bool EmuObjectAttributesName(xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes, std::string* Name)
-{
-    return ObjectAttributes != NULL && EmuObjectStringToStdString(ObjectAttributes->ObjectName, Name);
-}
-
 extern "C" BOOLEAN NTAPI EmuMmIsAddressValid(PVOID VirtualAddress)
 {
     return VirtualAddress != NULL;
-}
-
-extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE ObjectHandle, PVOID ObjectType, PVOID* Object)
-{
-    if(Object == NULL)
-        return 0xC0000008;
-
-    *Object = NULL;
-
-    if(ObjectHandle == NULL || ObjectHandle == INVALID_HANDLE_VALUE || ObjectHandle == (HANDLE)100000 || ObjectHandle == (HANDLE)-1)
-        return 0xC0000008;
-
-    if(ObjectHandle == (HANDLE)-2)
-    {
-        if(ObjectType != NULL && !EmuIsThreadObjectType(ObjectType))
-            return 0xC0000024;
-
-        *Object = EmuGetCurrentThread();
-        return STATUS_SUCCESS;
-    }
-
-    // Both allocations below enter the host CRT. Keep pseudo-handle lookup
-    // above on guest FS, and restore guest FS after releasing the host lock.
-    EmuSwapFS();
-    if(EmuIsThreadObjectType(ObjectType))
-    {
-        EmuThreadObjectHeader* ThreadHeader = new EmuThreadObjectHeader;
-        ZeroMemory(ThreadHeader, sizeof(*ThreadHeader));
-        ThreadHeader->PointerCount = 1;
-        ThreadHeader->HandleCount = 1;
-        ThreadHeader->Type = ObjectType;
-        ThreadHeader->Flags = EmuThreadObjectMagic;
-        ThreadHeader->HostHandle = ObjectHandle;
-        {
-            const std::lock_guard<std::mutex> Lock(
-                g_EmuThreadSuspendCountsMutex);
-            const EmuThreadSuspendState& SuspendState =
-                EmuThreadSuspendStateForHandleLocked(ObjectHandle);
-            ThreadHeader->SuspendCount = SuspendState.LogicalCount;
-        }
-        ThreadHeader->Thread.UniqueThread = GetThreadId(ObjectHandle);
-        *Object = &ThreadHeader->Thread;
-        EmuSwapFS();
-        return STATUS_SUCCESS;
-    }
-
-    EmuObjectHeader* Header = new EmuObjectHeader;
-    ZeroMemory(Header, sizeof(*Header));
-    Header->PointerCount = 1;
-    Header->HandleCount = 1;
-    Header->Type = ObjectType;
-    Header->Flags = EmuGenericObjectMagic;
-    *Object = &Header->Body;
-
-    EmuSwapFS();
-    return STATUS_SUCCESS;
-}
-
-extern "C" NTSTATUS NTAPI EmuObCreateObject(
-    IN PVOID ObjectType,
-    IN xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
-    IN ULONG ObjectSize,
-    OUT PVOID* Object)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(Object == NULL || ObjectType == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
-    }
-
-    *Object = NULL;
-
-    const ULONG AllocationSize = EmuObjectBodyOffset + ((ObjectSize != 0) ? ObjectSize : sizeof(ULONGLONG));
-    BYTE* Allocation = new BYTE[AllocationSize];
-    if(Allocation == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInsufficientResources;
-    }
-
-    ZeroMemory(Allocation, AllocationSize);
-    EmuObjectHeader* Header = (EmuObjectHeader*)Allocation;
-    Header->PointerCount = 1;
-    Header->HandleCount = 0;
-    Header->Type = ObjectType;
-    Header->Flags = EmuGenericObjectMagic;
-
-    *Object = (PVOID)(Allocation + EmuObjectBodyOffset);
-    g_EmuObjectAllocations[*Object] = Allocation;
-
-    std::string Name;
-    if(EmuObjectAttributesName(ObjectAttributes, &Name))
-        g_EmuObjectNames[*Object] = Name;
-
-    printf("EmuKrnl (0x%lX): ObCreateObject type=%p size=0x%.08lX object=%p.\n",
-           GetCurrentThreadId(), ObjectType, ObjectSize, *Object);
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
-}
-
-extern "C" NTSTATUS NTAPI EmuObInsertObject(
-    IN PVOID Object,
-    IN xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
-    IN ULONG ObjectPointerBias,
-    OUT PHANDLE Handle)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Object == NULL || Header == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
-    }
-
-    std::string Name;
-    bool HasName = EmuObjectAttributesName(ObjectAttributes, &Name);
-    if(!HasName)
-    {
-        auto ExistingName = g_EmuObjectNames.find(Object);
-        if(ExistingName != g_EmuObjectNames.end())
-        {
-            Name = ExistingName->second;
-            HasName = !Name.empty();
-        }
-    }
-
-    if(HasName)
-    {
-        if(!cxbx::kernel::IsValidObjectName(Name) && !cxbx::kernel::IsValidSymbolicLinkName(Name))
-        {
-            EmuSwapFS(); // Xbox FS
-            return EmuStatusObjectNameInvalid;
-        }
-
-        if(g_EmuNamedObjects.find(Name) != g_EmuNamedObjects.end() && g_EmuNamedObjects[Name] != Object)
-        {
-            EmuSwapFS(); // Xbox FS
-            return STATUS_OBJECT_NAME_COLLISION;
-        }
-
-        g_EmuNamedObjects[Name] = Object;
-        g_EmuObjectNames[Object] = Name;
-    }
-
-    Header->PointerCount += 1 + (LONG)ObjectPointerBias;
-
-    NTSTATUS Status = STATUS_SUCCESS;
-    if(Handle != NULL)
-        Status = EmuOpenHandleForObject(Object, Handle);
-
-    printf("EmuKrnl (0x%lX): ObInsertObject object=%p name=\"%s\" handle=%p status=0x%.08lX.\n",
-           GetCurrentThreadId(), Object, HasName ? Name.c_str() : "", Handle != NULL ? *Handle : NULL, Status);
-
-    EmuSwapFS(); // Xbox FS
-
-    return Status;
-}
-
-extern "C" VOID NTAPI EmuObMakeTemporaryObject(PVOID Object)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    auto NameEntry = g_EmuObjectNames.find(Object);
-    if(NameEntry != g_EmuObjectNames.end())
-    {
-        g_EmuNamedObjects.erase(NameEntry->second);
-        g_EmuObjectNames.erase(NameEntry);
-    }
-
-    EmuSwapFS(); // Xbox FS
-}
-
-extern "C" NTSTATUS NTAPI EmuObOpenObjectByPointer(PVOID Object, PVOID ObjectType, PHANDLE Handle)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(!EmuObjectTypeMatches(Object, ObjectType))
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusObjectTypeMismatch;
-    }
-
-    NTSTATUS Status = EmuOpenHandleForObject(Object, Handle);
-
-    EmuSwapFS(); // Xbox FS
-
-    return Status;
-}
-
-extern "C" NTSTATUS NTAPI EmuObReferenceObjectByPointer(PVOID Object, PVOID ObjectType);
-
-extern "C" VOID __fastcall EmuObfDereferenceObject(PVOID Object)
-{
-    if(Object == NULL)
-        return;
-
-    if(Object == EmuGetCurrentThread())
-        return;
-
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Header == NULL)
-        return;
-
-    if(Header->PointerCount > 0)
-        Header->PointerCount--;
-
-    if(Header->PointerCount == 0 && Header->HandleCount == 0)
-    {
-        EmuSwapFS();
-        EmuReleaseObjectStorage(Object, Header);
-        EmuSwapFS();
-    }
-}
-
-extern "C" VOID __fastcall EmuObfReferenceObject(PVOID Object)
-{
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Header != NULL)
-        Header->PointerCount++;
-}
-
-extern "C" NTSTATUS NTAPI EmuObReferenceObjectByName(
-    IN xboxkrnl::PSTRING ObjectName,
-    IN ULONG Attributes,
-    IN PVOID ObjectType,
-    IN PVOID ParseContext OPTIONAL,
-    OUT PVOID* Object)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(Object == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
-    }
-
-    *Object = NULL;
-
-    std::string Name;
-    if(!EmuObjectStringToStdString(ObjectName, &Name))
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusObjectNameInvalid;
-    }
-
-    auto Existing = g_EmuNamedObjects.find(Name);
-    if(Existing != g_EmuNamedObjects.end())
-    {
-        if(!EmuObjectTypeMatches(Existing->second, ObjectType))
-        {
-            EmuSwapFS(); // Xbox FS
-            return EmuStatusObjectTypeMismatch;
-        }
-
-        EmuObjectHeader* Header = EmuObjectHeaderFromObject(Existing->second);
-        if(Header != NULL)
-            Header->PointerCount++;
-
-        *Object = Existing->second;
-
-        EmuSwapFS(); // Xbox FS
-        return STATUS_SUCCESS;
-    }
-
-    printf("EmuKrnl (0x%lX): ObReferenceObjectByName name=\"%s\" not found.\n",
-           GetCurrentThreadId(), Name.c_str());
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_OBJECT_NAME_NOT_FOUND;
-}
-
-extern "C" NTSTATUS NTAPI EmuObReferenceObjectByPointer(PVOID Object, PVOID ObjectType)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(Object == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
-    }
-
-    if(!EmuObjectTypeMatches(Object, ObjectType))
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusObjectTypeMismatch;
-    }
-
-    EmuObjectHeader* Header = EmuObjectHeaderFromObject(Object);
-    if(Header != NULL)
-        Header->PointerCount++;
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
 }
 
 extern "C" __declspec(naked) VOID NTAPI EmuRtlCaptureContext(PVOID ContextRecord)
@@ -6227,70 +5776,24 @@ extern "C" BOOLEAN NTAPI EmuKeRemoveQueueDpc(xboxkrnl::PKDPC Dpc)
 
 extern "C" ULONG NTAPI EmuKeResumeThread(xboxkrnl::PKTHREAD Thread)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    EmuThreadObjectHeader* ThreadHeader = EmuThreadHeaderFromThread(Thread);
-    if(ThreadHeader == NULL ||
-       !EmuIsValidHostThread(ThreadHeader->HostHandle))
+    EmuSwapFS();
+    ULONG previous = 0;
+    if(HANDLE handle = EmuReferencedThreadHandle(Thread))
     {
-        EmuSwapFS(); // Xbox FS
-        return 0;
+        const std::lock_guard lock(g_EmuThreadSuspendCountsMutex);
+        auto& state = EmuThreadSuspendStateForHandleLocked(handle);
+        previous = state.LogicalCount;
+        EmuResumeThreadState(handle, state);
+        EmuTraceSuspendLocked("Ke-resume", GetThreadId(handle), state);
     }
-
-    const std::lock_guard<std::mutex> Lock(
-        g_EmuThreadSuspendCountsMutex);
-    EmuThreadSuspendState& SuspendState =
-        EmuThreadSuspendStateForHandleLocked(ThreadHeader->HostHandle);
-    const ULONG PreviousCount = SuspendState.LogicalCount;
-    if(PreviousCount != 0)
-    {
-        if(EmuResumeThreadState(
-               ThreadHeader->HostHandle, SuspendState))
-        {
-            ThreadHeader->SuspendCount =
-                SuspendState.LogicalCount;
-        }
-    }
-    EmuTraceSuspendLocked("Ke-resume", GetThreadId(ThreadHeader->HostHandle),
-                          SuspendState);
-
-    EmuSwapFS(); // Xbox FS
-
-    return PreviousCount;
+    EmuSwapFS();
+    return previous;
 }
 
-// 0x005C - KeAlertResumeThread: alert the thread's alertable wait (a no-op here,
-// as our waits are not alert-driven) and decrement its suspend count, returning
-// the previous count -- same resume path as KeResumeThread.
+// KeAlertResumeThread shares the resume path until waits support alerts.
 extern "C" ULONG NTAPI EmuKeAlertResumeThread(xboxkrnl::PKTHREAD Thread)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    ULONG PreviousCount = 0;
-    EmuThreadObjectHeader* ThreadHeader = EmuThreadHeaderFromThread(Thread);
-    if(ThreadHeader != NULL &&
-       EmuIsValidHostThread(ThreadHeader->HostHandle))
-    {
-        const std::lock_guard<std::mutex> Lock(
-            g_EmuThreadSuspendCountsMutex);
-        EmuThreadSuspendState& SuspendState =
-            EmuThreadSuspendStateForHandleLocked(
-                ThreadHeader->HostHandle);
-        PreviousCount = SuspendState.LogicalCount;
-        if(PreviousCount != 0)
-        {
-            if(EmuResumeThreadState(
-                   ThreadHeader->HostHandle, SuspendState))
-            {
-                ThreadHeader->SuspendCount =
-                    SuspendState.LogicalCount;
-            }
-        }
-    }
-
-    EmuSwapFS(); // Xbox FS
-
-    return PreviousCount;
+    return EmuKeResumeThread(Thread);
 }
 
 // 0x005D - KeAlertThread: mark a thread alerted for the given mode. Our waits are
@@ -6310,9 +5813,8 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    EmuThreadObjectHeader* ThreadHeader = EmuThreadHeaderFromThread(Thread);
-    if(ThreadHeader == NULL ||
-       !EmuIsValidHostThread(ThreadHeader->HostHandle))
+    const HANDLE handle = EmuReferencedThreadHandle(Thread);
+    if(!handle)
     {
         EmuSwapFS(); // Xbox FS
         return 0;
@@ -6321,7 +5823,7 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
     std::unique_lock<std::mutex> Lock(
         g_EmuThreadSuspendCountsMutex);
     EmuThreadSuspendState& SuspendState =
-        EmuThreadSuspendStateForHandleLocked(ThreadHeader->HostHandle);
+        EmuThreadSuspendStateForHandleLocked(handle);
     const ULONG PreviousCount = SuspendState.LogicalCount;
     if(PreviousCount >= 0x7F)
     {
@@ -6345,36 +5847,35 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
         GuestEbp = 0;
 #endif
 
+        Lock.unlock();
         EmuSwapFS(); // Xbox FS
         EmuRaiseGuestException(EmuStatusSuspendCountExceeded, GuestEip, GuestEsp, GuestEbp);
         return PreviousCount;
     }
 
-    const DWORD ThreadId = GetThreadId(ThreadHeader->HostHandle);
+    const DWORD ThreadId = GetThreadId(handle);
     if(ThreadId == GetCurrentThreadId())
     {
         EmuTraceSuspendLocked("Ke-self<", ThreadId, SuspendState);
         SuspendState.LogicalCount++;
-        ThreadHeader->SuspendCount = SuspendState.LogicalCount;
         if(!EmuSuspendCurrentThread(
-               ThreadHeader->HostHandle, Lock, SuspendState))
+               handle, Lock, SuspendState))
         {
             SuspendState.LogicalCount--;
         }
-        ThreadHeader->SuspendCount = SuspendState.LogicalCount;
         // Reached once the thread is running again.
         EmuTraceSuspendLocked("Ke-self>", ThreadId, SuspendState);
     }
     else
     {
-        if(EmuSuspendThreadAtGuestBoundary(ThreadHeader->HostHandle))
+        if(EmuSuspendThreadAtGuestBoundary(handle))
         {
             SuspendState.HostCount++;
         }
         SuspendState.LogicalCount++;
-        ThreadHeader->SuspendCount = SuspendState.LogicalCount;
         EmuTraceSuspendLocked("Ke-susp", ThreadId, SuspendState);
     }
+    Lock.unlock();
 
     EmuSwapFS(); // Xbox FS
 
@@ -6456,15 +5957,8 @@ static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increme
     HANDLE Handle = GetCurrentThread();
     if(Thread != EmuGetCurrentThread())
     {
-        EmuObjectHeader* Header = EmuObjectHeaderFromObject(Thread);
-        if(!Header || Header->Flags != EmuThreadObjectMagic ||
-           !EmuIsWritableMemoryRange(Header, sizeof(EmuThreadObjectHeader)))
-            return 0;
-
-        auto* Entry = reinterpret_cast<EmuThreadObjectHeader*>(Header);
-        Handle = Entry->HostHandle;
-        if(GetProcessIdOfThread(Handle) != GetCurrentProcessId() ||
-           GetThreadId(Handle) != Entry->Thread.UniqueThread)
+        Handle = EmuReferencedThreadHandle(Thread);
+        if(!Handle || GetProcessIdOfThread(Handle) != GetCurrentProcessId())
             return 0;
     }
 
