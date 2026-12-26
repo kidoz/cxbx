@@ -1,0 +1,16 @@
+#suite xbox-conformance v1
+#probe kernel_object_concurrency
+CHK initial PASS
+CHK ready PASS
+CHK suspender PASS
+CHK transfer PASS
+CHK resume.initial PASS
+CHK resume.cycles PASS
+CHK start PASS
+CHK shared PASS
+CHK reference PASS
+CHK workers PASS
+CHK main.aliases PASS
+CHK workers.finished PASS
+CHK cleanup PASS
+#result kernel_object_concurrency verdict=PASS checks=13 fail=0
