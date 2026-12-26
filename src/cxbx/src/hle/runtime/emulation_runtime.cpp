@@ -9410,12 +9410,29 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     Raster[3] = T.BlendEnable;
     Raster[4] = EmuNv2aGpuBlend(T.BlendSFactor);
     Raster[5] = EmuNv2aGpuBlend(T.BlendDFactor);
-    Raster[6] = 1;
+    Raster[6] = HostCullMode(g_EmuNv2aRenderState.cullEnable, g_EmuNv2aRenderState.cullFace,
+                             g_EmuNv2aRenderState.frontFace);
     Raster[7] = g_EmuNv2aRenderState.blendColor;
     Raster[8] = g_EmuNv2aRenderState.colorWriteMask;
     Raster[9] = BlendOp;
     for(unsigned i = 0; i < std::size(Raster); ++i)
         HostBackendSetRasterState(trace::RasterStates[i], Raster[i]);
+    // Shadow volumes update stencil with color writes masked off. The
+    // following blend must see those writes, and later draws can disable it.
+    auto& Stencil = StateDraw.stencil;
+    Stencil[0] = T.StencilTest;
+    if(T.StencilTest)
+    {
+        Stencil[1] = HostStencilOp(T.StencilOpFail);
+        Stencil[2] = HostStencilOp(T.StencilOpZFail);
+        Stencil[3] = HostStencilOp(T.StencilOpZPass);
+        Stencil[4] = (T.StencilFunc & 7u) + 1u;
+        Stencil[5] = T.StencilRef;
+        Stencil[6] = T.StencilFuncMask;
+        Stencil[7] = T.StencilMask;
+    }
+    for(unsigned i = 0; i < (T.StencilTest ? std::size(Stencil) : 1u); ++i)
+        HostBackendSetRasterState(52 + i, Stencil[i]);
     StateDraw.fog = g_EmuNv2aRenderState.fogColor;
     HostBackendSetFogColor(StateDraw.fog);
     // Repack the live PGRAPH register banks in Xbox pixel shader

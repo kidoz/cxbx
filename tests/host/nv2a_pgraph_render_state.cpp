@@ -38,6 +38,18 @@ int main() noexcept
     using cxbx::nv2a::PgraphRenderStateMethod;
 
     PgraphRenderState state{};
+    if(!Expect(!state.cullEnable && state.cullFace == 0x0405u && state.frontFace == 0x0901u,
+               "default face culling") ||
+       !ApplyPgraphRenderStateMethod(state, 0x0308u, 1) ||
+       !ApplyPgraphRenderStateMethod(state, 0x039Cu, 0x0404u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x03A0u, 0x0900u) ||
+       !Expect(state.cullEnable && state.cullFace == 0x0404u && state.frontFace == 0x0900u,
+               "front face culling") ||
+       !ApplyPgraphRenderStateMethod(state, 0x039Cu, 0x0408u) ||
+       !ApplyPgraphRenderStateMethod(state, 0x0308u, 0) ||
+       !Expect(!state.cullEnable && state.cullFace == 0x0408u, "disabled face culling"))
+        return 1;
+
     if(!Expect(!state.depthTest && state.depthWrite &&
                    !state.alphaTest && !state.blendEnable &&
                    !state.stencilTest,

@@ -544,7 +544,8 @@ bool CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     VkPipelineRasterizationStateCreateInfo raster = {};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = g_R.cullMode == 1 ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    raster.cullMode = g_R.cullMode == 1 ? VK_CULL_MODE_NONE :
+                      g_R.cullMode == 4 ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_BACK_BIT;
     // D3DCULL_CW rejects clockwise triangles in framebuffer coordinates.
     raster.frontFace = g_R.cullMode == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE
                                          : VK_FRONT_FACE_CLOCKWISE;

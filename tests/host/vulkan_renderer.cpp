@@ -419,7 +419,7 @@ bool Run(const char* scenario, HWND window)
         // several triangles of the same mesh overlap.
         vk::RendererClear(4, 0, 1, 0);
         vk::RendererSetRasterState(52, 1);
-        vk::RendererSetRasterState(55, 3); // REPLACE
+        vk::RendererSetRasterState(55, cxbx::d3d8::HostStencilOp(0x1E01)); // REPLACE
         vk::RendererSetRasterState(56, 6); // NOTEQUAL
         vk::RendererSetRasterState(57, 1);
         vk::RendererSetRasterState(27, 1);
@@ -1486,12 +1486,19 @@ bool Run(const char* scenario, HWND window)
             }
         }
         vk::RendererSetRasterState(15, 0);
-        vk::RendererSetRasterState(22, 2); // cull clockwise
+        using cxbx::d3d8::HostCullMode;
+        static_assert(HostCullMode(false, 0x404, 0x900) == 1);
+        static_assert(HostCullMode(true, 0x405, 0x901) == 2);
+        static_assert(HostCullMode(true, 0x404, 0x901) == 3);
+        vk::RendererSetRasterState(22, HostCullMode(true, 0x404, 0x900));
         if(!Draw(8, 72, Red) || !Pixel(16, 80, Blue))
         {
             return false;
         }
-        vk::RendererSetRasterState(22, 3); // cull counterclockwise
+        vk::RendererSetRasterState(22, HostCullMode(true, 0x408, 0x900));
+        if(!Draw(8, 72, Red) || !Pixel(16, 80, Blue))
+            return false;
+        vk::RendererSetRasterState(22, HostCullMode(true, 0x405, 0x900));
         return Draw(40, 72, Green) && Pixel(48, 80, Green);
     }
     if(std::strcmp(scenario, "present") == 0)

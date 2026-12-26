@@ -14944,21 +14944,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_Dxt1NoiseEnable(
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetRenderState_Simple
 // ******************************************************************
-static DWORD EmuHostStencilOp(DWORD value)
-{
-    switch(value)
-    {
-        case 0x0000: return XTL::D3DSTENCILOP_ZERO;
-        case 0x1E01: return XTL::D3DSTENCILOP_REPLACE;
-        case 0x1E02: return XTL::D3DSTENCILOP_INCRSAT;
-        case 0x1E03: return XTL::D3DSTENCILOP_DECRSAT;
-        case 0x150A: return XTL::D3DSTENCILOP_INVERT;
-        case 0x8507: return XTL::D3DSTENCILOP_INCR;
-        case 0x8508: return XTL::D3DSTENCILOP_DECR;
-        default: return XTL::D3DSTENCILOP_KEEP;
-    }
-}
-
 VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
     DWORD Method,
     DWORD Value)
@@ -15066,7 +15051,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
             case D3DRS_STENCILFAIL:
             case D3DRS_STENCILZFAIL:
             case D3DRS_STENCILPASS:
-                Value = EmuHostStencilOp(Value);
+                Value = cxbx::d3d8::HostStencilOp(Value);
                 break;
 
             case D3DRS_STENCILFUNC:
@@ -15273,7 +15258,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_StencilFail(
     }
 #endif
 
-    cxbx::d3d8::HostBackendSetRasterState(D3DRS_STENCILFAIL, EmuHostStencilOp(Value));
+    cxbx::d3d8::HostBackendSetRasterState(D3DRS_STENCILFAIL, cxbx::d3d8::HostStencilOp(Value));
 
     EmuSwapFS(); // XBox FS
 }

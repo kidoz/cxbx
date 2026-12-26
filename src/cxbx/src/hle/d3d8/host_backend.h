@@ -178,6 +178,33 @@ void HostBackendSetDepthState(unsigned int type, unsigned int value);
 // culling), after Xbox-to-host enumeration conversion.
 void HostBackendSetRasterState(unsigned int state, unsigned int value);
 
+// D3DCULL_NONE, CW, CCW and a backend-only value for both faces.
+constexpr unsigned int HostCullMode(bool enabled, unsigned int face, unsigned int front)
+{
+    if(!enabled)
+        return 1;
+    if(face == 0x0408u)
+        return 4;
+    const bool clockwise = front == 0x0900u;
+    return (clockwise == (face == 0x0404u)) ? 2 : 3;
+}
+
+// Both HLE calls and raw Kelvin draws use the D3D8 stencil operation order.
+constexpr unsigned int HostStencilOp(unsigned int value)
+{
+    switch(value)
+    {
+        case 0x0000: return 2; // ZERO
+        case 0x1E01: return 3; // REPLACE
+        case 0x1E02: return 4; // INCRSAT
+        case 0x1E03: return 5; // DECRSAT
+        case 0x150A: return 6; // INVERT
+        case 0x8507: return 7; // INCR
+        case 0x8508: return 8; // DECR
+        default: return 1;     // KEEP
+    }
+}
+
 // A backend-side mirror of the pure device state the HLE reads back. The
 // Set* forwards, the dedicated record entry points below, and the
 // state-block replay populate it; the Get accessors report the mirrored
