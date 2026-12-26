@@ -78,6 +78,8 @@ namespace NtDll
 #include "pci_config_transfer.h"
 #include "file_handles.h"
 #include "io_completion.h"
+#include "file_io.h"
+#include "guest_memory_range.h"
 #include "guest_object_name.h"
 #include "xbe_sections.h"
 #include "display_interrupt.h"
@@ -267,10 +269,8 @@ static const NTSTATUS EmuStatusObjectNameInvalid = (NTSTATUS)0xC0000033;
 static const NTSTATUS EmuStatusObjectPathNotFound = (NTSTATUS)0xC000003A;
 static const NTSTATUS EmuStatusObjectTypeMismatch = (NTSTATUS)0xC0000024;
 static const NTSTATUS EmuStatusSuspendCountExceeded = (NTSTATUS)0xC000004A;
-static const NTSTATUS EmuStatusInsufficientResources = (NTSTATUS)0xC000009A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
-static const NTSTATUS EmuStatusAccessViolation = (NTSTATUS)0xC0000005;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
 static constexpr NTSTATUS EmuStatusIoDeviceError = static_cast<NTSTATUS>(0xC0000185u);
 
@@ -337,77 +337,6 @@ extern "C" ULONG NTAPI EmuDbgPrompt(PCHAR Prompt, PCHAR Response, ULONG Length)
     EmuSwapFS(); // Xbox FS
 
     return 0;
-}
-
-static bool EmuIsWritableMemoryRange(PVOID Address, SIZE_T Size)
-{
-    if(Address == NULL || Size == 0)
-        return false;
-
-    ULONG_PTR Current = (ULONG_PTR)Address;
-    ULONG_PTR End = Current + Size;
-    if(End < Current)
-        return false;
-
-    while(Current < End)
-    {
-        MEMORY_BASIC_INFORMATION MemoryInfo;
-        if(VirtualQuery((PVOID)Current, &MemoryInfo, sizeof(MemoryInfo)) != sizeof(MemoryInfo))
-            return false;
-
-        if(MemoryInfo.State != MEM_COMMIT || (MemoryInfo.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-            return false;
-
-        switch(MemoryInfo.Protect & 0xFF)
-        {
-            case PAGE_READWRITE:
-            case PAGE_WRITECOPY:
-            case PAGE_EXECUTE_READWRITE:
-            case PAGE_EXECUTE_WRITECOPY:
-                break;
-
-            default:
-                return false;
-        }
-
-        ULONG_PTR RegionEnd = (ULONG_PTR)MemoryInfo.BaseAddress + MemoryInfo.RegionSize;
-        if(RegionEnd <= Current)
-            return false;
-
-        Current = RegionEnd;
-    }
-
-    return true;
-}
-
-static bool EmuIsReadableMemoryRange(const void* Address, SIZE_T Size)
-{
-    if(Address == NULL || Size == 0)
-        return false;
-
-    ULONG_PTR Current = (ULONG_PTR)Address;
-    ULONG_PTR End = Current + Size;
-    if(End < Current)
-        return false;
-
-    while(Current < End)
-    {
-        MEMORY_BASIC_INFORMATION MemoryInfo;
-        if(VirtualQuery((PVOID)Current, &MemoryInfo, sizeof(MemoryInfo)) != sizeof(MemoryInfo))
-            return false;
-
-        if(MemoryInfo.State != MEM_COMMIT ||
-           (MemoryInfo.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-            return false;
-
-        ULONG_PTR RegionEnd = (ULONG_PTR)MemoryInfo.BaseAddress + MemoryInfo.RegionSize;
-        if(RegionEnd <= Current)
-            return false;
-
-        Current = RegionEnd;
-    }
-
-    return true;
 }
 
 // Copies a NUL-terminated guest string into a bounded host buffer. Reads are
@@ -10779,15 +10708,6 @@ extern "C" NTSTATUS NTAPI EmuNtDeleteFile(IN xboxkrnl::POBJECT_ATTRIBUTES Object
     return status;
 }
 
-static void EmuCompleteIoStatus(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, ::ULONG_PTR Information)
-{
-    if(IoStatusBlock == NULL)
-        return;
-
-    IoStatusBlock->u1.Status = Status;
-    IoStatusBlock->Information = (xboxkrnl::ULONG_PTR)(::ULONG_PTR)Information;
-}
-
 extern "C" NTSTATUS NTAPI EmuNtDeviceIoControlFile(
     IN HANDLE FileHandle,
     IN HANDLE Event OPTIONAL,
@@ -11755,136 +11675,6 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     return ret;
 }
 
-static NTSTATUS EmuSegmentedFileIo(
-    IN bool ReadFromFile,
-    IN HANDLE FileHandle,
-    IN HANDLE Event OPTIONAL,
-    IN PVOID ApcRoutine OPTIONAL,
-    IN PVOID ApcContext,
-    OUT xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock,
-    IN PVOID SegmentArray,
-    IN ULONG Length,
-    IN PVOID ByteOffset)
-{
-    constexpr ULONG SegmentSize = 0x1000;
-    if(IoStatusBlock == NULL || !EmuIsWritableMemoryRange(IoStatusBlock, sizeof(*IoStatusBlock)))
-    {
-        return EmuStatusAccessViolation;
-    }
-
-    const SIZE_T SegmentCount = (Length / SegmentSize) + ((Length % SegmentSize) != 0 ? 1 : 0);
-    std::unique_ptr<PVOID[]> SegmentBuffers;
-    std::unique_ptr<BYTE[]> Buffer;
-    if(Length != 0)
-    {
-        if(!EmuIsReadableMemoryRange(SegmentArray, SegmentCount * sizeof(uint32)))
-        {
-            return EmuStatusAccessViolation;
-        }
-
-        SegmentBuffers.reset(new(std::nothrow) PVOID[SegmentCount]);
-        Buffer.reset(new(std::nothrow) BYTE[Length]);
-        if(SegmentBuffers == nullptr || Buffer == nullptr)
-        {
-            return EmuStatusInsufficientResources;
-        }
-
-        for(SIZE_T Index = 0; Index < SegmentCount; ++Index)
-        {
-            uint32 GuestAddress = 0;
-            memcpy(&GuestAddress, static_cast<BYTE*>(SegmentArray) + Index * sizeof(GuestAddress),
-                   sizeof(GuestAddress));
-            SegmentBuffers[Index] = reinterpret_cast<PVOID>(static_cast<uintptr_t>(GuestAddress));
-
-            const SIZE_T Offset = Index * SegmentSize;
-            const ULONG SegmentLength =
-                static_cast<ULONG>(std::min<SIZE_T>(SegmentSize, static_cast<SIZE_T>(Length) - Offset));
-            const bool ValidSegment = ReadFromFile
-                                          ? EmuIsWritableMemoryRange(SegmentBuffers[Index], SegmentLength)
-                                          : EmuIsReadableMemoryRange(SegmentBuffers[Index], SegmentLength);
-            if(!ValidSegment)
-            {
-                return EmuStatusAccessViolation;
-            }
-
-            if(!ReadFromFile)
-            {
-                memcpy(Buffer.get() + Offset, SegmentBuffers[Index], SegmentLength);
-            }
-        }
-    }
-
-    HANDLE CompletionEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if(CompletionEvent == NULL)
-    {
-        return EmuStatusInsufficientResources;
-    }
-
-    NtDll::IO_STATUS_BLOCK HostIoStatus{};
-    NTSTATUS Status = ReadFromFile
-                          ? NtDll::NtReadFile(FileHandle, CompletionEvent, NULL, NULL, &HostIoStatus,
-                                              Buffer.get(), Length, static_cast<NtDll::PLARGE_INTEGER>(ByteOffset), 0)
-                          : NtDll::NtWriteFile(FileHandle, CompletionEvent, NULL, NULL, &HostIoStatus,
-                                               Buffer.get(), Length, static_cast<NtDll::PLARGE_INTEGER>(ByteOffset), 0);
-    if(Status == STATUS_PENDING)
-    {
-        Status = NtDll::NtWaitForSingleObject(CompletionEvent, FALSE, NULL);
-        if(Status == STATUS_SUCCESS)
-        {
-            Status = HostIoStatus.Status;
-        }
-    }
-    CloseHandle(CompletionEvent);
-
-    const ::ULONG_PTR Information = reinterpret_cast<::ULONG_PTR>(HostIoStatus.Information);
-    if(ReadFromFile && NT_SUCCESS(Status))
-    {
-        const ::ULONG_PTR Transferred = std::min<::ULONG_PTR>(Information, Length);
-        for(SIZE_T Index = 0; Index < SegmentCount; ++Index)
-        {
-            const ::ULONG_PTR Offset = Index * SegmentSize;
-            if(Offset >= Transferred)
-            {
-                break;
-            }
-
-            const SIZE_T SegmentLength = static_cast<SIZE_T>(
-                std::min<::ULONG_PTR>(SegmentSize, Transferred - Offset));
-            memcpy(SegmentBuffers[Index], Buffer.get() + Offset, SegmentLength);
-        }
-    }
-
-    EmuCompleteIoStatus(IoStatusBlock, Status, Information);
-    if(Event != NULL)
-    {
-        const HANDLE GuestEvent = reinterpret_cast<HANDLE>(
-            reinterpret_cast<uintptr_t>(Event) & ~static_cast<uintptr_t>(1));
-        SetEvent(GuestEvent);
-    }
-    if(ApcRoutine != NULL)
-    {
-        EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
-    }
-    return Status;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtReadFileScatter(
-    IN HANDLE FileHandle,
-    IN HANDLE Event OPTIONAL,
-    IN PVOID ApcRoutine OPTIONAL,
-    IN PVOID ApcContext,
-    OUT PVOID IoStatusBlock,
-    OUT PVOID SegmentArray,
-    IN ULONG Length,
-    IN xboxkrnl::PLARGE_INTEGER ByteOffset OPTIONAL)
-{
-    EmuSwapFS(); // Win2k/XP FS
-    const NTSTATUS Status = EmuSegmentedFileIo(true, FileHandle, Event, ApcRoutine, ApcContext,
-                                               static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock), SegmentArray, Length, ByteOffset);
-    EmuSwapFS(); // Xbox FS
-    return Status;
-}
-
 extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
     IN HANDLE MutantHandle,
     OUT PLONG PreviousCount OPTIONAL)
@@ -12183,27 +11973,19 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
     return ret;
 }
 
-// ******************************************************************
-// * 0x00E9 - NtWaitForSingleObject
-// ******************************************************************
-XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
-    IN HANDLE Handle,
-    IN BOOLEAN Alertable,
-    IN PVOID Timeout)
+static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID Timeout,
+                                        void* caller, volatile LONG& WaitCount)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
     LONG TraceCall = 0;
     if(EmuSyncTraceEnabled())
     {
-        static volatile LONG WaitCount = 0;
         const LONG Call = InterlockedIncrement(&WaitCount);
         if(Call <= 400 || (Call & 0x3FF) == 0)
         {
             printf("SYNC| wait tid=0x%lX handle=0x%X timeout=%s caller=0x%08lX (call %ld)\n",
                    GetCurrentThreadId(), (uint32)(uintptr_t)Handle,
                    Timeout != NULL ? "yes" : "inf",
-                   (ULONG)(uintptr_t)_ReturnAddress(), Call);
+                   (ULONG)(uintptr_t)caller, Call);
             fflush(stdout);
         }
         TraceCall = Call;
@@ -12220,6 +12002,21 @@ XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
         fflush(stdout);
     }
 
+    return ret;
+}
+
+// ******************************************************************
+// * 0x00E9 - NtWaitForSingleObject
+// ******************************************************************
+XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
+    IN HANDLE Handle,
+    IN BOOLEAN Alertable,
+    IN PVOID Timeout)
+{
+    EmuSwapFS(); // Win2k/XP FS
+
+    static volatile LONG waitCount = 0;
+    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -12252,33 +12049,8 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
     }
 #endif
 
-    LONG TraceCall = 0;
-    if(EmuSyncTraceEnabled())
-    {
-        static volatile LONG WaitCount = 0;
-        const LONG Call = InterlockedIncrement(&WaitCount);
-        if(Call <= 400 || (Call & 0x3FF) == 0)
-        {
-            printf("SYNC| wait tid=0x%lX handle=0x%X timeout=%s caller=0x%08lX (call %ld)\n",
-                   GetCurrentThreadId(), (uint32)(uintptr_t)Handle,
-                   Timeout != NULL ? "yes" : "inf",
-                   (ULONG)(uintptr_t)_ReturnAddress(), Call);
-            fflush(stdout);
-        }
-        TraceCall = Call;
-    }
-
-    // Honor Alertable only outside an apc routine (APC_LEVEL serialization,
-    // see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
-
-    if(TraceCall != 0)
-    {
-        printf("SYNC| wait-exit  tid=0x%lX handle=0x%X status=0x%08lX (call %ld)\n",
-               GetCurrentThreadId(), (uint32)(uintptr_t)Handle, (ULONG)ret, TraceCall);
-        fflush(stdout);
-    }
-
+    static volatile LONG waitCount = 0;
+    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -12355,23 +12127,6 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
     EmuSwapFS(); // Xbox FS
 
     return ret;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtWriteFileGather(
-    IN HANDLE FileHandle,
-    IN PVOID Event,
-    IN PVOID ApcRoutine,
-    IN PVOID ApcContext,
-    OUT PVOID IoStatusBlock,
-    IN PVOID SegmentArray,
-    IN ULONG Length,
-    IN PVOID ByteOffset)
-{
-    EmuSwapFS(); // Win2k/XP FS
-    const NTSTATUS Status = EmuSegmentedFileIo(false, FileHandle, Event, ApcRoutine, ApcContext,
-                                               static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock), SegmentArray, Length, ByteOffset);
-    EmuSwapFS(); // Xbox FS
-    return Status;
 }
 
 // ******************************************************************

@@ -440,6 +440,8 @@ cxbx_disc_dep = declare_dependency(link_with : cxbx_disc,
 cxbx_hle_kernel = static_library(
   'cxbx_hle_kernel',
   'src/hle/kernel/file_handles.cpp',
+  'src/hle/kernel/file_io.cpp',
+  'src/hle/kernel/guest_memory_range.cpp',
   'src/hle/kernel/io_completion.cpp',
   'src/hle/kernel/xbe_sections.cpp',
   'src/hle/kernel/display_interrupt.cpp',
