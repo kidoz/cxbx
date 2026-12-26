@@ -1490,6 +1490,11 @@ BOOL WINAPI EmuCMiniport_IsFlipPending(VOID);
 HRESULT WINAPI EmuIDirect3DDevice8_KickPushBuffer(VOID);
 
 // ******************************************************************
+// * func: EmuIDirect3DDevice8_IsBusy
+// ******************************************************************
+BOOL WINAPI EmuIDirect3DDevice8_IsBusy(VOID);
+
+// ******************************************************************
 // * func: EmuIDirect3DDevice8_BlockUntilIdle
 // ******************************************************************
 HRESULT WINAPI EmuIDirect3DDevice8_BlockUntilIdle(VOID);

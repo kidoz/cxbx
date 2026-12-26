@@ -16602,6 +16602,17 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_KickPushBuffer(VOID)
 }
 
 // ******************************************************************
+// * func: EmuIDirect3DDevice8_IsBusy
+// ******************************************************************
+BOOL WINAPI XTL::EmuIDirect3DDevice8_IsBusy(VOID)
+{
+    EmuSwapFS(); // Win2k/XP FS
+    D3D_TRACE("IsBusy");
+    EmuSwapFS(); // XBox FS
+    return FALSE;
+}
+
+// ******************************************************************
 // * func: EmuIDirect3DDevice8_BlockUntilIdle
 // ******************************************************************
 HRESULT WINAPI XTL::EmuIDirect3DDevice8_BlockUntilIdle(VOID)

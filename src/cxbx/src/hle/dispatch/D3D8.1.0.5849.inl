@@ -1561,6 +1561,57 @@ SOOVPA<12> D3D5849_CommonSetMultiSampleModeAndScale =
     }
 };
 
+// image-derived from NFS Underground 2 (5849 body differs from the 4627 reuse)
+SOOVPA<12> IDirect3DDevice8_SetTileNoWait_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0x83 },
+        { 0x13, 0x24 },
+        { 0x25, 0x89 },
+        { 0x38, 0x33 },
+        { 0x4B, 0x00 },
+        { 0x5E, 0x24 },
+        { 0x71, 0xE1 },
+        { 0x83, 0xE8 },
+        { 0x97, 0x0C },
+        { 0xAA, 0x00 },
+        { 0xBD, 0x89 },
+        { 0xD0, 0x00 }
+    }
+};
+
+// _D3DDevice_SetRenderState_PSTextureModes@4 (d3d8.lib, 33 bytes)
+SOOVPA<8> IDirect3DDevice8_SetRenderState_PSTextureModes_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x03, 0x04 },
+        { 0x0A, 0x89 },
+        { 0x10, 0x81 },
+        { 0x17, 0x40 },
+        { 0x1A, 0xA3 },
+        { 0x1F, 0xC2 }
+    }
+};
+
+SOOVPA<8> IDirect3DDevice8_IsBusy_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0xA1 },
+        { 0x06, 0x80 },
+        { 0x0D, 0x40 },
+        { 0x13, 0x44 },
+        { 0x1A, 0x01 },
+        { 0x20, 0x80 },
+        { 0x27, 0x85 },
+        { 0x2E, 0xC3 }
+    }
+};
+
 SOOVPA<10> IDirect3DDevice8_GetViewportOffsetAndScale_1_0_5849 =
 {
     0, 10, -1, 0,
@@ -1827,7 +1878,7 @@ OOVPATable D3D8_1_0_5849[] =
     },
     // IDirect3DDevice8::SetTileNoWait
     {
-        (OOVPA*)&IDirect3DDevice8_SetTileNoWait_1_0_4627,
+        (OOVPA*)&IDirect3DDevice8_SetTileNoWait_1_0_5849,
         XTL::EmuIDirect3DDevice8_SetTileNoWait,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_SetTileNoWait"
@@ -2552,6 +2603,22 @@ OOVPATable D3D8_1_0_5849[] =
         XTL::EmuIDirect3DDevice8_GetViewportOffsetAndScale,
         #ifdef _DEBUG_TRACE
         "EmuIDirect3DDevice8_GetViewportOffsetAndScale"
+        #endif
+    },
+    // IDirect3DDevice8::IsBusy
+    {
+        (OOVPA*)&IDirect3DDevice8_IsBusy_1_0_5849,
+        XTL::EmuIDirect3DDevice8_IsBusy,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_IsBusy"
+        #endif
+    },
+    // IDirect3DDevice8::SetRenderState_PSTextureModes
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_PSTextureModes_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetRenderState_PSTextureModes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_PSTextureModes"
         #endif
     },
 
