@@ -145,6 +145,17 @@ Format and lint already scope `src/*`, so the `xiso` tool and any new code
 under `src/` are covered automatically. Python tooling is managed with `uv`
 (`uv sync --dev`, run once by `just init`).
 
+### Portable host tests on Linux
+
+Linux builds cover thread suspension, audio stream lifetimes, device requests,
+and exception reporting. Use a C++20 compiler, Meson 1.11 or newer, and Ninja.
+Running Xbox titles still requires the Win32 x86 emulator.
+
+```sh
+meson setup build-linux
+meson test -C build-linux --print-errorlogs
+```
+
 ## Conformance Suite
 
 The suite under `tests/suite/` builds small self-checking Xbox executables and

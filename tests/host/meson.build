@@ -1,3 +1,27 @@
+# These tests exercise the same C++20 synchronization code on Linux and Windows.
+thread_dep = dependency('threads')
+foreach spec : [
+  ['exception-report', 'exception_report', 'runtime'],
+  ['device-request', 'device_request', 'd3d8'],
+  ['dsound-stream-registry', 'dsound_stream_registry', 'audio'],
+  ['thread-suspension', 'thread_suspension', 'kernel'],
+]
+  target_name = spec[1] == 'dsound_stream_registry' ? 'stream_registry' : spec[1]
+  portable_test = executable('host_' + target_name + '_test', spec[1] + '.cpp',
+    dependencies : thread_dep,
+    include_directories : include_directories('../../src/cxbx/src/hle/' + spec[2]),
+    install : false)
+  if build_host_asan
+    test('host-' + spec[0], portable_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
+  else
+    test('host-' + spec[0], portable_test)
+  endif
+endforeach
+
+if host_machine.system() == 'linux'
+  subdir_done()
+endif
+
 if not build_host_asan
   audio_cpp = meson.get_compiler('cpp')
   if audio_cpp.has_header('audioclientactivationparams.h', prefix : '#include <windows.h>')
@@ -89,26 +113,6 @@ else
   test('host-guest-drives', import('python').find_installation(), args : guest_drives_args)
 endif
 
-host_exception_report_test = executable('host_exception_report_test',
-  'exception_report.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/runtime'),
-  install : false)
-if build_host_asan
-  test('host-exception-report', host_exception_report_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-exception-report', host_exception_report_test)
-endif
-
-host_device_request_test = executable('host_device_request_test',
-  'device_request.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
-  install : false)
-if build_host_asan
-  test('host-device-request', host_device_request_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-device-request', host_device_request_test)
-endif
-
 host_guest_thread_state_test = executable('host_guest_thread_state_test',
   'guest_thread_state.cpp', '../../src/cxbx/src/hle/kernel/thread_state.cpp',
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
@@ -117,15 +121,6 @@ if build_host_asan
   test('host-guest-thread-state', host_guest_thread_state_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
 else
   test('host-guest-thread-state', host_guest_thread_state_test)
-endif
-
-host_stream_registry_test = executable('host_stream_registry_test', 'dsound_stream_registry.cpp',
-  include_directories : include_directories('../../src/cxbx/src/hle/audio'),
-  install : false)
-if build_host_asan
-  test('host-dsound-stream-registry', host_stream_registry_test, env : cxbx_host_asan_test_env, suite : 'sanitizer')
-else
-  test('host-dsound-stream-registry', host_stream_registry_test)
 endif
 
 host_title_profiles_test = executable('host_title_profiles_test', 'title_profiles.cpp',

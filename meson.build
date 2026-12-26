@@ -10,12 +10,18 @@ project(
   ],
 )
 
+build_host_asan = get_option('build_host_asan')
+
+if host_machine.system() == 'linux' and not build_host_asan
+  message('Building portable host tests only. The emulator requires Win32.')
+  subdir('tests/host')
+  subdir_done()
+endif
+
 # The tree is MSVC/Win32-targeted and relies pervasively on __declspec and other
 # Microsoft language extensions. Enable clang's MS-extension support globally so
 # the Xbox/open-xdk headers parse when building with a non-MSVC toolchain.
 add_project_arguments('-fms-extensions', language : ['c', 'cpp'])
-
-build_host_asan = get_option('build_host_asan')
 
 if build_host_asan
   if meson.is_cross_build()
