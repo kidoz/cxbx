@@ -99,6 +99,10 @@ namespace NtDll
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
 {
+    const bool WasXboxFS = EmuIsXboxFS();
+    if(WasXboxFS)
+        EmuSwapFS(); // Win2k/XP FS
+
     char Buffer[2048];
 
     va_list Args;
@@ -112,6 +116,9 @@ extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
         printf("%s", Buffer);
 
     fflush(stdout);
+
+    if(WasXboxFS)
+        EmuSwapFS(); // Xbox FS
 
     return (Length > 0) ? (uint32)Length : 0;
 }
