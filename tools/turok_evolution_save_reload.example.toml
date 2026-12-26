@@ -1,0 +1,33 @@
+# Use save_reload.py. Set both XBE paths to the same copy of the game.
+# Check the save confirmation and Chapter 1 in the first run, then Game 1,
+# Continue From Save Game and the bow in the second run.
+[[scenario]]
+name = "save"
+title_id = "41430004"
+xbe = "games/Turok - Evolution/default.xbe"
+seconds = 65
+shots = 40
+expect = "deadline"
+controller = "turok_evolution.controller.toml"
+checkpoints = ["poll input frame=48 poll=2480"]
+
+[[scenario]]
+name = "reload"
+title_id = "41430004"
+xbe = "games/Turok - Evolution/default.xbe"
+seconds = 48
+shots = 44
+expect = "deadline"
+checkpoints = ["poll input frame=36 poll=1860"]
+poll_input = [
+    [0, 0], [109, 16, 255], [127, 0], [204, 16, 255], [224, 0],
+    [300, 16, 255], [320, 0], [396, 16, 255], [415, 0],
+    [492, 16, 255], [512, 0], [589, 16, 255], [607, 0],
+    [684, 16, 255], [704, 0], [775, 16, 255], [795, 0],
+    [946, 2], [955, 0], [985, 0, 255], [996, 0],
+    [1080, 0, 255], [1093, 0], [1160, 2], [1170, 0],
+    [1200, 0, 255], [1213, 0], [1320, 0, 255], [1334, 0],
+    [1440, 0, 255], [1451, 0], [1560, 0, 255], [1572, 0],
+    [1730, 0, 0, 0, 0, 255], [1745, 0],
+    [1810, 0, 0, 0, 0, 0, 0, 0, 0, 255], [1860, 0],
+]

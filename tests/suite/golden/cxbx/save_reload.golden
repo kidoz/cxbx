@@ -1,0 +1,5 @@
+#suite xbox-conformance v1
+#probe save_reload
+CHK progress.written PASS
+CHK progress.closed PASS
+#result save_reload verdict=PASS checks=2 fail=0

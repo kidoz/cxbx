@@ -1,0 +1,32 @@
+# Use save_reload.py with the same local game for both phases.
+# The opening poll numbers match the beginning of the Arcade route.
+[[scenario]]
+name = "save"
+title_id = "4E4D0003"
+xbe = "games/SoulCalibur2/Default.xbe"
+seconds = 45
+shots = 6
+repeat = 1
+expect = "deadline"
+env = { CXBX_KEYBOARD_PAD = "1" }
+poll_input = [
+    [0,0], [733,16], [742,0], [831,16], [842,0], [933,16], [944,0], [1035,16], [1046,0],
+    [1131,16], [1142,0], [1235,0,0,255], [1236,0], [1334,4], [1341,0], [1355,0,255], [1366,0],
+    [1604,0,255], [1615,0],
+]
+checkpoints = ["poll input frame=16 poll=1366", "sc2_0.dat", "sc2_1.dat"]
+
+[[scenario]]
+name = "reload"
+title_id = "4E4D0003"
+xbe = "games/SoulCalibur2/Default.xbe"
+seconds = 32
+shots = 6
+repeat = 1
+expect = "deadline"
+env = { CXBX_KEYBOARD_PAD = "1" }
+poll_input = [
+    [0,0], [733,16], [742,0], [831,16], [842,0], [933,16], [944,0], [1035,16], [1046,0],
+    [1131,16], [1142,0],
+]
+checkpoints = ["poll input injection active", "sc2_0.dat", "sc2_1.dat"]

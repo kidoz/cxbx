@@ -1,0 +1,14 @@
+# Run with save_reload.py. Both phases use the same fresh title data root.
+[[scenario]]
+name = "save"
+xbe = "../tests/suite/probes/save_reload/bin/default.xbe"
+seconds = 10
+expect = "reboot"
+checkpoints = ["CHK progress.written expect=1 got=1 PASS", "#result save_reload verdict=PASS"]
+
+[[scenario]]
+name = "reload"
+xbe = "../tests/suite/probes/save_reload/bin/default.xbe"
+seconds = 10
+expect = "reboot"
+checkpoints = ["CHK progress.restored expect=0x58420002 got=0x58420002 PASS", "#result save_reload verdict=PASS"]
