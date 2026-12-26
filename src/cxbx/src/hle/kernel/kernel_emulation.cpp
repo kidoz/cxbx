@@ -82,6 +82,7 @@ namespace NtDll
 #include "file_io.h"
 #include "thread_suspend.h"
 #include "guest_dispatcher.h"
+#include "guest_clock.h"
 #include <thread>
 #include "kernel_lifecycle.h"
 #include "object_handles.h"
@@ -4359,13 +4360,15 @@ static void EmuInitializeDispatcherHeader(xboxkrnl::DISPATCHER_HEADER* Header, U
     EmuInitializeListHead(&Header->WaitListHead);
 }
 
-static void EmuRefreshKernelTimeGlobals()
+static const cxbx::kernel::GuestClock g_EmuGuestClock;
+
+static std::mutex g_EmuTimeMutex;
+
+static void EmuRefreshKernelTimeGlobalsLocked()
 {
-    FILETIME FileTime;
-    GetSystemTimeAsFileTime(&FileTime);
-    g_EmuKeSystemTime = ((ULONGLONG)FileTime.dwHighDateTime << 32) | FileTime.dwLowDateTime;
-    g_EmuKeInterruptTime = (ULONGLONG)GetTickCount() * 10000;
-    xboxkrnl::KeTickCount = GetTickCount();
+    g_EmuKeSystemTime = cxbx::kernel::SystemTicks();
+    g_EmuKeInterruptTime = g_EmuGuestClock.InterruptTime();
+    xboxkrnl::KeTickCount = static_cast<ULONG>(g_EmuKeInterruptTime / 10000);
 }
 
 extern "C" BOOLEAN NTAPI EmuKeInsertDeviceQueue(PVOID DeviceQueue, PVOID DeviceQueueEntry);
@@ -4975,71 +4978,12 @@ extern "C" BOOLEAN NTAPI EmuKeInsertQueueDpc(xboxkrnl::PKDPC Dpc, PVOID SystemAr
 extern "C" void EmuCrc32TraceRearm();          // emulation_runtime.cpp: single-step trace recovery
 extern "C" void EmuDsoundSingletonKeepAlive(); // emulation_runtime.cpp: DSOUND core keep-alive
 
-struct EmuPendingTimerDpc
-{
-    xboxkrnl::PKTIMER Timer;
-    xboxkrnl::PKDPC Dpc;
-    ULONGLONG DueTime; // absolute FILETIME (100ns)
-};
-
-static EmuPendingTimerDpc g_EmuPendingTimerDpcs[64];
-static CRITICAL_SECTION g_EmuPendingTimerDpcLock;
-static volatile LONG g_EmuPendingTimerDpcLockInit = 0;
-
-static void EmuPendingTimerDpcLock()
-{
-    if(InterlockedCompareExchange(&g_EmuPendingTimerDpcLockInit, 2, 2) != 2)
-    {
-        if(InterlockedCompareExchange(&g_EmuPendingTimerDpcLockInit, 1, 0) == 0)
-        {
-            InitializeCriticalSection(&g_EmuPendingTimerDpcLock);
-            InterlockedExchange(&g_EmuPendingTimerDpcLockInit, 2);
-        }
-        else
-        {
-            while(InterlockedCompareExchange(&g_EmuPendingTimerDpcLockInit, 2, 2) != 2)
-                Sleep(0);
-        }
-    }
-    EnterCriticalSection(&g_EmuPendingTimerDpcLock);
-}
-
-static ULONGLONG EmuCurrentFileTime()
-{
-    FILETIME Now;
-    GetSystemTimeAsFileTime(&Now);
-    return ((ULONGLONG)Now.dwHighDateTime << 32) | Now.dwLowDateTime;
-}
+static cxbx::kernel::TimerQueue<xboxkrnl::PKTIMER, xboxkrnl::PKDPC> g_EmuPendingTimerDpcs;
 
 extern "C" void EmuScheduleTimerDpc(xboxkrnl::PKTIMER Timer, xboxkrnl::PKDPC Dpc,
                                     LONGLONG DueTime)
 {
-    // Negative due times are relative (100ns units); positive are absolute.
-    ULONGLONG Due = (DueTime < 0) ? EmuCurrentFileTime() + (ULONGLONG)(-DueTime)
-                                  : (ULONGLONG)DueTime;
-
-    EmuPendingTimerDpcLock();
-
-    EmuPendingTimerDpc* Slot = NULL;
-    for(int i = 0; i < 64; i++)
-    {
-        if(g_EmuPendingTimerDpcs[i].Timer == Timer)
-        {
-            Slot = &g_EmuPendingTimerDpcs[i];
-            break;
-        }
-        if(Slot == NULL && g_EmuPendingTimerDpcs[i].Timer == NULL)
-            Slot = &g_EmuPendingTimerDpcs[i];
-    }
-
-    if(Slot != NULL)
-    {
-        Slot->Timer = Timer;
-        Slot->Dpc = Dpc;
-        Slot->DueTime = Due;
-    }
-
-    LeaveCriticalSection(&g_EmuPendingTimerDpcLock);
+    g_EmuPendingTimerDpcs.Schedule(Timer, Dpc, DueTime);
 }
 
 static DWORD WINAPI EmuTimerDpcThread(LPVOID)
@@ -5051,29 +4995,14 @@ static DWORD WINAPI EmuTimerDpcThread(LPVOID)
 
     for(;;)
     {
-        Sleep(10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
         EmuCrc32TraceRearm();          // recover a stalled single-step trace hook
         EmuDsoundSingletonKeepAlive(); // keep the guest DSOUND core a singleton
 
-        ULONGLONG Now = EmuCurrentFileTime();
-        xboxkrnl::PKTIMER FireTimer = NULL;
-        xboxkrnl::PKDPC FireDpc = NULL;
-
-        EmuPendingTimerDpcLock();
-        for(int i = 0; i < 64; i++)
-        {
-            EmuPendingTimerDpc* Slot = &g_EmuPendingTimerDpcs[i];
-            if(Slot->Timer == NULL || Slot->DueTime > Now)
-                continue;
-
-            FireTimer = Slot->Timer;
-            FireDpc = Slot->Dpc;
-            Slot->Timer = NULL;
-            break; // one per pass keeps the lock hold short
-        }
-        LeaveCriticalSection(&g_EmuPendingTimerDpcLock);
-
+        const auto pending = g_EmuPendingTimerDpcs.Take();
+        const auto FireTimer = pending.timer;
+        const auto FireDpc = pending.callback;
         if(FireTimer == NULL)
             continue;
 
@@ -5816,58 +5745,22 @@ extern "C" LONG NTAPI EmuKeQueryBasePriorityThread(xboxkrnl::PKTHREAD Thread)
 
 extern "C" ULONGLONG NTAPI EmuKeQueryInterruptTime()
 {
-    EmuRefreshKernelTimeGlobals();
+    const std::lock_guard lock(g_EmuTimeMutex);
+    EmuRefreshKernelTimeGlobalsLocked();
     return g_EmuKeInterruptTime;
-}
-
-static const LONGLONG EMU_XBOX_ACPI_FREQUENCY = 3375000;
-static LONGLONG g_EmuHostPerformanceCounterStart = 0;
-static LONGLONG g_EmuHostPerformanceCounterFrequency = 0;
-static volatile LONG g_EmuHostPerformanceCounterInitState = 0;
-
-static LONGLONG EmuGetScaledPerformanceCounter(LONGLONG TargetFrequency)
-{
-    LARGE_INTEGER HostCounter;
-
-    if(InterlockedCompareExchange(&g_EmuHostPerformanceCounterInitState, 2, 2) != 2)
-    {
-        if(InterlockedCompareExchange(&g_EmuHostPerformanceCounterInitState, 1, 0) == 0)
-        {
-            LARGE_INTEGER HostFrequency;
-            QueryPerformanceFrequency(&HostFrequency);
-            QueryPerformanceCounter(&HostCounter);
-            g_EmuHostPerformanceCounterStart = HostCounter.QuadPart;
-            g_EmuHostPerformanceCounterFrequency = HostFrequency.QuadPart;
-            InterlockedExchange(&g_EmuHostPerformanceCounterInitState, 2);
-        }
-        else
-        {
-            while(InterlockedCompareExchange(&g_EmuHostPerformanceCounterInitState, 2, 2) != 2)
-                Sleep(0);
-        }
-    }
-
-    QueryPerformanceCounter(&HostCounter);
-
-    // Keep the counter relative to title startup and scale without overflowing.
-    LONGLONG Elapsed = HostCounter.QuadPart - g_EmuHostPerformanceCounterStart;
-    LONGLONG Whole = (Elapsed / g_EmuHostPerformanceCounterFrequency) * TargetFrequency;
-    LONGLONG Part = (Elapsed % g_EmuHostPerformanceCounterFrequency) * TargetFrequency /
-                    g_EmuHostPerformanceCounterFrequency;
-    return Whole + Part;
 }
 
 extern "C" xboxkrnl::LARGE_INTEGER NTAPI EmuKeQueryPerformanceCounter()
 {
     xboxkrnl::LARGE_INTEGER Counter;
-    Counter.QuadPart = EmuGetScaledPerformanceCounter(EMU_XBOX_ACPI_FREQUENCY);
+    Counter.QuadPart = g_EmuGuestClock.Counter();
     return Counter;
 }
 
 extern "C" xboxkrnl::LARGE_INTEGER NTAPI EmuKeQueryPerformanceFrequency()
 {
     xboxkrnl::LARGE_INTEGER Frequency;
-    Frequency.QuadPart = EMU_XBOX_ACPI_FREQUENCY;
+    Frequency.QuadPart = cxbx::kernel::GuestClock::Frequency;
     return Frequency;
 }
 
@@ -7211,11 +7104,10 @@ XBSYSAPI EXPORTNUM(128) VOID NTAPI xboxkrnl::KeQuerySystemTime(
     }
 #endif
 
-    SYSTEMTIME SystemTime;
-
-    GetSystemTime(&SystemTime);
-
-    SystemTimeToFileTime(&SystemTime, (FILETIME*)CurrentTime);
+    if(CurrentTime)
+    {
+        CurrentTime->QuadPart = cxbx::kernel::SystemTicks();
+    }
 
     EmuSwapFS(); // Xbox FS
 
@@ -7751,33 +7643,7 @@ extern "C" VOID NTAPI EmuKeStallExecutionProcessor(ULONG Microseconds)
     }
 #endif
 
-    if(Microseconds != 0)
-    {
-        ::LARGE_INTEGER Frequency;
-        ::LARGE_INTEGER Start;
-        ::LARGE_INTEGER Now;
-
-        QueryPerformanceFrequency(&Frequency);
-        QueryPerformanceCounter(&Start);
-
-        if(Microseconds >= 2000)
-        {
-            DWORD Milliseconds = (Microseconds - 1000) / 1000;
-
-            if(Milliseconds != 0)
-                Sleep(Milliseconds);
-        }
-
-        ULONGLONG TargetTicks = ((ULONGLONG)Microseconds * (ULONGLONG)Frequency.QuadPart + 999999ULL) / 1000000ULL;
-
-        do
-        {
-            QueryPerformanceCounter(&Now);
-
-            if(Microseconds >= 1000)
-                Sleep(0);
-        } while((ULONGLONG)(Now.QuadPart - Start.QuadPart) < TargetTicks);
-    }
+    cxbx::kernel::GuestClock::Stall(Microseconds);
 
     EmuSwapFS(); // Xbox FS
 }
@@ -9499,12 +9365,21 @@ extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    EmuRefreshKernelTimeGlobals();
-    if(PreviousTime != NULL)
-        PreviousTime->QuadPart = (LONGLONG)g_EmuKeSystemTime;
-
-    if(SystemTime != NULL)
-        g_EmuKeSystemTime = (ULONGLONG)SystemTime->QuadPart;
+    const auto requested = SystemTime ? SystemTime->QuadPart : 0;
+    ULONGLONG previous{};
+    {
+        const std::lock_guard lock(g_EmuTimeMutex);
+        EmuRefreshKernelTimeGlobalsLocked();
+        previous = g_EmuKeSystemTime;
+        if(SystemTime)
+        {
+            g_EmuKeSystemTime = static_cast<ULONGLONG>(requested);
+        }
+    }
+    if(PreviousTime)
+    {
+        PreviousTime->QuadPart = static_cast<LONGLONG>(previous);
+    }
 
     EmuSwapFS(); // Xbox FS
 

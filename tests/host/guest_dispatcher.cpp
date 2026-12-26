@@ -23,7 +23,19 @@ bool TestDeadlines()
     const Deadline now = Deadline{} + 5s;
     const auto wall = std::chrono::system_clock::time_point{};
     constexpr std::int64_t epoch = 116444736000000000;
-    return WaitDeadline({}, now, wall) == Deadline::max() &&
+    const GuestClock clock(now);
+    TimerQueue<int, int> timers;
+    if(!timers.Schedule(1, 5, -12, 100) || !timers.Schedule(2, 6, 105, 100) ||
+       !timers.Schedule(1, 7, -15, 100) || timers.Take(104).timer ||
+       timers.Take(105).callback != 6 || timers.Take(112).timer ||
+       timers.Take(115).callback != 7 || timers.Take(115).timer ||
+       !timers.Schedule(1, 8, INT64_MIN, 100) || timers.Take(INT64_MAX).timer)
+    {
+        return false;
+    }
+    return SystemTicks(wall) == epoch && clock.Counter(now + 2s) == 6750000 &&
+           clock.InterruptTime(now + 1ms) == 10000 &&
+           WaitDeadline({}, now, wall) == Deadline::max() &&
            WaitDeadline(0, now, wall) == now &&
            WaitDeadline(1, now, wall) == now &&
            WaitDeadline(-10000, now, wall) == now + 1ms &&

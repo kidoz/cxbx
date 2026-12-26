@@ -2627,6 +2627,8 @@ static LRESULT WINAPI EmuMsgProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 // ******************************************************************
 // * func: EmuUpdateTickCount
 // ******************************************************************
+extern "C" ULONGLONG NTAPI EmuKeQueryInterruptTime();
+
 static DWORD WINAPI EmuUpdateTickCount(LPVOID)
 {
     printf("EmuD3D8 (0x%X): Timing thread is running.\n", GetCurrentThreadId());
@@ -2635,7 +2637,8 @@ static DWORD WINAPI EmuUpdateTickCount(LPVOID)
 
     while(true)
     {
-        xboxkrnl::KeTickCount = timeGetTime();
+        // Publish the same session clock used by the kernel time exports.
+        EmuKeQueryInterruptTime();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 

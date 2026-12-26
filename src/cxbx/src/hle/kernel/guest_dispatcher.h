@@ -2,6 +2,7 @@
 #ifndef CXBX_KERNEL_GUEST_DISPATCHER_H
 #define CXBX_KERNEL_GUEST_DISPATCHER_H
 
+#include "guest_clock.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -33,7 +34,6 @@ class GuestCriticalSections
 
 using WaitClock = std::chrono::steady_clock;
 using Deadline = WaitClock::time_point;
-using NtTicks = std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;
 
 // Relative intervals are negative. Absolute timestamps count 100 ns units
 // from 1601. Convert once so an APC or a spurious wake cannot restart a wait.
@@ -45,8 +45,7 @@ inline Deadline WaitDeadline(std::optional<std::int64_t> timeout, Deadline now =
     auto ticks = *timeout;
     if(ticks > 0)
     {
-        constexpr std::int64_t epoch = 116444736000000000;
-        const auto current = std::chrono::duration_cast<NtTicks>(wall.time_since_epoch()).count() + epoch;
+        const auto current = SystemTicks(wall);
         if(ticks <= current)
             return now;
         ticks -= current;
