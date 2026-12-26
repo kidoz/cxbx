@@ -22,6 +22,7 @@
 #endif
 #include <volk.h>
 #include "frame_profile.h"
+#include "texture_copy.h"
 
 namespace cxbx
 {
@@ -3389,66 +3390,86 @@ static unsigned int TexelCoordinateMask(const void* data, VkDeviceSize bytes,
     return 0;
 }
 
-// A null staging offset copies the main target directly on the GPU.
-static void RecordTextureCopy(RendererTexture* entry, const VkDeviceSize* stagingOffset)
+static void CopyStagedTexture(const RendererTexture& entry, VkDeviceSize offset)
 {
-    const auto width = entry->width;
-    const auto height = entry->height;
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                      : VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = entry->image;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer,
-                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-    if(stagingOffset)
+    RecordTextureCopy(g_R.commandBuffer, entry.image, { entry.width, entry.height, entry.depth },
+                      entry.layers, entry.uploaded, g_R.textureStaging, offset, VK_NULL_HANDLE);
+}
+
+// Cube faces and volume slices are contiguous blocks of pitched rows.
+// The entry determines whether those rows span layers or image depth.
+static bool UploadTextureSlices(RendererTexture* entry, unsigned int stage,
+                                const void* pixels, unsigned int pitch, unsigned int tightPitch)
+{
+    const auto rows = static_cast<std::size_t>(entry->height) * entry->layers * entry->depth;
+    const VkDeviceSize uploadBytes = static_cast<VkDeviceSize>(tightPitch) * rows;
+    VkDeviceSize uploadOffset =
+        (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
+    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
     {
-        VkBufferImageCopy region = {};
-        region.bufferOffset = *stagingOffset;
-        region.bufferRowLength = 0;
-        region.bufferImageHeight = 0;
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.layerCount = 1;
-        region.imageExtent = { width, height, 1 };
-        vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        if(!SubmitFrame())
+        {
+            g_R.valid = false;
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+        uploadOffset = 0;
+        g_R.textureCursor = 0;
+        if(!EnsureTextureStaging(uploadBytes))
+        {
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+    }
+    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
+    for(std::size_t row = 0; row < rows; ++row)
+    {
+        memcpy(uploadBase + row * tightPitch, static_cast<const char*>(pixels) + row * pitch, tightPitch);
+    }
+
+    if(!OpenFrame())
+    {
+        g_R.valid = false;
+        g_R.stageTexture[stage] = nullptr;
+        return false;
+    }
+    CloseRendering();
+    if(TextureTraceEnabled())
+    {
+        if(entry->cube)
+        {
+            printf("VULKAN| cube upload key=0x%p %ux%u host format %u at staging offset %llu\n",
+                   entry->key, entry->width, entry->height, entry->hostFormat, static_cast<unsigned long long>(uploadOffset));
+        }
+        else
+        {
+            printf("VULKAN| volume upload key=0x%p %ux%ux%u host format %u at staging offset %llu\n",
+                   entry->key, entry->width, entry->height, entry->depth, entry->hostFormat, static_cast<unsigned long long>(uploadOffset));
+        }
+    }
+    CopyStagedTexture(*entry, uploadOffset);
+    if(profile.enabled)
+    {
+        ++profile.costs.uploads;
+        profile.costs.bytes += uploadBytes;
+    }
+    g_R.textureCursor = uploadOffset + uploadBytes;
+    entry->uploaded = true;
+    entry->lastUse = ++g_R.textureUseCounter;
+    g_R.stageTexture[stage] = entry;
+    g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
+    g_R.stageOverrideKey[stage] = nullptr;
+    if(entry->cube)
+    {
+        g_R.stageCubeMask |= (1u << stage);
     }
     else
     {
-        VkImageCopy region{};
-        region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.srcSubresource.layerCount = 1;
-        region.dstSubresource = region.srcSubresource;
-        region.extent = { width, height, 1 };
-        vkCmdCopyImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL,
-                       entry->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        g_R.stageVolumeMask |= (1u << stage);
     }
-    VkImageMemoryBarrier toShader = toDst;
-    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    // After a snapshot, also order the main image read before its next
-    // clear or color attachment write. The source remains in GENERAL.
-    VkPipelineStageFlags next = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    if(!stagingOffset)
-        next |= VkPipelineStageFlags{ VK_PIPELINE_STAGE_TRANSFER_BIT } |
-                VkPipelineStageFlags{ VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         next, 0, 0, nullptr,
-                         0, nullptr, 1, &toShader);
+    return true;
 }
+
 static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                             unsigned int uploadPitch, unsigned int bytesPerPixel,
                             const unsigned long* linearPalette = nullptr)
@@ -3540,7 +3561,7 @@ static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                static_cast<unsigned long long>(uploadOffset));
         fflush(stdout);
     }
-    RecordTextureCopy(entry, &uploadOffset);
+    CopyStagedTexture(*entry, uploadOffset);
     if(profile.enabled)
     {
         ++profile.costs.uploads;
@@ -3583,6 +3604,109 @@ static bool FlushTextureUpdate()
                                                         pitch * entry->height) == 0;
         }
     }
+    return true;
+}
+
+static bool BindDrawDescriptors()
+{
+    // Fresh descriptor set per draw (pool resets after each frame submit):
+    // the four stage textures plus the combiner-config UBO slot.
+    VkDescriptorSetAllocateInfo allocateInfo = {};
+    allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocateInfo.descriptorPool = g_R.descriptorPool;
+    allocateInfo.descriptorSetCount = 1;
+    allocateInfo.pSetLayouts = &g_R.descriptorLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if(vkAllocateDescriptorSets(g_R.device, &allocateInfo, &set) != VK_SUCCESS)
+    {
+        printf("VULKAN| descriptor set allocation failed\n");
+        return false;
+    }
+    ++g_R.descriptorSetCount;
+    VkDescriptorImageInfo imageInfos[4] = {};
+    VkDescriptorImageInfo cubeInfos[4] = {};
+    VkDescriptorImageInfo volumeInfos[4] = {};
+    VkDescriptorBufferInfo bufferInfo = {};
+    VkWriteDescriptorSet writes[7] = {};
+    for(unsigned int stage = 0; stage < 4; ++stage)
+    {
+        RendererTexture* texture = g_R.stageTexture[stage];
+        imageInfos[stage].sampler = SamplerFor(stage);
+        // Cube and volume entries route to their own bindings through the
+        // stage masks; the 2D binding never samples them, so it keeps the
+        // 2D dummy (a CUBE/3D view here would mismatch the sampler2D type).
+        imageInfos[stage].imageView =
+            g_R.stageDepthView[stage] != VK_NULL_HANDLE
+                ? g_R.stageDepthView[stage]
+            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
+                ? g_R.stageOverrideView[stage]
+                : (texture != nullptr && !texture->cube && !texture->volume
+                       ? texture->view
+                       : g_R.dummyView);
+        imageInfos[stage].imageLayout =
+            g_R.stageDepthView[stage] != VK_NULL_HANDLE
+                ? VK_IMAGE_LAYOUT_GENERAL
+            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
+                ? VK_IMAGE_LAYOUT_GENERAL
+                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        writes[stage].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[stage].dstSet = set;
+        writes[stage].dstBinding = 0;
+        writes[stage].dstArrayElement = stage;
+        writes[stage].descriptorCount = 1;
+        writes[stage].descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[stage].pImageInfo = &imageInfos[stage];
+
+        // Cube samplers: one binding-wide write below covers all four
+        // slots; stages without a bound cube entry sample the white dummy.
+        cubeInfos[stage].sampler = imageInfos[stage].sampler;
+        cubeInfos[stage].imageView =
+            texture != nullptr && texture->cube
+                ? texture->view
+                : g_R.dummyCubeView;
+        cubeInfos[stage].imageLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        volumeInfos[stage].sampler = imageInfos[stage].sampler;
+        volumeInfos[stage].imageView =
+            texture != nullptr && texture->volume
+                ? texture->view
+                : g_R.dummyVolumeView;
+        volumeInfos[stage].imageLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    bufferInfo.buffer = g_R.combinerBuffer;
+    bufferInfo.offset = 0;
+    bufferInfo.range = kCombinerSlotSize;
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = set;
+    writes[4].dstBinding = 1;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    writes[4].pBufferInfo = &bufferInfo;
+    // One binding-wide write for the four cube-sampler slots.
+    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[5].dstSet = set;
+    writes[5].dstBinding = 2;
+    writes[5].dstArrayElement = 0;
+    writes[5].descriptorCount = 4;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[5].pImageInfo = cubeInfos;
+    // And one for the four volume-sampler slots.
+    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[6].dstSet = set;
+    writes[6].dstBinding = 3;
+    writes[6].dstArrayElement = 0;
+    writes[6].descriptorCount = 4;
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[6].pImageInfo = volumeInfos;
+    vkUpdateDescriptorSets(g_R.device, 7, writes, 0, nullptr);
+    const uint32_t combinerDynamicOffset =
+        static_cast<uint32_t>(g_R.combinerActiveSlot * kCombinerSlotSize);
+    vkCmdBindDescriptorSets(g_R.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            g_R.pipelineLayout, 0, 1, &set, 1,
+                            &combinerDynamicOffset);
     return true;
 }
 
@@ -3806,104 +3930,10 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT, 100, 4, &attributeBits);
 
-    // Fresh descriptor set per draw (pool resets after each frame submit):
-    // the four stage textures plus the combiner-config UBO slot.
-    VkDescriptorSetAllocateInfo allocateInfo = {};
-    allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocateInfo.descriptorPool = g_R.descriptorPool;
-    allocateInfo.descriptorSetCount = 1;
-    allocateInfo.pSetLayouts = &g_R.descriptorLayout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if(vkAllocateDescriptorSets(g_R.device, &allocateInfo, &set) != VK_SUCCESS)
+    if(!BindDrawDescriptors())
     {
-        printf("VULKAN| descriptor set allocation failed\n");
         return false;
     }
-    ++g_R.descriptorSetCount;
-    VkDescriptorImageInfo imageInfos[4] = {};
-    VkDescriptorImageInfo cubeInfos[4] = {};
-    VkDescriptorImageInfo volumeInfos[4] = {};
-    VkDescriptorBufferInfo bufferInfo = {};
-    VkWriteDescriptorSet writes[7] = {};
-    for(unsigned int stage = 0; stage < 4; ++stage)
-    {
-        RendererTexture* texture = g_R.stageTexture[stage];
-        imageInfos[stage].sampler = SamplerFor(stage);
-        // Cube and volume entries route to their own bindings through the
-        // stage masks; the 2D binding never samples them, so it keeps the
-        // 2D dummy (a CUBE/3D view here would mismatch the sampler2D type).
-        imageInfos[stage].imageView =
-            g_R.stageDepthView[stage] != VK_NULL_HANDLE
-                ? g_R.stageDepthView[stage]
-            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
-                ? g_R.stageOverrideView[stage]
-                : (texture != nullptr && !texture->cube && !texture->volume
-                       ? texture->view
-                       : g_R.dummyView);
-        imageInfos[stage].imageLayout =
-            g_R.stageDepthView[stage] != VK_NULL_HANDLE
-                ? VK_IMAGE_LAYOUT_GENERAL
-            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
-                ? VK_IMAGE_LAYOUT_GENERAL
-                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        writes[stage].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[stage].dstSet = set;
-        writes[stage].dstBinding = 0;
-        writes[stage].dstArrayElement = stage;
-        writes[stage].descriptorCount = 1;
-        writes[stage].descriptorType =
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[stage].pImageInfo = &imageInfos[stage];
-
-        // Cube samplers: one binding-wide write below covers all four
-        // slots; stages without a bound cube entry sample the white dummy.
-        cubeInfos[stage].sampler = SamplerFor(stage);
-        cubeInfos[stage].imageView =
-            texture != nullptr && texture->cube
-                ? texture->view
-                : g_R.dummyCubeView;
-        cubeInfos[stage].imageLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        volumeInfos[stage].sampler = SamplerFor(stage);
-        volumeInfos[stage].imageView =
-            texture != nullptr && texture->volume
-                ? texture->view
-                : g_R.dummyVolumeView;
-        volumeInfos[stage].imageLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-    bufferInfo.buffer = g_R.combinerBuffer;
-    bufferInfo.offset = 0;
-    bufferInfo.range = kCombinerSlotSize;
-    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[4].dstSet = set;
-    writes[4].dstBinding = 1;
-    writes[4].descriptorCount = 1;
-    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-    writes[4].pBufferInfo = &bufferInfo;
-    // One binding-wide write for the four cube-sampler slots.
-    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[5].dstSet = set;
-    writes[5].dstBinding = 2;
-    writes[5].dstArrayElement = 0;
-    writes[5].descriptorCount = 4;
-    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[5].pImageInfo = cubeInfos;
-    // And one for the four volume-sampler slots.
-    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[6].dstSet = set;
-    writes[6].dstBinding = 3;
-    writes[6].dstArrayElement = 0;
-    writes[6].descriptorCount = 4;
-    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[6].pImageInfo = volumeInfos;
-    vkUpdateDescriptorSets(g_R.device, 7, writes, 0, nullptr);
-    const uint32_t combinerDynamicOffset =
-        static_cast<uint32_t>(g_R.combinerActiveSlot * kCombinerSlotSize);
-    vkCmdBindDescriptorSets(g_R.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            g_R.pipelineLayout, 0, 1, &set, 1,
-                            &combinerDynamicOffset);
 
     std::uint32_t stageConstants[20] = {};
     for(unsigned int stage = 0; stage < 4; ++stage)
@@ -4286,7 +4316,8 @@ bool RendererSetBackbufferTexture(unsigned int stage, bool opaque)
 
     CloseRendering();
     BarrierAfterTargetWrite();
-    RecordTextureCopy(entry, nullptr);
+    RecordTextureCopy(g_R.commandBuffer, entry->image, { entry->width, entry->height, 1 },
+                      1, entry->uploaded, VK_NULL_HANDLE, 0, g_R.target);
     entry->uploaded = true;
     entry->linearLayout = true;
     entry->lastUse = ++g_R.textureUseCounter;
@@ -4769,104 +4800,7 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
         uploadPixels = decodedFaces.data();
         uploadPitch = tightPitch;
     }
-    const VkDeviceSize uploadBytes =
-        static_cast<VkDeviceSize>(tightPitch) * size * 6;
-    VkDeviceSize uploadOffset =
-        (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
-    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
-    {
-        if(!SubmitFrame())
-        {
-            g_R.valid = false;
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        uploadOffset = 0;
-        g_R.textureCursor = 0;
-        if(!EnsureTextureStaging(uploadBytes))
-        {
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-    }
-    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
-    for(unsigned int face = 0; face < 6; ++face)
-    {
-        for(unsigned int row = 0; row < size; ++row)
-        {
-            memcpy(uploadBase +
-                       (static_cast<std::size_t>(face) * size + row) *
-                           tightPitch,
-                   static_cast<const char*>(uploadPixels) +
-                       (static_cast<std::size_t>(face) * size + row) *
-                           uploadPitch,
-                   tightPitch);
-        }
-    }
-
-    if(!OpenFrame())
-    {
-        g_R.valid = false;
-        g_R.stageTexture[stage] = nullptr;
-        return false;
-    }
-    CloseRendering();
-    if(TextureTraceEnabled())
-    {
-        printf("VULKAN| cube upload key=0x%p %ux%u host format %u at staging "
-               "offset %llu\n",
-               key, size, size, hostFormat,
-               static_cast<unsigned long long>(uploadOffset));
-    }
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                      : VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = entry->image;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 6;
-    vkCmdPipelineBarrier(g_R.commandBuffer,
-                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-    VkBufferImageCopy region = {};
-    region.bufferOffset = uploadOffset;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 6;
-    region.imageExtent = { size, size, 1 };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier toShader = toDst;
-    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    toShader.subresourceRange.layerCount = 6;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                         0, nullptr, 1, &toShader);
-    if(profile.enabled)
-    {
-        ++profile.costs.uploads;
-        profile.costs.bytes += uploadBytes;
-    }
-    g_R.textureCursor = uploadOffset + uploadBytes;
-    entry->uploaded = true;
-    entry->lastUse = ++g_R.textureUseCounter;
-    g_R.stageTexture[stage] = entry;
-    g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-    g_R.stageOverrideKey[stage] = nullptr;
-    g_R.stageCubeMask |= (1u << stage);
-    return true;
+    return UploadTextureSlices(entry, stage, uploadPixels, uploadPitch, tightPitch);
 }
 
 // Volume-texture bind: slices uploaded slice-major into one 3D image; the
@@ -4995,103 +4929,7 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
     // Slice-major upload through the texture staging ring: one full-extent
     // copy (the buffer holds tight rowslice after tight rowslice).
     const unsigned int tightPitch = width * 4;
-    const VkDeviceSize uploadBytes =
-        static_cast<VkDeviceSize>(tightPitch) * height * depth;
-    VkDeviceSize uploadOffset =
-        (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
-    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
-    {
-        if(!SubmitFrame())
-        {
-            g_R.valid = false;
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        uploadOffset = 0;
-        g_R.textureCursor = 0;
-        if(!EnsureTextureStaging(uploadBytes))
-        {
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-    }
-    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
-    for(unsigned int slice = 0; slice < depth; ++slice)
-    {
-        for(unsigned int row = 0; row < height; ++row)
-        {
-            memcpy(uploadBase +
-                       (static_cast<std::size_t>(slice) * height + row) *
-                           tightPitch,
-                   static_cast<const char*>(pixels) +
-                       (static_cast<std::size_t>(slice) * height + row) *
-                           rowPitch,
-                   tightPitch);
-        }
-    }
-
-    if(!OpenFrame())
-    {
-        g_R.valid = false;
-        g_R.stageTexture[stage] = nullptr;
-        return false;
-    }
-    CloseRendering();
-    if(TextureTraceEnabled())
-    {
-        printf("VULKAN| volume upload key=0x%p %ux%ux%u host format %u at "
-               "staging offset %llu\n",
-               key, width, height, depth, hostFormat,
-               static_cast<unsigned long long>(uploadOffset));
-    }
-    VkImageMemoryBarrier toDst = {};
-    toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toDst.srcAccessMask = entry->uploaded ? VK_ACCESS_SHADER_READ_BIT : 0;
-    toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toDst.oldLayout = entry->uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                      : VK_IMAGE_LAYOUT_UNDEFINED;
-    toDst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    toDst.image = entry->image;
-    toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    toDst.subresourceRange.levelCount = 1;
-    toDst.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(g_R.commandBuffer,
-                         entry->uploaded ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                                         : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &toDst);
-    VkBufferImageCopy region = {};
-    region.bufferOffset = uploadOffset;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { width, height, depth };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, entry->image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier toShader = toDst;
-    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                         0, nullptr, 1, &toShader);
-    if(profile.enabled)
-    {
-        ++profile.costs.uploads;
-        profile.costs.bytes += uploadBytes;
-    }
-    g_R.textureCursor = uploadOffset + uploadBytes;
-    entry->uploaded = true;
-    entry->lastUse = ++g_R.textureUseCounter;
-    g_R.stageTexture[stage] = entry;
-    g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-    g_R.stageOverrideKey[stage] = nullptr;
-    g_R.stageVolumeMask |= (1u << stage);
-    return true;
+    return UploadTextureSlices(entry, stage, pixels, rowPitch, tightPitch);
 }
 
 // Binds a registered render target as a stage texture (render-to-texture
@@ -5150,6 +4988,52 @@ static void BindTargetDepth(RTEntry& target, void* depthKey)
     target.depthKey = depthKey;
 }
 
+// Called under the renderer lock. Drain outstanding draws before releasing
+// views, then repair bindings and indices for the compacted target table.
+static bool RemoveRenderTarget(unsigned int i)
+{
+    void* key = g_R.rtTargets[i].key;
+    if(!SubmitFrame())
+    {
+        g_R.valid = false;
+        return false;
+    }
+    const VkImageView view = g_R.rtTargets[i].view;
+    // Stage override views referencing the destroyed target revert to
+    // the ordinary stage texture (the next bind re-resolves).
+    for(unsigned int stage = 0; stage < 4; ++stage)
+    {
+        if(g_R.stageOverrideView[stage] == view)
+        {
+            g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
+        }
+        if(g_R.stageOverrideKey[stage] == key)
+        {
+            g_R.stageOverrideKey[stage] = nullptr;
+        }
+    }
+    DestroyRenderTargetEntry(g_R.rtTargets[i]);
+    // Keep the registry dense: move the last entry into the hole. A
+    // current-target index is fixed up before the released entry's
+    // fall-back to main is applied.
+    const bool wasCurrent = (g_R.rtCurrent == static_cast<int>(i));
+    const unsigned int last = g_R.rtTargetCount - 1;
+    if(i != last)
+    {
+        g_R.rtTargets[i] = g_R.rtTargets[last];
+        if(g_R.rtCurrent == static_cast<int>(last))
+        {
+            g_R.rtCurrent = static_cast<int>(i);
+        }
+    }
+    g_R.rtTargetCount = last;
+    if(wasCurrent)
+    {
+        g_R.rtCurrent = -1;
+    }
+    return true;
+}
+
 bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
                              void* textureKey)
@@ -5188,38 +5072,9 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
                 // A recycled key with different geometry: drop the stale
                 // entry and create fresh (defends even if a release
                 // notification was missed).
-                if(!SubmitFrame())
+                if(!RemoveRenderTarget(i))
                 {
-                    g_R.valid = false;
                     return false;
-                }
-                const VkImageView view = g_R.rtTargets[i].view;
-                for(unsigned int stage = 0; stage < 4; ++stage)
-                {
-                    if(g_R.stageOverrideView[stage] == view)
-                    {
-                        g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-                    }
-                    if(g_R.stageOverrideKey[stage] == key)
-                    {
-                        g_R.stageOverrideKey[stage] = nullptr;
-                    }
-                }
-                DestroyRenderTargetEntry(g_R.rtTargets[i]);
-                const bool wasCurrent = (g_R.rtCurrent == static_cast<int>(i));
-                const unsigned int last = g_R.rtTargetCount - 1;
-                if(i != last)
-                {
-                    g_R.rtTargets[i] = g_R.rtTargets[last];
-                    if(g_R.rtCurrent == static_cast<int>(last))
-                    {
-                        g_R.rtCurrent = static_cast<int>(i);
-                    }
-                }
-                g_R.rtTargetCount = last;
-                if(wasCurrent)
-                {
-                    g_R.rtCurrent = -1;
                 }
                 break;
             }
@@ -5826,44 +5681,7 @@ void RendererReleaseRenderTarget(void* key)
         {
             continue;
         }
-        if(!SubmitFrame())
-        {
-            g_R.valid = false;
-            return;
-        }
-        const VkImageView view = g_R.rtTargets[i].view;
-        // Stage override views referencing the destroyed target revert to
-        // the ordinary stage texture (the next bind re-resolves).
-        for(unsigned int stage = 0; stage < 4; ++stage)
-        {
-            if(g_R.stageOverrideView[stage] == view)
-            {
-                g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-            }
-            if(g_R.stageOverrideKey[stage] == key)
-            {
-                g_R.stageOverrideKey[stage] = nullptr;
-            }
-        }
-        DestroyRenderTargetEntry(g_R.rtTargets[i]);
-        // Keep the registry dense: move the last entry into the hole. A
-        // current-target index is fixed up before the released entry's
-        // fall-back to main is applied.
-        const bool wasCurrent = (g_R.rtCurrent == static_cast<int>(i));
-        const unsigned int last = g_R.rtTargetCount - 1;
-        if(i != last)
-        {
-            g_R.rtTargets[i] = g_R.rtTargets[last];
-            if(g_R.rtCurrent == static_cast<int>(last))
-            {
-                g_R.rtCurrent = static_cast<int>(i);
-            }
-        }
-        g_R.rtTargetCount = last;
-        if(wasCurrent)
-        {
-            g_R.rtCurrent = -1;
-        }
+        RemoveRenderTarget(i);
         return;
     }
 }
