@@ -37,7 +37,9 @@
 // ******************************************************************
 // * cxbxkrnl exports, others import
 // ******************************************************************
-#ifndef _CXBXKRNL_INTERNAL
+#ifndef _WIN32
+#define CXBXKRNL_API
+#elif !defined(_CXBXKRNL_INTERNAL)
 #define CXBXKRNL_API __declspec(dllimport)
 #else
 #define CXBXKRNL_API __declspec(dllexport)
@@ -50,13 +52,21 @@ typedef signed int sint;
 typedef unsigned int uint;
 typedef char int08;
 typedef short int16;
-typedef long int32;
 typedef unsigned char uint08;
 typedef unsigned short uint16;
-typedef unsigned long uint32;
 typedef signed char sint08;
 typedef signed short sint16;
+// Preserve the Windows ABI while keeping guest words at 32 bits on LP64.
+#ifdef _WIN32
+typedef long int32;
+typedef unsigned long uint32;
 typedef signed long sint32;
+#else
+#include <cstdint>
+using int32 = std::int32_t;
+using uint32 = std::uint32_t;
+using sint32 = std::int32_t;
+#endif
 
 // ******************************************************************
 // * Define this to trace intercepted function calls
@@ -76,7 +86,7 @@ typedef signed long sint32;
 // ******************************************************************
 // * Round up dwValue to nearest multiple of dwMult
 // ******************************************************************
-static uint32 RoundUp(uint32 dwValue, uint32 dwMult)
+static inline uint32 RoundUp(uint32 dwValue, uint32 dwMult)
 {
     if(dwMult == 0)
         return dwValue;

@@ -38,7 +38,9 @@
 
 #include <cstdio>
 
+#ifdef _WIN32
 #define POINTER_64 __ptr64
+#endif
 
 // ******************************************************************
 // * Xbe (Xbox Executable) file object
@@ -84,7 +86,7 @@ class Xbe : public Error
 // ******************************************************************
 // * XBE header
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct Header
     {
         uint32 dwMagic;                 // 0x0000 - magic number [should be "XBEH"]
@@ -131,7 +133,7 @@ class Xbe : public Error
         uint32 dwLogoBitmapAddr;           // 0x0170 - logo bitmap address
         uint32 dwSizeofLogoBitmap;         // 0x0174 - logo bitmap size
     };
-#include "align_postfix_1.h"
+#pragma pack(pop)
     Header m_Header{};
 
     // ******************************************************************
@@ -143,13 +145,17 @@ class Xbe : public Error
 // ******************************************************************
 // * XBE certificate
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct Certificate
     {
         uint32 dwSize;                               // 0x0000 - size of certificate
         uint32 dwTimeDate;                           // 0x0004 - timedate stamp
         uint32 dwTitleId;                            // 0x0008 - title id
-        wchar_t wszTitleName[40];                    // 0x000C - title name (unicode)
+#ifdef _WIN32
+        wchar_t wszTitleName[40];
+#else
+        char16_t wszTitleName[40];
+#endif
         uint32 dwAlternateTitleId[0x10];             // 0x005C - alternate title ids
         uint32 dwAllowedMedia;                       // 0x009C - allowed media types
         uint32 dwGameRegion;                         // 0x00A0 - game region
@@ -159,14 +165,14 @@ class Xbe : public Error
         uint08 bzLanKey[16];                         // 0x00B0 - lan key
         uint08 bzSignatureKey[16];                   // 0x00C0 - signature key
         uint08 bzTitleAlternateSignatureKey[16][16]; // 0x00D0 - alternate signature keys
-    }
-#include "align_postfix_1.h"
-    m_Certificate{};
+    };
+#pragma pack(pop)
+    Certificate m_Certificate{};
 
 // ******************************************************************
 // * XBE section header
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct SectionHeader
     {
         struct _Flags
@@ -193,14 +199,14 @@ class Xbe : public Error
         uint32 dwHeadSharedRefCountAddr; // head shared page reference count address
         uint32 dwTailSharedRefCountAddr; // tail shared page reference count address
         uint08 bzSectionDigest[20];      // section digest
-    }
-#include "align_postfix_1.h"
-        * m_SectionHeader;
+    };
+#pragma pack(pop)
+    SectionHeader* m_SectionHeader;
 
 // ******************************************************************
 // * XBE library versions
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct LibraryVersion
     {
         char szName[8];       // library name
@@ -214,15 +220,16 @@ class Xbe : public Error
             uint16 Approved : 2;    // Approved? (0:no, 1:possibly, 2:yes)
             uint16 bDebugBuild : 1; // Is this a debug build?
         } dwFlags;
-    }
-#include "align_postfix_1.h"
-        *m_LibraryVersion = nullptr,
-        *m_KernelLibraryVersion = nullptr, *m_XAPILibraryVersion = nullptr;
+    };
+#pragma pack(pop)
+    LibraryVersion* m_LibraryVersion = nullptr;
+    LibraryVersion* m_KernelLibraryVersion = nullptr;
+    LibraryVersion* m_XAPILibraryVersion = nullptr;
 
 // ******************************************************************
 // * XBE Thread Local Storage
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct TLS
     {
         uint32 dwDataStartAddr;   // raw start address
@@ -231,9 +238,9 @@ class Xbe : public Error
         uint32 dwTLSCallbackAddr; // tls callback address
         uint32 dwSizeofZeroFill;  // size of zero fill
         uint32 dwCharacteristics; // characteristics
-    }
-#include "align_postfix_1.h"
-        * m_TLS = nullptr;
+    };
+#pragma pack(pop)
+    TLS* m_TLS = nullptr;
 
     // ******************************************************************
     // * XBE section names, each 8 bytes max and null terminated

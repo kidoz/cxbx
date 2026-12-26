@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT
+#include "guest_files.h"
+#include "guest_image.h"
+#include "launch_files.h"
+#include "core/xbe.h"
+
+#include <array>
+#include <cstring>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+using namespace cxbx::portable;
+namespace
+{
+struct Directory
+{
+    fs::path path = cxbx::frontend::CreateLaunchDirectory(fs::temp_directory_path(), 73);
+    ~Directory()
+    {
+        std::error_code error;
+        fs::remove_all(path, error);
+    }
+};
+
+bool Load(const fs::path& path, bool debug)
+{
+    Xbe::Header header{};
+    header.dwMagic = 0x48454258;
+    header.dwBaseAddr = GuestImage::Base;
+    header.dwSizeofHeaders = 4096;
+    header.dwSizeofImage = 8192;
+    header.dwCertificateAddr = 0x10200;
+    header.dwSectionHeadersAddr = 0x10400;
+    header.dwSections = 1;
+    header.dwEntryAddr = 0x11000 ^ (debug ? XOR_EP_DEBUG : XOR_EP_RETAIL);
+    header.dwKernelImageThunkAddr = 0x11004 ^ (debug ? XOR_KT_DEBUG : XOR_KT_RETAIL);
+    Xbe::SectionHeader section{};
+    section.dwFlags.bExecutable = 1;
+    section.dwVirtualAddr = 0x11000;
+    section.dwVirtualSize = 4096;
+    section.dwRawAddr = 4096;
+    section.dwSizeofRaw = 12;
+    std::array<char, 4108> bytes{};
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + 1024, &section, sizeof(section));
+    const std::uint32_t item = 0x80000008;
+    std::memcpy(bytes.data() + 4100, &item, sizeof(item));
+    std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
+    const auto image = LoadImage(path);
+    if(image.entry != 0x11000 || image.thunks != 0x11004 || image.bytes.size() != 8192 ||
+       image.bytes.back() || image.imports != std::vector<std::uint32_t>{ 8 })
+    {
+        return false;
+    }
+    fs::resize_file(path, 4107);
+    try
+    {
+        LoadImage(path);
+        return false;
+    }
+    catch(const std::runtime_error&)
+    {
+        return true;
+    }
+}
+} // namespace
+
+int main()
+{
+    const Directory dir;
+    if(!Load(dir.path / "retail.xbe", false) || !Load(dir.path / "debug.xbe", true))
+    {
+        return 1;
+    }
+    GuestFiles files(dir.path, dir.path / "data", 42, 0);
+    std::uint32_t handle = 0;
+    constexpr auto access = 0xc0000000;
+    if(files.Open("T:\\test.bin", access, 2, handle).information != 2 ||
+       !files.Open("D:\\test.bin", access, 2, handle).status ||
+       !files.Open("T:\\..\\bad", access, 2, handle).status)
+    {
+        return 2;
+    }
+    std::array<char, 4> bytes{ 't', 'e', 's', 't' };
+    if(files.Transfer(handle, bytes, true, {}).information != 4 || files.Close(handle) ||
+       files.Open("T:\\TEST.BIN", access, 1, handle).information != 1)
+    {
+        return 3;
+    }
+    const auto duplicate = files.Duplicate(handle, false);
+    std::array<char, 2> half{};
+    if(!duplicate || files.Transfer(handle, half, false, {}).information != 2 || half[0] != 't' ||
+       files.Close(handle) || !files.Close(handle) ||
+       files.Transfer(duplicate, half, false, {}).information != 2 || half[0] != 's' ||
+       files.Transfer(duplicate, half, false, {}).status != 0xc0000011 ||
+       files.Transfer(duplicate, half, false, 1).information != 2 || half[0] != 'e')
+    {
+        return 4;
+    }
+    const auto moved = files.Duplicate(duplicate, true);
+    return moved && files.Close(duplicate) && !files.Close(moved) ? 0 : 5;
+}

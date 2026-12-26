@@ -32,3 +32,10 @@ option(
   value : 'auto',
   description : 'Use SDL3 for physical gamepads in Linux host builds.',
 )
+
+option(
+  'portable_guest',
+  type : 'feature',
+  value : 'disabled',
+  description : 'Build the experimental Linux XBE runner using Unicorn.',
+)

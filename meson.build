@@ -33,9 +33,12 @@ endif
 
 portable_host_only = host_machine.system() == 'linux' and not build_host_asan
 if portable_host_only
-  message('Building portable libraries and host tests. The emulator requires Win32.')
+  message('Building portable libraries and host tests. The full emulator requires Win32.')
   subdir('src/cxbx')
   subdir('tests/host')
+  if have_portable_guest
+    subdir('tests/portable')
+  endif
   subdir_done()
 endif
 

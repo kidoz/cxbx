@@ -141,6 +141,13 @@ cxbx_runtime_options = static_library('cxbx_runtime_options', 'src/hle/runtime/r
 cxbx_runtime_options_dep = declare_dependency(link_with : cxbx_runtime_options,
   include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')])
 
+cxbx_portable_guest = static_library('cxbx_portable_guest',
+  'src/portable/guest_image.cpp', 'src/portable/guest_files.cpp',
+  include_directories : cxbx_public_inc, dependencies : cxbx_guest_layout_dep)
+cxbx_portable_guest_dep = declare_dependency(link_with : cxbx_portable_guest,
+  include_directories : [cxbx_public_inc, include_directories('src/portable')],
+  dependencies : cxbx_guest_layout_dep)
+
 gamepad_source = 'src/win32/host_input.cpp'
 gamepad_deps = [thread_dep]
 have_sdl_input = false
@@ -166,6 +173,20 @@ cxbx_xid_reports_dep = declare_dependency(link_with : cxbx_xid_reports,
   dependencies : cxbx_host_input_dep)
 
 if portable_host_only
+  unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
+    required : get_option('portable_guest'))
+  have_portable_guest = unicorn_dep.found()
+  if have_portable_guest
+    guest_deps = [cxbx_portable_guest_dep]
+    guest_args = []
+    if have_sdl_input
+      guest_deps += sdl_input_dep
+      guest_args += '-DCXBX_SDL_WINDOW'
+    endif
+    portable_runner = executable('cxbx-portable',
+      'src/portable/guest_session.cpp', 'src/portable/guest_window.cpp', 'src/portable/main.cpp',
+      cpp_args : guest_args, dependencies : guest_deps + [unicorn_dep])
+  endif
   subdir_done()
 endif
 

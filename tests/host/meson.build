@@ -5,6 +5,8 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-portable-guest' : executable('host_portable_guest_test', 'portable_guest.cpp',
+    dependencies : [cxbx_portable_guest_dep, cxbx_launch_files_dep]),
   'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
     dependencies : cxbx_host_input_dep),
   'host-services' : executable('host_services_test', 'host_services.cpp',
