@@ -299,9 +299,14 @@ There is no software fallback renderer.
 Backend messages are prefixed `VULKAN|`. `CXBX_VULKAN_VALIDATE=1` requests the
 Khronos validation layer for one run; `VULKAN| Khronos validation active`
 confirms it, and each layer message is printed as `VULKAN| validation`. The
-layer must be installed for the emulator's architecture (x86). The renderer is
-also built as an x64 host test, run under the same layer by
-`python tests/host/run_vulkan_validation.py`.
+layer must be installed for the emulator's architecture (x86). To test the
+renderer against an x64 layer, run the following command in PowerShell.
+The runner uses Meson and Clang to build the renderer and its pinned volk
+subproject in a separate native build directory.
+
+```powershell
+python tests/host/run_vulkan_validation.py --layer-directory "$env:VULKAN_SDK/Bin"
+```
 
 `CXBX_D3D_PERF_MARKERS=1` asks the driver for `VK_EXT_debug_utils` labels, one
 per frame and one per draw, so a RenderDoc or apitrace capture names its

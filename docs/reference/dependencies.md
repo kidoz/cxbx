@@ -7,17 +7,28 @@ define which dependencies reach the launcher, runtime DLL and host tests.
 
 | Component | Source and version | Consumer and update boundary |
 |---|---|---|
+| RtAudio | [Git wrap](../../subprojects/rtaudio.wrap), [d43b60e5](https://github.com/thestk/rtaudio/commit/d43b60e5eb61a518294a2453b19c8f55629c108a), MIT-like | The runtime uses a static WASAPI build for DirectSound HLE and MCPX output. Ship the [license notice](https://github.com/thestk/rtaudio/blob/d43b60e5eb61a518294a2453b19c8f55629c108a/LICENSE) with the runtime. |
 | NodalKit | [Git wrap](../../subprojects/nodalkit.wrap), 0.7.3, MIT | Launcher presentation only. Keep the immutable revision and [library-only patch](../../subprojects/packagefiles/nodalkit-library-only.diff) together. |
-| Vulkan headers | [Khronos 1.4.350](../../third_party/vulkan-headers/1.4.350/README.md) | Vulkan backend and loader. Preserve upstream license files. |
-| volk | [1.4.350](../../third_party/volk/1.4.350/README.md), MIT | Vulkan function loader. Check header compatibility and update both Meson and the standalone validation runner. |
-| Vulkan Memory Allocator | [3.4.0](../../third_party/vma/3.4.0/README.md), MIT | Stored for future use. No target compiles it. |
+| Vulkan headers | [Khronos 1.4.350](../../subprojects/vulkan-headers.wrap), Apache-2.0 and MIT | Private to volk and the Vulkan renderer. Update together with volk. |
+| volk | [1.4.350](../../subprojects/volk.wrap), MIT | Loads `vulkan-1.dll` at runtime. The i686 emulator and x64 validation runner share the [renderer target](../../src/cxbx/src/hle/d3d8/vulkan/meson.build). |
+| Vulkan Memory Allocator | [3.4.0](../../subprojects/vma.wrap), MIT | Optional header-only subproject with the same Vulkan headers. No current target needs it. |
 | OpenXDK | [Bundled sources](../../src/open-xdk) | Kernel declarations and support libraries follow the repository revision. Keep xusb optional and the standalone glibc tree excluded. |
-| Legacy DirectX SDK | [Bundled headers](../../3rdparty/dxsdk) | Legacy Win32 APIs and ABI declarations. Preserve the existing notices and review redistribution terms before replacing material. |
+| Legacy DirectX SDK | [Local 8.1 wrap](../../subprojects/dxsdk.wrap) | Legacy Direct3D 8, DirectInput, DirectSound and DirectDraw declarations. Preserve the original notices and review redistribution terms before replacing material. |
 | Windows SDK, MSVC libraries and GPU driver | Host installation | Verify the i686 compiler and linker against the installed headers. Vulkan rendering requires a compatible runtime and driver. |
 | LLVM | [CI wrap](../../subprojects/llvm-ci.wrap), 23.1.7 | Windows quality builds and native x64 AddressSanitizer. Developers can use an installed compatible LLVM. |
 | Python tooling | [Project manifest](../../pyproject.toml) and [lockfile](../../uv.lock) | Python 3.15+, Ruff and mypy. The [quality workflow](../../.github/workflows/quality.yml) pins Meson, uv and actions. Ninja comes from the build environment. |
 | Probe toolchains | [Suite guide](../../tests/suite/README.md) and [optional MSYS2 Make wrap](../../subprojects/msys2-make.wrap), 4.4.1-3 | nxdk and XDK probes use separately configured SDKs. MSYS2 Make requires the existing MSYS2 runtime. |
 | GitHub Actions | [Quality](../../.github/workflows/quality.yml) and [conformance](../../.github/workflows/conformance.yml) workflows | Use full upstream commit IDs with version comments. Conformance uses a self-hosted Windows runner. |
+
+Meson resolves the pinned sources under `subprojects/`.
+Keep local build definitions in [packagefiles](../../subprojects/packagefiles).
+The [DirectX 8.1 archive](../../subprojects/packagefiles/dxsdk-8.1.tar.xz)
+preserves all 153 files from the repository snapshot at `0227f33f`, including
+the correction to `dxfile.h`. Meson extracts it locally without network access.
+
+To fetch VMA separately, run `meson subprojects download vma vulkan-headers`.
+A future consumer can use `subproject('vma').get_variable('vma_dep')` and
+define `VMA_IMPLEMENTATION` in exactly one translation unit.
 
 ## Updating a component
 

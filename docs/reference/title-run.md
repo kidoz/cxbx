@@ -222,8 +222,14 @@ the latest 64 KiB of the log in `stall.log` once. The sample must still be
 in that log window. The full log supplies the eventual regression verdict.
 Presentation can continue even when the game repeats a frozen image.
 
-The Soul Calibur 2 profile mixes supported MCPX buffer voices to 48 kHz
-stereo through Windows waveOut. Set `--env CXBX_APU_MUTE=1` to disable
+DirectSound HLE and MCPX output share a 48 kHz stereo RtAudio stream.
+The `AUDIO| RtAudio wasapi` log entry confirms Windows playback started.
+The software mixer uses stereo panning for positional voices. If the device
+cannot open or callbacks stop, guest audio timing continues silently.
+Restart the guest after restoring the endpoint to resume audible playback.
+
+The Soul Calibur 2 profile mixes supported MCPX buffer voices.
+Set `--env CXBX_APU_MUTE=1` to disable
 this output while keeping guest voice processing active. The effective
 option is recorded in `settings.options`.
 

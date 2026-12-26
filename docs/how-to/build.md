@@ -17,8 +17,9 @@ meson setup $buildDir --cross-file cross/i686-windows-clang.ini --buildtype debu
 meson compile -C $buildDir
 ```
 
-The cross file selects 32-bit Windows/x86. The first configure fetches the
-pinned NodalKit dependency, so it needs network access. For an existing build,
+The cross file selects 32-bit Windows/x86. The first configure needs Git and
+network access to fetch the [pinned subprojects](../reference/dependencies.md),
+including NodalKit, RtAudio, volk and Vulkan-Headers. For an existing build,
 use `meson configure $buildDir -Dbuildtype=debugoptimized` to change its build
 type, then compile again.
 

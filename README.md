@@ -97,6 +97,8 @@ just init          # uv sync --dev  (Python tooling)
 meson setup build-min --cross-file cross/i686-windows-clang.ini --buildtype debugoptimized
 ```
 
+The first Windows setup needs Git and network access to fetch the
+[pinned Meson subprojects](docs/reference/dependencies.md).
 The optimized debug build retains symbols while keeping CPU-based emulation
 paths usable. To update an existing unoptimized build directory, run
 `meson configure build-min -Dbuildtype=debugoptimized` once.
@@ -280,7 +282,6 @@ meson devenv -C build-min xiso -V "game.iso"                 # verify
 ## Repository Layout
 
 ```text
-3rdparty/dxsdk/              Bundled DirectX SDK headers
 docs/                        Project documentation, reference notes, screenshots, branding
 Resource/                    Win32 resources, icons, bitmaps, menus, dialogs
 cross/                       Meson cross files
@@ -289,8 +290,8 @@ include/open-xdk/include/    Bundled open-xdk headers
 src/cxbx/                    Emulator launcher, core, and HLE runtime
 src/open-xdk/src/            Bundled open-xdk support libraries
 src/xiso/                    xiso disc-image host tool
+subprojects/                 Meson wraps and build definitions for external dependencies
 tests/                       Test assets and XBE probes
-third_party/                 Vendored host-side dependencies (volk, VMA, Vulkan headers)
 tools/oovpa/                 OOVPA signature generator
 tools/xtest/                 Conformance-suite runner
 ```
