@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 import check_emulation_fix
 import compare_runs
+import compat_dashboard
 import compatibility
 import run_title
 
@@ -156,6 +157,29 @@ class CrossTitleTests(unittest.TestCase):
         details = json.loads((batch.parent / "attempt-0001/run/diagnosis.json").read_bytes())
         self.assertEqual(details["progress"]["milestones"], [{"line": 1, "marker": "ready"}])
         self.assertEqual(details["progress"]["first_missing"], "playable")
+
+    def test_timestamped_dashboard_shots_stay_inside_run(self) -> None:
+        folder = self.root / "trial/run"
+        folder.mkdir(parents=True)
+        (folder / "fight 1.png").touch()
+        (folder / "fight 2.png").touch()
+        (folder.parent / "outside.png").touch()
+        run = {
+            "scenario": "<fight>",
+            "shots": [
+                {"path": "fight 1.png", "at_seconds": 9.5, "saved": True},
+                {"saved": False},
+                {"path": "../outside.png", "at_seconds": 30, "saved": True},
+                {"path": "fight 2.png", "at_seconds": 65.125, "saved": True},
+            ],
+        }
+        compat_dashboard.write_shots(folder, run)
+        page = (folder / "shots.html").read_text(encoding="utf-8")
+        self.assertIn("&lt;fight&gt;", page)
+        self.assertIn("2 of 4 samples", page)
+        self.assertIn("fight%201.png", page)
+        self.assertLess(page.index("0:09.500"), page.index("1:05.125"))
+        self.assertNotIn("outside", page)
 
     def test_poll_replay_requires_observed_transitions(self) -> None:
         self.plan.write_text(self.plan.read_text() + "poll_input=[[0,4,255],[2,0]]\n")

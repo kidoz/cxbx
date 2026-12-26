@@ -754,6 +754,7 @@ def execute(
                     report = diagnose.diagnose(paths[0].parent, run, Path(row["argv"][0]))
                     if dashboard:
                         draw_inspector.attach(paths[0].parent, report["gpu"])
+                        compat_dashboard.write_shots(paths[0].parent, run)
                     paths[0].with_name("diagnosis.json").write_text(
                         json.dumps(report, indent=2) + "\n", encoding="utf-8"
                     )

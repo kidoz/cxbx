@@ -142,6 +142,35 @@ def link(root: Path, path: Path, label: str, *, thumbnail: bool = False) -> str:
     return f'<a href="{url}">{content}</a>'
 
 
+def write_shots(folder: Path, run: Row) -> None:
+    """Keep long playthroughs browsable without loading every shot in the batch."""
+    shots = run.get("shots", [])
+    if len(shots) < 2:
+        return
+    cards = []
+    for shot in shots:
+        if not shot.get("saved") or not shot.get("path"):
+            continue
+        image = link(folder, folder / shot["path"], "", thumbnail=True)
+        if not image:
+            continue
+        at = shot["at_seconds"]
+        label = f"{int(at // 60)}:{at % 60:06.3f}"
+        cards.append(f"<figure>{image}<figcaption>{label}</figcaption></figure>")
+    if cards:
+        (folder / "shots.html").write_text(
+            HEAD
+            + f"<header><h1>{escape(run['scenario'])} &middot; Screenshots</h1>"
+            + '<a href="../../dashboard.html">Back to runs</a></header>'
+            + f"<p>{len(cards)} of {len(shots)} samples available. "
+            + "Times show minutes and seconds since launch. Select an image for full size.</p>"
+            + '<main class="shots">'
+            + "".join(cards)
+            + "</main></body></html>",
+            encoding="utf-8",
+        )
+
+
 def render_row(folder: Path, attempt: Row) -> str:
     trial = folder / attempt["directory"]
     run = (folder / attempt.get("summary", "")).parent
@@ -153,6 +182,7 @@ def render_row(folder: Path, attempt: Row) -> str:
             "diagnosis.json",
             "trace.html",
             "frames.html",
+            "shots.html",
             "stall.log",
             "threads.txt",
             "controller.toml",
@@ -307,6 +337,9 @@ img{width:142px;max-height:105px;object-fit:contain;margin-top:8px;border-radius
 .comparison{display:flex;gap:14px;flex-wrap:wrap}
 .comparison figure{flex:1;min-width:min(300px,100%);margin:0}
 .comparison img{width:100%;max-height:none;image-rendering:pixelated}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:16px}
+.shots figure{margin:0;font-variant-numeric:tabular-nums;color:#b1c3d6}
+.shots img{display:block;width:100%;height:auto;max-height:none;aspect-ratio:4/3;background:#080e15}
 .ok{color:#67e7bc}.bad{color:#ff998b}.warn{color:#fdd080}
 </style><body>"""
 
