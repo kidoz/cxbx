@@ -922,14 +922,16 @@ bool Run(const char* scenario, HWND window)
             std::uint32_t color;
             float u, v, r, q;
         };
-        const auto shadowQuad = [&](float ox, float oy, float ref) {
+        const auto shadowQuad = [&](float ox, float oy, float ref, float q = 1.0f,
+                                    float extent = 1.0f) {
+            const float edge = extent * q;
             const ShadowVertex verts[6] = {
-                { ox, oy, 0.5f, 1, 0xFFFFFFFFu, 0, 0, ref, 1 },
-                { ox + 16, oy, 0.5f, 1, 0xFFFFFFFFu, 1, 0, ref, 1 },
-                { ox, oy + 16, 0.5f, 1, 0xFFFFFFFFu, 0, 1, ref, 1 },
-                { ox + 16, oy, 0.5f, 1, 0xFFFFFFFFu, 1, 0, ref, 1 },
-                { ox + 16, oy + 16, 0.5f, 1, 0xFFFFFFFFu, 1, 1, ref, 1 },
-                { ox, oy + 16, 0.5f, 1, 0xFFFFFFFFu, 0, 1, ref, 1 },
+                { ox, oy, 0.5f, 1, 0xFFFFFFFFu, 0, 0, ref, q },
+                { ox + 16, oy, 0.5f, 1, 0xFFFFFFFFu, edge, 0, ref, q },
+                { ox, oy + 16, 0.5f, 1, 0xFFFFFFFFu, 0, edge, ref, q },
+                { ox + 16, oy, 0.5f, 1, 0xFFFFFFFFu, edge, 0, ref, q },
+                { ox + 16, oy + 16, 0.5f, 1, 0xFFFFFFFFu, edge, edge, ref, q },
+                { ox, oy + 16, 0.5f, 1, 0xFFFFFFFFu, 0, edge, ref, q },
             };
             return vk::RendererDrawUP(4, 2, verts, sizeof(ShadowVertex),
                                       offsetof(ShadowVertex, color),
@@ -943,10 +945,44 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // Make the right half far depth. Projected D16 in texels and D24
+        // in normalized UVs must both straddle the split with Q != 1.
+        using cxbx::d3d8::ShadowDepth;
+        const int right[] = { 32, 0, 64, 64 };
+        if(!vk::RendererSetRenderTarget(&rtKey, 64, 64, &depthKey, nullptr) ||
+           !vk::RendererClear(2, 0, 1.0f, 0, right, 1) ||
+           !vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr))
+        {
+            return false;
+        }
+        vk::RendererSetShadowFunc(5); // GREATER
+        if(!vk::RendererSetDepthStageTexture(0, &depthKey, { ShadowDepth::D16, true }) ||
+           !vk::RendererStateBlockCapture(1) ||
+           !shadowQuad(8, 72, 65512.0f * 2, 2, 64) ||
+           !vk::RendererSetDepthStageTexture(0, &depthKey, { ShadowDepth::D24, false }) ||
+           !shadowQuad(40, 72, 12582911.0f * 2, 2) ||
+           !Pixel(12, 80, 0) || !Pixel(20, 80, 0xFFFFFFu) ||
+           !Pixel(44, 80, 0) || !Pixel(52, 80, 0xFFFFFFu))
+        {
+            return false;
+        }
+        // Out-of-range references saturate at the guest format maximum.
+        vk::RendererSetShadowFunc(3); // EQUAL
+        if(!shadowQuad(8, 104, 16777216.0f) || !Pixel(20, 112, 0xFFFFFFu))
+        {
+            return false;
+        }
         // An ordinary 2D bind must clear the shadow mode.
         int texKey = 0;
-        return vk::RendererSetTexture(0, &texKey, &Green, 4, 1, 1, 21) &&
-               shadowQuad(8, 40, 0.7f) && Pixel(16, 48, Green);
+        if(!vk::RendererSetTexture(0, &texKey, &Green, 4, 1, 1, 21) ||
+           !shadowQuad(8, 40, 0.7f) || !Pixel(16, 48, Green) ||
+           !vk::RendererStateBlockApply(1))
+        {
+            return false;
+        }
+        vk::RendererStateBlockDelete(1);
+        return shadowQuad(40, 104, 65512.0f * 2, 2, 64) &&
+               Pixel(44, 112, 0) && Pixel(52, 112, 0xFFFFFFu);
     }
     if(std::strcmp(scenario, "volume") == 0)
     {

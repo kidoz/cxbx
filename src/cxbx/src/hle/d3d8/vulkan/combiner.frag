@@ -361,6 +361,15 @@ void main()
             // comparison of the depth texel with the reference r.
             float depth = texture(textures[set], stageTexCoord[set]).r;
             float reference = texCoord[set].z / q;
+            // Vulkan samples normalized depth. NV2A integer shadow maps
+            // compare in guest units, clamping R only after projection.
+            uint range = (pc.extra.w >> (19u + 2u * set)) & 3u;
+            if(range != 0u)
+            {
+                float maximum = range == 1u ? 65535.0 : 16777215.0;
+                depth *= maximum;
+                reference = clamp(reference, 0.0, maximum);
+            }
             float lit = depthComparePasses(depth, reference,
                                            (pc.extra.w >> 8u) & 7u) ? 1.0 : 0.0;
             sampled[set] = vec4(lit);

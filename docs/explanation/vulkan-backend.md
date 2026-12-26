@@ -114,6 +114,13 @@ The renderer pairs each color target with a depth and stencil image. It uses
 depth and 8-bit stencil fallback. Shadow samplers use a separate depth-only
 view. Clearing depth preserves stencil unless the guest requests both.
 
+For projected shadow maps the fragment shader divides the reference by Q
+and clamps it to the guest depth range. It scales the normalized Vulkan
+sample to that same range, 0 to 65,535 for D16 or 0 to 16,777,215 for D24.
+Linear depth targets supply S and T in texels, so the shader divides the
+projected coordinates by the texture dimensions. Each texture stage keeps
+its own depth range and coordinate mode across state block restores.
+
 Projected shadows illustrate why stencil matters. A game can mark the first
 triangle covering a pixel and reject later triangles with the same reference.
 Without that test, overlapping triangles repeatedly darken the floor.

@@ -6,6 +6,21 @@
 
 namespace cxbx::d3d8
 {
+// The guest reference range is independent of the host depth attachment.
+enum class ShadowDepth : std::uint8_t
+{
+    // Values are packed into the fragment shader's stage constants.
+    Normalized = 0,
+    D16 = 1,
+    D24 = 2
+};
+
+struct ShadowSampling
+{
+    ShadowDepth depth = ShadowDepth::Normalized;
+    bool texelCoordinates = false;
+};
+
 enum class TextureStateTarget : std::uint8_t
 {
     Mirror,

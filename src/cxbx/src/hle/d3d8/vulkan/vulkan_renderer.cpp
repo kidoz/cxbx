@@ -229,6 +229,8 @@ struct RendererState
     // the texcoord's r (D3DRS_SHADOWFUNC in shadowFunc). Cleared by every
     // ordinary RendererSetTexture / RT-override bind.
     VkImageView stageDepthView[4] = {};
+    void* stageDepthKey[4] = {};
+    ShadowSampling stageShadow[4] = {};
     unsigned int shadowFunc = 4; // d3d8 D3DCMP_LESSEQUAL
 
     VkCommandPool commandPool = VK_NULL_HANDLE;
@@ -353,6 +355,9 @@ struct RendererStateSnapshot
     void* stageTextureKey[4] = {};
     unsigned int stagePaletteKey[4] = {};
     void* stageRenderTargetKey[4] = {};
+    void* stageDepthKey[4] = {};
+    ShadowSampling stageShadow[4] = {};
+    unsigned int shadowFunc = 4;
     bool useCombiner = false;
     std::uint32_t lastConfig[128] = {};
 };
@@ -1905,6 +1910,13 @@ void DestroyRenderTargetEntry(RTEntry& entry)
     }
     if(entry.sampledDepth != VK_NULL_HANDLE)
     {
+        for(auto& view : g_R.stageDepthView)
+        {
+            if(view == entry.sampledDepth)
+            {
+                view = VK_NULL_HANDLE;
+            }
+        }
         vkDestroyImageView(g_R.device, entry.sampledDepth, nullptr);
     }
     if(entry.depthView != VK_NULL_HANDLE)
@@ -2937,6 +2949,7 @@ void RendererShutdown()
     {
         g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
         g_R.stageOverrideKey[stage] = nullptr;
+        g_R.stageDepthView[stage] = VK_NULL_HANDLE;
     }
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
@@ -3906,19 +3919,28 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     stageConstants[18] = g_R.alphaRef;
     // extra.w packs the stage texture modes: bits 0..3 cube sampling,
     // bits 4..7 shadow-map sampling, bits 8..10 the D3DRS_SHADOWFUNC
-    // comparison, bits 11..14 volume sampling and 15..18 texel coordinates.
+    // comparison, bits 11..14 volume sampling, 15..18 texel coordinates,
+    // and two bits per stage at 19..26 for the shadow reference range.
     unsigned int shadowMask = 0;
+    unsigned int shadowRanges = 0;
+    unsigned int texels = TexelCoordinateMask(data, bytes, stride, texCoordOffset, texCoordSets);
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
         if(g_R.stageDepthView[stage] != VK_NULL_HANDLE)
         {
             shadowMask |= 1u << stage;
+            const auto sampling = g_R.stageShadow[stage];
+            shadowRanges |= static_cast<unsigned int>(sampling.depth) << (2u * stage);
+            if(sampling.texelCoordinates)
+            {
+                texels |= 1u << stage;
+            }
         }
     }
     stageConstants[19] = g_R.stageCubeMask | (shadowMask << 4u) |
                          ((g_R.shadowFunc & 7u) << 8u) |
                          ((g_R.stageVolumeMask & 0xFu) << 11u) |
-                         (TexelCoordinateMask(data, bytes, stride, texCoordOffset, texCoordSets) << 15u);
+                         (texels << 15u) | (shadowRanges << 19u);
     // The vertex range [0,100] overlaps these bytes, so the call's
     // stageFlags must include the vertex stage as well.
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
@@ -5221,43 +5243,36 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
     return true;
 }
 
-// Shadow-map bind: stage i samples the depth image registered under
-// depthKey (the host depth TEXTURE pointer the HLE resolved through its
-// surface-link registry) and compares the depth texel with the texcoord's
-// r per shadowFunc (D3DRS_SHADOWFUNC). Returns false when no target (or
-// the main target) registered that key; the caller falls back to white.
-bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey)
+// The main and offscreen targets share the guest depth key namespace.
+bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey,
+                                 ShadowSampling sampling)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || stage >= 4 || depthKey == nullptr)
     {
         return false;
     }
-    if(g_R.mainDepthKey == depthKey && g_R.mainDepthView != VK_NULL_HANDLE)
+    VkImageView view = g_R.mainDepthKey == depthKey ? g_R.mainSampledDepth : VK_NULL_HANDLE;
+    for(unsigned int i = 0; !view && i < g_R.rtTargetCount; ++i)
     {
-        g_R.stageTexture[stage] = nullptr;
-        g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-        g_R.stageOverrideKey[stage] = nullptr;
-        g_R.stageDepthView[stage] = g_R.mainSampledDepth;
-        g_R.stageCubeMask &= ~(1u << stage);
-        g_R.stageVolumeMask &= ~(1u << stage);
-        return true;
-    }
-    for(unsigned int i = 0; i < g_R.rtTargetCount; ++i)
-    {
-        if(g_R.rtTargets[i].depthKey == depthKey &&
-           g_R.rtTargets[i].depthView != VK_NULL_HANDLE)
+        if(g_R.rtTargets[i].depthKey == depthKey)
         {
-            g_R.stageTexture[stage] = nullptr;
-            g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
-            g_R.stageOverrideKey[stage] = nullptr;
-            g_R.stageDepthView[stage] = g_R.rtTargets[i].sampledDepth;
-            g_R.stageCubeMask &= ~(1u << stage);
-            g_R.stageVolumeMask &= ~(1u << stage);
-            return true;
+            view = g_R.rtTargets[i].sampledDepth;
         }
     }
-    return false;
+    if(!view)
+    {
+        return false;
+    }
+    g_R.stageTexture[stage] = nullptr;
+    g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
+    g_R.stageOverrideKey[stage] = nullptr;
+    g_R.stageDepthView[stage] = view;
+    g_R.stageDepthKey[stage] = depthKey;
+    g_R.stageShadow[stage] = sampling;
+    g_R.stageCubeMask &= ~(1u << stage);
+    g_R.stageVolumeMask &= ~(1u << stage);
+    return true;
 }
 
 void RendererSetShadowFunc(unsigned int func)
@@ -5603,7 +5618,10 @@ bool RendererStateBlockCapture(unsigned int token)
                                           : nullptr;
         snapshot.stagePaletteKey[i] = g_R.stageTexture[i] ? g_R.stageTexture[i]->paletteKey : 0;
         snapshot.stageRenderTargetKey[i] = g_R.stageOverrideKey[i];
+        snapshot.stageDepthKey[i] = g_R.stageDepthView[i] ? g_R.stageDepthKey[i] : nullptr;
+        snapshot.stageShadow[i] = g_R.stageShadow[i];
     }
+    snapshot.shadowFunc = g_R.shadowFunc;
     snapshot.stencil = g_R.stencil;
     snapshot.depthEnable = g_R.depthEnable;
     snapshot.depthWrite = g_R.depthWrite;
@@ -5662,7 +5680,12 @@ bool RendererStateBlockApply(unsigned int token)
         g_R.stageOverrideView[i] = VK_NULL_HANDLE;
         g_R.stageTexture[i] = nullptr;
         g_R.stageOverrideKey[i] = nullptr;
-        if(snapshot.stageRenderTargetKey[i] != nullptr)
+        g_R.stageDepthView[i] = VK_NULL_HANDLE;
+        if(snapshot.stageDepthKey[i] != nullptr)
+        {
+            RendererSetDepthStageTexture(i, snapshot.stageDepthKey[i], snapshot.stageShadow[i]);
+        }
+        else if(snapshot.stageRenderTargetKey[i] != nullptr)
         {
             for(unsigned int target = 0; target < g_R.rtTargetCount; ++target)
             {
@@ -5688,6 +5711,7 @@ bool RendererStateBlockApply(unsigned int token)
             }
         }
     }
+    g_R.shadowFunc = snapshot.shadowFunc;
     g_R.stencil = snapshot.stencil;
     g_R.depthEnable = snapshot.depthEnable;
     g_R.depthWrite = snapshot.depthWrite;
@@ -5735,6 +5759,7 @@ bool RendererRebindStageTexture(unsigned int stage, void* key)
     }
     g_R.stageOverrideView[stage] = VK_NULL_HANDLE;
     g_R.stageOverrideKey[stage] = nullptr;
+    g_R.stageDepthView[stage] = VK_NULL_HANDLE;
     if(key == nullptr)
     {
         g_R.stageTexture[stage] = nullptr;

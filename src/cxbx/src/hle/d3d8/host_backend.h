@@ -250,11 +250,9 @@ bool HostBackendSetRenderTarget(void* key, unsigned int width,
 bool HostBackendSetBackbufferTexture(unsigned int stage, bool opaque);
 bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key);
 
-// Shadow-map sampling: binds the depth image registered under depthKey (the
-// host depth texture pointer passed to HostBackendSetRenderTarget) on the
-// stage, comparing with the texcoord r per the shadow function (d3d8
-// D3DCMPFUNC enumeration; false when no target registered the key).
-bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey);
+// Bind the target registered under the guest depth key for shadow comparison.
+bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey,
+                                    ShadowSampling sampling);
 void HostBackendSetShadowFunc(unsigned int func);
 
 // P6 resource lifetime: the host texture/surface was released, so its

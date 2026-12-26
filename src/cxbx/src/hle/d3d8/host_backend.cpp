@@ -612,13 +612,14 @@ bool HostBackendSetRenderTarget(void* key, unsigned int width,
            vulkan::RendererSetRenderTarget(key, width, height, depthKey, textureKey);
 }
 
-bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey)
+bool HostBackendSetDepthStageTexture(unsigned int stage, void* depthKey,
+                                    ShadowSampling sampling)
 {
     if(!HostBackendRenders())
     {
         return false;
     }
-    return vulkan::RendererSetDepthStageTexture(stage, depthKey);
+    return vulkan::RendererSetDepthStageTexture(stage, depthKey, sampling);
 }
 
 void HostBackendSetShadowFunc(unsigned int func)

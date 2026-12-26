@@ -158,7 +158,8 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
 // depthKey by RendererSetRenderTarget and compares the depth texel with the
 // texcoord's r per the shadow function. False when no target registered
 // the key (the caller should fall back to the white dummy).
-bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey);
+bool RendererSetDepthStageTexture(unsigned int stage, void* depthKey,
+                                 ShadowSampling sampling = {});
 
 // D3DRS_SHADOWFUNC: the d3d8 D3DCMPFUNC enumeration (1..8) shadow-map
 // stages compare with.

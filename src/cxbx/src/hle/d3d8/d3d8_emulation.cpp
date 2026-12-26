@@ -6963,6 +6963,7 @@ struct EmuLinearTextureRefresh
     DWORD dwHeight;
     DWORD dwBPP;
     bool alphaLuminance;
+    bool shadowMap = false;
     bool writableMapping = false;
 };
 
@@ -6971,7 +6972,7 @@ static std::vector<EmuLinearTextureRefresh> g_EmuLinearTextureRefreshes;
 static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
                                   const BYTE* pGuestData, DWORD dwPitch,
                                   DWORD dwWidth, DWORD dwHeight, DWORD dwBPP,
-                                  bool alphaLuminance)
+                                  bool alphaLuminance, bool shadowMap = false)
 {
     if(pHostTexture == nullptr)
     {
@@ -6981,12 +6982,12 @@ static void EmuTrackLinearTexture(XTL::IDirect3DBaseTexture8* pHostTexture,
     {
         if(entry.pHostTexture == pHostTexture)
         {
-            entry = { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance };
+            entry = { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance, shadowMap };
             return;
         }
     }
     g_EmuLinearTextureRefreshes.push_back(
-        { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance });
+        { pHostTexture, pGuestData, dwPitch, dwWidth, dwHeight, dwBPP, alphaLuminance, shadowMap });
 
     if(EmuD3DTexTraceEnabled())
     {
@@ -8374,6 +8375,11 @@ static void EmuConfigureLinearTextureCoordinates(
     }
 
     const auto* linearTexture = EmuLinearTextureLayout(baseTexture);
+    // Shadow coordinates are scaled after projection by the fragment shader.
+    if(linearTexture && linearTexture->shadowMap)
+    {
+        linearTexture = nullptr;
+    }
 
     if(linearTexture == nullptr && !linearStages[stage])
     {
@@ -9017,8 +9023,16 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         }
 
         DWORD linearBPP = 0;
-        if(!bRenderResource && SUCCEEDED(hRet) && (*ppTexture)->EmuTexture8 != NULL &&
-           EmuXboxFormatIsLinear(static_cast<DWORD>(Format), &linearBPP))
+        // The native D16 and D24S8 formats do not distinguish linear from
+        // swizzled shadow maps. Keep the guest layout for projected sampling.
+        if(bWantDepthStencil && SUCCEEDED(hRet) && (Format == 0x30 || Format == 0x2E))
+        {
+            linearBPP = Format == 0x30 ? 2 : 4; // LIN_D16 or LIN_D24S8
+            EmuTrackLinearTexture((*ppTexture)->EmuTexture8, nullptr,
+                                  Width * linearBPP, Width, Height, linearBPP, false, true);
+        }
+        else if(!bRenderResource && SUCCEEDED(hRet) && (*ppTexture)->EmuTexture8 != NULL &&
+                EmuXboxFormatIsLinear(static_cast<DWORD>(Format), &linearBPP))
         {
             EmuTrackLinearTexture((*ppTexture)->EmuTexture8, nullptr,
                                   Width * linearBPP, Width, Height, linearBPP, Format == 0x1B);
@@ -10185,9 +10199,20 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
             format == XTL::D3DFMT_D16;
         if(depthFormat || (description.Usage & D3DUSAGE_DEPTHSTENCIL) != 0)
         {
-            // Slice C: the depth key is the GUEST depth texture pointer.
-            if(!cxbx::d3d8::HostBackendSetDepthStageTexture(Stage,
-                                                            pGuestKey))
+            cxbx::d3d8::ShadowSampling sampling;
+            if(format == XTL::D3DFMT_D16 || format == XTL::D3DFMT_D16_LOCKABLE)
+            {
+                sampling.depth = cxbx::d3d8::ShadowDepth::D16;
+            }
+            else if(format == XTL::D3DFMT_D24S8 || format == XTL::D3DFMT_D24X8 ||
+                    format == XTL::D3DFMT_D24X4S4)
+            {
+                sampling.depth = cxbx::d3d8::ShadowDepth::D24;
+            }
+            // The CPU vertex path handles registered images with guest backing.
+            const auto* linear = EmuLinearTextureLayout(pBaseTexture8);
+            sampling.texelCoordinates = linear && linear->shadowMap;
+            if(!cxbx::d3d8::HostBackendSetDepthStageTexture(Stage, pGuestKey, sampling))
             {
                 static bool s_Reported = false;
                 if(!s_Reported)
