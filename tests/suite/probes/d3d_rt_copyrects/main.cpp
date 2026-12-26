@@ -107,6 +107,12 @@ void __cdecl main()
     // bottom-left quadrant with the target's top-right (green) quadrant: the
     // offset lands the rect exactly where the whole copy put red, so the
     // final readback proves both paths with one lock.
+    // A rejected image must clear the output instead of returning a wrapper
+    // whose native surface is null.
+    D3DSurface* rejected = pOriginalRT;
+    D3DDevice_CreateImageSurface(0, RT_SIZE, D3DFMT_LIN_A8R8G8B8, &rejected);
+    xt_chk("d3d.rejected_image", 1, rejected == NULL);
+
     D3DSurface* pImage = NULL;
     D3DDevice_CreateImageSurface(RT_SIZE, RT_SIZE, D3DFMT_LIN_A8R8G8B8,
                                  &pImage);

@@ -4381,12 +4381,14 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateImageSurface(
     }
 #endif
 
-    *ppBackBuffer = new X_D3DSurface();
-    g_resources.RememberGuest(*ppBackBuffer);
-
-    D3DFORMAT PCFormat = EmuXB2PC_D3DFormat(Format);
-
-    HRESULT hRet = g_pD3DDevice8->CreateImageSurface(Width, Height, PCFormat, &((*ppBackBuffer)->EmuSurface8));
+    HRESULT hRet = D3DERR_INVALIDCALL;
+    if(ppBackBuffer)
+    {
+        IDirect3DSurface8* native = nullptr;
+        const D3DFORMAT pcFormat = EmuXB2PC_D3DFormat(Format);
+        const HRESULT result = g_pD3DDevice8->CreateImageSurface(Width, Height, pcFormat, &native);
+        hRet = g_resources.PublishSurface(result, native, ppBackBuffer);
+    }
 
     EmuSwapFS(); // Xbox FS
 
@@ -13623,7 +13625,9 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
             }
 
             if(FAILED(hRet))
-                printf("*Warning* LockRect failed\n");
+                printf("*Warning* LockRect failed hr=0x%08lX guest=%p host=%p flags=0x%08lX\n",
+                       static_cast<unsigned long>(hRet), static_cast<void*>(pThis),
+                       static_cast<void*>(pSurface8), static_cast<unsigned long>(Flags));
         }
     }
 

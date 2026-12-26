@@ -1701,7 +1701,7 @@ void TestBridge()
           "FillCaps reports the same values");
 }
 
-static void TestTexturePublication()
+static void TestResourcePublication()
 {
     struct Native
     {
@@ -1711,6 +1711,7 @@ static void TestTexturePublication()
     struct Wrapper
     {
         Native* EmuBaseTexture8;
+        Native* EmuSurface8;
     };
     struct FailedWrapper : Wrapper
     {
@@ -1731,6 +1732,19 @@ static void TestTexturePublication()
           "published both identities");
     resources.ForgetHost(&native);
     Check(resources.ForgetGuest(guest) && !resources.Owns(guest) && !resources.KnowsHost(&native), "forget texture");
+    delete guest;
+
+    guest = &sentinel;
+    CheckHr(resources.PublishSurface(D3DERR_INVALIDCALL, missing, &guest), D3DERR_INVALIDCALL, "invalid image");
+    Check(!guest, "invalid image clears output");
+    CheckHr(resources.PublishSurface(D3D_OK, &native, &failed), E_OUTOFMEMORY, "image wrapper allocation");
+    Check(!failed && !resources.KnowsHost(&native) && native.releases == 2, "failed image releases host");
+    CheckHr(resources.PublishSurface(D3D_OK, &native, &guest), D3D_OK, "publish image");
+    Check(guest && guest->EmuSurface8 == &native && !guest->EmuBaseTexture8 &&
+              resources.Owns(guest) && resources.KnowsHost(&native),
+          "image registered with surface interface");
+    resources.ForgetHost(&native);
+    resources.ForgetGuest(guest);
     delete guest;
 }
 
@@ -1811,7 +1825,7 @@ static void TestConcurrentOwnership(Device* device)
 int main()
 {
     TestGuestBindings();
-    TestTexturePublication();
+    TestResourcePublication();
     Device* device = NewDevice();
     if(device != nullptr)
     {

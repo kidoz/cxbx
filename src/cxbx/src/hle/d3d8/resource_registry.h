@@ -49,10 +49,23 @@ class ResourceRegistry
         return std::erase(guests, guest) != 0;
     }
 
-    // Consume a newly created native texture. The guest sees a pointer
-    // only once the wrapper and both registry entries are available.
     template <class Native, class Guest>
     HRESULT PublishTexture(HRESULT result, Native* native, Guest** output)
+    {
+        return Publish(result, native, output, &Guest::EmuBaseTexture8);
+    }
+
+    template <class Native, class Guest>
+    HRESULT PublishSurface(HRESULT result, Native* native, Guest** output)
+    {
+        return Publish(result, native, output, &Guest::EmuSurface8);
+    }
+
+  private:
+    // Only expose the new resource once the wrapper and both registry
+    // entries are available. Roll back ownership on allocation failure.
+    template <class Native, class Guest, class Member>
+    HRESULT Publish(HRESULT result, Native* native, Guest** output, Member member)
     {
         *output = nullptr;
         if(FAILED(result) || !native)
@@ -62,7 +75,7 @@ class ResourceRegistry
         try
         {
             auto wrapper = std::make_unique<Guest>();
-            wrapper->EmuBaseTexture8 = native;
+            wrapper.get()->*member = native;
             RememberGuest(wrapper.get());
             try
             {
@@ -83,7 +96,6 @@ class ResourceRegistry
         }
     }
 
-  private:
     std::vector<void*> hosts;
     std::vector<Resource*> guests;
 };
