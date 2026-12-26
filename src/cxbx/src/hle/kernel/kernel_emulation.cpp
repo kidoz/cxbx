@@ -43,6 +43,7 @@ namespace xboxkrnl
 };
 
 #include "disc_image.h"
+#include <algorithm>
 #include <cstdio>
 #include <clocale>
 #include <cstdint>
@@ -176,6 +177,7 @@ struct EmuThreadSuspendState
     ULONG LogicalCount = 0;
     ULONG HostCount = 0;
     bool SelfSuspendPending = false;
+    LONG BaseIncrement = 0;
 };
 
 static bool EmuFileIoTraceEnabled();
@@ -6810,9 +6812,58 @@ extern "C" LONG NTAPI EmuKePulseEvent(PVOID Event, LONG Increment, BOOLEAN Wait)
     return PreviousState;
 }
 
+// A pseudo-handle resolves to the live KTHREAD. References obtained from
+// real handles have separate object headers, even for the same thread.
+static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increment)
+{
+    if(!Thread)
+        return 0;
+
+    HANDLE Handle = GetCurrentThread();
+    if(Thread != EmuGetCurrentThread())
+    {
+        EmuObjectHeader* Header = EmuObjectHeaderFromObject(Thread);
+        if(!Header || Header->Flags != EmuThreadObjectMagic ||
+           !EmuIsWritableMemoryRange(Header, sizeof(EmuThreadObjectHeader)))
+            return 0;
+
+        auto* Entry = reinterpret_cast<EmuThreadObjectHeader*>(Header);
+        Handle = Entry->HostHandle;
+        if(GetProcessIdOfThread(Handle) != GetCurrentProcessId() ||
+           GetThreadId(Handle) != Entry->Thread.UniqueThread)
+            return 0;
+    }
+
+    const DWORD Id = GetThreadId(Handle);
+    const std::lock_guard<std::mutex> Lock(g_EmuThreadSuspendCountsMutex);
+    auto Entry = g_EmuThreadSuspendCounts.find(Id);
+    if(Entry == g_EmuThreadSuspendCounts.end())
+        return 0;
+
+    LONG& Base = Entry->second.BaseIncrement;
+    const LONG Previous = Base;
+    if(Increment)
+    {
+        // XAPI maps the idle and time-critical endpoints to -16 and +16.
+        Base = std::clamp(*Increment, -16L, 16L);
+        // Single-CPU code raises its own priority around queue updates.
+        // Limit host boosts to those sections. Mirroring persistent worker
+        // priorities can starve the guest that must wake or suspend them.
+        if(cxbx::runtime::Current().profile.singleCpu && Id == GetCurrentThreadId() &&
+           (Base == 2 || Previous == 2))
+        {
+            SetThreadPriority(GetCurrentThread(), Base == 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
+        }
+    }
+    return Previous;
+}
+
 extern "C" LONG NTAPI EmuKeQueryBasePriorityThread(xboxkrnl::PKTHREAD Thread)
 {
-    return 0;
+    EmuSwapFS();
+    LONG Increment = EmuThreadBasePriority(Thread, nullptr);
+    EmuSwapFS();
+    return Increment;
 }
 
 extern "C" ULONGLONG NTAPI EmuKeQueryInterruptTime()
@@ -8339,7 +8390,10 @@ extern "C" NTSTATUS NTAPI EmuKeSaveFloatingPointState(PVOID FloatingState)
 
 extern "C" LONG NTAPI EmuKeSetBasePriorityThread(xboxkrnl::PKTHREAD Thread, LONG Increment)
 {
-    return 0;
+    EmuSwapFS();
+    LONG Previous = EmuThreadBasePriority(Thread, &Increment);
+    EmuSwapFS();
+    return Previous;
 }
 
 extern "C" VOID NTAPI EmuKeSetDisableBoostThread(xboxkrnl::PKTHREAD Thread, BOOLEAN Disable)
@@ -12521,30 +12575,35 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         EmuRepairHostPeHeader();
 
         const SIZE_T GuestThreadStackReserve = 2 * 1024 * 1024;
+        // A running child can immediately query or change its own base
+        // priority. Publish its state before allowing that lookup.
+        std::unique_lock<std::mutex> ThreadLock(g_EmuThreadSuspendCountsMutex);
         *ThreadHandle = CreateThread(NULL, GuestThreadStackReserve, &PCSTProxy,
                                      iPCSTProxyParam,
                                      (CreateSuspended ? CREATE_SUSPENDED : 0) |
                                          STACK_SIZE_PARAM_IS_A_RESERVATION,
                                      &dwThreadId);
 
-        printf("EmuKrnl (0x%lX): PsCreateSystemThreadEx start=0x%.08lX ctx1=0x%.08lX "
-               "-> handle=0x%lX tid=0x%lX%s\n",
-               GetCurrentThreadId(), (ULONG)(uintptr_t)StartRoutine,
-               (ULONG)(uintptr_t)StartContext1, (ULONG)(uintptr_t)*ThreadHandle,
-               *ThreadHandle != NULL ? dwThreadId : GetLastError(),
-               *ThreadHandle != NULL ? "" : " (CreateThread FAILED; last-error above)");
-        fflush(stdout);
-
-        if(*ThreadHandle != NULL)
+        if(*ThreadHandle == nullptr)
         {
-            const std::lock_guard<std::mutex> Lock(
-                g_EmuThreadSuspendCountsMutex);
-            const ULONG SuspendCount = CreateSuspended ? 1 : 0;
-            g_EmuThreadSuspendCounts[dwThreadId] = {
-                SuspendCount,
-                SuspendCount,
-            };
+            const DWORD error = GetLastError();
+            ThreadLock.unlock();
+            delete iPCSTProxyParam;
+            EmuWarning("PsCreateSystemThreadEx: CreateThread failed (%lu)", error);
+            EmuSwapFS();
+            return EmuStatusInsufficientResources;
         }
+        {
+            const ULONG SuspendCount = CreateSuspended ? 1 : 0;
+            g_EmuThreadSuspendCounts[dwThreadId] = { SuspendCount, SuspendCount };
+        }
+        ThreadLock.unlock();
+
+        printf("EmuKrnl (0x%lX): PsCreateSystemThreadEx start=0x%.08lX ctx1=0x%.08lX "
+               "-> handle=0x%lX tid=0x%lX\n",
+               GetCurrentThreadId(), (ULONG)(uintptr_t)StartRoutine,
+               (ULONG)(uintptr_t)StartContext1, (ULONG)(uintptr_t)*ThreadHandle, dwThreadId);
+        fflush(stdout);
 
         if(EmuSyncTraceEnabled())
         {

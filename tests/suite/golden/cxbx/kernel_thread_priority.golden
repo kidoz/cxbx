@@ -1,0 +1,13 @@
+#suite xbox-conformance v1
+#probe kernel_thread_priority
+CHK duplicate.status PASS
+CHK reference.status PASS
+CHK set.previous PASS
+CHK current.raised PASS
+CHK lower.previous PASS
+CHK alias.lowered PASS
+CHK saturate.previous PASS
+CHK current.saturated PASS
+CHK restore.previous PASS
+CHK alias.restored PASS
+#result kernel_thread_priority verdict=PASS checks=10 fail=0
