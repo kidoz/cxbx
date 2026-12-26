@@ -52,6 +52,7 @@ namespace xboxkrnl
 #include <intrin.h>
 #include <malloc.h>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -10921,6 +10922,31 @@ static void CALLBACK EmuDispatchGuestApc(::ULONG_PTR key)
     EmuSwapFS(); // Win2k/XP FS
 }
 
+static bool EmuQueueGuestApc(HANDLE ThreadHandle, PVOID ApcRoutine,
+                             PVOID ApcArgument1, PVOID ApcArgument2, PVOID ApcArgument3)
+{
+    if(ThreadHandle == nullptr || ApcRoutine == nullptr)
+    {
+        return false;
+    }
+
+    const std::lock_guard lock(g_GuestApcMutex);
+    static ::ULONG_PTR nextKey = 0;
+    while(EmuPendingApcs().contains(nextKey))
+    {
+        ++nextKey;
+    }
+    const auto key = nextKey++;
+    EmuPendingApcs().emplace(key, GuestApc{ GetThreadId(ThreadHandle),
+                                            reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3 });
+    const bool queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
+    if(!queued)
+    {
+        EmuPendingApcs().erase(key);
+    }
+    return queued;
+}
+
 extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     IN HANDLE ThreadHandle,
     IN PVOID ApcRoutine,
@@ -10930,20 +10956,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    bool queued = false;
-    if(ThreadHandle != nullptr && ApcRoutine != nullptr)
-    {
-        const std::lock_guard lock(g_GuestApcMutex);
-        static ::ULONG_PTR nextKey = 0;
-        while(EmuPendingApcs().contains(nextKey))
-            ++nextKey;
-        const auto key = nextKey++;
-        EmuPendingApcs().emplace(key, GuestApc{GetThreadId(ThreadHandle),
-            reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3});
-        queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
-        if(!queued)
-            EmuPendingApcs().erase(key);
-    }
+    const bool queued = EmuQueueGuestApc(ThreadHandle, ApcRoutine, ApcArgument1, ApcArgument2, ApcArgument3);
     if(EmuSyncTraceEnabled())
     {
         static LONG calls = 0;
@@ -11824,6 +11837,119 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     return ret;
 }
 
+static NTSTATUS EmuSegmentedFileIo(
+    IN bool ReadFromFile,
+    IN HANDLE FileHandle,
+    IN HANDLE Event OPTIONAL,
+    IN PVOID ApcRoutine OPTIONAL,
+    IN PVOID ApcContext,
+    OUT xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock,
+    IN PVOID SegmentArray,
+    IN ULONG Length,
+    IN PVOID ByteOffset)
+{
+    constexpr ULONG SegmentSize = 0x1000;
+    if(IoStatusBlock == NULL || !EmuIsWritableMemoryRange(IoStatusBlock, sizeof(*IoStatusBlock)))
+    {
+        return EmuStatusAccessViolation;
+    }
+
+    const SIZE_T SegmentCount = (Length / SegmentSize) + ((Length % SegmentSize) != 0 ? 1 : 0);
+    std::unique_ptr<PVOID[]> SegmentBuffers;
+    std::unique_ptr<BYTE[]> Buffer;
+    if(Length != 0)
+    {
+        if(!EmuIsReadableMemoryRange(SegmentArray, SegmentCount * sizeof(uint32)))
+        {
+            return EmuStatusAccessViolation;
+        }
+
+        SegmentBuffers.reset(new(std::nothrow) PVOID[SegmentCount]);
+        Buffer.reset(new(std::nothrow) BYTE[Length]);
+        if(SegmentBuffers == nullptr || Buffer == nullptr)
+        {
+            return EmuStatusInsufficientResources;
+        }
+
+        for(SIZE_T Index = 0; Index < SegmentCount; ++Index)
+        {
+            uint32 GuestAddress = 0;
+            memcpy(&GuestAddress, static_cast<BYTE*>(SegmentArray) + Index * sizeof(GuestAddress),
+                   sizeof(GuestAddress));
+            SegmentBuffers[Index] = reinterpret_cast<PVOID>(static_cast<uintptr_t>(GuestAddress));
+
+            const SIZE_T Offset = Index * SegmentSize;
+            const ULONG SegmentLength =
+                static_cast<ULONG>(std::min<SIZE_T>(SegmentSize, static_cast<SIZE_T>(Length) - Offset));
+            const bool ValidSegment = ReadFromFile
+                                          ? EmuIsWritableMemoryRange(SegmentBuffers[Index], SegmentLength)
+                                          : EmuIsReadableMemoryRange(SegmentBuffers[Index], SegmentLength);
+            if(!ValidSegment)
+            {
+                return EmuStatusAccessViolation;
+            }
+
+            if(!ReadFromFile)
+            {
+                memcpy(Buffer.get() + Offset, SegmentBuffers[Index], SegmentLength);
+            }
+        }
+    }
+
+    HANDLE CompletionEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if(CompletionEvent == NULL)
+    {
+        return EmuStatusInsufficientResources;
+    }
+
+    NtDll::IO_STATUS_BLOCK HostIoStatus{};
+    NTSTATUS Status = ReadFromFile
+                          ? NtDll::NtReadFile(FileHandle, CompletionEvent, NULL, NULL, &HostIoStatus,
+                                              Buffer.get(), Length, static_cast<NtDll::PLARGE_INTEGER>(ByteOffset), 0)
+                          : NtDll::NtWriteFile(FileHandle, CompletionEvent, NULL, NULL, &HostIoStatus,
+                                               Buffer.get(), Length, static_cast<NtDll::PLARGE_INTEGER>(ByteOffset), 0);
+    if(Status == STATUS_PENDING)
+    {
+        Status = NtDll::NtWaitForSingleObject(CompletionEvent, FALSE, NULL);
+        if(Status == STATUS_SUCCESS)
+        {
+            Status = HostIoStatus.Status;
+        }
+    }
+    CloseHandle(CompletionEvent);
+
+    const ::ULONG_PTR Information = reinterpret_cast<::ULONG_PTR>(HostIoStatus.Information);
+    if(ReadFromFile && NT_SUCCESS(Status))
+    {
+        const ::ULONG_PTR Transferred = std::min<::ULONG_PTR>(Information, Length);
+        for(SIZE_T Index = 0; Index < SegmentCount; ++Index)
+        {
+            const ::ULONG_PTR Offset = Index * SegmentSize;
+            if(Offset >= Transferred)
+            {
+                break;
+            }
+
+            const SIZE_T SegmentLength = static_cast<SIZE_T>(
+                std::min<::ULONG_PTR>(SegmentSize, Transferred - Offset));
+            memcpy(SegmentBuffers[Index], Buffer.get() + Offset, SegmentLength);
+        }
+    }
+
+    EmuCompleteIoStatus(IoStatusBlock, Status, Information);
+    if(Event != NULL)
+    {
+        const HANDLE GuestEvent = reinterpret_cast<HANDLE>(
+            reinterpret_cast<uintptr_t>(Event) & ~static_cast<uintptr_t>(1));
+        SetEvent(GuestEvent);
+    }
+    if(ApcRoutine != NULL)
+    {
+        EmuQueueGuestApc(GetCurrentThread(), ApcRoutine, ApcContext, IoStatusBlock, NULL);
+    }
+    return Status;
+}
+
 extern "C" NTSTATUS NTAPI EmuNtReadFileScatter(
     IN HANDLE FileHandle,
     IN HANDLE Event OPTIONAL,
@@ -11834,11 +11960,11 @@ extern "C" NTSTATUS NTAPI EmuNtReadFileScatter(
     IN ULONG Length,
     IN xboxkrnl::PLARGE_INTEGER ByteOffset OPTIONAL)
 {
-    PVOID Buffer = NULL;
-    if(SegmentArray != NULL)
-        Buffer = *(PVOID*)SegmentArray;
-
-    return xboxkrnl::NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, ByteOffset);
+    EmuSwapFS(); // Win2k/XP FS
+    const NTSTATUS Status = EmuSegmentedFileIo(true, FileHandle, Event, ApcRoutine, ApcContext,
+                                               static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock), SegmentArray, Length, ByteOffset);
+    EmuSwapFS(); // Xbox FS
+    return Status;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
@@ -12395,11 +12521,11 @@ extern "C" NTSTATUS NTAPI EmuNtWriteFileGather(
     IN ULONG Length,
     IN PVOID ByteOffset)
 {
-    PVOID Buffer = NULL;
-    if(SegmentArray != NULL)
-        Buffer = *(PVOID*)SegmentArray;
-
-    return xboxkrnl::NtWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, Length, ByteOffset);
+    EmuSwapFS(); // Win2k/XP FS
+    const NTSTATUS Status = EmuSegmentedFileIo(false, FileHandle, Event, ApcRoutine, ApcContext,
+                                               static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock), SegmentArray, Length, ByteOffset);
+    EmuSwapFS(); // Xbox FS
+    return Status;
 }
 
 // ******************************************************************

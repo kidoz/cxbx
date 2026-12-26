@@ -1,0 +1,10 @@
+#suite xbox-conformance v1
+#probe fileio_segments
+CHK file.open PASS
+CHK gather.count PASS
+CHK gather.pages PASS
+CHK scatter.event PASS
+CHK scatter.count PASS
+CHK scatter.pages_and_guards PASS
+CHK scatter.short PASS
+#result fileio_segments verdict=PASS checks=7 fail=0

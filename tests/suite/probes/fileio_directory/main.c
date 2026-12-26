@@ -52,6 +52,19 @@ static void enumerate(const char* pattern, unsigned expected, const char* check)
     unsigned first = 0, restart = 0;
     if(NT_SUCCESS(status))
     {
+        if(expected == 31)
+        {
+            unsigned char small[256];
+            memset(small, 0x55, sizeof(small));
+            status = NtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, small, 8,
+                                          FileDirectoryInformation, NULL, TRUE);
+            BOOL bounded = !NT_SUCCESS(status);
+            for(unsigned i = 8; i < sizeof(small); ++i)
+            {
+                bounded &= small[i] == 0x55;
+            }
+            xt_check_bool("directory.short_buffer", 1, bounded);
+        }
         first = scan(dir, pattern);
         restart = scan(dir, pattern);
         NtClose(dir);
