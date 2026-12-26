@@ -673,6 +673,7 @@ cxbx_d3d8_public_inc = [
 cxbx_hle_d3d8 = static_library(
   'cxbx_hle_d3d8',
   'src/hle/d3d8/d3d8_emulation.cpp',
+  'src/hle/d3d8/vertical_blank.cpp',
   'src/hle/d3d8/d3d8_conversion.cpp',
   'src/hle/d3d8/host_backend.cpp',
   dependencies : cxbx_native_device_dep,

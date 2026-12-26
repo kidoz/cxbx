@@ -56,6 +56,7 @@ namespace xboxkrnl
 #include "shared_video_config.h"
 #include "detached_thread.h"
 #include "host_backend.h"
+#include "vertical_blank.h"
 #include "native_bridge.h"
 #include "resource_registry.h"
 #include "resource_bindings.h"
@@ -143,11 +144,7 @@ static XTL::LPDIRECT3DDEVICE8 g_pD3DDevice8 = NULL; // Direct3D8 Device
 // Direct3D8 runtime is involved. The device is owned through this pointer:
 // its Release() never reaches zero, so the device proxy destroys it.
 static cxbx::d3d8::native::Device* g_pNativeDevice = NULL;
-static BOOL g_bSupportsYUY2 = FALSE;                // Does device support YUY2 overlays?
 static BOOL g_bStage0ConvertedYuv = FALSE;
-static XTL::LPDIRECTDRAW7 g_pDD7 = NULL;                // DirectDraw7
-static XTL::LPDIRECTDRAWSURFACE7 g_pDDSPrimary = NULL;  // DirectDraw7 Primary Surface
-static XTL::LPDIRECTDRAWSURFACE7 g_pDDSOverlay7 = NULL; // DirectDraw7 Overlay Surface
 static DWORD g_dwOverlayW = 640;                        // Cached Overlay Width
 static DWORD g_dwOverlayH = 480;                        // Cached Overlay Height
 
@@ -2378,22 +2375,9 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
         g_D3DCaps.MaxPointSize = reported.maxPointSize;
     }
 
-    // ******************************************************************
-    // * create DirectDraw7
-    // ******************************************************************
-    {
-        using namespace XTL;
-
-        HRESULT hRet = DirectDrawCreateEx(NULL, (void**)&g_pDD7, IID_IDirectDraw7, NULL);
-
-        if(FAILED(hRet))
-            EmuCleanup("Could not initialize DirectDraw7");
-
-        hRet = g_pDD7->SetCooperativeLevel(0, DDSCL_NORMAL);
-
-        if(FAILED(hRet))
-            EmuCleanup("Could not set cooperative level");
-    }
+    const HRESULT vblank = cxbx::d3d8::ConfigureVerticalBlank(g_XBVideo.GetVSync() != FALSE);
+    if(FAILED(vblank))
+        EmuCleanup("Could not initialize vertical blank waits (0x%08lX)", static_cast<unsigned long>(vblank));
 
     // ******************************************************************
     // * create default device
@@ -2423,6 +2407,7 @@ VOID XTL::EmuD3DInit(Xbe::Header* XbeHeader, uint32 XbeHeaderSize)
 VOID XTL::EmuD3DCleanup()
 {
     EmuSetVBlankCallback(nullptr);
+    cxbx::d3d8::ConfigureVerticalBlank(false);
     // Release the Vulkan presenter (swapchain, device, instance) before the
     // render window and host input wind down.
     cxbx::d3d8::HostBackendShutdown();
@@ -2858,12 +2843,6 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
             // Direct3D 8. Titles may rely on this default before their first
             // render-state write.
             g_pD3DDevice8->SetRenderState(XTL::D3DRS_LIGHTING, FALSE);
-
-            // YUY2 texture sampling support does not imply that the separate
-            // DirectDraw hardware-overlay path is available or can target
-            // this window. Keep XMV presentation on the deterministic
-            // software conversion path.
-            g_bSupportsYUY2 = FALSE;
 
             // ******************************************************************
             // * Update Caches
@@ -8664,7 +8643,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
 
     HRESULT hRet;
 
-    if(PCFormat != D3DFMT_YUY2 || g_bSupportsYUY2)
+    if(PCFormat != D3DFMT_YUY2)
     {
         EmuAdjustPower2(&Width, &Height);
 
@@ -8888,7 +8867,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
 
     HRESULT hRet;
 
-    if(PCFormat != D3DFMT_YUY2 || g_bSupportsYUY2)
+    if(PCFormat != D3DFMT_YUY2)
     {
         EmuAdjustPower2(&Width, &Height);
 
@@ -14177,68 +14156,6 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EnableOverlay(
         g_NextSwapPresent.QuadPart = 0;
     }
 
-    if(g_bSupportsYUY2)
-    {
-        if(Enable)
-        {
-            // ******************************************************************
-            // * Initialize Primary Surface
-            // ******************************************************************
-            {
-                DDSURFACEDESC2 ddsd2;
-
-                ZeroMemory(&ddsd2, sizeof(ddsd2));
-
-                ddsd2.dwSize = sizeof(ddsd2);
-                ddsd2.dwFlags = DDSD_CAPS;
-                ddsd2.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_VIDEOMEMORY;
-
-                HRESULT hRet = g_pDD7->CreateSurface(&ddsd2, &g_pDDSPrimary, 0);
-
-                if(FAILED(hRet))
-                    EmuCleanup("Could not create primary surface");
-            }
-
-            // ******************************************************************
-            // * Initialize Overlay Surface
-            // ******************************************************************
-            {
-                DDSURFACEDESC2 ddsd2;
-
-                ZeroMemory(&ddsd2, sizeof(ddsd2));
-
-                ddsd2.dwSize = sizeof(ddsd2);
-                ddsd2.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
-                ddsd2.ddsCaps.dwCaps = DDSCAPS_OVERLAY;
-                ddsd2.dwWidth = g_dwOverlayW;
-                ddsd2.dwHeight = g_dwOverlayH;
-                ddsd2.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
-                ddsd2.ddpfPixelFormat.dwFlags = DDPF_FOURCC;
-                ddsd2.ddpfPixelFormat.dwFourCC = MAKEFOURCC('Y', 'U', 'Y', '2');
-
-                HRESULT hRet = g_pDD7->CreateSurface(&ddsd2, &g_pDDSOverlay7, NULL);
-
-                if(FAILED(hRet))
-                    EmuCleanup("Could not create overlay surface");
-            }
-        }
-        else
-        {
-            // Cleanup Primary/Overlay Surfaces
-            if(g_pDDSOverlay7 != 0)
-            {
-                g_pDDSOverlay7->Release();
-                g_pDDSOverlay7 = 0;
-            }
-
-            if(g_pDDSPrimary != 0)
-            {
-                g_pDDSPrimary->Release();
-                g_pDDSPrimary = 0;
-            }
-        }
-    }
-
     EmuSwapFS(); // XBox FS
 
     return;
@@ -14274,120 +14191,52 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
     }
 #endif
 
-    // ******************************************************************
-    // * manually copy data over to overlay
-    // ******************************************************************
     // UpdateOverlay reads the surface bytes directly, so it is a container
     // flush point: push any outstanding served lock's rows back into the
     // host surface first, or the overlay shows the seed frame forever.
     EmuCommitSurfaceContainerLocks();
-    if(g_bSupportsYUY2)
+    // Keep the converted frame for Swap. The title may clear the
+    // backbuffer between UpdateOverlay and presentation.
+    EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture((X_D3DResource*)pSurface);
+
+    // XMV decodes 29.97/30 fps video ahead of its DirectSound master clock.
+    // The Xbox overlay consumes those frames at video cadence; accepting
+    // them at the 60 Hz display cadence makes the decoder run ahead and
+    // then pause at each audio packet boundary. Rate-match software-overlay
+    // updates while the latest frame continues to scan out at 60 Hz.
+    EmuPacePresent(g_NextOverlayUpdate, 1001, 30000);
+    if(cxbx::d3d8::HostBackendRenders())
     {
-        D3DSURFACE_DESC SurfaceDesc;
-        DDSURFACEDESC2 ddsd2;
-        D3DLOCKED_RECT LockedRect;
-
-        pSurface->EmuSurface8->GetDesc(&SurfaceDesc);
-
-        ZeroMemory(&ddsd2, sizeof(ddsd2));
-
-        ddsd2.dwSize = sizeof(ddsd2);
-
-        g_pDDSOverlay7->Lock(NULL, &ddsd2, DDLOCK_SURFACEMEMORYPTR | DDLOCK_WAIT, NULL);
-        pSurface->EmuSurface8->UnlockRect();
-
-        pSurface->EmuSurface8->LockRect(&LockedRect, NULL, NULL);
-
-        // Copy Data
+        // The frame converts into the shared CPU cache; the backend
+        // composites it at Swap.
+        g_pOverlayFrameBgra = nullptr;
+        g_dwOverlayFrameW = 0;
+        g_dwOverlayFrameH = 0;
+        if(pInfo != NULL)
         {
-            char* pDest = (char*)ddsd2.lpSurface;
-            char* pSour = (char*)LockedRect.pBits;
-
-            int w = SurfaceDesc.Width;
-            int h = SurfaceDesc.Height;
-
-            // TODO: sucker the game into rendering directly to the overlay :]
-            for(int y = 0; y < h; y++)
-            {
-                memcpy(pDest, pSour, w * 2);
-
-                pDest += ddsd2.lPitch;
-                pSour += LockedRect.Pitch;
-            }
+            g_pOverlayFrameBgra = EmuVulkanConvertYuy2Bgra(
+                pInfo, &g_dwOverlayFrameW, &g_dwOverlayFrameH);
+        }
+    }
+    if(g_pOverlayFrameBgra != nullptr)
+    {
+        const bool traceMedia = cxbx::trace::IsEnabled(cxbx::trace::Channel::Media);
+        std::uint32_t frame = 0;
+        if(traceMedia)
+        {
+            frame = g_OverlayFrameGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+            cxbx::trace::RecordBinary(cxbx::trace::Event::MediaOverlayUpdate, frame);
         }
 
-        g_pDDSOverlay7->Unlock(NULL);
-    }
-
-    // ******************************************************************
-    // * update overlay!
-    // ******************************************************************
-    if(g_bSupportsYUY2)
-    {
-        RECT SourRect = { 0, 0, (LONG)g_dwOverlayW, (LONG)g_dwOverlayH }, DestRect;
-
-        int nTitleHeight = GetSystemMetrics(SM_CYCAPTION);
-        int nBorderWidth = GetSystemMetrics(SM_CXSIZEFRAME);
-        int nBorderHeight = GetSystemMetrics(SM_CYSIZEFRAME);
-
-        GetWindowRect(g_hEmuWindow, &DestRect);
-
-        DestRect.left += nBorderWidth;
-        DestRect.right -= nBorderWidth;
-        DestRect.top += nTitleHeight + nBorderHeight;
-        DestRect.bottom -= nBorderHeight;
-
-        g_pDDSOverlay7->UpdateOverlay(&SourRect, g_pDDSPrimary, &DestRect, DDOVER_SHOW, 0);
-    }
-    else
-    {
-        // No DirectDraw hardware overlays on modern hosts. Convert the YUY2
-        // frame into the shared RGB texture and let Swap composite it over
-        // the backbuffer every frame until EnableOverlay(FALSE). The old
-        // fallback wrote the pixels straight into the backbuffer HERE, which
-        // stayed invisible: the title clears the backbuffer at the top of
-        // every frame, wiping the overlay before its Swap presented it.
-        EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture((X_D3DResource*)pSurface);
-
-        // XMV decodes 29.97/30 fps video ahead of its DirectSound master clock.
-        // The Xbox overlay consumes those frames at video cadence; accepting
-        // them at the 60 Hz display cadence makes the decoder run ahead and
-        // then pause at each audio packet boundary. Rate-match software-overlay
-        // updates while the latest frame continues to scan out at 60 Hz.
-        EmuPacePresent(g_NextOverlayUpdate, 1001, 30000);
-        if(cxbx::d3d8::HostBackendRenders())
+        // Hardware overlays scan out independently of the 3D backbuffer.
+        // If another video frame arrived without a guest Swap, present
+        // at the already paced video cadence without advancing guest draws.
+        if(g_OverlayAwaitingSwap.exchange(true, std::memory_order_relaxed))
         {
-            // The frame converts into the shared CPU cache; the backend
-            // composites it at Swap.
-            g_pOverlayFrameBgra = nullptr;
-            g_dwOverlayFrameW = 0;
-            g_dwOverlayFrameH = 0;
-            if(pInfo != NULL)
-            {
-                g_pOverlayFrameBgra = EmuVulkanConvertYuy2Bgra(
-                    pInfo, &g_dwOverlayFrameW, &g_dwOverlayFrameH);
-            }
-        }
-        if(g_pOverlayFrameBgra != nullptr)
-        {
-            const bool traceMedia = cxbx::trace::IsEnabled(cxbx::trace::Channel::Media);
-            std::uint32_t frame = 0;
-            if(traceMedia)
-            {
-                frame = g_OverlayFrameGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-                cxbx::trace::RecordBinary(cxbx::trace::Event::MediaOverlayUpdate, frame);
-            }
-
-            // Hardware overlays scan out independently of the 3D backbuffer.
-            // If another video frame arrived without a guest Swap, present
-            // at the already paced video cadence without advancing guest draws.
-            if(g_OverlayAwaitingSwap.exchange(true, std::memory_order_relaxed))
-            {
-                EmuComposeOverlay();
-                const HRESULT result = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
-                if(SUCCEEDED(result) && traceMedia)
-                    cxbx::trace::RecordBinary(cxbx::trace::Event::MediaPresent, frame);
-            }
+            EmuComposeOverlay();
+            const HRESULT result = EmuPresentHostDevice(nullptr, nullptr, nullptr, nullptr);
+            if(SUCCEEDED(result) && traceMedia)
+                cxbx::trace::RecordBinary(cxbx::trace::Event::MediaPresent, frame);
         }
     }
 
@@ -14437,8 +14286,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_BlockUntilVerticalBlank()
     }
 #endif
 
-    if(g_XBVideo.GetVSync())
-        g_pDD7->WaitForVerticalBlank(DDWAITVB_BLOCKBEGIN, 0);
+    cxbx::d3d8::WaitForHostVerticalBlank();
 
     EmuSwapFS(); // XBox FS
 

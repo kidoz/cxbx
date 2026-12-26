@@ -25,6 +25,13 @@ if not build_host_asan
     args : [files('run_launcher_session.py'), launcher_session_test, cxbx_launcher],
     env : launcher_test_env, suite : 'ui', timeout : 30, is_parallel : false)
 
+  host_vertical_blank_test = executable('host_vertical_blank_test',
+    'vertical_blank.cpp', '../../src/cxbx/src/hle/d3d8/vertical_blank.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
+    link_args : ['-lddraw', '-ldxguid'],
+    install : false)
+  test('host-vertical-blank', host_vertical_blank_test, is_parallel : false, timeout : 15)
+
   host_input_test = executable(
     'host_input_test',
     'input_translation.cpp',
