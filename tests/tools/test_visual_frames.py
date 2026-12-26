@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
+import check_scenes
 import compare_runs
 import compat_dashboard
 import compatibility
@@ -81,6 +82,59 @@ class VisualTests(unittest.TestCase):
         self.assertEqual(result["changes"]["visual"]["changed_tiles_xy"], [[6, 3]])
         self.assertEqual(result["changes"]["visual"]["bounds_xyxy"], [6, 3, 7, 4])
         self.assertEqual(result["changes"]["visual"]["outlier_pixels"], 1)
+
+    def test_scene_rgb_tolerance_order_and_missing_evidence(self) -> None:
+        reference = self.root / "reference.toml"
+        data = (
+            'title_id="12345678"\nsource="reviewed"\nsize=[8,8]\n'
+            '[[scene]]\nname="start"\nframes=[7,8]\nsamples=[[6,3,0x000010]]\ndelta=1\n'
+        )
+        reference.write_text(data)
+        spec = check_scenes.load(reference)
+        run = self.run_data(15)
+        self.assertEqual(
+            check_scenes.sample(run, 7, [[6, 3], [0, 0]]),
+            "samples = [[6, 3, 0x00000F], [0, 0, 0x000000]]",
+        )
+        with self.assertRaises(ValueError):
+            check_scenes.sample(run, 7, [[8, 3]])
+        with self.assertRaisesRegex(ValueError, "title ID"):
+            check_scenes.check(spec, run)
+        run["title_id"] = "12345678"
+        self.assertEqual(check_scenes.check(spec, run)["status"], "match")
+        spec["scene"][0]["delta"] = 0
+        self.assertEqual(check_scenes.check(spec, run)["status"], "different")
+        reference.write_text(data + '[[scene]]\nname="later"\nframes=[7,8]\nsamples=[[6,3,15]]\n')
+        spec = check_scenes.load(reference)
+        missing = check_scenes.check(spec, run)
+        self.assertEqual(missing["first_missing"], "later")
+        self.assertEqual(missing["status"], "inconclusive")
+        run["visual_frames"][0]["error"] = "invalid BMP"
+        self.assertEqual(check_scenes.check(spec, run)["first_missing"], "start")
+        for invalid in ("[8,3,1]", "[6,3,true]", "[6,3,-1]", "[6,3,0x1000000]"):
+            reference.write_text(data.replace("[6,3,0x000010]", invalid))
+            with self.assertRaises(ValueError):
+                check_scenes.load(reference)
+
+    def test_visual_checkpoint_gates_scenario(self) -> None:
+        reference = self.root / "reference.toml"
+        reference.write_text(
+            'title_id="12345678"\nsource="local"\nsize=[8,8]\n'
+            '[[scene]]\nname="level"\nframes=[7,7]\nsamples=[[6,3,5]]\n'
+        )
+        self.plan.write_text(
+            '[[scenario]]\nname="scene"\nxbe="default.xbe"\ntitle_id="12345678"\n'
+            'expect="clean exit"\nvisual_frames=[7]\nscene_checks="reference.toml"\n'
+        )
+        with patch.object(run_title, "read_xbe_info", return_value={"title_id": 0x12345678}):
+            row = compatibility.scenarios(self.plan)[0]
+            for value, expected in [(5, "pass"), (4, "fail")]:
+                run = self.run_data(value)
+                run["title_id"] = "12345678"
+                self.assertEqual(compatibility.assess(row, run), expected)
+            self.plan.write_text(self.plan.read_text().replace("frames=[7]", "frames=[8]"))
+            with self.assertRaisesRegex(ValueError, "ordered visual"):
+                compatibility.scenarios(self.plan)
 
     def test_solid_reference_is_weak_and_new_black_screen_is_a_change(self) -> None:
         blank, normal = self.run_data(0), self.run_data()

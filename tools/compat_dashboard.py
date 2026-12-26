@@ -178,6 +178,10 @@ def render_row(folder: Path, attempt: Row) -> str:
     if goal := attempt.get("review_goal"):
         notes.insert(0, f"Check manually for {goal}")
     notes.extend(attempt.get("visual_issues", []))
+    if scenes := attempt.get("scenes"):
+        notes.extend(f"{s['name']} at frame {s['frame']}" for s in scenes["matched"])
+        if missing := scenes.get("first_missing"):
+            notes.append(f"Visual checkpoint {scenes['status']} · {missing}")
     if issue := attempt.get("replay_issue"):
         notes.append(issue)
     if issue := attempt.get("present_issue"):

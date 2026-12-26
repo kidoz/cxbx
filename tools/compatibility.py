@@ -12,10 +12,12 @@ import statistics
 import sys
 import tempfile
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import audio_regression
+import check_scenes
 import compare_runs
 import compat_dashboard
 import diagnose
@@ -94,6 +96,7 @@ def scenarios(
             "record_pad",
             "title_id",
             "review_goal",
+            "scene_checks",
             "visual_frames",
             "visual_tolerance",
             "visual_min_mean_rgb",
@@ -309,6 +312,18 @@ def scenarios(
                 raise ValueError("measure performance separately from visual readback")
             for frame in s["visual_frames"]:
                 argv.extend(["--visual-frame", str(frame)])
+        scenes = None
+        if "scene_checks" in s:
+            scenes = check_scenes.load(plan.path.parent / s["scene_checks"])
+            if not s.get("visual_frames") or s.get("title_id") != scenes["title_id"]:
+                raise ValueError(f"{name}: scene checks need visual_frames and matching title_id")
+            previous = -1
+            for scene in scenes["scene"]:
+                first, last = scene["frames"]
+                available = [f for f in s["visual_frames"] if first <= f <= last and f > previous]
+                if not available:
+                    raise ValueError(f"{name}: no ordered visual sample for {scene['name']}")
+                previous = available[0]
         if "trace" in s:
             argv.extend(["--trace-preset", s["trace"]])
         if "trace_trigger" in s:
@@ -340,6 +355,7 @@ def scenarios(
                 "visual_min_mean_rgb": s.get("visual_min_mean_rgb"),
                 "audio": "audio" in s,
                 "review_goal": s.get("review_goal"),
+                **({"scene_checks": scenes} if scenes else {}),
                 "checkpoints": markers,
                 "input": "input" in s or "poll_input" in s or swap_input,
                 **({"swap_input": True} if swap_input else {}),
@@ -377,6 +393,8 @@ def issue_kind(row: Row, run: Row, attempt: Row) -> str:
         return "Unexpected guest exit"
     if attempt.get("present_issue"):
         return "Presentation stall"
+    if attempt.get("scenes", {}).get("status") == "different":
+        return "Visual checkpoint failure"
     if attempt.get("dim_frames"):
         return "Frame below brightness threshold"
     if attempt.get("audio_issues"):
@@ -418,6 +436,10 @@ def assess(row: Row, run: Row, *, allow_solid: bool = False) -> str:
         return "inconclusive"
     if visual_frames.dim_frames(row, run):
         return "fail"
+    if spec := row.get("scene_checks"):
+        run["scenes"] = check_scenes.check(spec, run)
+        if run["scenes"]["status"] != "match":
+            return "fail" if run["scenes"]["status"] == "different" else "inconclusive"
     if row.get("audio") and not run.get("settings", {}).get("audio_checks"):
         return "inconclusive"
     missing, failures = audio_regression.check(run)
@@ -563,6 +585,8 @@ def execute(
                 "directory": trial.name,
             }
             attempts.append(attempt)
+            if row.get("scene_checks"):
+                attempt["scene_reference"] = row["scene_checks"]
             if row.get("review_goal"):
                 attempt["review_goal"] = row["review_goal"]
             try:
@@ -620,6 +644,8 @@ def execute(
                     timing=compare_runs.timing(run),
                     status=assess(row, run, allow_solid=comparing),
                 )
+                if "scenes" in run:
+                    attempt["scenes"] = run["scenes"]
                 if "timed_input" in row and attempt["status"] == "pass":
                     try:
                         recorded_input(

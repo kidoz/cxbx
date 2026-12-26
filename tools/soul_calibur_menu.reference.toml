@@ -1,0 +1,12 @@
+# The Mode Select heading and Confirm / Back labels stay fixed as the cursor moves.
+title_id = "4E4D0003"
+size = [640, 480]
+source = "Reviewed Mode Select screen on a fresh data root"
+
+[[scene]]
+name = "Mode Select"
+frames = [1500, 6300]
+samples = [[80, 28, 0x013154], [235, 57, 0xFFFFFF], [267, 51, 0xFFFFFF],
+           [327, 52, 0x545454], [479, 422, 0xFFFFFF], [576, 422, 0xFFFFFF],
+           [18, 453, 0x1A2E63]]
+delta = 10

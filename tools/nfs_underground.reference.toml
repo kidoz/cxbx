@@ -1,0 +1,18 @@
+# Samples from a reviewed Quick Race on title 45410047.
+# The rotating edge of the map arrow is intentionally excluded.
+title_id = "45410047"
+size = [640, 480]
+source = "Reviewed Quick Race route"
+
+[[scene]]
+name = "Automatic transmission option"
+frames = [1500, 2300]
+samples = [[129, 153, 0x022A3D], [200, 280, 0xBED9E4], [311, 286, 0x5F5F5F],
+           [385, 289, 0x5399B3], [502, 306, 0x062637]]
+delta = 22
+
+[[scene]]
+name = "Lap and position HUD with map marker"
+frames = [2400, 3900]
+samples = [[105, 249, 0xFF6A00], [133, 54, 0x0080BF], [523, 73, 0x0080BD]]
+delta = 8
