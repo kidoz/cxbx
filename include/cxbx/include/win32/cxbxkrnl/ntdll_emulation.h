@@ -721,11 +721,6 @@ extern "C"
         IN PULONG Key OPTIONAL);
 
     // ******************************************************************
-    // * NtYieldExecution
-    // ******************************************************************
-    typedef VOID(NTAPI* FPTR_NtYieldExecution)();
-
-    // ******************************************************************
     // * NtSetInformationFile
     // ******************************************************************
     typedef NTSTATUS(NTAPI* FPTR_NtSetInformationFile)(
@@ -734,13 +729,6 @@ extern "C"
         IN PVOID FileInformation,
         IN ULONG Length,
         IN ULONG FileInformationClass);
-
-    // ******************************************************************
-    // * NtResumeThread
-    // ******************************************************************
-    typedef NTSTATUS(NTAPI* FPTR_NtResumeThread)(
-        IN HANDLE ThreadHandle,
-        OUT PULONG SuspendCount OPTIONAL);
 
     // ******************************************************************
     // * NtSetEvent
@@ -849,10 +837,8 @@ extern "C"
     extern FPTR_NtCreateFile NtCreateFile;
     extern FPTR_NtReadFile NtReadFile;
     extern FPTR_NtWriteFile NtWriteFile;
-    extern FPTR_NtYieldExecution NtYieldExecution;
     extern FPTR_NtSetInformationFile NtSetInformationFile;
     extern FPTR_NtSetEvent NtSetEvent;
-    extern FPTR_NtResumeThread NtResumeThread;
     extern FPTR_NtSetLdtEntries NtSetLdtEntries;
 
 #if defined(__cplusplus)

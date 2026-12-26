@@ -80,6 +80,7 @@ namespace NtDll
 #include "io_completion.h"
 #include "file_io.h"
 #include "thread_suspend.h"
+#include <thread>
 #include "kernel_lifecycle.h"
 #include "object_wait.h"
 #include "object_manager.h"
@@ -11030,17 +11031,7 @@ XBSYSAPI EXPORTNUM(238) VOID NTAPI xboxkrnl::NtYieldExecution()
 {
     EmuSwapFS(); // Win2k/XP FS
 
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        // NOTE: this eats up the debug log far too quickly
-        // printf("EmuKrnl (0x%X): NtYieldExecution();\n", GetCurrentThreadId());
-    }
-#endif
-
-    NtDll::NtYieldExecution();
+    std::this_thread::yield();
 
     EmuSwapFS(); // Xbox FS
 
