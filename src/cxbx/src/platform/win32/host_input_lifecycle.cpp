@@ -1,6 +1,6 @@
 // Host-input lifecycle access for runtime consumers.
 #include "host_input_lifecycle.h"
-#include "host_input.h"
+#include "core/host_input.h"
 
 namespace cxbx::platform
 {

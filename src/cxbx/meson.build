@@ -135,6 +135,30 @@ cxbx_runtime_options = static_library('cxbx_runtime_options', 'src/hle/runtime/r
 cxbx_runtime_options_dep = declare_dependency(link_with : cxbx_runtime_options,
   include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')])
 
+gamepad_source = 'src/win32/host_input.cpp'
+gamepad_deps = [thread_dep]
+have_sdl_input = false
+if portable_host_only
+  sdl_input_dep = dependency('sdl3', method : 'pkg-config', version : '>=3.2.0',
+    required : get_option('sdl_input'), allow_fallback : true)
+  have_sdl_input = sdl_input_dep.found()
+  gamepad_source = 'src/platform/null_gamepad.cpp'
+  if have_sdl_input
+    gamepad_source = 'src/platform/sdl/gamepad_backend.cpp'
+    gamepad_deps += sdl_input_dep
+  endif
+endif
+cxbx_host_input = static_library('cxbx_host_input', 'src/core/host_input.cpp', gamepad_source,
+  include_directories : [cxbx_public_inc, include_directories('src')],
+  dependencies : gamepad_deps)
+cxbx_host_input_dep = declare_dependency(link_with : cxbx_host_input,
+  include_directories : cxbx_public_inc, dependencies : gamepad_deps)
+
+cxbx_xid_reports = static_library('cxbx_xid_reports', 'src/hle/input/xid_input_report.cpp',
+  dependencies : cxbx_host_input_dep)
+cxbx_xid_reports_dep = declare_dependency(link_with : cxbx_xid_reports,
+  dependencies : cxbx_host_input_dep)
+
 if portable_host_only
   subdir_done()
 endif
@@ -354,17 +378,6 @@ cxbx_platform_win32_dep = declare_dependency(
   include_directories : cxbx_platform_win32_inc,
 )
 
-cxbx_host_input_win32 = static_library(
-  'cxbx_host_input_win32',
-  'src/win32/host_input.cpp',
-  include_directories : cxbx_win32_inc,
-)
-
-cxbx_host_input_win32_dep = declare_dependency(
-  link_with : cxbx_host_input_win32,
-  include_directories : cxbx_win32_inc,
-)
-
 cxbx_runtime_win32 = static_library(
   'cxbx_runtime_win32',
   'src/platform/win32/shared_controller_config.cpp',
@@ -408,25 +421,13 @@ cxbx_guest_tls_win32_dep = declare_dependency(
   dependencies : cxbx_runtime_win32_dep.partial_dependency(link_args : true, links : true),
 )
 
-cxbx_xid_reports = static_library(
-  'cxbx_xid_reports',
-  'src/hle/input/xid_input_report.cpp',
-  include_directories : cxbx_krnl_inc,
-  dependencies : cxbx_host_input_win32_dep,
-)
-cxbx_xid_reports_dep = declare_dependency(
-  link_with : cxbx_xid_reports,
-  include_directories : cxbx_krnl_inc,
-  dependencies : cxbx_host_input_win32_dep,
-)
-
 cxbx_hle_input = static_library(
   'cxbx_hle_input',
   'src/platform/win32/emulation_window_access.cpp',
   'src/platform/win32/host_input_lifecycle.cpp',
   'src/hle/input/dinput_emulation.cpp',
   dependencies : [
-    cxbx_host_input_win32_dep,
+    cxbx_host_input_dep,
     cxbx_platform_win32_dep,
   ],
   cpp_args : [
@@ -440,7 +441,7 @@ cxbx_hle_input_dep = declare_dependency(
   link_whole : cxbx_hle_input,
   dependencies : [
     cxbx_xid_reports_dep.partial_dependency(links : true),
-    cxbx_host_input_win32_dep.partial_dependency(links : true),
+    cxbx_host_input_dep.partial_dependency(links : true),
     cxbx_runtime_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_platform_win32_dep.partial_dependency(link_args : true, links : true),
   ],
@@ -573,7 +574,7 @@ cxbx_hle_xapi = static_library(
     cxbx_krnl_inc,
     cxbx_public_inc,
   ],
-  dependencies : cxbx_host_input_win32_dep,
+  dependencies : cxbx_host_input_dep,
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -805,7 +806,7 @@ cxbx_hle_runtime = static_library(
   dependencies : [
     cxbx_console_settings_dep,
     cxbx_core_dep,
-    cxbx_host_input_win32_dep,
+    cxbx_host_input_dep,
     cxbx_nv2a_capture_dep,
     cxbx_nv2a_device_dep,
     cxbx_nv2a_pfifo_dep,
@@ -828,7 +829,7 @@ cxbx_hle_runtime_dep = declare_dependency(
     cxbx_hle_dispatch_dep.partial_dependency(links : true),
     cxbx_hle_kernel_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_xapi_dep.partial_dependency(link_args : true, links : true),
-    cxbx_host_input_win32_dep.partial_dependency(links : true),
+    cxbx_host_input_dep.partial_dependency(links : true),
     cxbx_nv2a_capture_dep.partial_dependency(links : true),
     cxbx_nv2a_device_dep.partial_dependency(links : true),
     cxbx_nv2a_pfifo_dep.partial_dependency(links : true),

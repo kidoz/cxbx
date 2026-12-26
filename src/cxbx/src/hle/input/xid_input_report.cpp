@@ -1,13 +1,14 @@
 // Builds the 20-byte XID (Xbox controller) input reports the OHCI
 // transfer-descriptor engine's stub gamepad delivers on its interrupt-IN
-// endpoint (and to XID GET_REPORT), from the host XInput backend or the
+// endpoint (and to XID GET_REPORT), from the host gamepad backend or the
 // injected-state environment variables.
-#include "xid_input_report.h"
+#include "core/xid_input_report.h"
 
-#include "host_input.h"
+#include "core/host_input.h"
 
-#define POINTER_64 __ptr64
-#include <windows.h>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
 
 #include <cstdio>
 #include <cstring>
@@ -47,7 +48,7 @@ enum class InjectionMode
 };
 
 // Both the delivery thread and a guest MMIO poll may publish reports.
-SRWLOCK g_ReportLock = SRWLOCK_INIT;
+std::mutex g_ReportLock;
 unsigned char g_Reports[HostInput::MaxPorts][EmuXidInputReportSize];
 bool g_ReportsSeeded = false;
 
@@ -56,7 +57,7 @@ struct Injection
     InjectionMode mode = InjectionMode::Off;
     HostInput::GamepadState state{};
     HostInput::InjectedGamepadSequence sequence;
-    DWORD startTick = 0;
+    std::chrono::steady_clock::time_point startTick{};
 
     Injection();
 };
@@ -77,29 +78,25 @@ void SeedNeutralReportsLocked()
 
 Injection::Injection()
 {
-    char sequenceText[16384] = {};
-    const DWORD sequenceLength = GetEnvironmentVariableA(
-        "CXBX_INPUT_STATE_SEQUENCE", sequenceText, sizeof(sequenceText));
-    if(sequenceLength != 0 && sequenceLength < sizeof(sequenceText) &&
+    const auto* sequenceText = std::getenv("CXBX_INPUT_STATE_SEQUENCE");
+    if(sequenceText && std::strlen(sequenceText) < 16384 &&
        sequence.Parse(sequenceText))
     {
         mode = InjectionMode::Sequence;
-        startTick = GetTickCount();
-        printf("Emu (0x%lX): USB XID timed input injection active (%zu frames).\n",
-               GetCurrentThreadId(), sequence.Size());
+        startTick = std::chrono::steady_clock::now();
+        printf("Emu: USB XID timed input injection active (%zu frames).\n",
+               sequence.Size());
         fflush(stdout);
         return;
     }
 
-    char stateText[256] = {};
-    const DWORD stateLength =
-        GetEnvironmentVariableA("CXBX_INPUT_STATE", stateText, sizeof(stateText));
-    if(stateLength != 0 && stateLength < sizeof(stateText) &&
+    const auto* stateText = std::getenv("CXBX_INPUT_STATE");
+    if(stateText && std::strlen(stateText) < 256 &&
        HostInput::ParseInjectedGamepadState(stateText, state))
     {
         mode = InjectionMode::Static;
-        printf("Emu (0x%lX): USB XID input injection active (wButtons=0x%04X).\n",
-               GetCurrentThreadId(), state.buttons);
+        printf("Emu: USB XID input injection active (wButtons=0x%04X).\n",
+               state.buttons);
         fflush(stdout);
     }
 }
@@ -118,7 +115,9 @@ void RefreshReports(unsigned long portCount, bool allowHostPoll)
     std::uint32_t connectedMask = 0;
     if(injection.mode == InjectionMode::Sequence)
     {
-        injected = injection.sequence.StateAt(GetTickCount() - injection.startTick);
+        const auto elapsed = std::chrono::steady_clock::now() - injection.startTick;
+        injected = injection.sequence.StateAt(static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
     }
     else if(injection.mode == InjectionMode::Off && HostInput::IsInitialized())
     {
@@ -145,10 +144,9 @@ void RefreshReports(unsigned long portCount, bool allowHostPoll)
         BuildXidReport(state, reports[port]);
     }
 
-    AcquireSRWLockExclusive(&g_ReportLock);
+    const std::lock_guard lock(g_ReportLock);
     memcpy(g_Reports, reports, sizeof(g_Reports));
     g_ReportsSeeded = true;
-    ReleaseSRWLockExclusive(&g_ReportLock);
 }
 } // namespace
 
@@ -174,8 +172,7 @@ extern "C" void EmuXidGetInputReport(unsigned long Port,
         Port = 0;
     }
 
-    AcquireSRWLockExclusive(&g_ReportLock);
+    const std::lock_guard lock(g_ReportLock);
     SeedNeutralReportsLocked();
     memcpy(Report, g_Reports[Port], EmuXidInputReportSize);
-    ReleaseSRWLockExclusive(&g_ReportLock);
 }

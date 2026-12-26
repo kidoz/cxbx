@@ -1,4 +1,4 @@
-// Windows host gamepad input translated to the original Xbox controller model.
+// Host gamepad input translated to the original Xbox controller model.
 #ifndef HOST_INPUT_H
 #define HOST_INPUT_H
 
@@ -114,7 +114,7 @@ class ConnectionTracker
 
 void TranslateXInputGamepad(const XInputGamepad& host, GamepadState& guest);
 
-// Initialize the host XInput backend. Safe to call from the launcher thread
+// Initialize the host controller backend. Safe to call from the launcher thread
 // before the FS-swap is active; subsequent GetConnectedMask/Poll/SetRumble
 // calls from the guest thread then avoid the LoadLibrary/GetProcAddress path
 // whose CRT throws cross the FS boundary.

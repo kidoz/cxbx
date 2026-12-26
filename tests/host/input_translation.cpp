@@ -1,4 +1,4 @@
-#include "host_input.h"
+#include "core/host_input.h"
 #include "../../src/cxbx/src/hle/input/input_swap_clock.h"
 
 #include <cstdint>
@@ -27,6 +27,15 @@ constexpr std::uint16_t Button(HostInput::XInputButton button)
     return static_cast<std::uint16_t>(button);
 }
 } // namespace
+
+static int SelectKeyboardPort(const char* number)
+{
+#ifdef _WIN32
+    return _putenv_s("CXBX_KEYBOARD_PAD", number);
+#else
+    return setenv("CXBX_KEYBOARD_PAD", number, 1);
+#endif
+}
 
 int main()
 {
@@ -265,7 +274,7 @@ int main()
     HostInput::Shutdown();
     Check("host input shutdown", HostInput::IsInitialized(), false);
 
-    Check("enable keyboard", _putenv_s("CXBX_KEYBOARD_PAD", "1"), 0);
+    Check("enable keyboard", SelectKeyboardPort("1"), 0);
     Check("keyboard initialize", HostInput::Initialize(), true);
     Check("keyboard connected", HostInput::GetConnectedMask() & 1u, 1u);
     HostInput::SetKeyboardKey('D', true);
@@ -285,7 +294,7 @@ int main()
     for(std::uint32_t port = 1; port < HostInput::MaxPorts; ++port)
     {
         const auto number = std::to_string(port + 1);
-        Check("select keyboard port", _putenv_s("CXBX_KEYBOARD_PAD", number.c_str()), 0);
+        Check("select keyboard port", SelectKeyboardPort(number.c_str()), 0);
         Check("alternate keyboard initialize", HostInput::Initialize(), true);
         HostInput::NotifyDeviceChange();
         const auto mask = 1u << port;

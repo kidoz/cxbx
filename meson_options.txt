@@ -25,3 +25,10 @@ option(
   value : false,
   description : 'Build only the native x64 Windows Vulkan validation renderer.',
 )
+
+option(
+  'sdl_input',
+  type : 'feature',
+  value : 'auto',
+  description : 'Use SDL3 for physical gamepads in Linux host builds.',
+)

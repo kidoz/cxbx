@@ -5,6 +5,8 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
+    dependencies : cxbx_host_input_dep),
   'host-detached-thread' : executable('host_detached_thread_test', 'detached_thread.cpp',
     dependencies : thread_dep, include_directories : cxbx_public_inc),
   'host-guest-file-path' : executable('host_guest_file_path_test', 'guest_file_path.cpp',
@@ -48,6 +50,24 @@ portable_tests = {
   'host-xbox-adpcm' : executable('host_xbox_adpcm_test', 'xbox_adpcm.cpp', dependencies : cxbx_xbox_adpcm_dep),
   'host-yuy2-conversion' : executable('host_yuy2_test', 'yuy2_conversion.cpp', dependencies : cxbx_yuy2_dep),
 }
+if have_sdl_input
+  sdl_gamepad_test = executable('host_sdl_gamepad', 'sdl_gamepad.cpp', dependencies : cxbx_host_input_dep)
+  test('host-sdl-gamepad', sdl_gamepad_test, env : ['CXBX_KEYBOARD_PAD='])
+  test('host-sdl-keyboard', sdl_gamepad_test, env : ['CXBX_KEYBOARD_PAD=1'])
+endif
+
+xid_reports_test = executable('xid_reports_test', 'xid_reports.cpp', dependencies : cxbx_xid_reports_dep)
+foreach mode : ['reports', 'static']
+  xid_env = environment()
+  xid_env.set('CXBX_INPUT_STATE_SEQUENCE', mode == 'static' ? 'invalid' : '0@0x12,42')
+  xid_env.set('CXBX_INPUT_STATE', mode == 'static' ? '0x34,42' : '0x34')
+  if build_host_asan
+    xid_env.prepend('PATH', cxbx_host_asan_runtime_dir)
+  endif
+  test('host-xid-' + mode, xid_reports_test, args : mode == 'static' ? ['static'] : [],
+    env : xid_env, suite : build_host_asan ? 'sanitizer' : 'input')
+endforeach
+
 foreach test_name, target : portable_tests
   if build_host_asan
     test(test_name, target, env : cxbx_host_asan_test_env, suite : 'sanitizer')
@@ -100,19 +120,6 @@ if not build_host_asan
     install : false)
   test('host-vertical-blank', host_vertical_blank_test, is_parallel : false, timeout : 15)
 
-  host_input_test = executable(
-    'host_input_test',
-    'input_translation.cpp',
-    dependencies : cxbx_host_input_win32_dep,
-  )
-
-  test('host-input-translation', host_input_test)
-  xid_reports_test = executable('xid_reports_test', 'xid_reports.cpp',
-    dependencies : cxbx_xid_reports_dep)
-  test('host-xid-reports', xid_reports_test,
-    env : ['CXBX_INPUT_STATE_SEQUENCE=0@0x12,42', 'CXBX_INPUT_STATE=0x34'])
-  test('host-xid-static', xid_reports_test, args : ['static'],
-    env : ['CXBX_INPUT_STATE_SEQUENCE=invalid', 'CXBX_INPUT_STATE=0x34,42'])
 endif
 
 # The stale-record walk of the vectored exception handler's SEH chain

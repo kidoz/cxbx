@@ -1,0 +1,17 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,8 +10,8 @@
+-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+-  set(SDL3_MAINPROJECT ON)
+-else()
+-  set(SDL3_MAINPROJECT OFF)
+-endif()
+-
++# Meson configures this dependency as a standalone CMake project.
++set(SDL3_MAINPROJECT OFF)
++set(SDL_TEST_LIBRARY OFF)
++# Allow gamepads and dummy video on headless Linux hosts.
++set(SDL_UNIX_CONSOLE_BUILD ON)
++
+ # By default, configure SDL3 in RelWithDebInfo configuration
+ if(SDL3_MAINPROJECT)

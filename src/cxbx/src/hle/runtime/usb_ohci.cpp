@@ -1,5 +1,5 @@
 #include "usb_ohci.h"
-#include "xid_input_report.h"
+#include "core/xid_input_report.h"
 #include "core/usb_options.h"
 #include "core/usb_gamepad.h"
 #define POINTER_64 __ptr64

@@ -46,7 +46,7 @@
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
-#include "host_input.h"
+#include "core/host_input.h"
 #include "../input/input_swap_clock.h"
 #include "../kernel/file_handles.h"
 #include "../kernel/object_handles.h"
