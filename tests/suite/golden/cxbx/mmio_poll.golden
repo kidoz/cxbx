@@ -2,4 +2,6 @@
 #probe mmio_poll
 CHK poll.changed PASS
 CHK poll.final PASS
-#result mmio_poll verdict=PASS checks=2 fail=0
+CHK test.physical PASS
+CHK test.mmio PASS
+#result mmio_poll verdict=PASS checks=4 fail=0

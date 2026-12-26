@@ -57,6 +57,7 @@ namespace xboxkrnl
 #include "core/nv2a_texel.h"
 #include "core/nvnet.h"
 #include "contiguous_alias.h"
+#include "x86_memory_operand.h"
 #include "runtime_options.h"
 #include "runtime_log.h"
 #include "usb_ohci.h"
@@ -219,81 +220,6 @@ static bool EmuTryEmulateRdmsr(LPEXCEPTION_POINTERS e)
 
 static bool EmuReadPhysicalMap(ULONG Address, ULONG Size, ULONG* Value);
 
-static ULONG EmuContextRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
-{
-    switch(RegisterIndex & 0x07)
-    {
-        case 0: return ContextRecord->Eax;
-        case 1: return ContextRecord->Ecx;
-        case 2: return ContextRecord->Edx;
-        case 3: return ContextRecord->Ebx;
-        case 4: return ContextRecord->Esp;
-        case 5: return ContextRecord->Ebp;
-        case 6: return ContextRecord->Esi;
-        case 7: return ContextRecord->Edi;
-    }
-
-    return 0;
-}
-
-static void EmuSetContextRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, ULONG Value)
-{
-    switch(RegisterIndex & 0x07)
-    {
-        case 0: ContextRecord->Eax = Value; break;
-        case 1: ContextRecord->Ecx = Value; break;
-        case 2: ContextRecord->Edx = Value; break;
-        case 3: ContextRecord->Ebx = Value; break;
-        case 4: ContextRecord->Esp = Value; break;
-        case 5: ContextRecord->Ebp = Value; break;
-        case 6: ContextRecord->Esi = Value; break;
-        case 7: ContextRecord->Edi = Value; break;
-    }
-}
-
-static WORD EmuContextWordRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
-{
-    return (WORD)EmuContextRegister(ContextRecord, RegisterIndex);
-}
-
-static void EmuSetContextWordRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, WORD Value)
-{
-    ULONG OldValue = EmuContextRegister(ContextRecord, RegisterIndex);
-    EmuSetContextRegister(ContextRecord, RegisterIndex, (OldValue & 0xFFFF0000) | Value);
-}
-
-static BYTE EmuContextByteRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
-{
-    switch(RegisterIndex & 0x07)
-    {
-        case 0: return (BYTE)ContextRecord->Eax;
-        case 1: return (BYTE)ContextRecord->Ecx;
-        case 2: return (BYTE)ContextRecord->Edx;
-        case 3: return (BYTE)ContextRecord->Ebx;
-        case 4: return (BYTE)(ContextRecord->Eax >> 8);
-        case 5: return (BYTE)(ContextRecord->Ecx >> 8);
-        case 6: return (BYTE)(ContextRecord->Edx >> 8);
-        case 7: return (BYTE)(ContextRecord->Ebx >> 8);
-    }
-
-    return 0;
-}
-
-static void EmuSetContextByteRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value)
-{
-    switch(RegisterIndex & 0x07)
-    {
-        case 0: ContextRecord->Eax = (ContextRecord->Eax & 0xFFFFFF00) | Value; break;
-        case 1: ContextRecord->Ecx = (ContextRecord->Ecx & 0xFFFFFF00) | Value; break;
-        case 2: ContextRecord->Edx = (ContextRecord->Edx & 0xFFFFFF00) | Value; break;
-        case 3: ContextRecord->Ebx = (ContextRecord->Ebx & 0xFFFFFF00) | Value; break;
-        case 4: ContextRecord->Eax = (ContextRecord->Eax & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 5: ContextRecord->Ecx = (ContextRecord->Ecx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 6: ContextRecord->Edx = (ContextRecord->Edx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 7: ContextRecord->Ebx = (ContextRecord->Ebx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-    }
-}
-
 static bool EmuReadContextXmmRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value[16])
 {
 #if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
@@ -396,134 +322,6 @@ static bool EmuPushContextFloat32(CONTEXT* ContextRecord, ULONG Value)
     }
 #endif
 
-    return true;
-}
-
-static bool EmuHasEvenParity(BYTE Value)
-{
-    bool Even = true;
-
-    while(Value != 0)
-    {
-        Even = !Even;
-        Value &= Value - 1;
-    }
-
-    return Even;
-}
-
-static void EmuSetTestFlags(CONTEXT* ContextRecord, ULONG Result, ULONG SignFlagMask)
-{
-    static const ULONG CarryFlag = 0x00000001;
-    static const ULONG ParityFlag = 0x00000004;
-    static const ULONG AdjustFlag = 0x00000010;
-    static const ULONG ZeroFlag = 0x00000040;
-    static const ULONG SignFlag = 0x00000080;
-    static const ULONG OverflowFlag = 0x00000800;
-
-    ULONG EFlags = ContextRecord->EFlags;
-    EFlags &= ~(CarryFlag | ParityFlag | AdjustFlag | ZeroFlag | SignFlag | OverflowFlag);
-
-    if(Result == 0)
-        EFlags |= ZeroFlag;
-
-    if((Result & SignFlagMask) != 0)
-        EFlags |= SignFlag;
-
-    if(EmuHasEvenParity((BYTE)Result))
-        EFlags |= ParityFlag;
-
-    ContextRecord->EFlags = EFlags;
-}
-
-static void EmuSetSubtractFlags(CONTEXT* ContextRecord, ULONG Left, ULONG Right, ULONG Result, ULONG SignFlagMask)
-{
-    static const ULONG CarryFlag = 0x00000001;
-    static const ULONG ParityFlag = 0x00000004;
-    static const ULONG AdjustFlag = 0x00000010;
-    static const ULONG ZeroFlag = 0x00000040;
-    static const ULONG SignFlag = 0x00000080;
-    static const ULONG OverflowFlag = 0x00000800;
-    ULONG Mask = SignFlagMask | (SignFlagMask - 1);
-    Left &= Mask;
-    Right &= Mask;
-    Result &= Mask;
-
-    ULONG EFlags = ContextRecord->EFlags;
-    EFlags &= ~(CarryFlag | ParityFlag | AdjustFlag | ZeroFlag | SignFlag | OverflowFlag);
-
-    if(Left < Right)
-        EFlags |= CarryFlag;
-
-    if(Result == 0)
-        EFlags |= ZeroFlag;
-
-    if((Result & SignFlagMask) != 0)
-        EFlags |= SignFlag;
-
-    if(EmuHasEvenParity((BYTE)Result))
-        EFlags |= ParityFlag;
-
-    if(((Left ^ Right ^ Result) & 0x10) != 0)
-        EFlags |= AdjustFlag;
-
-    if(((Left ^ Right) & (Left ^ Result) & SignFlagMask) != 0)
-        EFlags |= OverflowFlag;
-
-    ContextRecord->EFlags = EFlags;
-}
-
-static bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction, ULONG* Address, ULONG* Length)
-{
-    BYTE ModRm = Instruction[1];
-    ULONG Mod = (ModRm >> 6) & 0x03;
-    ULONG Rm = ModRm & 0x07;
-    ULONG Offset = 2;
-    ULONG Result = 0;
-
-    if(Mod == 3)
-        return false;
-
-    if(Rm == 4)
-    {
-        BYTE Sib = Instruction[Offset++];
-        ULONG Scale = 1 << ((Sib >> 6) & 0x03);
-        ULONG Index = (Sib >> 3) & 0x07;
-        ULONG Base = Sib & 0x07;
-
-        if(Mod == 0 && Base == 5)
-        {
-            Result = *(ULONG*)&Instruction[Offset];
-            Offset += 4;
-        }
-        else
-        {
-            Result = EmuContextRegister(ContextRecord, Base);
-        }
-
-        if(Index != 4)
-            Result += EmuContextRegister(ContextRecord, Index) * Scale;
-    }
-    else if(Mod == 0 && Rm == 5)
-    {
-        Result = *(ULONG*)&Instruction[Offset];
-        Offset += 4;
-    }
-    else
-    {
-        Result = EmuContextRegister(ContextRecord, Rm);
-    }
-
-    if(Mod == 1)
-        Result += (LONG)(CHAR)Instruction[Offset++];
-    else if(Mod == 2)
-    {
-        Result += *(ULONG*)&Instruction[Offset];
-        Offset += 4;
-    }
-
-    *Address = Result;
-    *Length = Offset;
     return true;
 }
 
@@ -10977,6 +10775,84 @@ static void EmuNv2aRunPusher()
 // cost. Armed only when CXBX_USB_PHYS_TRACE is set.
 extern "C" volatile LONG g_EmuPhysTraceArmed = 0;
 
+enum class MemorySpace
+{
+    Physical,
+    Mmio
+};
+
+static bool IsRegisterMemoryTestOrCompare(BYTE opcode)
+{
+    return opcode == 0x85 || opcode == 0x39 || opcode == 0x3B;
+}
+
+static bool EmulateRegisterMemoryFlags(CONTEXT* context, const BYTE* instruction,
+                                       ULONG fault, MemorySpace space)
+{
+    ULONG address = 0;
+    ULONG length = 0;
+    if(!EmuDecodeModRmAddress(context, instruction, &address, &length) || address != fault)
+    {
+        return false;
+    }
+
+    const BYTE opcode = instruction[0];
+    const ULONG reg = EmuContextRegister(context, (instruction[1] >> 3) & 7);
+    ULONG memory = 0;
+    if(space == MemorySpace::Physical)
+    {
+        if(!EmuReadPhysicalMap(address, 4, &memory))
+        {
+            return false;
+        }
+        if(opcode == 0x39)
+        {
+            EmuMaybeSatisfyNv2aNotifier(address, reg, &memory);
+        }
+    }
+    else
+    {
+        memory = EmuReadMmio(address, 4);
+    }
+
+    const ULONG eip = context->Eip;
+    EmuApplyMemoryFlags(context, opcode, memory, reg);
+    context->Eip += length;
+
+    if(opcode == 0x85)
+    {
+        if(EmuMmioTraceEnabled())
+        {
+            printf("Emu (0x%lX): Emulated %s test 0x%.08lX & 0x%.08lX.\n",
+                   GetCurrentThreadId(), space == MemorySpace::Physical ? "physical" : "MMIO", address, reg);
+            fflush(stdout);
+        }
+        return true;
+    }
+    const bool memoryFirst = opcode == 0x39;
+    if(space == MemorySpace::Physical)
+    {
+        printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
+               GetCurrentThreadId(), memoryFirst ? address : reg, memoryFirst ? reg : address);
+    }
+    else if(cxbx::trace::CompactMmioCompare(eip, address, memoryFirst ? memory : reg, memoryFirst ? reg : memory))
+    {
+        return true;
+    }
+    else if(memoryFirst)
+    {
+        printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+               GetCurrentThreadId(), address, reg);
+    }
+    else
+    {
+        printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
+               GetCurrentThreadId(), reg, address, memory, eip);
+    }
+    fflush(stdout);
+    return true;
+}
+
 static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 {
     if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
@@ -11574,78 +11450,9 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x85)
+        if(AccessType == 0 && IsRegisterMemoryTestOrCompare(Instruction[0]))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuReadMmio(FaultAddress, 4);
-                ULONG Right = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                EmuSetTestFlags(e->ContextRecord, Left & Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                if(EmuMmioTraceEnabled())
-                {
-                    printf("Emu (0x%lX): Emulated MMIO test 0x%.08lX & 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Right);
-                    fflush(stdout);
-                }
-
-                return true;
-            }
-        }
-
-        if(AccessType == 0 && Instruction[0] == 0x39)
-        {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = 0;
-                ULONG Right = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                if(!EmuReadPhysicalMap(FaultAddress, 4, &Left))
-                    return false;
-
-                EmuMaybeSatisfyNv2aNotifier(FaultAddress, Right, &Left);
-
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
-                fflush(stdout);
-
-                return true;
-            }
-        }
-
-        if(AccessType == 0 && Instruction[0] == 0x3B)
-        {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                ULONG Right = 0;
-                if(!EmuReadPhysicalMap(FaultAddress, 4, &Right))
-                    return false;
-
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), Left, FaultAddress);
-                fflush(stdout);
-
-                return true;
-            }
+            return EmulateRegisterMemoryFlags(e->ContextRecord, Instruction, FaultAddress, MemorySpace::Physical);
         }
 
         // 0x2B /r = sub r32, r/m32 : like the register compare above but the
@@ -11671,31 +11478,6 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 printf("Emu (0x%lX): Emulated physical subtract 0x%.08lX - [0x%.08lX].\n",
                        GetCurrentThreadId(), Left, FaultAddress);
                 fflush(stdout);
-
-                return true;
-            }
-        }
-
-        if(AccessType == 0 && Instruction[0] == 0x3B)
-        {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                ULONG Right = EmuReadMmio(FaultAddress, 4);
-                const ULONG CompareEip = (ULONG)e->ContextRecord->Eip;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
-                {
-                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-                           GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
-                    fflush(stdout);
-                }
 
                 return true;
             }
@@ -12526,78 +12308,9 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x85)
+        if(AccessType == 0 && IsRegisterMemoryTestOrCompare(Instruction[0]))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuReadMmio(FaultAddress, 4);
-                ULONG Right = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                EmuSetTestFlags(e->ContextRecord, Left & Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                if(EmuMmioTraceEnabled())
-                {
-                    printf("Emu (0x%lX): Emulated MMIO test 0x%.08lX & 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Right);
-                    fflush(stdout);
-                }
-
-                return true;
-            }
-        }
-
-        if(AccessType == 0 && Instruction[0] == 0x39)
-        {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuReadMmio(FaultAddress, 4);
-                ULONG Right = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                const ULONG CompareEip = e->ContextRecord->Eip;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
-                {
-                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Right);
-                    fflush(stdout);
-                }
-
-                return true;
-            }
-        }
-
-        if(AccessType == 0 && Instruction[0] == 0x3B)
-        {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Left = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
-                ULONG Right = EmuReadMmio(FaultAddress, 4);
-                const ULONG CompareEip = (ULONG)e->ContextRecord->Eip;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength;
-
-                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
-                {
-                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-                           GetCurrentThreadId(), Left, FaultAddress, Right, CompareEip);
-                    fflush(stdout);
-                }
-
-                return true;
-            }
+            return EmulateRegisterMemoryFlags(e->ContextRecord, Instruction, FaultAddress, MemorySpace::Mmio);
         }
 
         if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38) == 0x38)

@@ -3,6 +3,13 @@
 #include "xtest.h"
 #include <stdint.h>
 
+static unsigned char test_mask(volatile uint32_t* word, uint32_t mask)
+{
+    unsigned char result;
+    __asm__ volatile("testl %2, %1\n\tsetnz %0" : "=q"(result) : "m"(*word), "r"(mask) : "cc");
+    return result;
+}
+
 int main(void)
 {
     xt_begin("v1", "mmio_poll");
@@ -20,5 +27,10 @@ int main(void)
     }
     xt_check_u32("poll.changed", 16384, matches);
     xt_check_u32("poll.final", 0, *word);
+    volatile uint32_t* physical = (volatile uint32_t*)0x80014000u;
+    *physical = 2;
+    *word = 1;
+    xt_check_bool("test.physical", 1, test_mask(physical, 2) && !test_mask(physical, 1));
+    xt_check_bool("test.mmio", 1, test_mask(word, 1) && !test_mask(word, 2));
     return xt_end();
 }
