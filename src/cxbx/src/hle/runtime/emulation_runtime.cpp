@@ -860,6 +860,7 @@ static const ULONG EmuApuVpVoiceSelect = 0x000202F8;
 static const ULONG EmuApuVpVoiceOn = 0x00020124;
 static const ULONG EmuApuVpVoiceOff = 0x00020128;
 static ULONG g_EmuApuSelectedVoice = 0xFFFF;
+static bool g_EmuApuOutput = false;
 static volatile LONG g_EmuApuVoiceOffPending[8]; // 256-bit set
 
 static BYTE* EmuApuGetVoiceState(ULONG Voice)
@@ -958,7 +959,7 @@ static void EmuApuAdvanceSelectedVoice()
     Previous = Now;
 
     const ULONG VoiceState = *(ULONG*)(State + 0x54);
-    if((VoiceState & 0x00200000) == 0 || (VoiceState & 0x00040000) != 0)
+    if((VoiceState & cxbx::audio::VoiceActive) == 0 || (VoiceState & cxbx::audio::VoicePaused) != 0)
     {
         return;
     }
@@ -2807,9 +2808,6 @@ static BYTE* EmuGetPhysicalPage(ULONG Address, bool Create)
 // raw host pointers -- so resolve the alias to its host backing first; the
 // shadow pool stays the fallback for unbacked physical ranges (kernel-image
 // decode, the probe apertures at 0xF0000000+).
-extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
-extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
-
 static bool EmuIsWritableHostRange(ULONG Address, ULONG Size)
 {
     if(Address == 0 || Size == 0 || Address + Size < Address)
@@ -3549,11 +3547,6 @@ static bool EmuCopyToPhysicalMapRepeated(ULONG DestinationAddress, ULONG SourceA
 
     return true;
 }
-
-// Bridges into the kernel's contiguous-memory tracker (defined in kernel_emulation.cpp).
-// Used to reach guest data the NV2A references by raw host pointer.
-extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
-extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
 
 // SEH-guarded read of guest data straight from host memory. In this HLE model
 // the guest hands the NV2A real host pointers (pushbuffer PUT, texture offsets),
