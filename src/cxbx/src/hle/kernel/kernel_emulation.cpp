@@ -80,6 +80,7 @@ namespace NtDll
 #include "io_completion.h"
 #include "file_io.h"
 #include "thread_suspend.h"
+#include "guest_dispatcher.h"
 #include <thread>
 #include "kernel_lifecycle.h"
 #include "object_handles.h"
@@ -2572,69 +2573,9 @@ extern "C" VOID NTAPI EmuRtlInitializeCriticalSection(xboxkrnl::PRTL_CRITICAL_SE
 
 extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION CriticalSection);
 
-// Guest critical sections are backed by real host CRITICAL_SECTIONs, looked
-// up (and created on demand) by guest address. The previous implementation
-// spin-waited with CAS + Sleep(0) on OwningThread, which starves forever
-// against a thread that takes and releases the lock in a tight loop -- on
-// NestopiaX 1.3 the audio worker's status-poll loop over
-// g_DirectSoundCriticalSection starved the game-launch thread's StopEx
-// indefinitely. A host critical section blocks waiters on an event that the
-// releasing thread signals, so a waiter always gets through. The guest-visible
-// LockCount/RecursionCount/OwningThread fields are still mirrored for titles
-// that peek at them. Both the table lock and the per-address lock require
-// host FS. In content-swap mode the Xbox IRQL slot overlays the Windows
-// thread ID, so a lock taken with guest FS can appear recursively owned
-// by another thread.
-struct EmuHostCriticalSectionEntry
-{
-    ULONG GuestAddress;
-    CRITICAL_SECTION HostLock;
-};
-
-static std::vector<EmuHostCriticalSectionEntry*> g_EmuHostCriticalSections;
-static CRITICAL_SECTION g_EmuHostCriticalSectionTableLock;
-static LONG g_EmuHostCriticalSectionTableInit = 0;
-
-static CRITICAL_SECTION* EmuHostLockForGuestCriticalSection(ULONG GuestAddress)
-{
-    if(InterlockedCompareExchange(&g_EmuHostCriticalSectionTableInit, 2, 2) != 2)
-    {
-        if(InterlockedCompareExchange(&g_EmuHostCriticalSectionTableInit, 1, 0) == 0)
-        {
-            InitializeCriticalSection(&g_EmuHostCriticalSectionTableLock);
-            InterlockedExchange(&g_EmuHostCriticalSectionTableInit, 2);
-        }
-        else
-        {
-            while(InterlockedCompareExchange(&g_EmuHostCriticalSectionTableInit, 2, 2) != 2)
-                Sleep(0);
-        }
-    }
-
-    EnterCriticalSection(&g_EmuHostCriticalSectionTableLock);
-
-    CRITICAL_SECTION* HostLock = NULL;
-    for(EmuHostCriticalSectionEntry* Entry : g_EmuHostCriticalSections)
-    {
-        if(Entry->GuestAddress == GuestAddress)
-        {
-            HostLock = &Entry->HostLock;
-            break;
-        }
-    }
-
-    if(HostLock == NULL)
-    {
-        EmuHostCriticalSectionEntry* Entry = new EmuHostCriticalSectionEntry();
-        Entry->GuestAddress = GuestAddress;
-        InitializeCriticalSection(&Entry->HostLock);
-        g_EmuHostCriticalSections.push_back(Entry);
-        HostLock = &Entry->HostLock;
-    }
-
-    LeaveCriticalSection(&g_EmuHostCriticalSectionTableLock);
-    return HostLock;
-}
+// Host FS must cover every mutex operation. In content-swap mode the Xbox
+// IRQL slot overlays the Windows thread ID used for recursive ownership.
+static cxbx::kernel::GuestCriticalSections g_CriticalSections;
 
 extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION CriticalSection)
 {
@@ -2650,7 +2591,7 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
 
     ULONG CurrentThread = (ULONG)(::ULONG_PTR)EmuGetCurrentThread();
     EmuSwapFS(); // Host FS for table lookup and acquisition.
-    CRITICAL_SECTION* HostLock = EmuHostLockForGuestCriticalSection((ULONG)CriticalSection);
+    auto& hostLock = g_CriticalSections.For((ULONG)CriticalSection);
 
     // A guest critical section is the one blocking primitive the SYNC wait
     // audit cannot see (it never reaches NtWaitForSingleObject), so a thread
@@ -2669,7 +2610,7 @@ extern "C" VOID NTAPI EmuRtlEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
         fflush(stdout);
     }
 
-    EnterCriticalSection(HostLock);
+    hostLock.lock();
 
     CriticalSection->OwningThread = CurrentThread;
     CriticalSection->RecursionCount++;
@@ -2692,8 +2633,8 @@ extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_S
 
     ULONG CurrentThread = (ULONG)(::ULONG_PTR)EmuGetCurrentThread();
     EmuSwapFS(); // Host FS
-    CRITICAL_SECTION* HostLock = EmuHostLockForGuestCriticalSection((ULONG)CriticalSection);
-    const BOOL Acquired = TryEnterCriticalSection(HostLock);
+    auto& hostLock = g_CriticalSections.For((ULONG)CriticalSection);
+    const bool Acquired = hostLock.try_lock();
     EmuSwapFS(); // Xbox FS
     if(!Acquired)
         return FALSE;
@@ -2750,7 +2691,7 @@ extern "C" VOID NTAPI EmuRtlLeaveCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION
     }
 
     EmuSwapFS(); // Host FS
-    LeaveCriticalSection(EmuHostLockForGuestCriticalSection((ULONG)CriticalSection));
+    g_CriticalSections.For((ULONG)CriticalSection).unlock();
     EmuSwapFS(); // Xbox FS
 }
 
@@ -4498,6 +4439,8 @@ extern "C"
     ULONG g_EmuMmGlobalData[4] = {};
 }
 
+static cxbx::kernel::GuestDispatcher<xboxkrnl::DISPATCHER_HEADER> g_Dispatcher;
+
 struct EmuSimpleDispatcherObject
 {
     xboxkrnl::DISPATCHER_HEADER Header;
@@ -4622,7 +4565,7 @@ extern "C" BOOLEAN NTAPI EmuKeCancelTimer(xboxkrnl::PKTIMER Timer)
     {
         WasInserted = Timer->Header.Inserted != 0;
         Timer->Header.Inserted = 0;
-        Timer->Header.SignalState = 0;
+        g_Dispatcher.Reset(Timer->Header);
         Timer->Dpc = NULL;
     }
 
@@ -5261,7 +5204,7 @@ static DWORD WINAPI EmuTimerDpcThread(LPVOID)
            FireTimer->Header.Inserted == 0)
             continue; // cancelled or re-set since scheduling
 
-        FireTimer->Header.SignalState = 1;
+        g_Dispatcher.Set(FireTimer->Header);
         FireTimer->Header.Inserted = 0;
 
         // A periodic timer re-arms itself on every expiry (KeSetTimerEx
@@ -5901,8 +5844,7 @@ extern "C" LONG NTAPI EmuKeSetEvent(PVOID Event, LONG Increment, UCHAR Wait)
 
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
-        PreviousState = InterlockedExchange(
-            reinterpret_cast<volatile LONG*>(&Header->SignalState), 1);
+        PreviousState = g_Dispatcher.Set(*Header);
     }
 
     static ULONG s_LogCount = 0;
@@ -5939,8 +5881,7 @@ extern "C" LONG NTAPI EmuKePulseEvent(PVOID Event, LONG Increment, BOOLEAN Wait)
     xboxkrnl::DISPATCHER_HEADER* Header = (xboxkrnl::DISPATCHER_HEADER*)Event;
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
-        PreviousState = InterlockedExchange(
-            reinterpret_cast<volatile LONG*>(&Header->SignalState), 0);
+        PreviousState = g_Dispatcher.Set(*Header, true);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -6078,33 +6019,7 @@ extern "C" LONG NTAPI EmuKeReleaseSemaphore(PVOID Semaphore, LONG Increment, LON
     EmuSimpleDispatcherObject* Object = (EmuSimpleDispatcherObject*)Semaphore;
     if(Object != NULL && EmuIsWritableMemoryRange(Object, sizeof(*Object)))
     {
-        volatile LONG* const SignalState =
-            reinterpret_cast<volatile LONG*>(&Object->Header.SignalState);
-        PreviousState = InterlockedCompareExchange(SignalState, 0, 0);
-        for(;;)
-        {
-            LONGLONG UpdatedState = static_cast<LONGLONG>(PreviousState) + Adjustment;
-            if(UpdatedState < 0)
-            {
-                UpdatedState = 0;
-            }
-            if(Object->Limit != 0 && UpdatedState > Object->Limit)
-            {
-                UpdatedState = Object->Limit;
-            }
-            if(UpdatedState > 0x7FFFFFFFLL)
-            {
-                UpdatedState = 0x7FFFFFFFLL;
-            }
-
-            const LONG Observed = InterlockedCompareExchange(
-                SignalState, static_cast<LONG>(UpdatedState), PreviousState);
-            if(Observed == PreviousState)
-            {
-                break;
-            }
-            PreviousState = Observed;
-        }
+        PreviousState = g_Dispatcher.Release(Object->Header, Adjustment, Object->Limit);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -6162,8 +6077,7 @@ extern "C" LONG NTAPI EmuKeResetEvent(PVOID Event)
     xboxkrnl::DISPATCHER_HEADER* Header = (xboxkrnl::DISPATCHER_HEADER*)Event;
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
-        PreviousState = Header->SignalState;
-        Header->SignalState = 0;
+        PreviousState = g_Dispatcher.Reset(*Header);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -7386,7 +7300,7 @@ XBSYSAPI EXPORTNUM(113) VOID NTAPI xboxkrnl::KeInitializeTimerEx(
     Timer->Header.Type = Type + 8;
     Timer->Header.Inserted = 0;
     Timer->Header.Size = sizeof(*Timer) / sizeof(ULONG);
-    Timer->Header.SignalState = 0;
+    g_Dispatcher.Reset(Timer->Header);
     Timer->TimerListEntry.Blink = NULL;
     Timer->TimerListEntry.Flink = NULL;
     Timer->Header.WaitListHead.Flink = &Timer->Header.WaitListHead;
@@ -7460,7 +7374,7 @@ XBSYSAPI EXPORTNUM(149) xboxkrnl::BOOLEAN NTAPI xboxkrnl::KeSetTimer(
 
     Timer->DueTime = *(ULARGE_INTEGER*)&DueTime;
     Timer->Dpc = Dpc;
-    Timer->Header.SignalState = 0;
+    g_Dispatcher.Reset(Timer->Header);
     Timer->Header.Inserted = 1;
 
     // Fire the DPC when the due time actually arrives (see the timer DPC
@@ -7585,9 +7499,18 @@ extern "C" BOOLEAN NTAPI EmuKeTestAlertThread(UCHAR AlertMode)
     return FALSE;
 }
 
-static bool EmuDispatcherObjectSupportsWait(const xboxkrnl::DISPATCHER_HEADER* Header);
-static bool EmuTrySatisfyDispatcherWait(xboxkrnl::DISPATCHER_HEADER* Header);
-static DWORD EmuDispatcherTimeoutMilliseconds(const xboxkrnl::LARGE_INTEGER& Timeout);
+static cxbx::kernel::Deadline DispatcherDeadline(const xboxkrnl::LARGE_INTEGER* timeout)
+{
+    return timeout ? cxbx::kernel::WaitDeadline(timeout->QuadPart) : (cxbx::kernel::Deadline::max)();
+}
+
+static void ServiceDispatcherApcs()
+{
+    // Xbox kernel completion APCs can run during non-alertable waits too.
+    // Avoid nested delivery while an APC is already executing on this thread.
+    if(EmuCanDeliverIoApc())
+        SleepEx(0, TRUE);
+}
 
 // Explicit completion keeps every trace write on the host side of EmuSwapFS.
 // A nested APC can start another wait before the first one returns.
@@ -7669,7 +7592,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
                 if(Header != NULL && EmuIsWritableMemoryRange((PVOID)Header, sizeof(*Header)))
                     printf("EmuKrnl (0x%lX):   object[%lu]=%p type=%u signal=%ld\n",
                            GetCurrentThreadId(), Index, Object[Index],
-                           (unsigned)Header->Type, (LONG)Header->SignalState);
+                           (unsigned)Header->Type, (LONG)g_Dispatcher.Read(*Header));
                 else
                     printf("EmuKrnl (0x%lX):   object[%lu]=%p (unreadable)\n",
                            GetCurrentThreadId(), Index, Object[Index]);
@@ -7688,19 +7611,15 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         }
     }
 
-    // The previous stub returned STATUS_SUCCESS unconditionally, i.e. "object
-    // 0 signalled" for a WaitAny. A title that parks a worker on job events
-    // then spins through the phantom completions and consumes state that was
-    // never produced (NFS Underground crashed within seconds of its first
-    // two-event WaitAny). Model the wait with the same dispatcher poll as
-    // KeWaitForSingleObject.
+    xboxkrnl::DISPATCHER_HEADER* headers[64];
     bool AllSupported = Count > 0 && Count <= 64 && Object != NULL;
     for(ULONG Index = 0; AllSupported && Index < Count; Index++)
     {
         xboxkrnl::DISPATCHER_HEADER* Header =
             (xboxkrnl::DISPATCHER_HEADER*)Object[Index];
+        headers[Index] = Header;
         if(Header == NULL || !EmuIsWritableMemoryRange(Header, sizeof(*Header)) ||
-           !EmuDispatcherObjectSupportsWait(Header))
+           !g_Dispatcher.Supports(*Header))
         {
             AllSupported = false;
         }
@@ -7726,138 +7645,15 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         return STATUS_SUCCESS;
     }
 
-    const DWORD Started = GetTickCount();
-    const bool HasTimeout = Timeout != NULL;
-    const DWORD TimeoutMilliseconds =
-        HasTimeout ? EmuDispatcherTimeoutMilliseconds(*Timeout) : 0;
-
-    for(;;)
-    {
-        if(WaitType == 1) // WaitAny
-        {
-            for(ULONG Index = 0; Index < Count; Index++)
-            {
-                if(EmuTrySatisfyDispatcherWait(
-                       (xboxkrnl::DISPATCHER_HEADER*)Object[Index]))
-                {
-                    if(TraceThisCall)
-                    {
-                        printf("EmuKrnl (0x%lX):   satisfied by object[%lu]\n",
-                               GetCurrentThreadId(), Index);
-                        fflush(stdout);
-                    }
-                    trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_WAIT_0 + Index, Index);
-                    EmuSwapFS(); // Xbox FS
-                    return STATUS_WAIT_0 + Index;
-                }
-            }
-        }
-        else // WaitAll
-        {
-            // Peek every object before consuming any so a partial set of
-            // signals is not eaten by an unsatisfied wait.
-            bool AllSignaled = true;
-            for(ULONG Index = 0; AllSignaled && Index < Count; Index++)
-            {
-                const xboxkrnl::DISPATCHER_HEADER* Header =
-                    (const xboxkrnl::DISPATCHER_HEADER*)Object[Index];
-                AllSignaled = Header->SignalState > 0;
-            }
-
-            if(AllSignaled)
-            {
-                for(ULONG Index = 0; Index < Count; Index++)
-                {
-                    EmuTrySatisfyDispatcherWait(
-                        (xboxkrnl::DISPATCHER_HEADER*)Object[Index]);
-                }
-                trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS);
-                EmuSwapFS(); // Xbox FS
-                return STATUS_SUCCESS;
-            }
-        }
-
-        if(HasTimeout && GetTickCount() - Started >= TimeoutMilliseconds)
-        {
-            trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
-            EmuSwapFS(); // Xbox FS
-            return STATUS_TIMEOUT;
-        }
-
-        // Alertable for the same reason as KeWaitForSingleObject: host user
-        // APCs stand in for Xbox kernel IO-completion APCs. Non-alertable
-        // while an apc routine is already running on this thread -- delivery
-        // is serialized at APC_LEVEL on hardware (see NtUserIoApcDispatcher).
-        SleepEx(1, EmuCanDeliverIoApc());
-    }
-}
-
-static bool EmuDispatcherObjectSupportsWait(const xboxkrnl::DISPATCHER_HEADER* Header)
-{
-    // NotificationEvent, SynchronizationEvent, SemaphoreObject, and both timer
-    // types are the dispatcher types whose signal semantics are modelled by
-    // this HLE (the timer DPC thread raises SignalState on expiry). Timers
-    // matter for the WaitAny(work-event, tick-timer) pump shape: refusing them
-    // sent the whole wait down the permissive instant-success fallback, and a
-    // title's scheduler loop span at full speed on phantom completions
-    // (NFS Underground's loader starved its producers this way).
-    return Header->Type == 0 || Header->Type == 1 || Header->Type == 0x05 ||
-           Header->Type == 0x08 || Header->Type == 0x09;
-}
-
-static bool EmuTrySatisfyDispatcherWait(xboxkrnl::DISPATCHER_HEADER* Header)
-{
-    volatile LONG* const SignalState =
-        reinterpret_cast<volatile LONG*>(&Header->SignalState);
-    LONG State = InterlockedCompareExchange(SignalState, 0, 0);
-    if(State <= 0)
-    {
-        return false;
-    }
-
-    // Notification events/timers remain signalled until reset. Synchronization
-    // events/timers and semaphores consume one signal when a waiter succeeds.
-    if(Header->Type == 0 || Header->Type == 0x08)
-    {
-        return true;
-    }
-
-    while(State > 0)
-    {
-        const LONG Previous = InterlockedCompareExchange(SignalState, State - 1, State);
-        if(Previous == State)
-        {
-            return true;
-        }
-        State = Previous;
-    }
-    return false;
-}
-
-static DWORD EmuDispatcherTimeoutMilliseconds(const xboxkrnl::LARGE_INTEGER& Timeout)
-{
-    ULONGLONG Timeout100Ns = 0;
-    if(Timeout.QuadPart < 0)
-    {
-        Timeout100Ns = static_cast<ULONGLONG>(-(Timeout.QuadPart + 1)) + 1;
-    }
+    const auto mode = WaitType == 1 ? cxbx::kernel::WaitMode::Any : cxbx::kernel::WaitMode::All;
+    const int result = g_Dispatcher.Wait({ headers, Count }, mode, DispatcherDeadline(Timeout), ServiceDispatcherApcs);
+    const NTSTATUS status = result < 0 ? STATUS_TIMEOUT : STATUS_WAIT_0 + result;
+    if(result < 0)
+        trace.End(cxbx::trace::WaitResult::Timeout, status);
     else
-    {
-        FILETIME CurrentFileTime = {};
-        GetSystemTimeAsFileTime(&CurrentFileTime);
-        const ULONGLONG Current100Ns =
-            (static_cast<ULONGLONG>(CurrentFileTime.dwHighDateTime) << 32) |
-            CurrentFileTime.dwLowDateTime;
-        const ULONGLONG Absolute100Ns = static_cast<ULONGLONG>(Timeout.QuadPart);
-        if(Absolute100Ns <= Current100Ns)
-        {
-            return 0;
-        }
-        Timeout100Ns = Absolute100Ns - Current100Ns;
-    }
-
-    const ULONGLONG Milliseconds = (Timeout100Ns + 9999) / 10000;
-    return Milliseconds >= MAXDWORD ? MAXDWORD - 1 : static_cast<DWORD>(Milliseconds);
+        trace.End(cxbx::trace::WaitResult::Satisfied, status, WaitType == 1 ? result : MAXDWORD);
+    EmuSwapFS(); // Xbox FS
+    return status;
 }
 
 static void EmuTraceDispatcherWait(cxbx::trace::Event Event, DWORD Started)
@@ -7923,6 +7719,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     IN BOOLEAN Alertable,
     IN xboxkrnl::PLARGE_INTEGER Timeout)
 {
+    EmuSwapFS(); // Win2k/XP FS
     if(EmuSyncTraceEnabled())
     {
         static volatile LONG SingleCount = 0;
@@ -7938,15 +7735,13 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
                        ? (int)Hdr->Type
                        : -1,
                    (Hdr != NULL && EmuIsWritableMemoryRange((PVOID)Hdr, sizeof(*Hdr)))
-                       ? (LONG)Hdr->SignalState
+                       ? (LONG)g_Dispatcher.Read(*Hdr)
                        : -1,
                    Timeout != NULL ? "finite" : "infinite",
                    (ULONG)(uintptr_t)__builtin_return_address(0), Call);
             fflush(stdout);
         }
     }
-
-    EmuSwapFS(); // Win2k/XP FS
 
     // NVPERF attribution: how much wall the guest threads spend inside
     // dispatcher waits. A wait-heavy profile means the quarter-speed is
@@ -7986,7 +7781,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
 
     xboxkrnl::DISPATCHER_HEADER* Header = (xboxkrnl::DISPATCHER_HEADER*)Object;
     const bool supported = Header != nullptr && EmuIsWritableMemoryRange(Header, sizeof(*Header)) &&
-                           EmuDispatcherObjectSupportsWait(Header);
+                           g_Dispatcher.Supports(*Header);
     const ULONG Caller = (ULONG)_ReturnAddress();
     DispatcherTrace trace;
     trace.Begin(cxbx::trace::WaitKind::Single, 1, Caller, Timeout, supported);
@@ -8005,77 +7800,53 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     }
 
     const DWORD Started = GetTickCount();
-    const bool HasTimeout = Timeout != NULL;
-    const DWORD TimeoutMilliseconds =
-        HasTimeout ? EmuDispatcherTimeoutMilliseconds(*Timeout) : 0;
-    const bool DisplayWait = !HasTimeout && !Alertable && WaitMode == 1 && EmuNv2aRenderStarted();
+    const bool DisplayWait = !Timeout && !Alertable && WaitMode == 1 && EmuNv2aRenderStarted();
     const bool D3dCaller = DisplayWait && EmuIsNativeD3dWaitCaller(Caller);
     const bool DisplayEvent = DisplayWait && WaitReason == 6 && Header->Type <= 1;
     const bool NativeD3dVblankWait = D3dCaller ||
                                      (DisplayEvent && InterlockedCompareExchangePointer(
                                                           &g_EmuPacedDisplayEvent, nullptr, nullptr) == Object);
 
-    for(;;)
+    const auto deadline = NativeD3dVblankWait
+                              ? cxbx::kernel::WaitClock::now() + std::chrono::milliseconds(16)
+                              : DispatcherDeadline(Timeout);
+    const auto result = g_Dispatcher.Wait({ &Header, 1 }, cxbx::kernel::WaitMode::Any,
+                                          deadline, ServiceDispatcherApcs);
+    if(result >= 0)
     {
-        if(EmuTrySatisfyDispatcherWait(Header))
-        {
-            EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
-            trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS, 0);
-            EmuSwapFS(); // Xbox FS
-            return STATUS_SUCCESS;
-        }
-
-        if(HasTimeout && GetTickCount() - Started >= TimeoutMilliseconds)
-        {
-            EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitTimeout, Started);
-            trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
-            EmuSwapFS(); // Xbox FS
-            return STATUS_TIMEOUT;
-        }
-
-        // Native/LTCG D3D waits for a display event normally signalled by the
-        // NV2A ISR. Running that guest ISR on a second host thread races the
-        // single-core title. Pace the wait in the calling guest thread instead.
-        if(NativeD3dVblankWait && GetTickCount() - Started >= 16)
-        {
-            if(D3dCaller && DisplayEvent)
-            {
-                InterlockedExchangePointer(&g_EmuPacedDisplayEvent, Object);
-            }
-            static volatile LONG PacedSatisfies = 0;
-            const LONG Call = InterlockedIncrement(&PacedSatisfies);
-            InterlockedIncrement(&g_EmuPerfPacedSatisfies);
-            if(Call <= 4)
-            {
-                printf("EmuKrnl (0x%lX): paced native-D3D vblank wait satisfied "
-                       "(object=%p caller=0x%.08lX).\n",
-                       GetCurrentThreadId(), Object, Caller);
-                fflush(stdout);
-            }
-            EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
-            trace.End(cxbx::trace::WaitResult::Paced, STATUS_SUCCESS, 0);
-            EmuSwapFS(); // Xbox FS
-            return STATUS_SUCCESS;
-        }
-
-        // Keep Win32 FS active while invoking the host scheduler. The previous
-        // implementation swapped to Xbox FS before Sleep, making a Win32 API
-        // run with guest thread state installed.
-        //
-        // The sleep must be alertable: on the Xbox an NtReadFile/NtWriteFile
-        // completion routine is a KERNEL apc, delivered during any wait at
-        // PASSIVE irql regardless of the Alertable argument. The host models
-        // it as a USER apc (NtUserIoApcDispatcher), which only fires in an
-        // alertable state. A non-alertable poll here therefore deadlocked any
-        // title whose overlapped-IO completion signals the very event this
-        // wait is polling -- WhiteOut's streaming loader parks exactly like
-        // that. NtUserIoApcDispatcher expects Win2k/XP FS on entry, which is
-        // the state this loop maintains. Delivery is serialized: while an apc
-        // routine is running on this thread the sleep goes non-alertable,
-        // matching the APC_LEVEL block on hardware (unbounded nesting killed
-        // NFS Underground by stack exhaustion).
-        SleepEx(1, EmuCanDeliverIoApc());
+        EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
+        trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS, 0);
+        EmuSwapFS(); // Xbox FS
+        return STATUS_SUCCESS;
     }
+
+    // Pace native D3D waits here instead of running the guest ISR concurrently.
+    if(NativeD3dVblankWait)
+    {
+        if(D3dCaller && DisplayEvent)
+        {
+            InterlockedExchangePointer(&g_EmuPacedDisplayEvent, Object);
+        }
+        static volatile LONG PacedSatisfies = 0;
+        const LONG Call = InterlockedIncrement(&PacedSatisfies);
+        InterlockedIncrement(&g_EmuPerfPacedSatisfies);
+        if(Call <= 4)
+        {
+            printf("EmuKrnl (0x%lX): paced native-D3D vblank wait satisfied "
+                   "(object=%p caller=0x%.08lX).\n",
+                   GetCurrentThreadId(), Object, Caller);
+            fflush(stdout);
+        }
+        EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
+        trace.End(cxbx::trace::WaitResult::Paced, STATUS_SUCCESS, 0);
+        EmuSwapFS(); // Xbox FS
+        return STATUS_SUCCESS;
+    }
+
+    EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitTimeout, Started);
+    trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
+    EmuSwapFS(); // Xbox FS
+    return STATUS_TIMEOUT;
 }
 
 extern "C" VOID NTAPI EmuKiUnlockDispatcherDatabase(UCHAR OldIrql)

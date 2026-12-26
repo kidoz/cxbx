@@ -5,6 +5,10 @@ if not portable_host_only
 endif
 
 portable_tests = {
+  # Avoid the substring "patch" in a 32-bit test executable name. Windows
+  # installer detection can otherwise request elevation before main runs.
+  'host-guest-dispatcher' : executable('host_guest_waits_test', 'guest_dispatcher.cpp',
+    dependencies : thread_dep, include_directories : kernel_inc),
   'host-exception-report' : executable('host_exception_report_test', 'exception_report.cpp',
     dependencies : thread_dep, include_directories : include_directories('../../src/cxbx/src/hle/runtime')),
   'host-device-request' : executable('host_device_request_test', 'device_request.cpp',

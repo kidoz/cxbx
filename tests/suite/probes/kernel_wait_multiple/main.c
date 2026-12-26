@@ -28,6 +28,17 @@ int main(void)
     xt_check_u32("all.first", 0, (uint32_t)a.Header.SignalState);
     xt_check_u32("all.second", 0, (uint32_t)b.Header.SignalState);
 
+    KSEMAPHORE sem;
+    KeInitializeSemaphore(&sem, 0, 3);
+    PVOID mixed[] = { &a, &sem };
+    xt_check_u32("ke.sem.previous", 0, KeReleaseSemaphore(&sem, 0, 2, FALSE));
+    xt_check_u32("ke.mixed.timeout", 0x102, poll(mixed, WaitAll));
+    xt_check_u32("ke.sem.preserved", 2, sem.Header.SignalState);
+    KeSetEvent(&a, 0, FALSE);
+    xt_check_u32("ke.mixed.all", 0, poll(mixed, WaitAll));
+    xt_check_u32("ke.mixed.any", 1, poll(mixed, WaitAny));
+    xt_check_u32("ke.sem.empty", 0, sem.Header.SignalState);
+
     // XAPI audio worker shutdown waits on an array of handles via ordinal 235.
     HANDLE events[2] = { NULL, NULL };
     LARGE_INTEGER zero = { 0 };

@@ -8,6 +8,12 @@ CHK all.preserved PASS
 CHK all.ready PASS
 CHK all.first PASS
 CHK all.second PASS
+CHK ke.sem.previous PASS
+CHK ke.mixed.timeout PASS
+CHK ke.sem.preserved PASS
+CHK ke.mixed.all PASS
+CHK ke.mixed.any PASS
+CHK ke.sem.empty PASS
 CHK nt.first PASS
 CHK nt.second PASS
 CHK nt.signal_and_wait PASS
@@ -21,4 +27,4 @@ CHK nt.all.timeout PASS
 CHK nt.any.second PASS
 CHK nt.any.timeout PASS
 CHK nt.all.ready PASS
-#result kernel_wait_multiple verdict=PASS checks=21 fail=0
+#result kernel_wait_multiple verdict=PASS checks=27 fail=0
