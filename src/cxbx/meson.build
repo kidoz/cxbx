@@ -288,13 +288,16 @@ if portable_host_only
     required : get_option('portable_guest'))
   have_portable_guest = unicorn_dep.found()
   if have_portable_guest
-    guest_deps = [cxbx_portable_guest_dep]
+    guest_deps = [cxbx_portable_guest_dep, cxbx_pci_dep, cxbx_nv2a_device_dep,
+      cxbx_xid_reports_dep, thread_dep]
     guest_args = []
     if have_sdl_input
       guest_deps += sdl_input_dep
       guest_args += '-DCXBX_SDL_WINDOW'
     endif
     portable_runner = executable('cxbx-portable',
+      'src/hle/runtime/usb_ohci.cpp', 'src/portable/guest_memory.cpp', 'src/portable/guest_audio.cpp',
+      'src/portable/guest_threads.cpp', 'src/portable/guest_exceptions.cpp',
       'src/portable/guest_session.cpp', 'src/portable/guest_window.cpp', 'src/portable/main.cpp',
       cpp_args : guest_args, dependencies : guest_deps + [unicorn_dep])
   endif

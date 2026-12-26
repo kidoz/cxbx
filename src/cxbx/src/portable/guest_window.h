@@ -5,6 +5,8 @@
 #include <span>
 
 struct SDL_Window;
+struct SDL_Renderer;
+struct SDL_Texture;
 
 namespace cxbx::portable
 {
@@ -20,5 +22,7 @@ class GuestWindow
 
   private:
     SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    SDL_Texture* texture = nullptr;
 };
 } // namespace cxbx::portable

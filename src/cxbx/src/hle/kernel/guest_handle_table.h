@@ -11,7 +11,7 @@ namespace cxbx::kernel
 {
 // The object manager holds its own mutex around a whole transaction, including
 // publication, object header updates and acquisition of a complete wait set.
-template <class Resource>
+template <class Resource, std::uint32_t First = 0x40000000, std::uint32_t End = 0x80000000>
 class GuestHandleTable
 {
   public:
@@ -88,8 +88,9 @@ class GuestHandleTable
     }
 
   private:
-    static constexpr Id first = 0x40000000;
-    static constexpr Id end = 0x80000000;
+    static_assert(First && First < End && (First | End) % 4 == 0);
+    static constexpr Id first = First;
+    static constexpr Id end = End;
     Id next = first;
     std::map<Id, Entry> entries;
 };

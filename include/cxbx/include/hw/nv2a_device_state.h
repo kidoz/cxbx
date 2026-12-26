@@ -55,6 +55,7 @@ class DeviceState final
     [[nodiscard]] std::optional<DmaObjectDescriptor> DecodeDmaObject(
         std::uint32_t instance) const noexcept;
 
+    [[nodiscard]] void* RaminData() noexcept { return ramin_.data(); }
     [[nodiscard]] const void* RaminData() const noexcept;
     [[nodiscard]] constexpr std::uint32_t RaminByteSize() const noexcept
     {

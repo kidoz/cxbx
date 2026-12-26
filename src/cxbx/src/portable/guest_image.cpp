@@ -47,9 +47,9 @@ GuestImage LoadImage(const std::filesystem::path& file)
     {
         throw std::runtime_error("Invalid or unsupported XBE header");
     }
-    if(header.dwTLSAddr || header.dwNonKernelImportDirAddr)
+    if(header.dwNonKernelImportDirAddr)
     {
-        throw std::runtime_error("Guest TLS and non-kernel imports are unsupported");
+        throw std::runtime_error("Non-kernel imports are unsupported");
     }
 
     GuestImage image;
@@ -103,6 +103,33 @@ GuestImage LoadImage(const std::filesystem::path& file)
     if(!executable || !thunkEnd)
     {
         throw std::runtime_error("XBE entry or kernel imports are outside loaded sections");
+    }
+    if(header.dwTLSAddr)
+    {
+        const auto inside = [&](std::uint32_t address, std::size_t length)
+        {
+            return Contains(Base, header.dwSizeofImage, address, length);
+        };
+        if(!inside(header.dwTLSAddr, sizeof(Xbe::TLS)))
+        {
+            throw std::runtime_error("Guest TLS directory is outside the image");
+        }
+        const auto tls = Read<Xbe::TLS>(image, header.dwTLSAddr);
+        const auto size = tls.dwDataEndAddr - tls.dwDataStartAddr;
+        if(!inside(tls.dwDataStartAddr, size) || size > GuestImage::MaxTls ||
+           tls.dwSizeofZeroFill > GuestImage::MaxTls - size ||
+           (tls.dwTLSIndexAddr && !inside(tls.dwTLSIndexAddr, 4)))
+        {
+            throw std::runtime_error("Guest TLS range is invalid");
+        }
+        if(tls.dwTLSCallbackAddr && (!inside(tls.dwTLSCallbackAddr, 4) ||
+                                     Read<std::uint32_t>(image, tls.dwTLSCallbackAddr)))
+        {
+            throw std::runtime_error("Guest TLS callbacks are unsupported");
+        }
+        image.tlsIndex = tls.dwTLSIndexAddr;
+        image.tls.resize(size + tls.dwSizeofZeroFill);
+        std::copy_n(image.bytes.data() + (tls.dwDataStartAddr - Base), size, image.tls.begin());
     }
     for(auto at = image.thunks; at <= thunkEnd - 4; at += 4)
     {

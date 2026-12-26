@@ -20,6 +20,14 @@ int main(int argc, char** argv)
         {
             launch.capture = argv[++i];
         }
+        else if(option == "--pcm" && i + 1 < argc)
+        {
+            launch.pcm = argv[++i];
+        }
+        else if(option == "--audio")
+        {
+            launch.audio = true;
+        }
         else if(option == "--window")
         {
             launch.window = true;
@@ -40,7 +48,7 @@ int main(int argc, char** argv)
     }
     if(launch.data.empty() || launch.xbe.empty())
     {
-        std::fputs("Usage: cxbx-portable FILE.xbe --data DIR [--window] [--capture FILE.bmp] [--repeat]\n", stderr);
+        std::fputs("Usage: cxbx-portable FILE.xbe --data DIR [--window] [--audio] [--pcm FILE.raw] [--capture FILE.bmp] [--repeat]\n", stderr);
         return 2;
     }
     try

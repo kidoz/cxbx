@@ -10,6 +10,8 @@ struct Launch
     std::filesystem::path xbe;
     std::filesystem::path data;
     std::filesystem::path capture;
+    std::filesystem::path pcm;
+    bool audio = false;
     bool window = false;
 };
 

@@ -2,13 +2,27 @@
 asm = find_program('as', required : false)
 linker = find_program('ld', required : false)
 if asm.found() and linker.found() and host_machine.cpu_family() == 'x86_64'
-  storage_object = custom_target('storage_object', input : 'storage.s', output : 'storage.o',
-    command : [asm, '--32', '@INPUT@', '-o', '@OUTPUT@'])
-  storage_xbe = custom_target('storage_xbe', input : storage_object, output : 'storage.xbe',
-    command : [linker, '-m', 'elf_i386', '--oformat', 'binary', '-Ttext', '0x10000', '@INPUT@', '-o', '@OUTPUT@'])
   python = import('python').find_installation()
-  guest_args = [files('run_storage.py'), portable_runner, storage_xbe]
-  test('portable-storage', python, args : guest_args, suite : 'guest')
+  foreach name : ['storage', 'threads', 'exceptions', 'devices', 'services']
+    object = custom_target(name + '_object', input : name + '.s', output : name + '.o',
+      depend_files : files('xbe.inc'),
+      command : [asm, '--32', '-I', meson.current_source_dir(), '@INPUT@', '-o', '@OUTPUT@'])
+    xbe = custom_target(name + '_xbe', input : object, output : name + '.xbe',
+      command : [linker, '-m', 'elf_i386', '--oformat', 'binary', '-Ttext', '0x10000', '@INPUT@', '-o', '@OUTPUT@'])
+    if name == 'storage'
+      guest_args = [files('run_storage.py'), portable_runner, xbe]
+      test('portable-storage', python, args : guest_args, suite : 'guest')
+    else
+      guest_env = name == 'devices' ? ['CXBX_USB_CONNECT=1', 'CXBX_USB_HID=0',
+        'CXBX_INPUT_STATE=0x34,42', 'CXBX_INPUT_STATE_SEQUENCE='] : []
+      test('portable-' + name, python, args : [files('run_guest.py'), portable_runner, xbe],
+        env : guest_env, suite : 'guest')
+      if name == 'devices' and have_sdl_input
+        test('portable-audio', python, args : [files('run_guest.py'), portable_runner, xbe, '--audio'],
+          env : guest_env + ['SDL_AUDIO_DRIVER=dummy'], suite : 'guest')
+      endif
+    endif
+  endforeach
   if have_sdl_input
     test('portable-window', python, args : guest_args + ['--window'], env : ['SDL_VIDEO_DRIVER=dummy'], suite : 'guest')
   endif

@@ -2,7 +2,6 @@
 #include "guest_window.h"
 #include "core/framebuffer_bitmap.h"
 
-#include <memory>
 #include <stdexcept>
 #ifdef CXBX_SDL_WINDOW
 #include <SDL3/SDL.h>
@@ -22,9 +21,19 @@ GuestWindow::GuestWindow(bool show)
         throw std::runtime_error(SDL_GetError());
     }
     window = SDL_CreateWindow("CXBX", Width, Height, 0);
-    if(!window)
+    if(window)
+    {
+        renderer = SDL_CreateRenderer(window, nullptr);
+    }
+    if(renderer)
+    {
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, Width, Height);
+    }
+    if(!texture)
     {
         const std::runtime_error failure(SDL_GetError());
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         throw failure;
     }
@@ -38,6 +47,8 @@ GuestWindow::~GuestWindow()
 #ifdef CXBX_SDL_WINDOW
     if(window)
     {
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
@@ -65,10 +76,8 @@ void GuestWindow::Present(std::span<unsigned char> pixels, const std::filesystem
                 throw std::runtime_error("Window closed");
             }
         }
-        std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> frame(
-            SDL_CreateSurfaceFrom(Width, Height, SDL_PIXELFORMAT_XRGB8888, pixels.data(), Width * 4), SDL_DestroySurface);
-        auto* surface = SDL_GetWindowSurface(window);
-        if(!frame || !surface || !SDL_BlitSurface(frame.get(), nullptr, surface, nullptr) || !SDL_UpdateWindowSurface(window))
+        if(!SDL_UpdateTexture(texture, nullptr, pixels.data(), Width * 4) ||
+           !SDL_RenderTexture(renderer, texture, nullptr, nullptr) || !SDL_RenderPresent(renderer))
         {
             throw std::runtime_error(SDL_GetError());
         }
