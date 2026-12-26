@@ -113,6 +113,7 @@ namespace XTL
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <semaphore>
 #include <tlhelp32.h>
 #include <vector>
 #ifdef _DEBUG
@@ -7621,15 +7622,10 @@ struct EmuNv2aFillChunk
 // Worker count is tunable (CXBX_NV2A_RASTER_WORKERS, default 3): fill
 // threads stream read-modify-write into the shared surface, and the sweet
 // spot depends on the host's cache hierarchy.
-static ULONG EmuNv2aQuadWorkerCountActive = 0xFFFFFFFFu;
 #define EmuNv2aQuadWorkerCount 8
 
-static ULONG EmuNv2aQuadWorkerCountActiveGet()
+static ULONG EmuNv2aRequestedWorkerCount()
 {
-    if(EmuNv2aQuadWorkerCountActive != 0xFFFFFFFFu)
-    {
-        return EmuNv2aQuadWorkerCountActive;
-    }
     char Buffer[8] = { 0 };
     ULONG Workers = 3;
     if(GetEnvironmentVariableA("CXBX_NV2A_RASTER_WORKERS", Buffer,
@@ -7638,7 +7634,6 @@ static ULONG EmuNv2aQuadWorkerCountActiveGet()
         const ULONG Parsed = static_cast<ULONG>(strtoul(Buffer, NULL, 0));
         Workers = Parsed > 7 ? 7 : Parsed;
     }
-    EmuNv2aQuadWorkerCountActive = Workers;
     return Workers;
 }
 
@@ -7736,13 +7731,16 @@ enum EmuNv2aPoolWorkKind
     EmuNv2aPoolWorkTransform,
 };
 
-static HANDLE g_EmuQuadWorkerThreads[EmuNv2aQuadWorkerCount] = {};
-static HANDLE g_EmuQuadWorkStart[EmuNv2aQuadWorkerCount] = {};
-static HANDLE g_EmuQuadWorkDone[EmuNv2aQuadWorkerCount] = {};
+// The producer hands off one chunk and collects its result before reusing
+// that slot. release/acquire also publishes the chunk data in both directions.
+struct EmuQuadWorkSignals
+{
+    std::binary_semaphore start{ 0 };
+    std::binary_semaphore done{ 0 };
+};
+static EmuQuadWorkSignals g_EmuQuadWork[EmuNv2aQuadWorkerCount];
 static EmuNv2aFillChunk g_EmuFillChunk[1 + EmuNv2aQuadWorkerCount] = {};
 static EmuNv2aTransformChunk g_EmuTransformChunk[1 + EmuNv2aQuadWorkerCount] = {};
-static volatile LONG g_EmuQuadPoolReady = 0;
-static bool g_EmuQuadPoolShutdown = false;
 
 static volatile LONG g_EmuPoolWorkKind = EmuNv2aPoolWorkFill;
 
@@ -8169,13 +8167,9 @@ static ULONG EmuNv2aRasterizeFillGuarded(const EmuNv2aFillChunk& Chunk)
 static DWORD WINAPI EmuQuadWorkerThread(LPVOID Param)
 {
     const ULONG Slot = static_cast<ULONG>(reinterpret_cast<uintptr_t>(Param));
-    while(!g_EmuQuadPoolShutdown)
+    for(;;)
     {
-        WaitForSingleObject(g_EmuQuadWorkStart[Slot], INFINITE);
-        if(g_EmuQuadPoolShutdown)
-        {
-            break;
-        }
+        g_EmuQuadWork[Slot].start.acquire();
         if(g_EmuPoolWorkKind == EmuNv2aPoolWorkTransform)
         {
             EmuNv2aTransformVertexRange(&g_EmuTransformChunk[Slot]);
@@ -8184,45 +8178,28 @@ static DWORD WINAPI EmuQuadWorkerThread(LPVOID Param)
         {
             EmuNv2aRasterizeFillGuarded(g_EmuFillChunk[Slot + 1]);
         }
-        ReleaseSemaphore(g_EmuQuadWorkDone[Slot], 1, NULL);
+        g_EmuQuadWork[Slot].done.release();
     }
-    return 0;
 }
 
 // Lazily create the worker pool from the first large draw (the pusher/guest
 // thread context; workers run pure host raster code and need no FS swap).
-static void EmuNv2aEnsureQuadPool()
+static ULONG EmuNv2aStartQuadPool()
 {
-    if(g_EmuQuadPoolReady != 0)
+    const ULONG workers = EmuNv2aRequestedWorkerCount();
+    for(ULONG slot = 0; slot < workers; ++slot)
     {
-        return;
+        if(!cxbx::platform::StartDetachedThread(EmuQuadWorkerThread, reinterpret_cast<void*>(slot)))
+            return slot;
     }
-    if(InterlockedCompareExchange(&g_EmuQuadPoolReady, 1, 0) != 0)
-    {
-        return;
-    }
-    const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
-    for(ULONG Slot = 0; Slot < Workers; ++Slot)
-    {
-        g_EmuQuadWorkStart[Slot] = CreateSemaphore(NULL, 0, 1, NULL);
-        g_EmuQuadWorkDone[Slot] = CreateSemaphore(NULL, 0, 1, NULL);
-        if(g_EmuQuadWorkStart[Slot] && g_EmuQuadWorkDone[Slot])
-        {
-            g_EmuQuadWorkerThreads[Slot] = CreateThread(
-                NULL, 0, EmuQuadWorkerThread,
-                reinterpret_cast<LPVOID>(static_cast<uintptr_t>(Slot)), 0, NULL);
-        }
-        if(!g_EmuQuadWorkerThreads[Slot])
-        {
-            // Only dispatch to live workers. The caller handles the remaining rows.
-            if(g_EmuQuadWorkStart[Slot])
-                CloseHandle(g_EmuQuadWorkStart[Slot]);
-            if(g_EmuQuadWorkDone[Slot])
-                CloseHandle(g_EmuQuadWorkDone[Slot]);
-            EmuNv2aQuadWorkerCountActive = Slot;
-            break;
-        }
-    }
+    return workers;
+}
+
+static ULONG EmuNv2aQuadWorkerCountActiveGet()
+{
+    // Publish the count only after all of the corresponding workers exist.
+    static const ULONG workers = EmuNv2aStartQuadPool();
+    return workers;
 }
 
 static bool EmuNv2aIndependentRows(const EmuNv2aRasterTarget& Target)
@@ -8500,7 +8477,6 @@ static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)
     {
         return EmuNv2aRasterizeFillGuarded(Draw);
     }
-    EmuNv2aEnsureQuadPool();
     const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
     if(Workers == 0 || Target.ClipMaxY - Target.ClipMinY <= static_cast<int>(Workers))
     {
@@ -8518,13 +8494,13 @@ static ULONG EmuNv2aRasterizeFill(EmuNv2aFillChunk& Draw)
         Chunk.Target.ClipMaxY = Rows.end;
         if(Slot != 0)
         {
-            ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
+            g_EmuQuadWork[Slot - 1].start.release();
         }
     }
     const ULONG Triangles = EmuNv2aRasterizeFillGuarded(g_EmuFillChunk[0]);
     for(ULONG Slot = 0; Slot < Workers; ++Slot)
     {
-        WaitForSingleObject(g_EmuQuadWorkDone[Slot], INFINITE);
+        g_EmuQuadWork[Slot].done.acquire();
     }
     for(ULONG Slot = 0; Slot <= Workers; ++Slot)
     {
@@ -8897,7 +8873,6 @@ static void EmuNv2aRasterizeDrawArrays(
     // across the worker pool (per-vertex independent, output unchanged).
     if(Count >= 512 && !EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
     {
-        EmuNv2aEnsureQuadPool();
         g_EmuPoolWorkKind = EmuNv2aPoolWorkTransform;
         const ULONG Workers = EmuNv2aQuadWorkerCountActiveGet();
         const ULONG ChunkVerts = (Count + Workers) / (Workers + 1);
@@ -8937,7 +8912,7 @@ static void EmuNv2aRasterizeDrawArrays(
             Chunk.DefaultDiffuseToWhite = DefaultDiffuseToWhite;
             if(Slot != 0)
             {
-                ReleaseSemaphore(g_EmuQuadWorkStart[Slot - 1], 1, NULL);
+                g_EmuQuadWork[Slot - 1].start.release();
             }
             Begin = ChunkEnd;
         }
@@ -8945,7 +8920,7 @@ static void EmuNv2aRasterizeDrawArrays(
         EmuNv2aTransformVertexRange(&g_EmuTransformChunk[Workers]);
         for(ULONG Slot = 0; Slot < Workers; ++Slot)
         {
-            WaitForSingleObject(g_EmuQuadWorkDone[Slot], INFINITE);
+            g_EmuQuadWork[Slot].done.acquire();
         }
     }
     else
