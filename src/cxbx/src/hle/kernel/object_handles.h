@@ -7,6 +7,7 @@
 // and close. All functions below require this lock and host FS.
 extern std::mutex g_EmuGuestHandlesMutex;
 
+bool EmuIsPublishedGuestHandleLocked(HANDLE handle);
 void* EmuObjectForHandleLocked(HANDLE handle);
 NTSTATUS EmuRetainHostHandleLocked(HANDLE source, HANDLE* retained);
 NTSTATUS EmuOpenObjectHandleLocked(HANDLE source, HANDLE* target, void* object);

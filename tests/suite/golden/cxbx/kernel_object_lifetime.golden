@@ -12,6 +12,12 @@ CHK event.mismatch PASS
 CHK event.reference PASS
 CHK event.reopen PASS
 CHK event.signaled PASS
+CHK mutant.create PASS
+CHK mutant.wait PASS
+CHK mutant.release PASS
+CHK mutant.close PASS
+CHK mutant.closed_wait PASS
+CHK mutant.closed_release PASS
 CHK directory.create PASS
 CHK directory.collision PASS
 CHK directory.duplicate PASS
@@ -19,4 +25,4 @@ CHK directory.transfer PASS
 CHK directory.lookup PASS
 CHK directory.retired PASS
 CHK closed PASS
-#result kernel_object_lifetime verdict=PASS checks=19 fail=0
+#result kernel_object_lifetime verdict=PASS checks=25 fail=0

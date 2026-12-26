@@ -82,6 +82,7 @@ namespace NtDll
 #include "thread_suspend.h"
 #include <thread>
 #include "kernel_lifecycle.h"
+#include "object_handles.h"
 #include "object_wait.h"
 #include "object_manager.h"
 #include "guest_memory_range.h"
@@ -10670,8 +10671,13 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
 
     NTSTATUS ret = 0xC0000002;
 
-    if(NtDll::NtReleaseMutant != 0)
-        ret = NtDll::NtReleaseMutant(MutantHandle, PreviousCount);
+    {
+        const std::lock_guard lock(g_EmuGuestHandlesMutex);
+        if(!EmuIsPublishedGuestHandleLocked(MutantHandle))
+            ret = EmuStatusInvalidHandle;
+        else if(NtDll::NtReleaseMutant != 0)
+            ret = NtDll::NtReleaseMutant(MutantHandle, PreviousCount);
+    }
     if(EmuSyncTraceEnabled())
     {
         printf("SYNC| release-mutant tid=0x%lX handle=0x%X caller=0x%08lX\n",

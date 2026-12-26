@@ -48,6 +48,7 @@
 #include "fs_emulation.h"
 #include "host_input.h"
 #include "../input/input_swap_clock.h"
+#include "../kernel/file_handles.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -1429,6 +1430,7 @@ HANDLE WINAPI XTL::EmuCreateMutex(
 #endif
 
     HANDLE hRet = CreateMutex((SECURITY_ATTRIBUTES*)lpMutexAttributes, bInitialOwner, lpName);
+    EmuRecordGuestHandle(hRet);
 
     EmuSwapFS(); // XBox FS
 
@@ -1456,7 +1458,10 @@ BOOL WINAPI XTL::EmuCloseHandle(
     }
 #endif
 
-    BOOL bRet = CloseHandle(hObject);
+    const NTSTATUS status = EmuCloseHostHandle(hObject);
+    const BOOL bRet = status == 0;
+    if(!bRet)
+        SetLastError(NtDll::RtlNtStatusToDosError(status));
 
     EmuSwapFS(); // XBox FS
 

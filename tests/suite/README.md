@@ -295,7 +295,7 @@ after locking the backbuffer.
 | `kernel_hal` | kernel HLE (HAL) | Interrupt vectors and IRQL, stack balance on secure tray eject, SMC tray, AV pack and scratch byte, EEPROM reads and missing-device status |
 | `kernel_sections` | Kernel HLE (Xe) | Section references, shared page counts, unload and reload data, MOVSS and MOVS through the physical alias |
 | `kernel_object_concurrency` | Kernel object concurrency | Self-suspend and resume through a transferred handle, concurrent event reopening, duplication, transfer and final counts |
-| `kernel_object_lifetime` | Kernel object lifetime | Thread and event references after close, typed reopen, named directory collisions, duplication, transfer and final release |
+| `kernel_object_lifetime` | Kernel object lifetime | Thread and event references after close, typed reopen, live and closed mutant waits and releases, named directory collisions, duplication, transfer and final release |
 | `kernel_process_statistics` | Kernel process statistics | Guest handle counts through creation, duplication, transfer and closure, plus live thread counts before resume and after exit |
 | `kernel_thread_reference` | kernel HLE (threading) | Duplicate a thread handle, reference and release its object, then verify the pseudo-handle still resolves to the current thread. |
 | `kernel_thread` | kernel HLE (threading) | `KeGetCurrentThread`, event lifecycle (`KeInitializeEvent`/`Set`/`Reset`), non-blocking `KeWaitForSingleObject`, `KeDelayExecutionThread`, and recursive critical-section ownership |

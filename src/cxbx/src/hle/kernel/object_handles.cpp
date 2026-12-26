@@ -68,6 +68,12 @@ std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle)
     return cursor;
 }
 
+bool EmuIsPublishedGuestHandleLocked(HANDLE handle)
+{
+    const auto found = handles.find(handle);
+    return found != handles.end() && found->second.published;
+}
+
 void* EmuObjectForHandleLocked(HANDLE handle)
 {
     const auto found = handles.find(handle);

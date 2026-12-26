@@ -14,6 +14,7 @@ namespace NtDll
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
+#include "object_handles.h"
 #include "object_wait.h"
 #include <intrin.h>
 
@@ -92,6 +93,29 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     return Status;
 }
 
+static NTSTATUS WaitOnGuestHandle(HANDLE handle, BOOLEAN alertable, NtDll::PLARGE_INTEGER timeout)
+{
+    if(handle == GetCurrentThread() || handle == GetCurrentProcess())
+        return NtDll::NtWaitForSingleObject(handle, alertable, timeout);
+
+    // A closed guest number can already name an unrelated host object.
+    // Pin the published object across a concurrent close, then release the
+    // table lock before blocking or delivering an APC that can re-enter us.
+    HANDLE retained = nullptr;
+    {
+        const std::lock_guard lock(g_EmuGuestHandlesMutex);
+        if(!EmuIsPublishedGuestHandleLocked(handle))
+            return static_cast<NTSTATUS>(0xC0000008);
+        const NTSTATUS status = NtDll::NtDuplicateObject(GetCurrentProcess(), handle, GetCurrentProcess(),
+                                                         &retained, 0, 0, DUPLICATE_SAME_ACCESS);
+        if(status != 0)
+            return status;
+    }
+    const NTSTATUS status = NtDll::NtWaitForSingleObject(retained, alertable, timeout);
+    NtDll::NtClose(retained);
+    return status;
+}
+
 static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID Timeout,
                                         void* caller, volatile LONG& WaitCount)
 {
@@ -112,7 +136,7 @@ static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID 
 
     // Honor Alertable only outside an apc routine (APC_LEVEL serialization,
     // see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
+    const NTSTATUS ret = WaitOnGuestHandle(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
 
     if(TraceCall != 0)
     {

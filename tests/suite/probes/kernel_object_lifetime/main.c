@@ -53,6 +53,19 @@ static void event_reference(void)
     NtClose(reopened);
 }
 
+static void mutant_lifetime(void)
+{
+    HANDLE mutant = NULL;
+    LARGE_INTEGER poll = { 0 };
+    xt_check_u32("mutant.create", 0, NtCreateMutant(&mutant, NULL, FALSE));
+    xt_check_u32("mutant.wait", 0, NtWaitForSingleObject(mutant, FALSE, &poll));
+    xt_check_u32("mutant.release", 0, NtReleaseMutant(mutant, NULL));
+    xt_check_u32("mutant.close", 0, NtClose(mutant));
+    // The host may recycle this number during guest shutdown.
+    xt_check_u32("mutant.closed_wait", 0xC0000008, NtWaitForSingleObject(mutant, FALSE, &poll));
+    xt_check_u32("mutant.closed_release", 0xC0000008, NtReleaseMutant(mutant, NULL));
+}
+
 static void directory_aliases(void)
 {
     char path[] = "\\ObjectLifetime";
@@ -81,6 +94,7 @@ int main(void)
     xt_check_u32("initial", 0, PsQueryStatistics(&before));
     thread_reference();
     event_reference();
+    mutant_lifetime();
     directory_aliases();
     xt_check_bool("closed", 1, PsQueryStatistics(&after) == 0 && after.HandleCount == before.HandleCount);
     return xt_end();
