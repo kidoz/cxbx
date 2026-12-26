@@ -9,6 +9,34 @@ static unsigned char pages[6][PAGE] __attribute__((aligned(PAGE)));
 static unsigned char contiguous[3][PAGE];
 _Static_assert(sizeof(FILE_SEGMENT_ELEMENT) == 4, "Xbox segment stride");
 
+static volatile unsigned calls, callback_pcr, transferred;
+static IO_STATUS_BLOCK* volatile completed;
+
+static unsigned current_pcr(void)
+{
+    unsigned pcr;
+    __asm__ volatile("movl %%fs:0x1c, %0" : "=r"(pcr));
+    return pcr;
+}
+
+static void NTAPI completion(DWORD error, DWORD bytes, IO_STATUS_BLOCK* io)
+{
+    ++calls;
+    callback_pcr = current_pcr();
+    transferred = error ? 0 : bytes;
+    completed = io;
+}
+
+static void NTAPI raw_apc(PVOID context, PIO_STATUS_BLOCK io, ULONG reserved)
+{
+    if(context == &calls && reserved == 0)
+    {
+        ++calls;
+        completed = io;
+        callback_pcr = current_pcr();
+    }
+}
+
 int main(void)
 {
     xt_begin("v1", "fileio_segments");
@@ -58,6 +86,20 @@ int main(void)
     status = NtReadFileScatter(file, NULL, NULL, NULL, &io, segments, sizeof(contiguous), &offset);
     xt_check_bool("scatter.short", 1, status == 0 && io.Information == 2 * PAGE - 9 &&
                                       pages[2][PAGE - 10] == 22 && pages[2][PAGE - 9] == 0xcc);
+    const unsigned pcr = current_pcr();
+    offset.QuadPart = 0;
+    status = NtReadFileScatter(file, NULL, NtUserIoApcDispatcher, (PVOID)completion,
+                               &io, segments, sizeof(contiguous), &offset);
+    LARGE_INTEGER timeout = { 0 };
+    timeout.QuadPart = -10000000;
+    NtWaitForSingleObject(event, TRUE, &timeout);
+    xt_check_bool("scatter.completion", 1, NT_SUCCESS(status) && calls == 1 && completed == &io && transferred == sizeof(contiguous));
+    xt_check_bool("scatter.fs", 1, callback_pcr == pcr && current_pcr() == pcr);
+    completed = NULL;
+    callback_pcr = 0;
+    status = NtWriteFileGather(file, NULL, raw_apc, (PVOID)&calls, &io, segments, sizeof(contiguous), &offset);
+    NtWaitForSingleObject(event, TRUE, &timeout);
+    xt_check_bool("gather.raw_apc", 1, NT_SUCCESS(status) && calls == 2 && completed == &io && callback_pcr == pcr && current_pcr() == pcr);
     CloseHandle(event);
     CloseHandle(file);
     DeleteFile(path);

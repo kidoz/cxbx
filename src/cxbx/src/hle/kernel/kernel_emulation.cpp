@@ -78,6 +78,7 @@ namespace NtDll
 #include "hw/pci_config_space.h"
 #include "pci_config_transfer.h"
 #include "file_handles.h"
+#include "io_completion.h"
 #include "guest_object_name.h"
 #include "xbe_sections.h"
 #include "display_interrupt.h"
@@ -184,11 +185,6 @@ struct EmuThreadSuspendState
 
 static bool EmuFileIoTraceEnabled();
 static bool EmuSyncTraceEnabled(); // defined near the file-IO trace helpers
-
-// Per-thread user-apc nesting depth (defined at NtUserIoApcDispatcher). All
-// host alertable waits honor Alertable only when this is zero, serializing
-// apc delivery the way APC_LEVEL does on hardware.
-extern thread_local ULONG g_EmuUserApcDepth;
 
 // Handles can be duplicated, so suspend state is shared by host thread ID.
 // Keep each logical count change and its host transition atomic.
@@ -7491,7 +7487,6 @@ typedef struct _PCSTProxyParam
 #pragma warning(push)
 #pragma warning(disable : 4731) // disable ebp modification warning
 
-static void EmuDiscardThreadApcs();
 
 static DWORD WINAPI PCSTProxy(
     IN PVOID Parameter)
@@ -8191,7 +8186,7 @@ XBSYSAPI EXPORTNUM(99) NTSTATUS NTAPI xboxkrnl::KeDelayExecutionThread(
 
     // Honor Alertable only outside an apc routine: delivery is serialized at
     // APC_LEVEL on hardware (see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtDelayExecution(Alertable && g_EmuUserApcDepth == 0, (NtDll::LARGE_INTEGER*)Interval);
+    NTSTATUS ret = NtDll::NtDelayExecution(Alertable && EmuCanDeliverIoApc(), (NtDll::LARGE_INTEGER*)Interval);
 
     EmuSwapFS(); // Xbox FS
 
@@ -8661,7 +8656,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         // APCs stand in for Xbox kernel IO-completion APCs. Non-alertable
         // while an apc routine is already running on this thread -- delivery
         // is serialized at APC_LEVEL on hardware (see NtUserIoApcDispatcher).
-        SleepEx(1, g_EmuUserApcDepth == 0);
+        SleepEx(1, EmuCanDeliverIoApc());
     }
 }
 
@@ -8947,7 +8942,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         // routine is running on this thread the sleep goes non-alertable,
         // matching the APC_LEVEL block on hardware (unbounded nesting killed
         // NFS Underground by stack exhaustion).
-        SleepEx(1, g_EmuUserApcDepth == 0);
+        SleepEx(1, EmuCanDeliverIoApc());
     }
 }
 
@@ -10823,7 +10818,7 @@ extern "C" NTSTATUS NTAPI EmuNtDeviceIoControlFile(
     if(Event != NULL)
         SetEvent(Event);
     if(ApcRoutine != NULL)
-        QueueUserAPC((PAPCFUNC)ApcRoutine, GetCurrentThread(), (::ULONG_PTR)ApcContext);
+        EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
 
     EmuSwapFS(); // Xbox FS
 
@@ -10875,73 +10870,6 @@ extern "C" NTSTATUS NTAPI EmuNtPulseEvent(
     EmuSwapFS(); // Xbox FS
 
     return Ok ? STATUS_SUCCESS : EmuStatusInvalidHandle;
-}
-
-// QueueUserAPC delivers a single word in host FS. Keep the three Xbox
-// arguments until dispatch, or discard them if the target exits first.
-using GuestApcRoutine = void(NTAPI*)(PVOID, PVOID, PVOID);
-struct GuestApc
-{
-    DWORD threadId;
-    GuestApcRoutine routine;
-    PVOID first;
-    PVOID second;
-    PVOID third;
-};
-
-static std::mutex g_GuestApcMutex;
-static auto& EmuPendingApcs()
-{
-    static std::map<::ULONG_PTR, GuestApc> pending;
-    return pending;
-}
-
-static void EmuDiscardThreadApcs()
-{
-    const DWORD id = GetCurrentThreadId();
-    const std::lock_guard lock(g_GuestApcMutex);
-    std::erase_if(EmuPendingApcs(), [id](const auto& entry) { return entry.second.threadId == id; });
-}
-
-static void CALLBACK EmuDispatchGuestApc(::ULONG_PTR key)
-{
-    GuestApc apc{};
-    {
-        const std::lock_guard lock(g_GuestApcMutex);
-        const auto found = EmuPendingApcs().find(key);
-        if(found == EmuPendingApcs().end())
-            return;
-        apc = found->second;
-        EmuPendingApcs().erase(found);
-    }
-    EmuSwapFS(); // Xbox FS
-    apc.routine(apc.first, apc.second, apc.third);
-    EmuSwapFS(); // Win2k/XP FS
-}
-
-static bool EmuQueueGuestApc(HANDLE ThreadHandle, PVOID ApcRoutine,
-                             PVOID ApcArgument1, PVOID ApcArgument2, PVOID ApcArgument3)
-{
-    if(ThreadHandle == nullptr || ApcRoutine == nullptr)
-    {
-        return false;
-    }
-
-    const std::lock_guard lock(g_GuestApcMutex);
-    static ::ULONG_PTR nextKey = 0;
-    while(EmuPendingApcs().contains(nextKey))
-    {
-        ++nextKey;
-    }
-    const auto key = nextKey++;
-    EmuPendingApcs().emplace(key, GuestApc{ GetThreadId(ThreadHandle),
-                                            reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3 });
-    const bool queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
-    if(!queued)
-    {
-        EmuPendingApcs().erase(key);
-    }
-    return queued;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
@@ -11065,7 +10993,7 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     // Both kernels use WaitAll = 0 and WaitAny = 1. Preserve NT timeout
     // units, the signaled index, and timeout/abandoned/APC statuses.
     const NTSTATUS Status = NtDll::NtWaitForMultipleObjects(
-        Count, Handles, WaitType, Alertable && g_EmuUserApcDepth == 0,
+        Count, Handles, WaitType, Alertable && EmuCanDeliverIoApc(),
         reinterpret_cast<NtDll::PLARGE_INTEGER>(Timeout));
 
     EmuSwapFS(); // Xbox FS
@@ -11942,7 +11870,7 @@ static NTSTATUS EmuSegmentedFileIo(
     }
     if(ApcRoutine != NULL)
     {
-        EmuQueueGuestApc(GetCurrentThread(), ApcRoutine, ApcContext, IoStatusBlock, NULL);
+        EmuQueueIoCompletion(ApcRoutine, ApcContext, IoStatusBlock);
     }
     return Status;
 }
@@ -12263,95 +12191,6 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
 }
 
 // ******************************************************************
-// * 0x00E8 - NtUserIoApcDispatcher
-// ******************************************************************
-// On the Xbox an IO completion routine runs as a KERNEL apc at APC_LEVEL,
-// which blocks delivery of further apcs until it returns. The host models it
-// as a USER apc, and those nest: if the completion routine below enters an
-// alertable wait, the next queued apc is delivered inside it, recursively --
-// NFS Underground chained ~28k deliveries this way and died of stack
-// exhaustion. Track the per-thread apc depth; the dispatcher-wait polls go
-// non-alertable while it is nonzero, which serializes delivery exactly like
-// APC_LEVEL does.
-thread_local ULONG g_EmuUserApcDepth = 0;
-
-XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
-    PVOID ApcContext,
-    PIO_STATUS_BLOCK IoStatusBlock,
-    ULONG Reserved)
-{
-// Note: This function is called within Win2k/XP context, so no EmuSwapFS here
-
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        printf("EmuKrnl (0x%X): NtUserIoApcDispatcher\n"
-               "(\n"
-               "   ApcContext           : 0x%.08X\n"
-               "   IoStatusBlock        : 0x%.08X\n"
-               "   Reserved             : 0x%.08X\n"
-               ");\n",
-               GetCurrentThreadId(), ApcContext, IoStatusBlock, Reserved);
-    }
-#endif
-
-    // XAPI overlapped IO passes this kernel export as the NtReadFile /
-    // NtWriteFile ApcRoutine with the title's completion routine as
-    // ApcContext. The real dispatcher (xboxkrnl 5455 NtUserIoApcDispatcher)
-    // computes FileIOCompletionRoutine-style arguments from the IOSB:
-    //   success: ApcContext(0, Information, IoStatusBlock)
-    //   error  : ApcContext(RtlNtStatusToDosError(Status), 0, IoStatusBlock)
-    // The old shim here always passed the 0xC0000000 severity MASK as
-    // dwErrorCode (and Status as the byte count), so titles saw every
-    // completed read as failed — Turok Evolution mapped that to its
-    // dirty-disc screen.
-    // A title can submit overlapped file I/O with the dispatcher but
-    // without a completion callback. The host already updated the IOSB.
-    if(ApcContext == nullptr)
-        return;
-
-    ULONG dwErrorCode = 0;
-    ULONG dwBytes = 0;
-
-    if(((ULONG)IoStatusBlock->u1.Status & 0xC0000000) == 0xC0000000)
-        dwErrorCode = NtDll::RtlNtStatusToDosError(IoStatusBlock->u1.Status);
-    else
-        dwBytes = (ULONG)IoStatusBlock->Information;
-
-    g_EmuUserApcDepth++;
-
-    EmuSwapFS(); // Xbox FS
-
-    __asm
-        {
-        pushad
-
-        mov eax, IoStatusBlock
-        mov ecx, dwBytes
-        mov edx, dwErrorCode
-
-        push eax
-        push ecx
-        push edx
-        call ApcContext
-
-        popad
-        }
-
-    EmuSwapFS(); // Win2k/XP FS
-
-    g_EmuUserApcDepth--;
-
-#ifdef _DEBUG_TRACE
-    printf("EmuKrnl (0x%X): NtUserIoApcDispatcher Completed\n", GetCurrentThreadId());
-#endif
-
-    return;
-}
-
-// ******************************************************************
 // * 0x00E9 - NtWaitForSingleObject
 // ******************************************************************
 XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
@@ -12379,7 +12218,7 @@ XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
 
     // Honor Alertable only outside an apc routine (APC_LEVEL serialization,
     // see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && g_EmuUserApcDepth == 0, (NtDll::PLARGE_INTEGER)Timeout);
+    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
 
     if(TraceCall != 0)
     {
@@ -12438,7 +12277,7 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
 
     // Honor Alertable only outside an apc routine (APC_LEVEL serialization,
     // see NtUserIoApcDispatcher).
-    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && g_EmuUserApcDepth == 0, (NtDll::PLARGE_INTEGER)Timeout);
+    NTSTATUS ret = NtDll::NtWaitForSingleObject(Handle, Alertable && EmuCanDeliverIoApc(), (NtDll::PLARGE_INTEGER)Timeout);
 
     if(TraceCall != 0)
     {
