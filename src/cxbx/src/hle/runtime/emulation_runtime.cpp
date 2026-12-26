@@ -13797,6 +13797,77 @@ static bool EmuTryContinueStackGuard(LPEXCEPTION_POINTERS e)
     return true;
 }
 
+extern "C" UCHAR NTAPI EmuKeGetCurrentIrql();
+
+// Preserve the registers and flags that the original MOVZX leaves alone.
+static __declspec(naked) void EmuReadInlineIrql()
+{
+    // clang-format off
+    __asm
+    {
+        pushfd
+        push ecx
+        push edx
+        call EmuKeGetCurrentIrql
+        movzx eax, al
+        pop edx
+        pop ecx
+        popfd
+        ret
+    }
+    // clang-format on
+}
+
+// Windows can wait on ClientId inside exception dispatch before the VEH
+// can restore the host FS role. The Xbox IRQL byte aliases that thread ID.
+// Redirect all known inlined reads together or keep the legacy overlay.
+static void EmuSeparateInlineIrql(const Xbe::Header* Header, ULONG HeaderSize)
+{
+    const ULONG Expected = cxbx::runtime::Current().profile.inlineIrqlReads;
+    if(!Expected || !g_bEmuFSContentSwap || Header->dwBaseAddr != 0x10000)
+        return;
+    const ULONG Offset = Header->dwSectionHeadersAddr - Header->dwBaseAddr;
+    if(Offset > HeaderSize || Header->dwSections > (HeaderSize - Offset) / sizeof(Xbe::SectionHeader))
+        return;
+    const auto* Sections = reinterpret_cast<const Xbe::SectionHeader*>(
+        reinterpret_cast<const BYTE*>(Header) + Offset);
+    std::vector<BYTE*> Sites;
+    for(ULONG i = 0; i < Header->dwSections; ++i)
+    {
+        const auto& Section = Sections[i];
+        if(!Section.dwFlags.bExecutable)
+            continue;
+        const ULONG Address = Section.dwVirtualAddr;
+        const ULONG Size = Section.dwVirtualSize;
+        if(Address < Header->dwBaseAddr || Size > Header->dwSizeofImage ||
+           Address - Header->dwBaseAddr > Header->dwSizeofImage - Size ||
+           !EmuIsWritableHostRange(Address, Size))
+            return;
+        auto* Code = reinterpret_cast<BYTE*>(Address);
+        for(ULONG j = 0; j < Size; ++j)
+        {
+            if(Code[j] == 0x64 && EmuIsInlineIrqlRead(Code + j, Size - j))
+            {
+                if(Sites.size() >= Expected)
+                    return;
+                Sites.push_back(Code + j);
+            }
+        }
+    }
+    if(Sites.size() != Expected)
+        return;
+    for(BYTE* Site : Sites)
+    {
+        const ULONG Relative = reinterpret_cast<ULONG>(&EmuReadInlineIrql) - reinterpret_cast<ULONG>(Site + 5);
+        Site[0] = 0xE8;
+        memcpy(Site + 1, &Relative, sizeof(Relative));
+        memset(Site + 5, 0x90, 3);
+        FlushInstructionCache(GetCurrentProcess(), Site, 8);
+    }
+    g_EmuSeparateIrql = true;
+    printf("EmuFS: separated %lu inline IRQL reads from host thread IDs.\n", Expected);
+}
+
 static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
 {
     // A native driver can raise the Visual C++ thread-name notification
@@ -15885,6 +15956,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         printf("Emu (0x%X): Initializing FS emulation.\n", GetCurrentThreadId());
 
         EmuInitFS();
+        EmuSeparateInlineIrql(pXbeHeader, dwXbeHeaderSize);
 
         printf("Emu (0x%X): Generating initial FS state.\n", GetCurrentThreadId());
 

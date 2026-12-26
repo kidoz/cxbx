@@ -5387,7 +5387,10 @@ extern "C" VOID NTAPI EmuKeBugCheck(ULONG BugCheckCode)
             EmuSwapFS(); // legacy mode: plain toggle
         }
         // clang-format off
-        __asm mov byte ptr fs:[0x24], 0
+        if(!g_EmuSeparateIrql)
+        {
+            __asm mov byte ptr fs:[0x24], 0
+        }
         return;
         // clang-format on
     }

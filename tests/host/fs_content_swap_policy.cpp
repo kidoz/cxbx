@@ -6,6 +6,16 @@
 
 namespace
 {
+constexpr std::uint8_t read[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0x3C, 2 };
+constexpr std::uint8_t test[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0x84, 0xC0 };
+constexpr std::uint8_t compare[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0xB1, 2, 0x3A, 0xC1 };
+constexpr std::uint8_t other[] = { 0x64, 0x0F, 0xB6, 5, 0x28, 0, 0, 0, 0x3C, 2 };
+static_assert(EmuIsInlineIrqlRead(read, sizeof(read)));
+static_assert(EmuIsInlineIrqlRead(test, sizeof(test)));
+static_assert(EmuIsInlineIrqlRead(compare, sizeof(compare)));
+static_assert(!EmuIsInlineIrqlRead(compare, sizeof(compare) - 1));
+static_assert(!EmuIsInlineIrqlRead(read, sizeof(read) - 1));
+static_assert(!EmuIsInlineIrqlRead(other, sizeof(other)));
 
 struct PolicyCase
 {

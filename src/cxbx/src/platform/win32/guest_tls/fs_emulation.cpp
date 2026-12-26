@@ -61,6 +61,7 @@ namespace xboxkrnl
 uint32 EmuAutoSleepRate = -1;
 bool g_bEmuFSUnavailable = false;
 bool g_bEmuFSContentSwap = true;
+bool g_EmuSeparateIrql = false;
 thread_local EmuFsSwapState g_EmuFsSwap = {};
 
 static thread_local xboxkrnl::ETHREAD* g_pEmuCurrentThread = NULL;

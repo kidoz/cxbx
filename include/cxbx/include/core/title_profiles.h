@@ -21,6 +21,8 @@ struct Profile
     bool whiteOut = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
+    std::uint8_t inlineIrqlReads = 0;
+    bool nativeDsound = false;
     constexpr bool operator==(const Profile&) const = default;
 };
 
@@ -48,7 +50,9 @@ struct Profile
     // Underground submits commands through native CDevice::KickOff.
     const bool gpu = alias || id == 0x45410047u || dashboard || beyond;
     return {
-        .sharedRam = whiteOut || burnout3 || shadow || dashboard || beyond,
+        // Soul Calibur II's movie decoder writes directly to the physical
+        // view of low RAM using MMX stores. It also needs the extra arena.
+        .sharedRam = whiteOut || burnout3 || shadow || dashboard || beyond || soulCalibur,
         .contiguousAlias = alias,
         // The dashboard overlays and Beyond Good & Evil's scene matrices
         // already include pixel scaling. Kelvin retains the viewport scale
@@ -63,6 +67,8 @@ struct Profile
         .whiteOut = whiteOut,
         .singleCpu = soulCalibur || truckers || shadow,
         .lockableArgbTargets = truckers,
+        .inlineIrqlReads = static_cast<std::uint8_t>(soulCalibur ? 5 : shadow ? 7 : 0),
+        .nativeDsound = id == 0x4541005Au,
     };
 }
 

@@ -98,6 +98,7 @@ struct EmuFsSwapState
                            // which host SEH dispatch validates handler frames against)
 };
 extern bool g_bEmuFSContentSwap;
+extern bool g_EmuSeparateIrql;
 extern thread_local EmuFsSwapState g_EmuFsSwap;
 
 // Returns the role the shared slots ACTUALLY hold right now, decided by content:
@@ -162,7 +163,9 @@ static inline void EmuFsSwapExchange()
     // rendering). The kernel HLE models IRQL in g_EmuCurrentIrql, never in
     // this byte, so flattening it at the role boundary cannot break
     // Raise/Lower semantics.
-    if(!Actual)
+    if(g_EmuSeparateIrql)
+        s2 = g_EmuFsSwap.Host[2];
+    else if(!Actual)
         s2 &= 0xFFFFFF00;
     __asm
         {
