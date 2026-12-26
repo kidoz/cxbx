@@ -16,12 +16,43 @@ namespace NtDll
 #include "fs_emulation.h"
 #include "io_completion.h"
 
+// On the Xbox an IO completion routine runs as a KERNEL apc at APC_LEVEL,
+// which blocks delivery of further apcs until it returns. The host models it
+// as a USER apc, and those nest: if the completion routine below enters an
+// alertable wait, the next queued apc is delivered inside it, recursively --
+// NFS Underground chained ~28k deliveries this way and died of stack
+// exhaustion. Track the per-thread apc depth; the dispatcher-wait polls go
+// non-alertable while it is nonzero, which serializes delivery exactly like
+// APC_LEVEL does.
+static thread_local ULONG ioCompletionDepth = 0;
+
+bool EmuCanDeliverIoApc()
+{
+    return ioCompletionDepth == 0;
+}
+
+namespace
+{
+struct IoCompletionScope
+{
+    IoCompletionScope() { ++ioCompletionDepth; }
+    ~IoCompletionScope() { --ioCompletionDepth; }
+};
+
+enum class ApcKind
+{
+    User,
+    IoCompletion
+};
+} // namespace
+
 // QueueUserAPC delivers a single word in host FS. Keep the three Xbox
 // arguments until dispatch, or discard them if the target exits first.
 using GuestApcRoutine = void(NTAPI*)(PVOID, PVOID, PVOID);
 struct GuestApc
 {
     DWORD threadId;
+    ApcKind kind;
     GuestApcRoutine routine;
     PVOID first;
     PVOID second;
@@ -64,13 +95,23 @@ static void CALLBACK EmuDispatchGuestApc(::ULONG_PTR key)
                                         reinterpret_cast<ULONG>(apc.third));
         return;
     }
-    EmuSwapFS(); // Xbox FS
-    apc.routine(apc.first, apc.second, apc.third);
-    EmuSwapFS(); // Win2k/XP FS
+    const auto invoke = [&apc]
+    {
+        EmuSwapFS(); // Xbox FS
+        apc.routine(apc.first, apc.second, apc.third);
+        EmuSwapFS(); // Win2k/XP FS
+    };
+    if(apc.kind == ApcKind::IoCompletion)
+    {
+        const IoCompletionScope completion;
+        invoke();
+        return;
+    }
+    invoke();
 }
 
-bool EmuQueueGuestApc(HANDLE ThreadHandle, PVOID ApcRoutine,
-                      PVOID ApcArgument1, PVOID ApcArgument2, PVOID ApcArgument3)
+static bool QueueApc(ApcKind kind, HANDLE ThreadHandle, PVOID ApcRoutine,
+                     PVOID ApcArgument1, PVOID ApcArgument2, PVOID ApcArgument3)
 {
     if(ThreadHandle == nullptr || ApcRoutine == nullptr)
     {
@@ -84,7 +125,7 @@ bool EmuQueueGuestApc(HANDLE ThreadHandle, PVOID ApcRoutine,
         ++nextKey;
     }
     const auto key = nextKey++;
-    EmuPendingApcs().emplace(key, GuestApc{ GetThreadId(ThreadHandle),
+    EmuPendingApcs().emplace(key, GuestApc{ GetThreadId(ThreadHandle), kind,
                                             reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3 });
     const bool queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
     if(!queued)
@@ -94,9 +135,14 @@ bool EmuQueueGuestApc(HANDLE ThreadHandle, PVOID ApcRoutine,
     return queued;
 }
 
+bool EmuQueueGuestApc(HANDLE thread, PVOID routine, PVOID first, PVOID second, PVOID third)
+{
+    return QueueApc(ApcKind::User, thread, routine, first, second, third);
+}
+
 void EmuQueueIoCompletion(PVOID routine, PVOID context, PVOID statusBlock)
 {
-    if(!EmuQueueGuestApc(GetCurrentThread(), routine, context, statusBlock, nullptr))
+    if(!QueueApc(ApcKind::IoCompletion, GetCurrentThread(), routine, context, statusBlock, nullptr))
     {
         EmuWarning("Could not queue file completion APC");
     }
@@ -104,21 +150,6 @@ void EmuQueueIoCompletion(PVOID routine, PVOID context, PVOID statusBlock)
 
 // * 0x00E8 - NtUserIoApcDispatcher
 // ******************************************************************
-// On the Xbox an IO completion routine runs as a KERNEL apc at APC_LEVEL,
-// which blocks delivery of further apcs until it returns. The host models it
-// as a USER apc, and those nest: if the completion routine below enters an
-// alertable wait, the next queued apc is delivered inside it, recursively --
-// NFS Underground chained ~28k deliveries this way and died of stack
-// exhaustion. Track the per-thread apc depth; the dispatcher-wait polls go
-// non-alertable while it is nonzero, which serializes delivery exactly like
-// APC_LEVEL does.
-static thread_local ULONG g_EmuUserApcDepth = 0;
-
-bool EmuCanDeliverIoApc()
-{
-    return g_EmuUserApcDepth == 0;
-}
-
 XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
     PVOID ApcContext,
     PIO_STATUS_BLOCK IoStatusBlock,
@@ -170,7 +201,7 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
         dwBytes = (ULONG)IoStatusBlock->Information;
     }
 
-    g_EmuUserApcDepth++;
+    const IoCompletionScope completion;
 
     EmuSwapFS(); // Xbox FS
 
@@ -191,8 +222,6 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
         }
 
     EmuSwapFS(); // Win2k/XP FS
-
-    g_EmuUserApcDepth--;
 
 #ifdef _DEBUG_TRACE
     printf("EmuKrnl (0x%X): NtUserIoApcDispatcher Completed\n", GetCurrentThreadId());

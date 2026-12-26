@@ -10,4 +10,5 @@ CHK scatter.short PASS
 CHK scatter.completion PASS
 CHK scatter.fs PASS
 CHK gather.raw_apc PASS
-#result fileio_segments verdict=PASS checks=10 fail=0
+CHK gather.serial_apcs PASS
+#result fileio_segments verdict=PASS checks=11 fail=0
