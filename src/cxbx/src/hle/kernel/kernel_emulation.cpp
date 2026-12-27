@@ -241,7 +241,6 @@ static constexpr NTSTATUS EmuStatusObjectNameNotFound = static_cast<NTSTATUS>(ST
 static const NTSTATUS EmuStatusInvalidParameter = (NTSTATUS)0xC000000D;
 static const NTSTATUS EmuStatusInvalidDeviceRequest = (NTSTATUS)0xC0000010;
 static const NTSTATUS EmuStatusObjectPathNotFound = (NTSTATUS)0xC000003A;
-static const NTSTATUS EmuStatusSuspendCountExceeded = (NTSTATUS)0xC000004A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
 static constexpr NTSTATUS EmuStatusIoDeviceError = static_cast<NTSTATUS>(0xC0000185u);
@@ -4403,84 +4402,6 @@ extern "C" BOOLEAN NTAPI EmuKeRemoveQueueDpc(xboxkrnl::PKDPC dpc)
     return removed;
 }
 
-extern "C" ULONG NTAPI EmuKeResumeThread(xboxkrnl::PKTHREAD Thread)
-{
-    EmuSwapFS();
-    ULONG previous = 0;
-    if(HANDLE handle = EmuReferencedThreadHandle(Thread))
-    {
-        const std::lock_guard lock(g_EmuThreads.mutex);
-        auto& state = EmuThreadSuspendStateForHandleLocked(handle);
-        previous = state.LogicalCount;
-        EmuResumeThreadState(handle, state);
-        EmuTraceSuspendLocked("Ke-resume", cxbx::platform::NativeThread{ handle }.Id(), state);
-    }
-    EmuSwapFS();
-    return previous;
-}
-
-// KeAlertResumeThread shares the resume path until waits support alerts.
-extern "C" ULONG NTAPI EmuKeAlertResumeThread(xboxkrnl::PKTHREAD Thread)
-{
-    return EmuKeResumeThread(Thread);
-}
-
-// 0x005D - KeAlertThread: mark a thread alerted for the given mode. Our waits are
-// not alert-driven, so report "was not previously alerted".
-extern "C" BOOLEAN NTAPI EmuKeAlertThread(xboxkrnl::PKTHREAD Thread, UCHAR AlertMode)
-{
-    return FALSE;
-}
-
-// 0x005E - KeBoostPriorityThread: a transient scheduler priority boost. The host
-// scheduler owns thread priorities here, so this is advisory only.
-extern "C" VOID NTAPI EmuKeBoostPriorityThread(xboxkrnl::PKTHREAD Thread, LONG Increment)
-{
-}
-
-extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    const HANDLE handle = EmuReferencedThreadHandle(Thread);
-    if(!handle)
-    {
-        EmuSwapFS(); // Xbox FS
-        return 0;
-    }
-
-    std::unique_lock<std::mutex> Lock(
-        g_EmuThreads.mutex);
-    EmuThreadSuspendState& SuspendState =
-        EmuThreadSuspendStateForHandleLocked(handle);
-    const ULONG PreviousCount = SuspendState.LogicalCount;
-    if(PreviousCount >= 0x7F)
-    {
-        Lock.unlock();
-        EmuSwapFS(); // Xbox FS
-        cxbx::platform::RaiseGuestStatus(EmuStatusSuspendCountExceeded, __builtin_frame_address(0));
-        return PreviousCount;
-    }
-
-    const DWORD ThreadId = cxbx::platform::NativeThread{ handle }.Id();
-    if(ThreadId == GetCurrentThreadId())
-    {
-        EmuTraceSuspendLocked("Ke-self<", ThreadId, SuspendState);
-        SuspendState.SuspendSelf(Lock);
-        EmuTraceSuspendLocked("Ke-self>", ThreadId, SuspendState);
-    }
-    else
-    {
-        EmuSuspendOtherThread(handle, SuspendState);
-        EmuTraceSuspendLocked("Ke-susp", ThreadId, SuspendState);
-    }
-    Lock.unlock();
-
-    EmuSwapFS(); // Xbox FS
-
-    return PreviousCount;
-}
-
 // ******************************************************************
 // * 0x0091 - KeSetEvent
 // ******************************************************************
@@ -8623,113 +8544,6 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
 
     if(ret != STATUS_SUCCESS)
         printf("EmuKrnl (0x%X): NtReleaseSemaphore failed with status 0x%.8lX.\n", cxbx::trace::HostThreadId(), (uint32)ret);
-
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
-}
-
-// ******************************************************************
-// * 0x00E0 - NtResumeThread
-// ******************************************************************
-XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
-    IN HANDLE ThreadHandle,
-    OUT PULONG PreviousSuspendCount)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        printf("EmuKrnl (0x%X): NtResumeThread\n"
-               "(\n"
-               "   ThreadHandle         : 0x%p\n"
-               "   PreviousSuspendCount : 0x%p\n"
-               ");\n",
-               cxbx::trace::HostThreadId(), ThreadHandle, PreviousSuspendCount);
-    }
-#endif
-
-    NTSTATUS ret = STATUS_SUCCESS;
-    if(!EmuIsValidHostThread(ThreadHandle))
-    {
-        ret = EmuStatusInvalidHandle;
-    }
-    else
-    {
-        const std::lock_guard<std::mutex> Lock(
-            g_EmuThreads.mutex);
-        EmuThreadSuspendState& SuspendState =
-            EmuThreadSuspendStateForHandleLocked(ThreadHandle);
-        const ULONG PreviousCount = SuspendState.LogicalCount;
-
-        if(!EmuResumeThreadState(ThreadHandle, SuspendState))
-        {
-            ret = EmuStatusInvalidHandle;
-        }
-        EmuTraceSuspendLocked("Nt-resume", cxbx::platform::NativeThread{ ThreadHandle }.Id(),
-                              SuspendState);
-
-        if(PreviousSuspendCount != NULL)
-        {
-            *PreviousSuspendCount = PreviousCount;
-        }
-    }
-
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
-}
-
-// ******************************************************************
-// * 0x00E7 - NtSuspendThread
-// ******************************************************************
-extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
-    IN HANDLE ThreadHandle,
-    OUT PULONG PreviousSuspendCount)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    NTSTATUS ret = STATUS_SUCCESS;
-    if(!EmuIsValidHostThread(ThreadHandle))
-    {
-        ret = EmuStatusInvalidHandle;
-    }
-    else
-    {
-        std::unique_lock<std::mutex> Lock(
-            g_EmuThreads.mutex);
-        EmuThreadSuspendState& SuspendState =
-            EmuThreadSuspendStateForHandleLocked(ThreadHandle);
-        const ULONG PreviousCount = SuspendState.LogicalCount;
-
-        if(PreviousSuspendCount != NULL)
-        {
-            *PreviousSuspendCount = PreviousCount;
-        }
-
-        if(SuspendState.LogicalCount >= 0x7F)
-        {
-            ret = EmuStatusSuspendCountExceeded;
-        }
-        else
-        {
-            const DWORD ThreadId = cxbx::platform::NativeThread{ ThreadHandle }.Id();
-            if(ThreadId == GetCurrentThreadId())
-            {
-                EmuTraceSuspendLocked("Nt-self<", ThreadId, SuspendState);
-                SuspendState.SuspendSelf(Lock);
-                EmuTraceSuspendLocked("Nt-self>", ThreadId, SuspendState);
-            }
-            else
-            {
-                EmuSuspendOtherThread(ThreadHandle, SuspendState);
-                EmuTraceSuspendLocked("Nt-susp", ThreadId, SuspendState);
-            }
-        }
-    }
 
     EmuSwapFS(); // Xbox FS
 
