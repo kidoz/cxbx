@@ -26,6 +26,7 @@ from draw_inspector import DRAW
 
 type Row = dict[str, Any]
 KERNEL = "src/cxbx/src/hle/kernel/kernel_emulation.cpp"
+DISPATCHER = "src/cxbx/src/hle/kernel/dispatcher_wait.cpp"
 D3D = "src/cxbx/src/hle/d3d8/d3d8_emulation.cpp"
 RUNTIME = "src/cxbx/src/hle/runtime/emulation_runtime.cpp"
 AUDIO = "src/cxbx/src/hle/audio/dsound_emulation.cpp"
@@ -284,7 +285,7 @@ def diagnose(
         note(
             "wait without observed return",
             trace["open_waits"],
-            KERNEL,
+            DISPATCHER,
             "Inspect wait objects and the signaling thread. A stopped capture can split a wait.",
         )
     sync = trace.get("sync", {})
@@ -361,7 +362,7 @@ def diagnose(
             "first audio_starved",
             "wait fallback",
         ):
-            source = D3D if "HRESULT" in label else KERNEL if "wait" in label else AUDIO
+            source = D3D if "HRESULT" in label else DISPATCHER if "wait" in label else AUDIO
             note(label, row, source, "Inspect the surrounding events and the affected thread.")
     draws = log.get("nv2a_draws_per_frame", {})
     crcs = log.get("nv2a_crc", [])

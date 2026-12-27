@@ -629,6 +629,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/thread_suspend.cpp',
   'src/hle/kernel/thread_scheduling.cpp',
   'src/hle/kernel/deferred_calls.cpp',
+  'src/hle/kernel/dispatcher_wait.cpp',
   'src/hle/kernel/thread_state.cpp',
   'src/platform/win32/image_alias.cpp',
   'src/platform/win32/native_timer.cpp',

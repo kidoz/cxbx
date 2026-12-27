@@ -4,6 +4,7 @@
 
 #include "guest_clock.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -52,6 +53,7 @@ class GuestDispatcher
         WaitMode mode = WaitMode::Any;
         Deadline deadline;
         const std::stop_token& stop;
+        const std::atomic_bool* suspended;
         int result = WaitTimedOut;
         Request* next = nullptr;
     };
@@ -102,12 +104,12 @@ class GuestDispatcher
     // Only the Windows adapter needs periodic service for IO APCs and direct
     // guest writes. Never hold the dispatcher lock across a guest callback.
     int Wait(Objects objects, WaitMode mode, Deadline deadline, void (*service)() = nullptr,
-             std::stop_token stop = {})
+             std::stop_token stop = {}, const std::atomic_bool* suspended = nullptr)
     {
         if(objects.empty() || objects.size() > 64)
             return WaitCancelled;
         std::unique_lock lock(mutex);
-        Request request{ objects, mode, deadline, stop };
+        Request request{ objects, mode, deadline, stop, suspended };
         for(;;)
         {
             if(stop.stop_requested())
@@ -174,6 +176,10 @@ class GuestDispatcher
 
     static bool TryComplete(Request& request)
     {
+        if(request.suspended && request.suspended->load())
+        {
+            return false;
+        }
         const auto objects = request.objects;
         for(std::size_t i = 0; i < objects.size(); ++i)
         {

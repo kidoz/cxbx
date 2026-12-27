@@ -17,6 +17,7 @@ namespace xboxkrnl
 #include "win32/native_thread.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
+#include "thread_suspend.h"
 
 // On the Xbox an IO completion routine runs as a KERNEL apc at APC_LEVEL,
 // which blocks delivery of further apcs until it returns. The host models it
@@ -89,6 +90,7 @@ static void CALLBACK EmuDispatchGuestApc(::ULONG_PTR key)
         apc = found->second;
         EmuPendingApcs().erase(found);
     }
+    EmuEnterGuestApc();
     // The exported dispatcher is a host thunk. It switches FS only around
     // the title's completion routine and tracks nested alertable waits.
     if(apc.routine == reinterpret_cast<GuestApcRoutine>(&xboxkrnl::NtUserIoApcDispatcher))

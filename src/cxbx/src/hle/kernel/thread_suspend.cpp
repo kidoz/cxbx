@@ -6,6 +6,7 @@
 #include "host_pages.h"
 #include "../runtime/runtime_options.h"
 #include "guest_memory_range.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 
@@ -66,18 +67,27 @@ void EmuSuspendOtherThread(HANDLE thread, EmuThreadSuspendState& state)
 {
     const auto suspend = [&]
     {
-        if(state.Wait != WaitState::Idle)
+        // WaitAny withdraws the waiter. WaitAll must leave every operand
+        // untouched, so close its extra manual-reset gate instead.
+        if(state.Wait == WaitState::WaitingAll)
         {
-            if(state.Wait == WaitState::Waiting)
-            {
-                NativeSync{ state.WaitInterrupt.get() }.Set();
-                state.Wait = WaitState::Interrupted;
-            }
+            NativeSync{ state.WaitEvent.get() }.Clear();
+            return false;
+        }
+        if(state.Wait == WaitState::WaitingAny)
+        {
+            NativeSync{ state.WaitEvent.get() }.Set();
+            state.Wait = WaitState::Interrupted;
+            return false;
+        }
+        if(state.Wait == WaitState::Interrupted)
+        {
             return false;
         }
         return EmuSuspendThreadAtGuestBoundary(thread);
     };
     state.SuspendOther(suspend);
+    state.DispatcherSuspended = true;
 }
 
 // Equal-priority guest threads share one processor. Let the resumer finish
@@ -99,6 +109,14 @@ bool EmuResumeThreadState(HANDLE thread, EmuThreadSuspendState& state)
     const bool last = state.LogicalCount == 1;
     const bool resumed = state.Resume([thread]
                                       { return cxbx::platform::NativeThread{ thread }.Resume(); });
+    if(resumed && last)
+    {
+        state.DispatcherSuspended = false;
+        if(state.Wait == WaitState::WaitingAll)
+        {
+            NativeSync{ state.WaitEvent.get() }.Set();
+        }
+    }
     if(resumed && last && state.LiveGuest && !cxbx::runtime::Current().logicalSuspend)
     {
         const auto id = cxbx::platform::NativeThread::CurrentId();
@@ -129,13 +147,54 @@ void EmuWaitForGuestResume()
     }
 }
 
-NTSTATUS EmuWaitForThreadObject(HANDLE object, bool alertable, void* timeout)
+// The owner keeps its registry entry alive across waits. The dispatcher
+// can inspect this flag on a signaling thread without taking a second lock.
+const std::atomic_bool* EmuDispatcherSuspension()
 {
     const auto id = cxbx::platform::NativeThread::CurrentId();
-    if(alertable || EmuKeGetCurrentIrql() || cxbx::runtime::Current().logicalSuspend ||
-       EmuGetThreadKernelApcDisable(id))
+    if(EmuKeGetCurrentIrql() || cxbx::runtime::Current().logicalSuspend || EmuGetThreadKernelApcDisable(id))
     {
-        return NativeSync{ object }.Wait(alertable, timeout);
+        return nullptr;
+    }
+    const std::lock_guard lock(g_EmuThreads.mutex);
+    const auto* state = g_EmuThreads.FindLocked(id);
+    return state && state->LiveGuest ? &state->DispatcherSuspended : nullptr;
+}
+
+static void FinishWaitLocked(EmuThreadSuspendState& state)
+{
+    if(state.Wait == WaitState::Interrupted || state.Wait == WaitState::WaitingAll)
+    {
+        NativeSync{ state.WaitEvent.get() }.Clear();
+    }
+    state.Wait = WaitState::Idle;
+}
+
+void EmuEnterGuestApc()
+{
+    // NT has removed the outer wait before calling us. A guest callback
+    // may perform another wait using the same thread's private event.
+    {
+        const std::lock_guard lock(g_EmuThreads.mutex);
+        if(auto* state = g_EmuThreads.FindLocked(cxbx::platform::NativeThread::CurrentId()))
+        {
+            FinishWaitLocked(*state);
+        }
+    }
+    EmuWaitForGuestResume();
+}
+
+NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool alertable, void* timeout)
+{
+    const auto direct = [&]
+    {
+        return count == 1 ? NativeSync{ objects[0] }.Wait(alertable, timeout)
+                          : NativeSync::WaitMultiple(objects, count, all, alertable, timeout);
+    };
+    const auto id = cxbx::platform::NativeThread::CurrentId();
+    if(EmuKeGetCurrentIrql() || cxbx::runtime::Current().logicalSuspend || EmuGetThreadKernelApcDisable(id))
+    {
+        return direct();
     }
 
     std::int64_t interval{};
@@ -148,44 +207,60 @@ NTSTATUS EmuWaitForThreadObject(HANDLE object, bool alertable, void* timeout)
     if(!state || !state->LiveGuest)
     {
         lock.unlock();
-        return NativeSync{ object }.Wait(alertable, timeout);
+        return direct();
     }
     state->WaitUntilResumed(lock);
-    if(!state->WaitInterrupt)
+    // Never split an atomic wait set or truncate a full 64-object request.
+    if(count >= MAXIMUM_WAIT_OBJECTS)
     {
-        state->WaitInterrupt = { NativeSync::Event(true, false).handle, [](void* handle)
-                                 { NativeSync{ handle }.Close(); } };
-        if(!state->WaitInterrupt)
+        lock.unlock();
+        return direct();
+    }
+    if(!state->WaitEvent)
+    {
+        state->WaitEvent = { NativeSync::Event(true, false).handle, [](void* handle)
+                             { NativeSync{ handle }.Close(); } };
+        if(!state->WaitEvent)
         {
             lock.unlock();
-            return NativeSync{ object }.Wait(alertable, timeout);
+            return direct();
         }
     }
-    // Withdraw the waiter on suspension so an auto-reset event remains
-    // pending for runnable threads. Prefer the interrupt if both are set.
-    HANDLE handles[]{ state->WaitInterrupt.get(), object };
+    HANDLE handles[MAXIMUM_WAIT_OBJECTS];
+    if(all)
+    {
+        std::copy_n(objects, count, handles);
+        handles[count] = state->WaitEvent.get();
+        NativeSync{ handles[count] }.Set();
+        state->Wait = WaitState::WaitingAll;
+        lock.unlock();
+        const auto result = NativeSync::WaitMultiple(handles, count + 1, true, alertable, timeout ? &interval : nullptr);
+        lock.lock();
+        FinishWaitLocked(*state);
+        return result;
+    }
+
+    // Prefer suspension over a simultaneously signaled synchronization
+    // object. Only object and abandoned indices shift, never APC statuses.
+    handles[0] = state->WaitEvent.get();
+    std::copy_n(objects, count, handles + 1);
     using Clock = std::chrono::steady_clock;
     const auto start = interval < 0 ? Clock::now() : Clock::time_point{};
     auto remaining = interval;
     for(;;)
     {
-        state->Wait = WaitState::Waiting;
+        state->Wait = WaitState::WaitingAny;
         lock.unlock();
-        const auto result = NativeSync::WaitMultiple(handles, 2, false, false, timeout ? &remaining : nullptr);
+        const auto result = NativeSync::WaitMultiple(handles, count + 1, false, alertable, timeout ? &remaining : nullptr);
         lock.lock();
-        // Clear under the registry lock even if the object won the race
-        // and another thread already resumed us.
-        if(state->Wait == WaitState::Interrupted)
-        {
-            NativeSync{ handles[0] }.Clear();
-        }
-        state->Wait = WaitState::Idle;
+        FinishWaitLocked(*state);
         if(result != WAIT_OBJECT_0)
         {
-            return result == WAIT_OBJECT_0 + 1 || result == WAIT_ABANDONED_0 + 1 ? result - 1 : result;
+            const auto code = static_cast<ULONG>(result);
+            const bool indexed = code <= count || (code > WAIT_ABANDONED_0 && code <= WAIT_ABANDONED_0 + count);
+            return indexed ? result - 1 : result;
         }
         state->WaitUntilResumed(lock);
-        // A restarted relative wait keeps the original deadline.
         if(interval < 0)
         {
             using Tick = std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;

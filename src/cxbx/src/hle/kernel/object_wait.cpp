@@ -167,7 +167,7 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
         {
             const auto wait = [&](HANDLE* pins)
             {
-                return NativeSync::WaitMultiple(pins, Count, WaitType == 0, Alertable && EmuCanDeliverIoApc(), Timeout);
+                return EmuWaitForThreadObjects(pins, Count, WaitType == 0, Alertable && EmuCanDeliverIoApc(), Timeout);
             };
             Status = WithWaitHandles<MAXIMUM_WAIT_OBJECTS>(Handles, Count, trace, stage, wait);
         }
@@ -204,7 +204,7 @@ static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID 
     // see NtUserIoApcDispatcher).
     const auto wait = [&](HANDLE* pins)
     {
-        return EmuWaitForThreadObject(pins[0], Alertable && EmuCanDeliverIoApc(), Timeout);
+        return EmuWaitForThreadObjects(pins, 1, false, Alertable && EmuCanDeliverIoApc(), Timeout);
     };
     const NTSTATUS ret = WithWaitHandles<1>(&Handle, 1, trace, stage, wait);
     trace.End(stage, ret);

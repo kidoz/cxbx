@@ -115,6 +115,25 @@ bool TestContention()
     return woke && !event.SignalState && !semaphore.SignalState;
 }
 
+bool TestSuspendedWait()
+{
+    GuestDispatcher<Header> dispatcher;
+    Header first{ 1, 1 }, second{ 1, 1 };
+    Header* objects[]{ &first, &second };
+    std::atomic_bool suspended = true;
+    for(const auto mode : { WaitMode::Any, WaitMode::All })
+    {
+        if(dispatcher.Wait(objects, mode, Deadline{}, nullptr, {}, &suspended) != WaitTimedOut ||
+           !first.SignalState || !second.SignalState)
+        {
+            return false;
+        }
+    }
+    suspended = false;
+    return dispatcher.Wait(objects, WaitMode::All, Deadline{}, nullptr, {}, &suspended) == 0 &&
+           !first.SignalState && !second.SignalState;
+}
+
 bool TestReentry()
 {
     // An I/O callback can satisfy the outer wait while running a nested wait.
@@ -164,6 +183,10 @@ try
         return 3;
     if(!TestReentry())
         return 4;
+    if(!TestSuspendedWait())
+    {
+        return 6;
+    }
     return TestCriticalSections() ? 0 : 5;
 }
 catch(const std::exception& error)

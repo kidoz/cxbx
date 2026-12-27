@@ -11,7 +11,15 @@ enum
     iterations = 256,
     workers = 3
 };
-static HANDLE ready, start, trigger;
+static HANDLE ready, start, trigger, companion;
+enum WaitTest
+{
+    Single,
+    Alertable,
+    Any,
+    All
+};
+static enum WaitTest wait_test;
 static PVOID held;
 static volatile LONG resumed, finished;
 
@@ -56,21 +64,37 @@ static int resume_each(HANDLE thread)
     return wait_for(thread) && resumed == cycles;
 }
 
+static int wait_for_signal(void)
+{
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -30000000;
+    if(wait_test == Single || wait_test == Alertable)
+    {
+        return !NtWaitForSingleObject(trigger, wait_test == Alertable, &timeout);
+    }
+    HANDLE pair[] = { companion, trigger };
+    const NTSTATUS result = NtWaitForMultipleObjectsEx(
+        2, pair, wait_test == Any ? WaitAny : WaitAll, KernelMode, TRUE, &timeout);
+    return result == (wait_test == Any ? 1 : 0);
+}
+
 static void NTAPI wait_for_trigger(PKSTART_ROUTINE routine, PVOID context)
 {
-    if(!NtSetEvent(ready, NULL) && wait_for(trigger))
+    if(!NtSetEvent(ready, NULL) && wait_for_signal())
     {
         NtSetEvent(ready, NULL);
     }
     PsTerminateSystemThread(0);
 }
 
-static int suspend_waiter(void)
+static int suspend_waiter(enum WaitTest test)
 {
+    wait_test = test;
     HANDLE waiter = NULL;
     ULONG previous = 0;
     LARGE_INTEGER poll = { 0 };
-    if(NtCreateEvent(&trigger, NULL, SynchronizationEvent, FALSE) ||
+    if(NtCreateEvent(&companion, NULL, NotificationEvent, test == All) ||
+       NtCreateEvent(&trigger, NULL, SynchronizationEvent, FALSE) ||
        PsCreateSystemThreadEx(&waiter, 0, 65536, 0, NULL, NULL, NULL, FALSE, FALSE, wait_for_trigger) ||
        !wait_for(ready) || NtSuspendThread(waiter, &previous) || previous != 0 ||
        NtSuspendThread(waiter, &previous) || previous != 1)
@@ -88,7 +112,34 @@ static int suspend_waiter(void)
         }
     }
     return !NtSetEvent(trigger, NULL) && wait_for(ready) && wait_for(waiter) &&
-           !NtClose(waiter) && !NtClose(trigger);
+           !NtClose(waiter) && !NtClose(trigger) && !NtClose(companion);
+}
+
+static volatile NTSTATUS nested_status;
+
+static VOID NTAPI poll_in_apc(PVOID first, PVOID second, PVOID third)
+{
+    LARGE_INTEGER poll = { 0 };
+    nested_status = NtWaitForSingleObject(ready, FALSE, &poll);
+}
+
+static int alertable_wait(WAIT_TYPE type)
+{
+    HANDLE current = NULL;
+    if(NtDuplicateObject((HANDLE)(intptr_t)-2, &current, 0))
+    {
+        return 0;
+    }
+    // The APC enters a nested wait before the outer wait returns. Neither
+    // the private event nor its index may leak into the guest result.
+    HANDLE pair[] = { current, ready };
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -10000000;
+    nested_status = 0;
+    const int ok = !NtQueueApcThread(current, poll_in_apc, NULL, NULL, NULL) &&
+                   NtWaitForMultipleObjectsEx(2, pair, type, KernelMode, TRUE, &timeout) == 0xC0 &&
+                   nested_status == 0x102;
+    return !NtClose(current) && ok;
 }
 
 static int exercise_aliases(void)
@@ -135,12 +186,18 @@ int main(void)
     if(!ok)
         return xt_end();
     NtClose(alias);
-    ok = suspend_waiter();
-    xt_check_bool("suspend.waiter", 1, ok);
-    if(!ok)
+    const char* names[] = { "suspend.waiter", "suspend.alertable", "suspend.any", "suspend.all" };
+    for(enum WaitTest test = Single; test <= All; ++test)
     {
-        return xt_end();
+        ok = suspend_waiter(test);
+        xt_check_bool(names[test], 1, ok);
+        if(!ok)
+        {
+            return xt_end();
+        }
     }
+    xt_check_bool("apc.any", 1, alertable_wait(WaitAny));
+    xt_check_bool("apc.all", 1, alertable_wait(WaitAll));
     NtClose(ready);
 
     HANDLE event = NULL, threads[workers] = { 0 };

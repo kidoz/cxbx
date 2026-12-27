@@ -49,6 +49,18 @@ class DiagnosisTests(unittest.TestCase):
                 any("overlay updates" in f["kind"] for f in result["findings"]), expected
             )
 
+    def test_dispatcher_findings_point_to_wait_implementation(self) -> None:
+        run = self.report("ready\n")
+        (self.root / "events.evt").touch()
+        data = dict(
+            status="ok", rows=[], counts={}, open_waits=[1], highlights={"wait fallback": {}}
+        )
+        with patch.object(diagnose.trace_report, "report", return_value=data):
+            result = diagnose.diagnose(self.root, run)
+        sources = {f["kind"]: f["source"] for f in result["findings"]}
+        for kind in ("wait without observed return", "wait fallback"):
+            self.assertEqual(sources[kind], "src/cxbx/src/hle/kernel/dispatcher_wait.cpp")
+
     def test_file_handles_short_read_and_pending(self) -> None:
         self.report(
             'FIO| open handle=1 path="a b" status=0\n'

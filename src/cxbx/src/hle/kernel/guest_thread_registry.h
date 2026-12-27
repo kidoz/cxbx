@@ -3,6 +3,7 @@
 
 #include "thread_suspension.h"
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -21,11 +22,13 @@ struct GuestThreadState : ThreadSuspension
     enum class WaitState
     {
         Idle,
-        Waiting,
+        WaitingAny,
+        WaitingAll,
         Interrupted
     };
+    std::atomic_bool DispatcherSuspended{};
     WaitState Wait = WaitState::Idle;
-    std::unique_ptr<void, void (*)(void*)> WaitInterrupt{ nullptr, nullptr };
+    std::unique_ptr<void, void (*)(void*)> WaitEvent{ nullptr, nullptr };
 };
 
 // The host adapter resolves handle aliases to the same ID. Hold mutex across
