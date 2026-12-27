@@ -1073,7 +1073,10 @@ frames being replaced before display, even if GPU work stays constant.
   64 draws and one submission. The final pixel must match the last update.
   The reported values are per-run frame medians in microseconds. Fence wait
   includes swapchain synchronization and can reflect display pacing.
-  The reported GPU time comes from completed timestamp queries.
+  The reported GPU time comes from completed timestamp queries. Compare
+  `frame_draw_us` to assess CPU draw recording costs. Profiling waits for
+  completion within the frame. Use a separate unprofiled title run to
+  assess overlap between guest execution and presentation.
 
 A failed pixel check, missing timing data or unexpected counters stop the
 run. The script leaves timing thresholds to the caller. Use a matching title

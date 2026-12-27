@@ -61,6 +61,7 @@ failures. Count the group verdicts and `ERROR(line` diagnostics separately.
 
 The native handoff approximates single-processor scheduling. After a final
 resume, a parked peer of equal or lower base priority can wait until the
-caller yields, waits or exits, bounded by one millisecond. Alertable waits
-and multiple-object waits still use the host wait directly and check for
-suspension on return.
+caller yields, waits or exits, bounded by one millisecond. The follow-up
+[wait changes](../../explanation/wait-tracing.md#interpreting-a-suspended-wait)
+extend suspension to alertable and multiple-object waits. The concurrency
+probe exercises single, alertable, WaitAny and WaitAll cases.

@@ -90,6 +90,25 @@ other waiters and intervening resets can all change the outcome. A zero
 timeout is a poll. An open wait at a forced stop is insufficient evidence
 of deadlock.
 
+## Interpreting a suspended wait
+
+[Ke dispatcher waits](../../src/cxbx/src/hle/kernel/dispatcher_wait.cpp)
+skip suspended workers when choosing who consumes a signal. For NT waits
+the [suspension adapter](../../src/cxbx/src/hle/kernel/thread_suspend.cpp)
+adds a private event to the host wait set. WaitAny uses the event to
+interrupt the wait. On resume the worker retries with the original
+deadline. WaitAll requires the event to be signaled along with the entire
+guest set, so a partially resumed worker cannot consume any operands.
+Guest indices, abandoned results and APC statuses retain their NT values.
+A guest APC can start its own wait after the interrupted wait releases
+its registration.
+
+The trace shows only the guest operands. At the 64-object host limit
+there is no spare slot. Those requests and atomic signal-and-wait calls
+use a direct host wait and can consume signals before the suspension check
+on return. Raised IRQL, critical regions and logical-only suspension
+profiles also bypass the private event.
+
 ## How correlation works
 
 Each [NT call](../../src/cxbx/src/hle/kernel/sync_trace.h) has an entry,

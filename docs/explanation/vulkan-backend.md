@@ -225,11 +225,22 @@ Resizing the window leaves the guest render target and readback dimensions
 unchanged. Presentation is windowed. The fullscreen setting is ignored.
 
 For a paced `Swap`, the renderer submits the final batch before waiting
-for the 60 Hz deadline. The GPU can execute during this interval. A fence
-confirms completion before the renderer reuses the command buffer, descriptors
-or staging memory and queues the presentation. Intermediate batches and
-readbacks wait for completion immediately. If no batch reaches the queue,
-the caller still observes the pacing deadline.
+for the 60 Hz deadline. A semaphore for the acquired image lets the
+presenter queue display while the GPU finishes the copy. The guest can
+continue until the next renderer call that takes the batch lock or the
+next swapchain acquisition. That call waits for the outstanding fence
+before reusing the command buffer, descriptors, staging memory or acquire
+semaphore. The renderer keeps at most one submitted batch outstanding.
+Intermediate batches, readbacks, draw tracing and frame profiling still
+wait immediately. The profiler measures completed submissions, so its
+wait time includes synchronization that ordinary play can overlap.
+
+The renderer reuses a descriptor set for consecutive draws with the same
+image views, layouts, samplers and uniform buffer range. Each draw binds
+its own dynamic offset. Changes consume a fresh slot in the batch. After
+the fence signals, allocated slots can be rewritten for the next batch.
+The first use always rewrites a slot, even if a destroyed image view's
+numeric handle has been recycled.
 
 The presenter defaults to FIFO. Set `CXBX_VK_MAILBOX=1` to request mailbox
 on surfaces that advertise it. The presenter requests three images for
@@ -278,7 +289,7 @@ omitting the duplicate draw. A pixel difference, a different pass or
 active GPU capture keeps the normal draw path.
 
 For raw scanout, a fence marks completion of the upload command buffer.
-The presenter waits for that fence before reusing staging memory. Each
+The next presentation waits for that fence before reusing staging memory. Each
 swapchain image has its own presentation semaphore, reused only after
 reacquiring the image. Swapchain teardown still waits for the device.
 See [Vulkan semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html).
