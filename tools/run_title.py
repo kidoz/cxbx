@@ -1297,7 +1297,6 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
                 counters = process_profile.snapshot(guest)
             except OSError as exc:
                 counters = {"error": str(exc)}
-        end_tick = present_progress.tick_ms() if args.present else None
         missed_deadline = args.sample_timeout and not stopped_on_visible and p.poll() is None
         if missed_deadline and not threads:
             threads = sample_hang(outdir, p.pid, guest, guest_image, "deadline")
@@ -1307,6 +1306,10 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             print(f"Stopping launcher {p.pid} and its guest job...")
             p.kill()
             p.wait(timeout=5)
+
+    # A final progress report can arrive during sampling or launcher shutdown.
+    # Take the end of the observation window after the job has been stopped.
+    end_tick = present_progress.tick_ms() if args.present else None
 
     audio: dict[str, Any] = {"recorded": False, "error": audio_error}
     if recorder is not None:
