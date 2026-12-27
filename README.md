@@ -177,7 +177,8 @@ The Windows emulator continues to use XInput.
 Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
 On x86-64 Linux, GNU binutils and Python 3 build and run the included
 [self-checking XBEs](tests/portable). They cover storage, scanout, thread
-startup, TLS, exceptions, clocks, memory mappings and device transfers.
+startup, TLS, exceptions, clocks, memory mappings, device transfers,
+interrupt handlers and warm reboot persistence.
 
 ```sh
 meson setup build-guest -Dportable_guest=enabled
@@ -198,6 +199,19 @@ CXBX_USB_CONNECT=1 CXBX_INPUT_STATE=0x34,42 \
     build-guest/src/cxbx/cxbx-portable build-guest/tests/portable/devices.xbe \
     --data build-guest/title-data --pcm build-guest/samples.raw --repeat
 ```
+
+To compare prebuilt conformance XBEs with the Windows text baselines,
+run the following from the repository root with Python 3.11 or newer.
+
+```sh
+python3 tools/xtest/portable.py build-guest/src/cxbx/cxbx-portable \
+    smoke fileio fileio_directory kernel_thread kernel_wait_multiple gfx
+```
+
+Omit the probe names to check every built XBE. The command returns a
+nonzero status for unsupported probes, missing baselines or differences.
+It uses `--overlay` to redirect guest drive D writes into a temporary
+directory and verifies that the trace matches the debug output.
 
 Use trusted probes and a dedicated data directory. The
 [runner limits](docs/explanation/portability.md#experimental-linux-guest-execution)
