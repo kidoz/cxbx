@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Compare already-built XBEs against Cxbx text goldens on the portable runner."""
+"""Compare already-built XBEs against Cxbx text and framebuffer goldens on the portable runner."""
 
 from __future__ import annotations
 
@@ -10,7 +10,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from xtest import ProbeResult, golden_compare, parse_trace, probe_env, probe_golden_mode
+from xtest import (
+    ProbeResult,
+    compare_bmp_images,
+    golden_compare,
+    parse_trace,
+    probe_env,
+    probe_golden_images,
+    probe_golden_mode,
+)
 
 SUITE = Path(__file__).resolve().parents[2] / "tests" / "suite"
 
@@ -18,9 +26,16 @@ SUITE = Path(__file__).resolve().parents[2] / "tests" / "suite"
 def compare(runner: Path, image: Path) -> str:
     name = image.parents[1].name
     with tempfile.TemporaryDirectory(prefix="cxbx probe ") as data:
+        command: list[str | Path] = [runner, image, "--data", data, "--overlay"]
+        frames = probe_golden_images(SUITE, name)
+        if len(frames) > 1:
+            return "multiple frame captures unsupported"
+        capture = Path(data) / "scanout.bmp"
+        if frames:
+            command.extend(["--capture", capture])
         try:
             run = subprocess.run(
-                [runner, image, "--data", data, "--overlay"],
+                command,
                 env={**os.environ, **probe_env(SUITE, name)},
                 capture_output=True,
                 timeout=12,
@@ -48,7 +63,22 @@ def compare(runner: Path, image: Path) -> str:
         golden_compare(SUITE, "cxbx", result, False, probe_golden_mode(SUITE, name) == "values")
         if result.golden == "NEW":
             return "passed without a text golden"
-        return "" if result.golden == "OK" else result.diff
+        if result.golden != "OK":
+            return result.diff or "text golden mismatch"
+        if frames:
+            frame = frames[0]
+            reference = SUITE / "golden" / "cxbx" / "images" / name / frame["artifact"]
+            if not capture.is_file() or not reference.is_file():
+                return "missing scanout capture or golden"
+            try:
+                ok, reason = compare_bmp_images(
+                    capture, reference, frame["max_channel_delta"], frame["max_diff_fraction"]
+                )
+            except (OSError, ValueError) as error:
+                return f"invalid scanout bitmap {error}"
+            if not ok:
+                return f"scanout mismatch {reason}"
+        return ""
 
 
 def main() -> int:
@@ -74,7 +104,7 @@ def main() -> int:
             if reason:
                 failed += 1
             print(name, reason or "PASS", flush=True)
-    print(f"{len(selection) - failed}/{len(selection)} matching text goldens")
+    print(f"{len(selection) - failed}/{len(selection)} matching goldens")
     return int(failed != 0)
 
 
