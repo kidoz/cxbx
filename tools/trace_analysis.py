@@ -72,6 +72,7 @@ class Lifetimes:
         self.single: dict[int, dict[int, str]] = {}
         self.audio: dict[tuple[int, int], Row] = {}
         self.stream_changes: list[tuple[int, int, bool]] = []
+        self.audio_gaps: list[tuple[int, int, int | None]] = []
         self.stream_overflow = False
         self.totals: Counter[str] = Counter()
         self.notable: dict[str, Row] = {}
@@ -157,16 +158,22 @@ class Lifetimes:
             self.totals["audio_refills_untracked"] += 1
         else:
             pending: dict[int, int] = {}
+            gaps: list[tuple[int, int, int | None]] = []
             for stream, tick, submitted in sorted(self.stream_changes):
                 if not submitted:
                     if stream in pending:
                         self.totals["audio_unpaired_drain"] += 1
+                        gaps.append((pending[stream], stream, None))
                     pending[stream] = tick
                 elif stream in pending:
-                    self.measure("audio_refill", tick - pending.pop(stream))
+                    start = pending.pop(stream)
+                    gaps.append((start, stream, tick - start))
+                    self.measure("audio_refill", tick - start)
                     self.totals["audio_refilled"] += 1
             if pending:
                 self.totals["audio_no_refill_observed"] += len(pending)
+            gaps.extend((tick, stream, None) for stream, tick in pending.items())
+            self.audio_gaps = sorted(gaps, key=lambda gap: gap[:2])[:32]
         if self.waits:
             self.totals["wait_begin_only"] = len(self.waits)
             self.notable["wait without end"] = min(self.waits.values(), key=lambda r: r["tick"])

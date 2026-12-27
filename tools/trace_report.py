@@ -307,6 +307,14 @@ class Scan:
             "snapshot": asdict(self.flight) if self.flight else None,
             "trigger": self.window.details or None,
             "lifetimes": dict(self.lifetimes.totals),
+            "audio_gaps": [
+                {
+                    "stream": stream,
+                    "drain_tick": str(tick),
+                    "refill_us": self.us(gap) if gap is not None else None,
+                }
+                for tick, stream, gap in self.lifetimes.audio_gaps
+            ],
             "durations_us": {
                 name: dict(
                     count=stats["count"],
@@ -662,6 +670,8 @@ def collect(path: Path, channels: set[str] | None = None, trigger: str | None = 
         k: data[k]
         for k in ("file", "status", "events", "dropped", "counts", "issues", "trigger", "lifetimes")
     }
+    if data["audio_gaps"]:
+        summary["audio_gaps"] = data["audio_gaps"]
     if "audio_refill" in data["durations_us"]:
         summary["audio_refill_us"] = data["durations_us"]["audio_refill"]
     try:

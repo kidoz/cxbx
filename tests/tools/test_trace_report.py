@@ -380,6 +380,13 @@ class TraceTests(unittest.TestCase):
             + event(1, 30, 3, "audio_underrun", 8, 128, 0, 0)
         )
         result = tr.collect(self.path, {"audio"})
+        self.assertEqual(
+            result["audio_gaps"],
+            [
+                {"stream": 7, "drain_tick": "10", "refill_us": 140},
+                {"stream": 8, "drain_tick": "30", "refill_us": None},
+            ],
+        )
         self.assertEqual(result["lifetimes"]["audio_refilled"], 1)
         self.assertEqual(result["lifetimes"]["audio_no_refill_observed"], 1)
         self.assertEqual(result["audio_refill_us"], {"count": 1, "total": 140, "maximum": 140})
