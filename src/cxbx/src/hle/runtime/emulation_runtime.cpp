@@ -70,6 +70,8 @@ namespace xboxkrnl
 #include "physical_map.h"
 #include "x86_memory_operand.h"
 #include "mmio_dispatch.h"
+#include "raster_vertices.h"
+#include "triangle_coverage.h"
 #include "nv2a_push_reader.h"
 #include "runtime_options.h"
 #include "runtime_log.h"
@@ -5184,64 +5186,6 @@ EmuNv2aCollectFixedFunctionAttributes(
     return Result;
 }
 
-struct EmuNv2aRasterVertexStorage
-{
-    std::vector<float> X, Y, Z, W, Fog;
-    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureU;
-    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureV;
-    std::array<std::vector<float>, EmuNv2aTextureStageCount> TextureInverseW;
-    std::vector<ULONG> DiffuseColor, SecondaryColor;
-
-    // Inline arrays can span many packets in a single BEGIN/END. Grow
-    // before lending pointers to the workers and retain the high-water size.
-    void EnsureSize(std::size_t Count)
-    {
-        if(Count <= X.size())
-        {
-            return;
-        }
-        Y.resize(Count);
-        Z.resize(Count);
-        W.resize(Count);
-        Fog.resize(Count);
-        DiffuseColor.resize(Count);
-        SecondaryColor.resize(Count);
-        for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-        {
-            TextureU[Stage].resize(Count);
-            TextureV[Stage].resize(Count);
-            TextureInverseW[Stage].resize(Count);
-        }
-        X.resize(Count);
-    }
-};
-
-static void EmuNv2aCommitRasterVertex(
-    EmuNv2aRasterVertexStorage& Storage,
-    std::size_t Index,
-    const EmuNv2aRasterVertex& Vertex,
-    const EmuNv2aRasterTextureProjection& TextureProjection)
-{
-    Storage.W[Index] = Vertex.Position[3];
-    Storage.Fog[Index] = Vertex.Fog;
-    Storage.X[Index] = Vertex.Position[0];
-    Storage.Y[Index] = Vertex.Position[1];
-    Storage.Z[Index] = Vertex.Position[2];
-    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-    {
-        Storage.TextureU[Stage][Index] =
-            TextureProjection.Stages[Stage].u;
-        Storage.TextureV[Stage][Index] =
-            TextureProjection.Stages[Stage].v;
-        Storage.TextureInverseW[Stage][Index] =
-            TextureProjection
-                .Stages[Stage]
-                .interpolationWeight;
-    }
-    Storage.DiffuseColor[Index] = Vertex.DiffuseColor;
-    Storage.SecondaryColor[Index] = Vertex.SecondaryColor;
-}
-
 // Where the current draw's pixels land: color surface + optional bound depth
 // (zeta) surface and the depth-test state. Populated once per DRAW_ARRAYS.
 struct EmuNv2aRasterTarget
@@ -6293,88 +6237,84 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
         BoundStageCount++;
     }
 
-    for(int Y = MinY; Y < MaxY; Y++)
+    const cxbx::nv2a::TriangleCoverage coverage{
+        MinX, MaxX, MinY, MaxY, { laRow, lbRow, lcRow }, { laStepX, lbStepX, lcStepX }, { laStepY, lbStepY, lcStepY }
+    };
+    // A flat, untextured triangle with no fragment-dependent operations
+    // has one combiner result. Keep tracing on the full accounting path.
+    if(Uniform && !BoundStageCount && !T->SecondaryColor && !T->Depth &&
+       !T->AlphaTest && !T->BlendEnable && !EmuNv2aPixelStatsEnabled() &&
+       MinX >= T->ClipMinX && MinY >= T->ClipMinY && MaxX <= T->ClipMaxX && MaxY <= T->ClipMaxY)
     {
-        float la = (float)laRow;
-        float lb = (float)lbRow;
-        float lc = (float)lcRow;
-        double laAcc = laRow;
-        double lbAcc = lbRow;
-        double lcAcc = lcRow;
-        for(int X = MinX; X < MaxX; X++)
-        {
-            // Barycentric weights of a, b, c (sum to 1 inside the triangle).
-            // Inverted inside test keeps the original continue semantics while
-            // guaranteeing the incremental step runs for every pixel.
-            if(!(la < -1e-4f || lb < -1e-4f || lc < -1e-4f))
+        const auto color = cxbx::nv2a::EvaluateCombiner(T->combiner, false, Ca, 0, {});
+        coverage.ForEachPixel(
+            [T, color](int x, int y, float, float, float)
             {
-                ULONG Color;
-                if(Uniform)
-                {
-                    Color = Ca;
-                }
-                else
-                {
-                    ULONG A = EmuNv2aClampByte(la * Aa + lb * Ab + lc * Ac);
-                    ULONG R = EmuNv2aClampByte(la * Ra + lb * Rb + lc * Rc);
-                    ULONG G = EmuNv2aClampByte(la * Ga + lb * Gb + lc * Gc);
-                    ULONG B = EmuNv2aClampByte(la * Bva + lb * Bvb + lc * Bvc);
-                    Color = (A << 24u) | (R << 16u) | (G << 8u) | B;
-                }
-
-                float U[EmuNv2aTextureStageCount] = {};
-                float V[EmuNv2aTextureStageCount] = {};
-                for(ULONG Bound = 0; Bound < BoundStageCount; ++Bound)
-                {
-                    const ULONG Stage = BoundStage[Bound];
-                    // Perspective-correct texcoords: interpolate u/w, v/w and 1/w.
-                    float iw = la * StageIW0[Bound] + lb * StageIW1[Bound] +
-                               lc * StageIW2[Bound];
-                    float inv = (iw > 1e-9f || iw < -1e-9f) ? (1.0f / iw) : 0.0f;
-                    U[Stage] =
-                        (la * StageU0[Bound] * StageIW0[Bound] +
-                         lb * StageU1[Bound] * StageIW1[Bound] +
-                         lc * StageU2[Bound] * StageIW2[Bound]) *
-                        inv;
-                    V[Stage] =
-                        (la * StageV0[Bound] * StageIW0[Bound] +
-                         lb * StageV1[Bound] * StageIW1[Bound] +
-                         lc * StageV2[Bound] * StageIW2[Bound]) *
-                        inv;
-                }
-                const float z = la * az + lb * bz + lc * cz;
-                if(P8TileFastPath)
-                {
-                    EmuNv2aShadeP8TilePixel(T, X, Y, z, U[0], V[0], Color);
-                }
-                else
-                {
-                    ULONG Secondary = 0;
-                    if(const ULONG* Colors = T->SecondaryColor)
-                    {
-                        for(ULONG Shift = 0; Shift < 32; Shift += 8)
-                        {
-                            const ULONG Value = EmuNv2aClampByte(
-                                la * static_cast<float>((Colors[i0] >> Shift) & 255u) +
-                                lb * static_cast<float>((Colors[i1] >> Shift) & 255u) +
-                                lc * static_cast<float>((Colors[i2] >> Shift) & 255u));
-                            Secondary |= Value << Shift;
-                        }
-                    }
-                    EmuNv2aShadePixel(T, X, Y, z, Color, U, V, Secondary);
-                }
-            }
-            laAcc += laStepX;
-            lbAcc += lbStepX;
-            lcAcc += lcStepX;
-            la = (float)laAcc;
-            lb = (float)lbAcc;
-            lc = (float)lcAcc;
-        }
-        laRow += laStepY;
-        lbRow += lbStepY;
-        lcRow += lcStepY;
+                T->Color[y * T->PitchPx + x] = color;
+                ++T->ShadedPixels;
+            });
+        return;
     }
+
+    coverage.ForEachPixel(
+        [&](int X, int Y, float la, float lb, float lc)
+        {
+            ULONG Color;
+            if(Uniform)
+            {
+                Color = Ca;
+            }
+            else
+            {
+                ULONG A = EmuNv2aClampByte(la * Aa + lb * Ab + lc * Ac);
+                ULONG R = EmuNv2aClampByte(la * Ra + lb * Rb + lc * Rc);
+                ULONG G = EmuNv2aClampByte(la * Ga + lb * Gb + lc * Gc);
+                ULONG B = EmuNv2aClampByte(la * Bva + lb * Bvb + lc * Bvc);
+                Color = (A << 24u) | (R << 16u) | (G << 8u) | B;
+            }
+
+            float U[EmuNv2aTextureStageCount] = {};
+            float V[EmuNv2aTextureStageCount] = {};
+            for(ULONG Bound = 0; Bound < BoundStageCount; ++Bound)
+            {
+                const ULONG Stage = BoundStage[Bound];
+                // Perspective-correct texcoords: interpolate u/w, v/w and 1/w.
+                float iw = la * StageIW0[Bound] + lb * StageIW1[Bound] +
+                           lc * StageIW2[Bound];
+                float inv = (iw > 1e-9f || iw < -1e-9f) ? (1.0f / iw) : 0.0f;
+                U[Stage] =
+                    (la * StageU0[Bound] * StageIW0[Bound] +
+                     lb * StageU1[Bound] * StageIW1[Bound] +
+                     lc * StageU2[Bound] * StageIW2[Bound]) *
+                    inv;
+                V[Stage] =
+                    (la * StageV0[Bound] * StageIW0[Bound] +
+                     lb * StageV1[Bound] * StageIW1[Bound] +
+                     lc * StageV2[Bound] * StageIW2[Bound]) *
+                    inv;
+            }
+            const float z = la * az + lb * bz + lc * cz;
+            if(P8TileFastPath)
+            {
+                EmuNv2aShadeP8TilePixel(T, X, Y, z, U[0], V[0], Color);
+            }
+            else
+            {
+                ULONG Secondary = 0;
+                if(const ULONG* Colors = T->SecondaryColor)
+                {
+                    for(ULONG Shift = 0; Shift < 32; Shift += 8)
+                    {
+                        const ULONG Value = EmuNv2aClampByte(
+                            la * static_cast<float>((Colors[i0] >> Shift) & 255u) +
+                            lb * static_cast<float>((Colors[i1] >> Shift) & 255u) +
+                            lc * static_cast<float>((Colors[i2] >> Shift) & 255u));
+                        Secondary |= Value << Shift;
+                    }
+                }
+                EmuNv2aShadePixel(T, X, Y, z, Color, U, V, Secondary);
+            }
+        });
 }
 
 static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
@@ -6970,20 +6910,7 @@ static int ImmediateVertexTraceEnabled = -1;
 
 static void EmuNv2aCopyRasterVertex(ULONG To, ULONG From)
 {
-    auto& V = RasterVertices;
-    V.X[To] = V.X[From];
-    V.Y[To] = V.Y[From];
-    V.Z[To] = V.Z[From];
-    V.W[To] = V.W[From];
-    V.Fog[To] = V.Fog[From];
-    V.DiffuseColor[To] = V.DiffuseColor[From];
-    V.SecondaryColor[To] = V.SecondaryColor[From];
-    for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
-    {
-        V.TextureU[Stage][To] = V.TextureU[Stage][From];
-        V.TextureV[Stage][To] = V.TextureV[Stage][From];
-        V.TextureInverseW[Stage][To] = V.TextureInverseW[Stage][From];
-    }
+    RasterVertices.Copy(To, From);
 }
 
 static void EmuNv2aPackGpuVertex(cxbx::d3d8::RawRasterVertex& V, const EmuNv2aRasterVertex& Vertex,
@@ -7077,7 +7004,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 }
             }
             else
-                EmuNv2aCommitRasterVertex(RasterVertices, To, Vertex, Projection);
+                RasterVertices.Commit(To, Vertex, Projection);
         }
     };
     const auto FlushGroup = [&]()
@@ -7224,9 +7151,8 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             EmuNv2aPackGpuVertex(Ctx->GpuVertices[i], Vertex, TextureProjection, Ctx->DepthFormat);
             continue;
         }
-        EmuNv2aCommitRasterVertex(
-            RasterVertices, static_cast<std::size_t>(i),
-            Vertex, TextureProjection);
+        RasterVertices.Commit(static_cast<std::size_t>(i),
+                              Vertex, TextureProjection);
         if(!Ctx->VpActive)
         {
             if(VertexTraceEnabled == 1 && i < 4)
