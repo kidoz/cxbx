@@ -191,7 +191,7 @@ inline constexpr auto KernelImports = []
     add(225, Stdcall, 8);  // NtSetEvent
     add(226, Stdcall, 20); // NtSetInformationFile
     add(227, Stdcall, 20); // NtSetIoCompletion
-    add(229, Stdcall, 28); // NtSetTimerEx
+    add(229, Stdcall, 32); // NtSetTimerEx
     add(230, Stdcall, 20); // NtSignalAndWaitForSingleObjectEx
     add(231, Stdcall, 8);  // NtSuspendThread
     add(232, Stdcall, 12); // NtUserIoApcDispatcher

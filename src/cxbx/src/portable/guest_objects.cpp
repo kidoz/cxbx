@@ -142,11 +142,11 @@ Word GuestThreads::TimerCall(Word ordinal, const Word* args)
         }
         return 0;
     }
-    if(ordinal == 229 && (!args[1] || args[5] > INT32_MAX))
+    if(ordinal == 229 && (!args[1] || args[6] > INT32_MAX))
     {
         return InvalidParameter;
     }
-    const auto previous = args[ordinal == 185 ? 1 : 6];
+    const auto previous = args[ordinal == 185 ? 1 : 7];
     if(previous)
     {
         Write(previous, static_cast<std::uint8_t>(timer->count));
@@ -158,9 +158,9 @@ Word GuestThreads::TimerCall(Word ordinal, const Word* args)
     {
         timer->count = 0;
         timer->due = kernel::WaitDeadline(Read<std::int64_t>(args[1]));
-        timer->period = args[5];
+        timer->period = args[6];
         timer->routine = args[2];
-        timer->context = args[3];
+        timer->context = args[4];
         timer->ownerIndex = active;
         handleTimers.push_back(timer);
     }

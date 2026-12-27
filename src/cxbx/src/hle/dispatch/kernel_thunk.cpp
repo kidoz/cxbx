@@ -113,7 +113,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(HANDLE ThreadHandle, PVOID ApcRout
 extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(HANDLE MutantHandle, PLONG PreviousCount);
 extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(HANDLE SemaphoreHandle, LONG ReleaseCount, PLONG PreviousCount);
 extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(xboxkrnl::PLARGE_INTEGER SystemTime, xboxkrnl::PLARGE_INTEGER PreviousTime);
-extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(HANDLE TimerHandle, xboxkrnl::PLARGE_INTEGER DueTime, PVOID TimerApcRoutine, PVOID TimerContext, BOOLEAN ResumeTimer, LONG Period, PBOOLEAN PreviousState);
+extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(HANDLE TimerHandle, xboxkrnl::PLARGE_INTEGER DueTime, PVOID TimerApcRoutine, xboxkrnl::KPROCESSOR_MODE ApcMode, PVOID TimerContext, BOOLEAN ResumeTimer, LONG Period, PBOOLEAN PreviousState);
 extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObject(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Alertable, xboxkrnl::PLARGE_INTEGER Timeout);
 extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(ULONG Count, HANDLE Handles[], ULONG WaitType, ULONG WaitMode, BOOLEAN Alertable, xboxkrnl::PLARGE_INTEGER Timeout);
 extern "C" ULONG NTAPI EmuHalReadSMCTrayState(PULONG TrayState, PULONG TrayStateChangeCount);

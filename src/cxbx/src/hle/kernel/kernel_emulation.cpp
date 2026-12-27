@@ -6363,11 +6363,15 @@ extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(
     IN HANDLE TimerHandle,
     IN xboxkrnl::PLARGE_INTEGER DueTime,
     IN PVOID TimerApcRoutine OPTIONAL,
+    IN xboxkrnl::KPROCESSOR_MODE ApcMode,
     IN PVOID TimerContext OPTIONAL,
     IN BOOLEAN ResumeTimer,
     IN LONG Period,
     OUT PBOOLEAN PreviousState OPTIONAL)
 {
+    // The host timer has no processor-mode selector. The Xbox argument
+    // still occupies a full stack slot before the APC context.
+    (void)ApcMode;
     (void)ResumeTimer;
 
     EmuSwapFS(); // Win2k/XP FS

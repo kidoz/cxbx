@@ -139,6 +139,8 @@
     call *create_timer
     testl %eax, %eax
     jne failed
+    movl %esp, %esi
+    pushl $0
     pushl $0
     pushl $0
     pushl $0
@@ -147,6 +149,8 @@
     pushl $delay
     pushl timer
     call *set_timer
+    cmpl %esp, %esi
+    jne failed
     testl %eax, %eax
     jne failed
     pushl $deadline
