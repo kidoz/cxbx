@@ -8068,46 +8068,6 @@ XBSYSAPI EXPORTNUM(202) NTSTATUS NTAPI xboxkrnl::NtOpenFile(
 }
 
 // ******************************************************************
-// * 0x00CC - NtProtectVirtualMemory
-// ******************************************************************
-extern "C" NTSTATUS NTAPI EmuNtProtectVirtualMemory(
-    IN OUT PVOID* BaseAddress,
-    IN OUT PULONG RegionSize,
-    IN ULONG NewProtect,
-    OUT PULONG OldProtect)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    NTSTATUS ret = EmuStatusInvalidParameter;
-
-    if(BaseAddress && *BaseAddress && RegionSize && OldProtect)
-    {
-        const auto range = cxbx::kernel::CoverGuestPages(reinterpret_cast<ULONG>(*BaseAddress), *RegionSize);
-        if(range.size)
-        {
-            ret = EmuProtectVirtualMemory(*BaseAddress, *RegionSize, NewProtect, OldProtect);
-            if(ret == STATUS_SUCCESS)
-            {
-                *BaseAddress = reinterpret_cast<void*>(range.base);
-                *RegionSize = range.size;
-            }
-        }
-    }
-
-    printf("EmuKrnl (0x%X): NtProtectVirtualMemory base=%p size=0x%.08lX new=0x%.08lX old=0x%.08lX ret=0x%.08lX.\n",
-           cxbx::trace::HostThreadId(),
-           (BaseAddress != NULL) ? *BaseAddress : NULL,
-           (ULONG)((RegionSize != NULL) ? *RegionSize : 0),
-           NewProtect,
-           (ULONG)((OldProtect != NULL) ? *OldProtect : 0),
-           ret);
-
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
-}
-
-// ******************************************************************
 // * 0x00CF - NtQueryDirectoryFile
 // ******************************************************************
 XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
@@ -8375,43 +8335,6 @@ extern "C" NTSTATUS NTAPI EmuNtQueryTimer(
     EmuSwapFS(); // Xbox FS
 
     return STATUS_SUCCESS;
-}
-
-// ******************************************************************
-// * 0x00D9 - NtQueryVirtualMemory
-// ******************************************************************
-extern "C" NTSTATUS NTAPI EmuNtQueryVirtualMemory(
-    IN PVOID BaseAddress,
-    OUT MEMORY_BASIC_INFORMATION* Buffer)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    NTSTATUS ret = EmuStatusInvalidParameter;
-
-    if(Buffer != NULL)
-    {
-        ZeroMemory(Buffer, sizeof(*Buffer));
-
-        if(EmuQueryIoSpace(BaseAddress, *Buffer))
-        {
-            ret = STATUS_SUCCESS;
-        }
-        else if(cxbx::platform::QueryVirtual(BaseAddress, *Buffer))
-        {
-            ret = STATUS_SUCCESS;
-        }
-        else
-        {
-            ret = STATUS_UNSUCCESSFUL;
-        }
-    }
-
-    printf("EmuKrnl (0x%X): NtQueryVirtualMemory base=%p buffer=%p ret=0x%.08lX.\n",
-           cxbx::trace::HostThreadId(), BaseAddress, Buffer, ret);
-
-    EmuSwapFS(); // Xbox FS
-
-    return ret;
 }
 
 // ******************************************************************
