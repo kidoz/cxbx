@@ -167,12 +167,22 @@ have_sdl_input = false
 if portable_host_only
   sdl_input_dep = dependency('sdl3', method : 'pkg-config', version : '>=3.2.0',
     required : get_option('sdl_input'), allow_fallback : true)
-  have_sdl_input = sdl_input_dep.found()
   gamepad_source = 'src/platform/null_gamepad.cpp'
-  if have_sdl_input
-    gamepad_source = 'src/platform/sdl/gamepad_backend.cpp'
-    gamepad_deps += sdl_input_dep
-  endif
+  have_sdl_input = sdl_input_dep.found()
+elif get_option('sdl_input').enabled()
+  # Use a target-architecture SDK. Static linking keeps the launcher and
+  # its guest process independent of the host DLL search path.
+  sdl_input_dep = dependency('SDL3', method : 'cmake', modules : ['SDL3::SDL3-static'],
+    version : '>=3.2.0', static : true, allow_fallback : false)
+  # Meson's CMake import omits SDL's private Win32 link libraries.
+  foreach lib : ['winmm', 'imm32', 'version', 'setupapi', 'dinput8']
+    gamepad_deps += meson.get_compiler('cpp').find_library(lib)
+  endforeach
+  have_sdl_input = true
+endif
+if have_sdl_input
+  gamepad_source = 'src/platform/sdl/gamepad_backend.cpp'
+  gamepad_deps += sdl_input_dep
 endif
 cxbx_host_input = static_library('cxbx_host_input', 'src/core/host_input.cpp', gamepad_source,
   include_directories : [cxbx_public_inc, include_directories('src')],
