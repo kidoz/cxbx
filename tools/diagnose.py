@@ -16,6 +16,7 @@ from typing import Any
 import analyze_hang
 import compare_runs
 import draw_inspector
+import nv2a_capture
 import run_audit
 import run_title
 import trace_crashes
@@ -70,6 +71,7 @@ def evidence(log: Path) -> Row:
     samples: dict[str, Row] = {}
     sample: Row | None = None
     check = None
+    failed_check = None
     with log.open(encoding="utf-8", errors="replace") as stream:
         for index, line in enumerate(stream, 1):
             if line.startswith("DRAW| ") and (m := DRAW.match(line)):
@@ -142,6 +144,10 @@ def evidence(log: Path) -> Row:
                 if m := re.search(r"reason=(\w{1,80})", line):
                     if m[1] in fallback or len(fallback) < 64:
                         fallback[m[1]] += 1
+            elif (
+                line.startswith("XT| CHK ") and line.rstrip().endswith(" FAIL") and not failed_check
+            ):
+                failed_check = dict(line=index, check=line.strip()[:256])
             elif line.startswith("XT| #result"):
                 check = line.strip()[:256]
             elif "unsupported" in line.lower() or "UNIMPLEMENTED MMIO" in line:
@@ -175,6 +181,7 @@ def evidence(log: Path) -> Row:
         nv2a_profile=dict(windows=windows, total_us=dict(nvperf)),
         sampled_stacks=samples,
         probe_result=check,
+        first_failed_check=failed_check,
     )
 
 
@@ -225,11 +232,21 @@ def diagnose(
             RUNTIME,
             "Check the first matching guest or host fault and its caller.",
         )
+    if crash:
+        history = trace_report.fault_history(path, int(crash["code"], 16), int(crash["eip"], 16))
+        if history:
+            crash["flight_history"] = history
+            note(
+                "flight history at matching fault",
+                history,
+                RUNTIME,
+                "Inspect the preceding same-slot calls. Check snapshot quality before attribution.",
+            )
     probe = detail["probe_result"]
     if probe and "verdict=FAIL" in probe:
         note(
             "failed probe",
-            probe,
+            detail["first_failed_check"] or probe,
             "tests/suite/probes",
             "Inspect the first failing guest assertion.",
         )
@@ -269,6 +286,28 @@ def diagnose(
             trace["open_waits"],
             KERNEL,
             "Inspect wait objects and the signaling thread. A stopped capture can split a wait.",
+        )
+    sync = trace.get("sync", {})
+    if failures := sync.get("first_failures"):
+        note(
+            "NT failure status",
+            failures,
+            failures[0]["source"],
+            "Check the stage, guest caller and status. Some guests test bad handles on purpose.",
+        )
+    if sync.get("open_waits"):
+        note(
+            "open NT wait",
+            sync["open_waits"],
+            "src/cxbx/src/hle/kernel/object_wait.cpp",
+            "Review the pinned operands and signal attempts. Capture cutoff can split a wait.",
+        )
+    if sync.get("failed_delivery") or sync.get("open_callbacks"):
+        note(
+            "audio notification",
+            sync["failed_delivery"] or sync["open_callbacks"],
+            "src/cxbx/src/hle/audio/dsound_stream.cpp",
+            "Check FinishStreamPacketLocked and the event binding or callback return.",
         )
     if detail["unimplemented_ordinals"]:
         note(
@@ -395,10 +434,65 @@ def diagnose(
     )
 
 
+def compare_graphics(old: Path, new: Path, baseline: Row, run: Row, frame: int | None) -> Row:
+    # Only use runner-generated names under the supplied run directories.
+    paths = []
+    targets = []
+    for folder, item in ((old, baseline), (new, run)):
+        capture = item.get("pushbuffer_capture") or {}
+        target = capture.get("target_frame")
+        if type(target) is not int or not 0 <= target <= 0xFFFFFFFF or not capture.get("complete"):
+            return dict(verdict="inconclusive", reason="missing complete frame capture")
+        path = folder / f"frame{target:05d}.nv2acap"
+        if path.is_symlink() or path.resolve().parent != folder.resolve():
+            return dict(verdict="inconclusive", reason="invalid capture path")
+        paths.append(path)
+        targets.append(target)
+    if targets[0] != targets[1] or (frame is not None and frame != targets[0]):
+        return dict(verdict="inconclusive", reason="capture frame mismatch", first_frame=frame)
+    try:
+        for path in paths:
+            with path.open("rb") as stream:
+                raw = stream.read(nv2a_capture.HEADER.size)
+            if (
+                len(raw) != nv2a_capture.HEADER.size
+                or nv2a_capture.HEADER.unpack(raw)[4] != targets[0]
+            ):
+                return dict(verdict="inconclusive", reason="capture header frame mismatch")
+        diff = nv2a_capture.compare_captures(paths[0], paths[1])
+    except (OSError, nv2a_capture.CaptureError) as error:
+        return dict(verdict="inconclusive", reason=str(error))
+    result: Row = dict(
+        verdict="match" if diff["equal"] else "different",
+        frame=targets[0],
+        first_divergence=diff["first_divergence"],
+        categories=diff["categories"],
+        source="src/cxbx/src/hw/nv2a",
+        next_check="Compare PFIFO input and the first changed PGRAPH state checkpoint.",
+    )
+    if not diff["equal"]:
+        try:
+            replay = nv2a_capture.compare_pgraph_replays(paths[0], paths[1])
+            result["pgraph"] = dict(
+                verdict="match" if replay["equal"] else "different",
+                first_divergence=replay["first_divergence"],
+            )
+        except (OSError, nv2a_capture.CaptureError) as error:
+            result["pgraph"] = dict(verdict="inconclusive", reason=str(error))
+    return result
+
+
 def compare(old: Path, new: Path, baseline: Row, run: Row, args: argparse.Namespace) -> Row:
     result = compare_runs.compare(baseline, run, args.max_slowdown)
     result["file_sequence"] = run_audit.compare_files(old / "run.log", new / "run.log")
     result["first_draw_difference"] = compare_draws(old / "run.log", new / "run.log")
+    mismatch = compare_runs.input_mismatches(baseline, run)
+    if baseline.get("pushbuffer_capture") or run.get("pushbuffer_capture"):
+        result["graphics"] = (
+            dict(verdict="inconclusive", reason=mismatch[0])
+            if mismatch
+            else compare_graphics(old, new, baseline, run, result["first_frame"])
+        )
     if args.thread is not None:
         data = trace_report.report(
             new / "events.evt",
@@ -410,6 +504,11 @@ def compare(old: Path, new: Path, baseline: Row, run: Row, args: argparse.Namesp
         )
         result["trace_sequence"] = data["comparison"]
         result["trace_sequence"]["current_rows"] = data["rows"]
+        result["sync_comparison"] = result["trace_sequence"].pop("sync_comparison")
+    elif all((folder / "events.evt").is_file() for folder in (old, new)):
+        result["sync_comparison"] = trace_report.sync_files(old / "events.evt", new / "events.evt")
+    if "sync_comparison" in result and mismatch:
+        result["sync_comparison"] = dict(verdict="inconclusive", reason=mismatch[0])
     for key in ("file_sequence", "trace_sequence"):
         if key in result and result["reasons"]:
             result[key]["verdict"] = "inconclusive"
@@ -433,9 +532,9 @@ def regression(result: Row) -> int:
         return 1
     if result.get("trace_sequence", {}).get("verdict", "match") != "match":
         return 125
-    if (
-        result.get("first_draw_difference")
-        or result.get("file_sequence", {}).get("verdict") == "different"
+    if result.get("first_draw_difference") or any(
+        result.get(key, {}).get("verdict") == "different"
+        for key in ("file_sequence", "sync_comparison", "graphics")
     ):
         return 125
     return 0 if result["verdict"] == "match" else 125
@@ -607,7 +706,27 @@ def main() -> int:
             if live_run:
                 print("Report", folder / "diagnosis.json")
             for item in report["findings"]:
-                print(item["kind"], str(item["evidence"])[:240])
+                if item["kind"] in {"NT failure status", "open NT wait"}:
+                    for call in item["evidence"]:
+                        print(
+                            item["kind"],
+                            call["op"],
+                            call["caller"],
+                            f"t{call['thread']} #{call['lseq']}",
+                            call.get("stage", ""),
+                            call.get("status", ""),
+                        )
+                        for obj in call.get("history", []):
+                            print("  ", obj["handle"], "resource", obj["resource"] or "unknown")
+                            for signal in obj["signal_attempts"]:
+                                print(
+                                    "    ",
+                                    signal["op"],
+                                    f"t{signal['thread']} #{signal['lseq']}",
+                                    signal.get("status", "pending"),
+                                )
+                else:
+                    print(item["kind"], str(item["evidence"])[:240])
                 print(" ", item["source"], item["next_check"])
             if not report["findings"]:
                 print("No selected failure markers found. Review progress against a known run.")
@@ -618,6 +737,23 @@ def main() -> int:
                     print("First sampled frame difference", c["first_frame"])
                 if c["first_draw_difference"]:
                     print("First draw difference", c["first_draw_difference"])
+                if change := c.get("sync_comparison"):
+                    trace_report.print_sync_comparison(change)
+                if graphics := c.get("graphics"):
+                    print(
+                        "NV2A comparison",
+                        graphics["verdict"],
+                        graphics.get("reason", ""),
+                        str(graphics.get("first_divergence") or "")[:240],
+                    )
+                    if replay := graphics.get("pgraph"):
+                        divergence = replay.get("first_divergence") or {}
+                        print(
+                            "PGRAPH replay",
+                            replay["verdict"],
+                            replay.get("reason", ""),
+                            str(divergence.get("state_diff") or "")[:240],
+                        )
                 for key in ("file_sequence", "trace_sequence"):
                     if key in c:
                         print(key, c[key]["verdict"], c[key]["first_difference"])

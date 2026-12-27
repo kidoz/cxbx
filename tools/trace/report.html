@@ -49,7 +49,7 @@ td:nth-child(4){color:#006d65;font-weight:bold}
 <section>
 <h2>Whole capture</h2>
 <div id="counts" class="flex"></div>
-<div id="highlights"></div><p id="lifetimes"></p>
+<div id="highlights"></div><p id="lifetimes"></p><div id="sync"></div>
 </section>
 <section>
 <h2>Event window</h2>
@@ -95,6 +95,14 @@ if (diff) {
     add(box,"pre","First difference at event "+diff.first_difference+"\nOld  "+
       describe(diff.baseline_rows[diff.baseline_focus])+"\nNew  "+describe(report.rows[report.focus])).id="difference";
   }
+  const change=diff.sync_comparison;
+  if(change) {
+    add(box,"h2","NT operations \u00b7 "+change.verdict);
+    add(box,"div",[change.reason,change.op,change.caller].filter(Boolean).join(" \u00b7 "));
+    const wait=change.changed_wait;
+    if(wait) add(box,"div",wait.op+" at "+wait.caller+" \u00b7 "+wait.baseline+" to "+wait.candidate);
+    if(change.next_check) add(box,"div",change.source+" \u00b7 "+change.next_check);
+  }
   const toggle=add(box,"button","Show baseline");
   toggle.onclick=()=>{
     baseline=!baseline;
@@ -105,6 +113,20 @@ if (diff) {
 function load() {
   data=baseline?diff.baseline:report;
   rows=baseline?diff.baseline_rows:report.rows;
+  const sync=data.sync, panel=$("sync");
+  panel.replaceChildren();
+  if(sync?.operations || Object.keys(sync?.delivery || {}).length) {
+    add(panel,"h2","Synchronization \u00b7 "+sync.operations+" NT calls \u00b7 "+sync.coverage+" coverage");
+    if(sync.limitations.length) add(panel,"div",sync.limitations.join(", "));
+    for(const wait of sync.open_waits) {
+      add(panel,"div","Open "+wait.op+" at "+wait.caller+" \u00b7 t"+wait.thread+" #"+wait.lseq);
+      for(const obj of wait.history) {
+        const attempts=obj.signal_attempts.map(s=>s.op+" t"+s.thread+" #"+s.lseq+" "+(s.status||"pending"));
+        add(panel,"div",obj.handle+" \u00b7 resource "+(obj.resource||"unknown")+" \u00b7 signal attempts "+(attempts.join(", ")||"none observed"));
+      }
+    }
+    for(const [path,count] of Object.entries(sync.delivery)) add(panel,"div","Audio "+path+" \u00b7 "+count);
+  }
   $("file").textContent=data.file+(diff?(baseline?" · baseline":" · candidate"):"");
   $("stats").textContent=us(data.events)+" events   /   "+us(data.span_us)+" µs   /   "+
     us(data.dropped)+" dropped   /   "+data.issue_count+" issues   /   "+

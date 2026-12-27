@@ -16,6 +16,7 @@ from typing import Any
 
 import trace_analysis
 import trace_flight
+import trace_sync
 import traceevt
 import tracegrammar
 
@@ -35,7 +36,7 @@ CHANNELS = sorted(
 EVENTS = {
     event["key"]: event
     for event in tracegrammar.EVENTS.values()
-    if event["key"] not in {"thread_attach", "binary_dropped"}
+    if event["key"] not in {"thread_attach", "binary_dropped", "sync_start", "sync_complete"}
     and not event["key"].startswith(("continuation_", "capture_"))
 }
 DEFAULT_LIMIT = 2000
@@ -76,6 +77,7 @@ class Scan:
         self.calls: dict[int, Row] = {}
         self.lifetimes = trace_analysis.Lifetimes()
         self.window = trace_analysis.CaptureWindow()
+        self.sync = trace_sync.History()
         self.pairs = 0
         self.unpaired = 0
 
@@ -107,6 +109,13 @@ class Scan:
                 self.highlights["longest wait"] = record
         if self.flight and slot == 0xFFFF:
             return
+        if key in {"nt_begin", "nt_operand", "nt_end", "ke_change", "audio_delivery"}:
+            self.sync.observe(record, key)
+            if (
+                key == "audio_delivery"
+                and trace_sync.label("delivery_path", record["values"][2]) == "event_failed"
+            ):
+                self.note("audio notification failed", record)
         if key == "d3d_call":
             # The current Clear producer has one outstanding call per thread.
             if slot in self.calls:
@@ -189,6 +198,22 @@ class Scan:
                 self.warn(f"unknown event {record['event_id']} on thread {slot}")
                 continue
             key = event["key"]
+            if self.sync.ended:
+                self.warn("event after sync completion")
+            if key in {"sync_start", "sync_complete"}:
+                start = key == "sync_start"
+                if (
+                    slot
+                    or record["argument"] != 1
+                    or start == self.sync.started
+                    or (start and self.counts)
+                ):
+                    self.warn("invalid sync coverage marker")
+                elif start:
+                    self.sync.started = True
+                else:
+                    self.sync.ended = True
+                continue
             if key.startswith("capture_"):
                 self.window.control(key, record, self.counts.total(), self.warn)
                 continue
@@ -239,6 +264,8 @@ class Scan:
             f"{name}={traceevt.format_argument(fmt, value)}"
             for (name, value), fmt in zip(args.items(), event["formats"], strict=True)
         )
+        if event["key"] == "nt_begin":
+            display += f" call={record['lseq'] & 0xFFFFFFFF}"
         if event["key"] == "wait_begin":
             display += f" wait_id={record['lseq'] & 0xFFFFFFFF}"
         if "mode" in record:
@@ -271,7 +298,11 @@ class Scan:
         return "ok" if self.counts else "empty"
 
     def summary(self) -> Row:
+        waits = [self.render(r) for r in list(self.lifetimes.waits.values())[:16]]
         return {
+            "sync": self.sync.summary(
+                self.status() == "ok" and not self.window.details and not self.flight, waits
+            ),
             "file": self.path.name,
             "snapshot": asdict(self.flight) if self.flight else None,
             "trigger": self.window.details or None,
@@ -284,7 +315,7 @@ class Scan:
                 )
                 for name, stats in self.lifetimes.durations.items()
             },
-            "open_waits": [self.render(r) for r in list(self.lifetimes.waits.values())[:16]],
+            "open_waits": waits,
             "source": "flight snapshot" if self.flight else "binary",
             "header": self.header,
             "status": self.status(),
@@ -365,6 +396,7 @@ def compare(current: Scan, baseline: Scan, limit: int, ignore: set[str]) -> tupl
     )
     verdict = ("different" if change else "match") if valid else "inconclusive"
     return after.rows(), {
+        "sync_comparison": compare_sync(baseline, current),
         "verdict": verdict,
         "first_difference": change,
         "ignored_fields": sorted(ignore),
@@ -374,6 +406,26 @@ def compare(current: Scan, baseline: Scan, limit: int, ignore: set[str]) -> tupl
         "baseline_focus": len(before.before) if change else None,
         "current_focus": len(after.before) if change else None,
     }
+
+
+def compare_sync(old: Scan, new: Scan) -> Row:
+    for scan in (old, new):
+        info = scan.sync.summary(
+            scan.status() == "ok" and not scan.window.details and not scan.flight, []
+        )
+        if info["limitations"]:
+            return dict(verdict="inconclusive", reason=", ".join(info["limitations"]))
+    return trace_sync.compare(old.sync, new.sync, old.selection.thread, new.selection.thread)
+
+
+def sync_files(old: Path, new: Path) -> Row:
+    scans = [Scan(p, Selection()) for p in (old, new)]
+    try:
+        for scan in scans:
+            deque(scan.events(), maxlen=0)
+        return compare_sync(*scans)
+    except (OSError, ValueError) as error:
+        return dict(verdict="inconclusive", reason=str(error))
 
 
 def report(
@@ -453,6 +505,47 @@ def report(
     }
 
 
+def fault_history(path: Path, code: int, eip: int) -> Row | None:
+    """Require consecutive EIP/code records on one non-shared flight slot."""
+    try:
+        snap = trace_flight.select(path, None, "last")
+        scan = Scan(path, Selection(), snap)
+        tails: dict[int, deque[Row]] = {}
+        match = None
+        for row in scan.events():
+            slot = row["thread_index"]
+            if slot in (0, 0xFFFF):
+                continue
+            if slot not in tails:
+                if len(tails) >= 256:
+                    return None
+                tails[slot] = deque(maxlen=10)
+            tail = tails[slot]
+            if (
+                row["event"]["key"] == "exception"
+                and row["argument"] == code
+                and tail
+                and tail[-1]["event"]["key"] == "exception_eip"
+                and tail[-1]["argument"] == eip
+                and tail[-1]["lseq"] + 1 == row["lseq"]
+            ):
+                if match is not None:
+                    return None
+                match = dict(
+                    thread=slot,
+                    lseq=str(row["lseq"]),
+                    session=snap.session,
+                    dump=snap.number,
+                    records=[scan.render(r) for r in list(tail)[:-1]],
+                )
+            tail.append(row)
+        if match:
+            match.update(status=scan.status(), issues=scan.issues, dropped=scan.drops.total())
+        return match
+    except OSError, ValueError:
+        return None
+
+
 def save_perfetto(data: Row, path: Path) -> None:
     """Chrome JSON instants on stable slot tracks, plus same-thread durations."""
     events: list[Row] = []
@@ -465,6 +558,7 @@ def save_perfetto(data: Row, path: Path) -> None:
         events.append(
             {"ph": "M", "pid": 1, "tid": slot, "name": "thread_name", "args": {"name": name}}
         )
+    packets: dict[tuple[int, int], list[Row]] = {}
     for row in data["rows"]:
         args = {
             **row["arguments"],
@@ -483,7 +577,7 @@ def save_perfetto(data: Row, path: Path) -> None:
         if "duration_us" in row:
             duration = int(row["duration_ticks"]) * 1_000_000 / frequency
             args["duration_us"] = duration
-            if duration and row["event"] in ("wait_end", "d3d_return"):
+            if duration and row["event"] in ("wait_end", "d3d_return", "nt_end"):
                 events.append(
                     {
                         **event,
@@ -497,6 +591,23 @@ def save_perfetto(data: Row, path: Path) -> None:
                     }
                 )
         events.append({**event, "ph": "i", "s": "t", "args": args})
+        if row["event"] in ("audio_submit", "audio_finish") and data["status"] == "ok":
+            packets.setdefault((args["stream"], args["packet"]), []).append({**event, "args": args})
+    # Explicit packet identities can cross tracks. Never draw wakeup arrows
+    # merely because a signal and a wait used the same object.
+    for number, pair in enumerate(packets.values(), 1):
+        if len(pair) != 2:
+            continue
+        start, finish = pair
+        if (
+            start["name"] == "audio_submit"
+            and finish["name"] == "audio_finish"
+            and start["args"]["bytes"] == finish["args"]["bytes"]
+            and start["tid"] != finish["tid"]
+            and start["ts"] < finish["ts"]
+        ):
+            events.append({**start, "ph": "s", "id": number, "name": "audio packet"})
+            events.append({**finish, "ph": "f", "id": number, "name": "audio packet", "bp": "e"})
     path.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
 
 
@@ -570,6 +681,17 @@ def describe(row: Row) -> str:
     )
 
 
+def print_sync_comparison(change: Row) -> None:
+    print("NT comparison", change["verdict"])
+    for row in change.get("producer_changes", [change]):
+        if "reason" in row:
+            print(" ", row["reason"], row.get("op", ""), row.get("caller", ""))
+        if wait := row.get("changed_wait"):
+            print(" ", wait["op"], wait["caller"], wait["baseline"], "->", wait["candidate"])
+        if "next_check" in row:
+            print(" ", row["source"], row["next_check"])
+
+
 def print_report(data: Row, show_rows: bool) -> None:
     if data["source"] == "flight snapshot":
         snap = data["snapshot"]
@@ -591,8 +713,22 @@ def print_report(data: Row, show_rows: bool) -> None:
         print("  " + "  ".join(f"{key}={n}" for key, n in data["lifetimes"].items()))
     for label, row in data["highlights"].items():
         print(f"  {label}  {describe(row)}")
+    sync = data["sync"]
+    if sync["operations"] or sync["delivery"]:
+        print(
+            "  NT operations",
+            sync["operations"],
+            "coverage",
+            sync["coverage"],
+            *sync["limitations"],
+        )
+        for wait in sync["open_waits"]:
+            print("  Open NT wait", wait)
+        if sync["delivery"]:
+            print("  Audio delivery", sync["delivery"])
     diff = data["comparison"]
     if diff:
+        print_sync_comparison(diff["sync_comparison"])
         old = diff["baseline"]
         print(f"vs {old['file']} ({old['status']}, {old['selected']} selected)  {diff['verdict']}")
         if diff["first_difference"]:
