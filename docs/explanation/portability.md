@@ -68,10 +68,10 @@ audio notifications resolve the same IDs.
 
 Windows uses a separate publication table for files, threads and NT timers.
 It supplies native duplicates, alertable waits, abandonment and completion
-delivery. The Linux runner has separate handle ranges for synchronous files
-and for events, semaphores and threads. It can wait on one object at a time.
-The shared tests cover the portable dispatcher and
-handle lifetimes. Windows guest probes exercise their integration.
+delivery. The Linux runner uses guest IDs and a cooperative scheduler.
+Single, multiple and atomic signal-and-wait calls can retain objects across
+handle closure. Names hold weak references, so closing the last handle and
+dropping the last object reference releases the name.
 
 ## Guest address space
 
@@ -97,9 +97,9 @@ rejects unsupported cache and write-copy requests. The live
 concurrent allocation and teardown. The Windows `memory` guest probe also
 checks the launcher handoff, memory statistics and kernel exports.
 
-Arbitrary NT virtual allocations, XBE image reloads, contiguous physical RAM
-and MMIO mappings still use Windows code. A headless Linux guest will need
-those mappings and a CPU execution backend.
+The translated Linux runner maps the XBE, virtual allocations, kernel stacks,
+contiguous RAM aliases and device registers inside Unicorn. These mappings
+belong to one boot and are independent of the native Windows address space.
 
 ## Software audio
 
@@ -169,18 +169,22 @@ dedicated test directory and trusted inputs.
 
 ### Guest services
 
-The runner resolves 108 kernel imports. The native Windows emulator retains
-its full export table. An unknown ordinal stops loading before execution.
+The runner resolves 186 kernel imports, including data symbols. This counts
+loader support. Some services implement only the operations used by the
+probes. The native Windows emulator retains its full export table. An unknown
+ordinal stops loading before execution.
 
 | Area | Translated execution |
 | --- | --- |
-| [Threads](../../src/cxbx/src/portable/guest_threads.cpp) | Up to 64 thread creations including the main thread. Separate CPU contexts, stacks, FS descriptors, KPCR and thread data. TLS templates and zero-fill up to 512 KiB. Suspended startup, resume, suspend, yield and termination. |
-| Synchronization | Round-robin scheduling at kernel calls and every 50,000 instructions. Single and multiple waits with relative or absolute deadlines, atomic signal and wait, unnamed events, semaphores, recursive mutants, critical sections, thread references and handle duplication. Alertable user-mode delays can deliver nested APCs. |
-| [Exceptions](../../src/cxbx/src/portable/guest_exceptions.cpp) | Invoke registered x86 handlers for breakpoints, invalid instructions, integer division traps and explicit raises. Follow the FS chain on continue-search and resume from the edited integer and control context on continue-execution. |
-| [Memory](../../src/cxbx/src/portable/guest_memory.cpp) | Page-rounded commit and release in a 64 MiB virtual range starting at 0x10000000. Contiguous allocations have cached and shadow aliases. With `--repeat`, only pages marked persistent survive in RAM, along with launch and saved display pointers into those pages. Section reloads restore the relocated image. |
-| [Files](../../src/cxbx/src/portable/guest_io.cpp) | Synchronous transfers up to 16 MiB, file information, directory enumeration with shared cursors, drive links and deletion on final close. Data and caches use the directory supplied by `--data`. The XBE directory stays read-only. |
-| [Interrupts](../../src/cxbx/src/portable/guest_interrupts.cpp) | Guest handlers and deferred procedure calls run on the translated CPU. The scheduler polls devices while threads sleep. The display model generates vertical blank at about 60 Hz. |
-| Display and devices | PCI configuration, NV2A boot registers, interrupt masks, video registers and RAMIN, NVNET register state, OHCI transfers, controller reports and AC97 PCM output. Display mode accepts a 640 by 480 frame, pitch 2,560 and format 0x12. |
+| [Threads](../../src/cxbx/src/portable/guest_threads.cpp) | Up to 64 thread creations including the main thread. Separate CPU contexts, stacks, FS descriptors, KPCR and thread data. TLS templates and zero-fill up to 512 KiB, process and thread callbacks, floating-point state, suspended startup and termination. |
+| Synchronization | Scheduling at kernel calls and every 50,000 instructions. Alertable waits, nested user APCs, atomic signal and wait, recursive mutants, critical sections, dispatcher timers and deferred procedure calls. |
+| [Objects](../../src/cxbx/src/portable/guest_objects.cpp) | Named events, semaphores, mutants, directories and timers. Handle duplication, references by name, pointer and handle, timer APCs and explicitly posted completion packets. |
+| [Exceptions](../../src/cxbx/src/portable/guest_exceptions.cpp) | Invoke nested x86 handlers for breakpoints, invalid instructions, integer division traps and explicit raises. Follow the FS chain on continue-search and resume from the edited integer and control context on continue-execution. Basic unwinding calls cleanup handlers up to the target registration. |
+| [Memory](../../src/cxbx/src/portable/guest_memory.cpp) | Reserve, commit, protect, decommit and release 4 KiB pages within 64 MiB starting at 0x10000000. Separate pool and system allocations, kernel stacks with guard pages, and DMA page locks. Contiguous allocations have cached and shadow aliases. With `--repeat`, only pages marked persistent survive in RAM, along with launch and saved display pointers into those pages. Section reloads restore the relocated image. |
+| [Files](../../src/cxbx/src/portable/guest_io.cpp) | Transfers up to 16 MiB, scatter/gather, flush, directory enumeration, links, disk geometry and deletion on final close. Data and caches use the directory supplied by `--data`. The XBE directory stays read-only. |
+| [Interrupts](../../src/cxbx/src/portable/guest_interrupts.cpp) | Guest handlers and deferred procedure calls run on the translated CPU. The scheduler polls devices while threads sleep. The display model generates vertical blank at about 60 Hz. Interrupt synchronization raises and restores the current IRQL. |
+| [NV2A](../../src/cxbx/src/portable/guest_gpu.cpp) | Boot registers, interrupts, display registers, RAMIN, RAMHT lookup, PFIFO DMA packet decoding, object binding, semaphore release and report writes. |
+| Display and devices | PCI configuration, NVNET registers, OHCI transfers, controller reports, basic APU registers and AC97 PCM output. Display mode accepts a 640 by 480 frame, pitch 2,560 and format 0x12. |
 | Other services | Bounded debug output with common string and integer formats, ANSI strings, hardware and version data, console settings, SHA-1, clocks and delays. |
 
 The [shared OHCI controller](../../src/cxbx/src/hle/runtime/usb_ohci.cpp)
@@ -190,18 +194,27 @@ advances descriptors every five milliseconds. The Linux output adapter
 reads guest PCM descriptors and submits signed little-endian 16-bit stereo
 at 48 kHz to SDL3 or a raw capture file.
 
+An asynchronous file handle with an event or APC can return
+`STATUS_PENDING`. A C++ worker transfers host bytes. The emulation thread
+copies the result to guest memory, updates the status block and signals the
+event. An alertable wait delivers the APC on the issuing thread. One host
+transfer may be outstanding per session. A later file call drains it before
+accessing the file table. Requests without an event or APC run synchronously.
+
 ### Verification and remaining work
 
 The [guest fixtures](../../tests/portable) assemble without an Xbox SDK.
 Each runs twice in one process. The storage test checks file contents and
 every captured pixel. The device test verifies a controller report delivered
-by DMA and compares the captured audio bytes. The thread and service tests
-also run as native Windows guest probes.
+by DMA and compares the captured audio bytes. The kernel and object fixtures
+exercise timer expiry, completion packets, callback order and object lifetime.
+The virtual memory fixture checks page boundaries, decommit and zero-fill.
 
 For prebuilt conformance probes, use the [comparison command](../../tools/xtest/portable.py).
 It runs each XBE with a fresh data directory, checks the file trace against
 the DbgPrint mirror and compares the normalized result with the Windows
-text golden. It reports a missing baseline separately. Image and audio
+text golden. Use `--jobs 4` to run four isolated processes concurrently.
+The command reports a missing baseline separately. Image and audio
 goldens still use the Windows conformance runner.
 
 The optional `--overlay` flag directs title-drive writes into the `D`
@@ -209,12 +222,13 @@ subdirectory of `--data`. Reads prefer the copy. A deleted copy can expose
 the original again. Use an empty, separate directory for each independent run.
 Set `CXBX_PORTABLE_TRACE=1` to log guest kernel calls on standard error.
 
-General game startup remains Windows-only. Remaining work includes the
-file control and shutdown imports used by XDK startup, asynchronous file
-I/O, named objects, alertable object waits, TLS callbacks, nested exceptions
-and non-kernel imports. Linux can display a guest framebuffer. Guest GPU
-command submission, 3D rendering, full audio emulation and the graphical
-launcher still depend on the Windows runtime.
+The XDK smoke probe reaches startup, file write, readback and shutdown on
+Linux. General game startup remains Windows-only. Remaining kernel work
+includes file object references, I/O request packets, cancellation, collided
+exception unwinds, additional file controls and XOnline services.
+Other gaps include non-kernel imports, XDK library hooks, rendering from
+NV2A draw commands, full APU voices and a portable graphical launcher.
+Displaying a supplied framebuffer through SDL3 exercises presentation only.
 
 ## Migration order
 
@@ -223,8 +237,8 @@ launcher still depend on the Windows runtime.
 | Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. Guest execution is opt-in on Linux. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
 | Synchronization and handles (shared core implemented) | Use the shared Ke dispatcher and guest synchronization IDs. Retain the Windows adapter for native objects and I/O delivery. | Run contention, timeout, cancellation and last-handle tests on both hosts. Compare the kernel threading, object concurrency and process statistics probes on Windows. |
 | Guest address space (system memory and kernel stacks implemented) | Use per-session reservations with explicit ownership. Extend the mapping model to NT allocations, the XBE image and hardware ranges as headless execution needs them. | Run live mapping tests on both hosts and the memory probe on Windows. |
-| Host services (in progress) | The shared code handles software audio, launch files, launcher preferences, guest drive layout, controller translation and presentation timing. Device settings use a portable file. Linux supports synchronous guest files and optional SDL3 display and audio output. Windows retains native NT and process adapters. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
-| Headless guest execution (probe support) | Extend file controls, object management and wait completion for XDK startup. Keep Windows PE launch separate. | Compare the same XBE trace on both systems and repeat in one Linux process. Add a guest test for each new export. |
+| Host services (in progress) | The shared code handles software audio, launch files, launcher preferences, guest drive layout, controller translation and presentation timing. Device settings use a portable file. Linux supports guest file transfers, completion callbacks and optional SDL3 display and audio output. Windows retains native NT and process adapters. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
+| Headless guest execution (probe support) | Expand device requests, exception unwinding and title startup beyond the XDK smoke probe. Keep Windows PE launch separate. | Compare the same XBE trace on both systems and repeat in one Linux process. Add a guest test for each new export. |
 | Title integration | Connect the portable host services to guest execution. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
 
 ## Acceptance and rollback

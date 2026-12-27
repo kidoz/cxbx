@@ -178,7 +178,8 @@ Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
 On x86-64 Linux, GNU binutils and Python 3 build and run the included
 [self-checking XBEs](tests/portable). They cover storage, scanout, thread
 startup, TLS, exceptions, clocks, memory mappings, device transfers,
-interrupt handlers and warm reboot persistence.
+interrupt handlers, timers, asynchronous file completion, page protection
+and warm reboot persistence.
 
 ```sh
 meson setup build-guest -Dportable_guest=enabled
@@ -205,10 +206,11 @@ run the following from the repository root with Python 3.11 or newer.
 
 ```sh
 python3 tools/xtest/portable.py build-guest/src/cxbx/cxbx-portable \
-    smoke fileio fileio_directory kernel_thread kernel_wait_multiple gfx
+    smoke xdk_smoke fileio_segments kernel_object_lifetime kernel_wait_multiple nv2a_pfifo
 ```
 
-Omit the probe names to check every built XBE. The command returns a
+Omit the probe names to check every built XBE. Pass `--jobs 4` before the
+runner path to run four isolated probes at a time. The command returns a
 nonzero status for unsupported probes, missing baselines or differences.
 It uses `--overlay` to redirect guest drive D writes into a temporary
 directory and verifies that the trace matches the debug output.
