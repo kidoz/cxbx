@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core/host_sockets.h"
 
-#include <cstddef>
 #include <cstring>
 #ifdef _WIN32
 #include <winsock2.h>

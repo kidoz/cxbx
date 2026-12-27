@@ -222,24 +222,24 @@ enum
 
 static DWORD VshDstToken(DWORD RegType, DWORD RegNum, DWORD PcMask)
 {
-    return 0x80000000 | (RegType << 28) | (PcMask << 16) | (RegNum & 0x7FF);
+    return 0x80000000 | (RegType << 28u) | (PcMask << 16u) | (RegNum & 0x7FFu);
 }
 
 static DWORD VshSrcToken(DWORD RegType, DWORD RegNum, const DWORD Swz[4], DWORD Negate, DWORD Relative)
 {
-    DWORD Token = 0x80000000 | (RegType << 28) | (RegNum & 0x7FF);
-    Token |= (Swz[0] << 16) | (Swz[1] << 18) | (Swz[2] << 20) | (Swz[3] << 22);
+    DWORD Token = 0x80000000 | (RegType << 28u) | (RegNum & 0x7FFu);
+    Token |= (Swz[0] << 16u) | (Swz[1] << 18u) | (Swz[2] << 20u) | (Swz[3] << 22u);
     if(Negate)
-        Token |= (1u << 24); // D3DSPSM_NEG
+        Token |= (1u << 24u); // D3DSPSM_NEG
     if(Relative)
-        Token |= (1u << 13); // D3DVS_ADDRMODE_RELATIVE
+        Token |= (1u << 13u); // D3DVS_ADDRMODE_RELATIVE
     return Token;
 }
 
 // NV2A write mask (bit3=X .. bit0=W) -> PC write mask (bit0=X .. bit3=W)
 static DWORD VshPcMask(DWORD NvMask)
 {
-    return ((NvMask >> 3) & 1) | ((NvMask >> 1) & 2) | ((NvMask << 1) & 4) | ((NvMask << 3) & 8);
+    return ((NvMask >> 3u) & 1u) | ((NvMask >> 1u) & 2u) | ((NvMask << 1u) & 4u) | ((NvMask << 3u) & 8u);
 }
 
 // One decoded source operand
@@ -274,7 +274,7 @@ static void VshDecodeSrc(const DWORD* I, int Which, VshSrc* Src)
             break;
         default:
             Src->Mux = VshGetField(I, FLD_C_MUX);
-            Src->R = (VshGetField(I, FLD_C_R_HIGH) << 2) | VshGetField(I, FLD_C_R_LOW);
+            Src->R = (VshGetField(I, FLD_C_R_HIGH) << 2u) | VshGetField(I, FLD_C_R_LOW);
             Src->Neg = VshGetField(I, FLD_C_NEG);
             Src->Swz[0] = VshGetField(I, FLD_C_SWZ_X);
             Src->Swz[1] = VshGetField(I, FLD_C_SWZ_Y);
@@ -815,7 +815,7 @@ static bool VshScalesScreenPosition(const DWORD* reciprocal, const DWORD* scale)
        rhw.Mux != PARAM_V || rhw.Neg || rhw.Swz[0] != 3 ||
        rhw.Swz[1] != 3 || rhw.Swz[2] != 3 || rhw.Swz[3] != 3 ||
        VshGetField(reciprocal, FLD_MAC) != MAC_MOV || offset.Mux != PARAM_C ||
-       !identityXYZ(offset) || (VshGetField(reciprocal, FLD_OUT_MAC_MASK) & 0xE) != 0xE ||
+       !identityXYZ(offset) || (VshGetField(reciprocal, FLD_OUT_MAC_MASK) & 0xEu) != 0xE ||
        VshGetField(scale, FLD_OUT_O_MASK) != 0xE || VshGetField(scale, FLD_OUT_MUX) != OMUX_MAC ||
        VshGetField(scale, FLD_MAC) != MAC_MAD || position.Mux != PARAM_V ||
        VshGetField(scale, FLD_V) != VshGetField(reciprocal, FLD_V) ||
@@ -1188,7 +1188,7 @@ std::size_t VshXboxInstructionCapacity(XTL::VshDiagnostics::ShaderWordView xboxF
         return 0;
     }
 
-    const DWORD encodedCount = (xboxFunction[0] >> 16) & 0xFFFFu;
+    const DWORD encodedCount = (xboxFunction[0] >> 16u) & 0xFFFFu;
     if(encodedCount == 0 || encodedCount > VSH_MAX_XBOX_INSTRUCTIONS)
     {
         return std::min(VSH_MAX_XBOX_INSTRUCTIONS, (xboxFunction.size() - 1) / 4);
@@ -1203,7 +1203,7 @@ bool VshXboxFunctionHasEncodedCapacity(
     {
         return false;
     }
-    const DWORD encodedCount = (xboxFunction[0] >> 16) & 0xFFFFu;
+    const DWORD encodedCount = (xboxFunction[0] >> 16u) & 0xFFFFu;
     if(encodedCount != 0 && encodedCount <= VSH_MAX_XBOX_INSTRUCTIONS)
     {
         return xboxFunction.size() >= 1 + static_cast<std::size_t>(encodedCount) * 4;
@@ -1379,13 +1379,13 @@ DWORD VshD3dSourceReadMask(DWORD opcode, DWORD destinationMask, DWORD sourceToke
 void VshD3dMarkSourceLive(VshD3dLiveness& liveness, DWORD opcode, DWORD destinationMask,
                           DWORD sourceToken)
 {
-    const DWORD type = (sourceToken >> 28) & 7u;
+    const DWORD type = (sourceToken >> 28u) & 7u;
     const DWORD number = sourceToken & 0x7FFu;
     if(DWORD* liveMask = VshD3dLiveMask(liveness, type, number))
     {
         *liveMask |= VshD3dSourceReadMask(opcode, destinationMask, sourceToken);
     }
-    if((sourceToken & (1u << 13)) != 0)
+    if((sourceToken & (1u << 13u)) != 0)
     {
         liveness[SPR_ADDR][0] |= 0x1u;
     }
@@ -1443,14 +1443,14 @@ const char* VshD3dRegisterName(DWORD type)
 
 std::string VshFormatD3dParameter(DWORD token, bool destination)
 {
-    const DWORD type = (token >> 28) & 7u;
+    const DWORD type = (token >> 28u) & 7u;
     const DWORD number = token & 0x7FFu;
     std::ostringstream stream;
     stream << VshD3dRegisterName(type) << std::dec << number;
     if(destination)
     {
         static constexpr char components[] = "xyzw";
-        const DWORD mask = (token >> 16) & 0xFu;
+        const DWORD mask = (token >> 16u) & 0xFu;
         stream << '.';
         for(DWORD component = 0; component < 4; ++component)
         {
@@ -1468,11 +1468,11 @@ std::string VshFormatD3dParameter(DWORD token, bool destination)
         {
             stream << components[(token >> (16 + component * 2)) & 3u];
         }
-        if((token & (1u << 24)) != 0)
+        if((token & (1u << 24u)) != 0)
         {
             stream << " neg";
         }
-        if((token & (1u << 13)) != 0)
+        if((token & (1u << 13u)) != 0)
         {
             stream << " rel";
         }
@@ -1488,9 +1488,9 @@ bool VshValidateRegister(DWORD token, bool destination, std::string& message)
         return false;
     }
 
-    const DWORD type = (token >> 28) & 7u;
+    const DWORD type = (token >> 28u) & 7u;
     const DWORD number = token & 0x7FFu;
-    if(destination && ((token >> 16) & 0xFu) == 0)
+    if(destination && ((token >> 16u) & 0xFu) == 0)
     {
         message = "destination has an empty write mask";
         return false;
@@ -1540,7 +1540,7 @@ bool VshValidateRegister(DWORD token, bool destination, std::string& message)
         message = "texture-coordinate output register is out of range";
         return false;
     }
-    if(!destination && (token & (1u << 13)) != 0 && type != SPR_CONST)
+    if(!destination && (token & (1u << 13u)) != 0 && type != SPR_CONST)
     {
         message = "relative addressing is used on a non-constant source";
         return false;
@@ -1609,9 +1609,9 @@ XTL::VshDiagnostics::OptimizeD3D8Function(MutableShaderWordView d3dFunction)
         }
 
         const DWORD destination = function[instruction->tokenIndex + 1];
-        const DWORD destinationType = (destination >> 28) & 7u;
+        const DWORD destinationType = (destination >> 28u) & 7u;
         const DWORD destinationNumber = destination & 0x7FFu;
-        const DWORD destinationMask = (destination >> 16) & 0xFu;
+        const DWORD destinationMask = (destination >> 16u) & 0xFu;
         DWORD* liveMask = VshD3dDestinationLiveMask(liveness, destinationType, destinationNumber);
         if(liveMask == nullptr)
         {
@@ -1632,7 +1632,7 @@ XTL::VshDiagnostics::OptimizeD3D8Function(MutableShaderWordView d3dFunction)
             continue;
         }
 
-        instruction->optimizedDestination = (destination & ~(0xFu << 16)) | (neededMask << 16);
+        instruction->optimizedDestination = (destination & ~(0xFu << 16u)) | (neededMask << 16u);
         *liveMask &= ~neededMask;
         for(int sourceIndex = 0; sourceIndex < instruction->sourceCount; ++sourceIndex)
         {
@@ -1722,7 +1722,7 @@ XTL::VshDiagnostics::ValidateD3D8Function(ShaderWordView d3dFunction)
                 result.message = "invalid destination: " + message;
                 return result;
             }
-            const DWORD destinationType = (destination >> 28) & 7u;
+            const DWORD destinationType = (destination >> 28u) & 7u;
             const DWORD destinationNumber = destination & 0x7FFu;
             writesPosition = writesPosition || (destinationType == SPR_RASTOUT && destinationNumber == 0);
 
@@ -1853,7 +1853,7 @@ std::uint32_t XTL::VshDiagnostics::PackD3DColor(const float color[4])
             channels[component] = static_cast<std::uint32_t>(color[component] * 255.0f);
         }
     }
-    return (channels[3] << 24) | (channels[0] << 16) | (channels[1] << 8) | channels[2];
+    return (channels[3] << 24u) | (channels[0] << 16u) | (channels[1] << 8u) | channels[2];
 }
 
 std::uint32_t XTL::VshDiagnostics::PackD3DSpecularFog(
@@ -2060,7 +2060,7 @@ XTL::VshDiagnostics::DecodeVertexDeclaration(ShaderWordView declaration)
             return listing;
         }
 
-        const DWORD tokenType = token >> 29;
+        const DWORD tokenType = token >> 29u;
         std::size_t payloadCount = 0;
         const char* payloadOwner = nullptr;
         switch(tokenType)
@@ -2081,12 +2081,12 @@ XTL::VshDiagnostics::DecodeVertexDeclaration(ShaderWordView declaration)
             case 2:
                 if((token & 0x10000000u) != 0)
                 {
-                    line << " type=skip dwords=" << std::dec << ((token >> 16) & 0xFu);
+                    line << " type=skip dwords=" << std::dec << ((token >> 16u) & 0xFu);
                 }
                 else
                 {
                     line << " type=reg reg=" << std::dec << (token & 0x1Fu)
-                         << " data_type=" << VshHex((token >> 16) & 0xFFu);
+                         << " data_type=" << VshHex((token >> 16u) & 0xFFu);
                 }
                 break;
             case 3:
@@ -2096,13 +2096,13 @@ XTL::VshDiagnostics::DecodeVertexDeclaration(ShaderWordView declaration)
                 }
                 else
                 {
-                    line << " type=tess_normal in=" << std::dec << ((token >> 20) & 0xFu)
+                    line << " type=tess_normal in=" << std::dec << ((token >> 20u) & 0xFu)
                          << " out=" << (token & 0x1Fu);
                 }
                 break;
             case 4:
             {
-                const std::size_t constantCount = (token >> 25) & 0xFu;
+                const std::size_t constantCount = (token >> 25u) & 0xFu;
                 line << " type=const addr=" << std::dec << (token & 0x7Fu)
                      << " count=" << constantCount;
                 payloadCount = constantCount * 4;
@@ -2110,7 +2110,7 @@ XTL::VshDiagnostics::DecodeVertexDeclaration(ShaderWordView declaration)
                 break;
             }
             case 5:
-                payloadCount = (token >> 24) & 0x1Fu;
+                payloadCount = (token >> 24u) & 0x1Fu;
                 payloadOwner = "extension";
                 line << " type=extension count=" << std::dec << payloadCount
                      << " info=" << VshHex(token & 0xFFFFFFu);
@@ -2239,7 +2239,7 @@ VshReplayDeclarationTokenCount(XTL::VshDiagnostics::ShaderWordView declaration)
         {
             return tokenIndex;
         }
-        const DWORD tokenType = token >> 29;
+        const DWORD tokenType = token >> 29u;
         if(tokenType >= 6)
         {
             return tokenIndex;
@@ -2247,11 +2247,11 @@ VshReplayDeclarationTokenCount(XTL::VshDiagnostics::ShaderWordView declaration)
         std::size_t payloadCount = 0;
         if(tokenType == 4)
         {
-            payloadCount = ((token >> 25) & 0xFu) * 4;
+            payloadCount = ((token >> 25u) & 0xFu) * 4;
         }
         else if(tokenType == 5)
         {
-            payloadCount = (token >> 24) & 0x1Fu;
+            payloadCount = (token >> 24u) & 0x1Fu;
         }
         if(payloadCount > declaration.size() - tokenIndex)
         {
@@ -2382,7 +2382,7 @@ XTL::VshDiagnostics::FunctionTranslationResult XTL::VshDiagnostics::TranslateXbo
     ShaderWordView xboxFunction, DiagnosticSink diagnosticSink)
 {
     if(diagnosticSink == nullptr || xboxFunction.empty() ||
-       (xboxFunction[0] & 0xFFFF) != 0x2078)
+       (xboxFunction[0] & 0xFFFFu) != 0x2078)
     {
         return {};
     }
@@ -2992,7 +2992,7 @@ XTL::VshDiagnostics::TranslateXboxDeclaration(ShaderWordView xboxDeclaration,
             return result;
         }
 
-        const DWORD tokenType = token >> 29;
+        const DWORD tokenType = token >> 29u;
         if(tokenType == 7 || tokenType == 6)
         {
             result.disposition = XboxFunctionDisposition::Reject;
@@ -3015,7 +3015,7 @@ XTL::VshDiagnostics::TranslateXboxDeclaration(ShaderWordView xboxDeclaration,
         if(tokenType == 2 && (token & 0x10000000u) == 0)
         {
             const DWORD reg = token & 0x1Fu;
-            const DWORD xboxType = (token >> 16) & 0xFFu;
+            const DWORD xboxType = (token >> 16u) & 0xFFu;
             DWORD hostType = 0;
             if(reg >= 16)
             {
@@ -3026,7 +3026,7 @@ XTL::VshDiagnostics::TranslateXboxDeclaration(ShaderWordView xboxDeclaration,
             }
             if(VshMapHostVertexType(xboxType, hostType))
             {
-                translatedToken = (token & 0xE000FFFFu) | (hostType << 16);
+                translatedToken = (token & 0xE000FFFFu) | (hostType << 16u);
             }
             else if(VshIsCpuVertexType(xboxType))
             {
@@ -3046,7 +3046,7 @@ XTL::VshDiagnostics::TranslateXboxDeclaration(ShaderWordView xboxDeclaration,
         std::size_t payloadCount = 0;
         if(tokenType == 4)
         {
-            const std::size_t constantCount = (token >> 25) & 0xFu;
+            const std::size_t constantCount = (token >> 25u) & 0xFu;
             const std::size_t constantAddress = token & 0x7Fu;
             if(constantAddress > 95 || constantCount > 96 - constantAddress)
             {
@@ -3059,7 +3059,7 @@ XTL::VshDiagnostics::TranslateXboxDeclaration(ShaderWordView xboxDeclaration,
         }
         else if(tokenType == 5)
         {
-            payloadCount = (token >> 24) & 0x1Fu;
+            payloadCount = (token >> 24u) & 0x1Fu;
         }
         if(payloadCount > inputTokenLimit - inputIndex ||
            payloadCount > d3dDeclaration.size() - result.tokenCount)
@@ -3103,7 +3103,7 @@ bool XTL::VshDiagnostics::ApplyXboxDeclarationConstants(ShaderWordView xboxDecla
         {
             return true;
         }
-        const DWORD tokenType = token >> 29;
+        const DWORD tokenType = token >> 29u;
         if(tokenType == 6 || tokenType == 7)
         {
             return false;
@@ -3112,7 +3112,7 @@ bool XTL::VshDiagnostics::ApplyXboxDeclarationConstants(ShaderWordView xboxDecla
         std::size_t payloadCount = 0;
         if(tokenType == 4)
         {
-            const std::size_t constantCount = (token >> 25) & 0xFu;
+            const std::size_t constantCount = (token >> 25u) & 0xFu;
             const std::size_t constantAddress = token & 0x7Fu;
             if(constantAddress > 95 || constantCount > 96 - constantAddress)
             {
@@ -3128,7 +3128,7 @@ bool XTL::VshDiagnostics::ApplyXboxDeclarationConstants(ShaderWordView xboxDecla
         }
         else if(tokenType == 5)
         {
-            payloadCount = (token >> 24) & 0x1Fu;
+            payloadCount = (token >> 24u) & 0x1Fu;
         }
         if(payloadCount > declarationTokenLimit - tokenIndex)
         {
@@ -3191,10 +3191,10 @@ void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float outp
     {
         DWORD color = 0;
         std::memcpy(&color, source, sizeof(color));
-        output[0] = static_cast<float>((color >> 16) & 0xFFu) / 255.0f;
-        output[1] = static_cast<float>((color >> 8) & 0xFFu) / 255.0f;
+        output[0] = static_cast<float>((color >> 16u) & 0xFFu) / 255.0f;
+        output[1] = static_cast<float>((color >> 8u) & 0xFFu) / 255.0f;
         output[2] = static_cast<float>(color & 0xFFu) / 255.0f;
-        output[3] = static_cast<float>((color >> 24) & 0xFFu) / 255.0f;
+        output[3] = static_cast<float>((color >> 24u) & 0xFFu) / 255.0f;
         return;
     }
     if(type <= 0x03)
@@ -3236,7 +3236,7 @@ void VshDecodeXboxVertexValue(const std::uint8_t* source, DWORD type, float outp
         return;
     }
 
-    const DWORD componentCount = (type >> 4) & 7u;
+    const DWORD componentCount = (type >> 4u) & 7u;
     if((type & 0xFu) == 2u)
     {
         const DWORD floatCount = type == 0x72 ? 3u : componentCount;
@@ -3506,7 +3506,7 @@ static VshOperand VshDecodeOperand(const DWORD* instruction, int operand)
     result.identity = true;
     for(unsigned i = 0; i < 4; ++i)
     {
-        result.swizzle[i] = static_cast<std::uint8_t>(src.Swz[i] & 3);
+        result.swizzle[i] = static_cast<std::uint8_t>(src.Swz[i] & 3u);
         result.identity &= result.swizzle[i] == i;
     }
     result.negate = src.Neg != 0;
@@ -3596,10 +3596,10 @@ static inline VSH_INLINE void VshExecWriteMasked(T Dst[4], const T Src[4], DWORD
         std::memcpy(Dst, Src, 4 * sizeof(T));
         return;
     }
-    if(NvMask & 0x8) Dst[0] = Src[0];
-    if(NvMask & 0x4) Dst[1] = Src[1];
-    if(NvMask & 0x2) Dst[2] = Src[2];
-    if(NvMask & 0x1) Dst[3] = Src[3];
+    if(NvMask & 0x8u) Dst[0] = Src[0];
+    if(NvMask & 0x4u) Dst[1] = Src[1];
+    if(NvMask & 0x2u) Dst[2] = Src[2];
+    if(NvMask & 0x1u) Dst[3] = Src[3];
 }
 
 template<typename T>
@@ -3715,7 +3715,7 @@ static float VshLog2(float x)
     }
     std::uint32_t bits;
     memcpy(&bits, &x, 4);
-    const int exponent = static_cast<int>((bits >> 23) & 0xFFu) - 127;
+    const int exponent = static_cast<int>((bits >> 23u) & 0xFFu) - 127;
     bits = (bits & 0x807FFFFFu) | 0x3F800000u; // mantissa m in [1,2)
     float m;
     memcpy(&m, &bits, 4);

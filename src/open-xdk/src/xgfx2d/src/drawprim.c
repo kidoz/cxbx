@@ -361,7 +361,6 @@ void aa_hslope(Bitmap* bmp, float x1, float y1, float x2, float y2, int32 color,
     int x, y, slope;
     int xend, yend, xgap, yf;
     int alpha;
-    int lclip = 0;
     int fx1 = ftofix(x1), fy1 = ftofix(y1),
         fx2 = ftofix(x2), fy2 = ftofix(y2);
     int iy1 = (int)(y1), iy2 = (int)(y2),
@@ -437,7 +436,6 @@ void aa_vslope(Bitmap* bmp, float x1, float y1, float x2, float y2, int32 color,
     int y, slope;
     int yend, xend, ygap, xf;
     int alpha;
-    int tclip = 0;
     float fslope;
     long fy1 = ftofix(y1), fx1 = ftofix(x1),
          fy2 = ftofix(y2), fx2 = ftofix(x2);

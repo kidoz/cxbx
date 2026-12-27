@@ -691,7 +691,7 @@ class launcher_ui
                  {
                 message(std::string("Opened ") + utf8(file_name(path)));
                 if(!smoke_test_) { start_emulation(true); }
-                else if(std::getenv("CXBX_UI_SMOKE_LAUNCH")) {
+                else if(!environment("CXBX_UI_SMOKE_LAUNCH").empty()) {
                     session_.preferences.generation = 2;
                     session_.preferences.trust_warning_seen = false;
                     press(nk::KeyCode::F5);
@@ -1933,8 +1933,8 @@ class launcher_ui
                 choose(true, "Export log", "*.txt", [this, text](std::string path)
                        { work("Exporting log", [text, path]
                               {
-                    FILE* file = fopen(path.c_str(), "wb");
-                    if(!file) { throw std::runtime_error("Could not open log file."); }
+                    FILE* file = nullptr;
+                    if(fopen_s(&file, path.c_str(), "wb") != 0) { throw std::runtime_error("Could not open log file."); }
                     bool failed = fwrite(text.data(), 1, text.size(), file) != text.size();
                     failed |= fclose(file) != 0;
                     if(failed) { throw std::runtime_error("Could not write log file."); } }); }, "cxbx-ui.log");
@@ -2315,7 +2315,9 @@ class launcher_ui
             session_.preferences = std::move(candidate);
             session_.persist_preferences();
             if(session_.preferences.launcher_debug == 0) {
-                (void)freopen("NUL", "w", stdout); (void)freopen("NUL", "w", stderr);
+                FILE* redirected = nullptr;
+                freopen_s(&redirected, "NUL", "w", stdout);
+                freopen_s(&redirected, "NUL", "w", stderr);
                 SetEnvironmentVariableA("CXBX_LOG_FILE", nullptr);
             }
             apply_logging(); message("Settings saved."); });
@@ -2334,8 +2336,9 @@ class launcher_ui
             {
                 AllocConsole();
             }
-            (void)freopen("CONOUT$", "w", stdout);
-            (void)freopen("CONOUT$", "w", stderr);
+            FILE* redirected = nullptr;
+            freopen_s(&redirected, "CONOUT$", "w", stdout);
+            freopen_s(&redirected, "CONOUT$", "w", stderr);
             SetEnvironmentVariableA("CXBX_LOG_FILE", nullptr);
         }
         // An explicit --log setting remains active until the user changes debug preferences.
@@ -2649,9 +2652,9 @@ class launcher_ui
         switch(smoke_step_)
         {
             case 0:
-                if(const char* screenshot = std::getenv("CXBX_UI_SMOKE_SCREENSHOT"))
+                if(const auto screenshot = environment("CXBX_UI_SMOKE_SCREENSHOT"); !screenshot.empty())
                 {
-                    if(!window_.inspector().save_debug_screenshot_ppm_file(screenshot))
+                    if(!window_.inspector().save_debug_screenshot_ppm_file(screenshot.c_str()))
                     {
                         smoke_failed_ = true;
                     }

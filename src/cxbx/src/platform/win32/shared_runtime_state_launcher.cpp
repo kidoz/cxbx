@@ -1,6 +1,6 @@
 // Launcher-local shared-runtime access through the legacy exported storage ABI.
-#include <new>
 #include "shared_runtime_state.h"
+#include <new> // IWYU pragma: keep
 
 #include "shared_runtime_storage.h"
 

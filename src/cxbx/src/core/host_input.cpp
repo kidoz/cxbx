@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "platform/gamepad_backend.h"
+#include "core/environment.h"
 
 #include <chrono>
-#include <cstdlib>
 #include <limits>
 #include <mutex>
 
@@ -459,9 +459,9 @@ void HostInput::ReleaseKeyboardKeys()
 bool HostInput::Initialize()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const auto* mode = std::getenv("CXBX_KEYBOARD_PAD");
+    char mode[2]{};
     g_keyboardPort = MaxPorts;
-    if(mode && mode[0] && !mode[1] &&
+    if(cxbx::platform::ReadOption("CXBX_KEYBOARD_PAD", mode) &&
        mode[0] >= '1' && mode[0] < '1' + static_cast<int>(MaxPorts))
     {
         g_keyboardPort = static_cast<std::uint32_t>(mode[0] - '1');

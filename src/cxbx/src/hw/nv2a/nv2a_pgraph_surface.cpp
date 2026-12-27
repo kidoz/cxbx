@@ -14,7 +14,7 @@ void ImageBlitState::SetSurfacesMethod(std::uint32_t method, std::uint32_t data)
         case 0x0300: format = data; break;
         case 0x0304:
             source.pitch = data & 0xFFFFu;
-            destination.pitch = data >> 16;
+            destination.pitch = data >> 16u;
             break;
         case 0x0308: source.offset = data; break;
         case 0x030C: destination.offset = data; break;
@@ -40,7 +40,7 @@ BlitSpan ResolveBlitSpan(const BlitSurface& surface, std::uint32_t base,
                          std::uint32_t dmaLimit) noexcept
 {
     const auto xBytes = (surface.point & 0xFFFFu) * 4u;
-    const auto y = surface.point >> 16;
+    const auto y = surface.point >> 16u;
     if(rowBytes == 0 || height == 0 || xBytes > surface.pitch ||
        rowBytes > surface.pitch - xBytes)
     {
@@ -49,7 +49,7 @@ BlitSpan ResolveBlitSpan(const BlitSurface& surface, std::uint32_t base,
     const std::uint64_t pitch = surface.pitch;
     const auto start = std::uint64_t{ base } + surface.offset + y * pitch + xBytes;
     const auto size = (height - 1) * pitch + rowBytes;
-    if(size > UINT32_MAX || start + size > (1ull << 32) ||
+    if(size > UINT32_MAX || start + size > (1ull << 32u) ||
        start - base + size - 1 > dmaLimit)
     {
         return {};
@@ -110,19 +110,19 @@ PgraphSurfaceStep ApplyPgraphSurfaceMethod(
             break;
         case PgraphSurfaceMethod::SetSurfaceClipHorizontal:
             state.clipX = data & 0xFFFFu;
-            state.clipWidth = (data >> 16) & 0xFFFFu;
+            state.clipWidth = (data >> 16u) & 0xFFFFu;
             break;
         case PgraphSurfaceMethod::SetSurfaceClipVertical:
             state.clipY = data & 0xFFFFu;
-            state.clipHeight = (data >> 16) & 0xFFFFu;
+            state.clipHeight = (data >> 16u) & 0xFFFFu;
             break;
         case PgraphSurfaceMethod::SetSurfaceFormat:
             state.format = data;
-            state.zetaFormat = (data >> 4) & 0x0Fu;
+            state.zetaFormat = (data >> 4u) & 0x0Fu;
             break;
         case PgraphSurfaceMethod::SetSurfacePitch:
             state.colorPitch = data & 0xFFFFu;
-            state.zetaPitch = (data >> 16) & 0xFFFFu;
+            state.zetaPitch = (data >> 16u) & 0xFFFFu;
             break;
         case PgraphSurfaceMethod::SetSurfaceColorOffset:
             state.colorOffset = data;

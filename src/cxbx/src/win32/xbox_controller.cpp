@@ -32,9 +32,7 @@
 // *
 // ******************************************************************
 #include "xbox_controller.h"
-
-// This is ridiculous
-#define FIELD_OFFSET(type, field) ((ULONG) & (((type*)0)->field))
+#include <utility>
 
 // ******************************************************************
 // * DirectInput enumeration callbacks (defined below, used before)
@@ -223,7 +221,7 @@ bool XBController::ConfigPoll(char* szStatus)
             }
         }
 
-        DWORD dwHow = -1, dwFlags = m_InputDevice[v].m_Flags;
+        DWORD dwHow = -1, dwFlags = 0;
 
         // ******************************************************************
         // * Detect Joystick Input
@@ -305,7 +303,7 @@ bool XBController::ConfigPoll(char* szStatus)
 
                 Map(CurConfigObject, DeviceInstance.tszInstanceName, dwHow, dwFlags);
 
-                printf("cxbx: Detected %s%s on %s\n", szDirection, ObjectInstance.tszName, DeviceInstance.tszInstanceName, ObjectInstance.dwType);
+                printf("cxbx: Detected %s%s on %s\n", szDirection, ObjectInstance.tszName, DeviceInstance.tszInstanceName);
 
                 sprintf(szStatus, "Success: %s Mapped to '%s%s' on '%s'!", m_DeviceNameLookup[CurConfigObject], szDirection, ObjectInstance.tszName, DeviceInstance.tszInstanceName);
 
@@ -342,9 +340,9 @@ bool XBController::ConfigPoll(char* szStatus)
             {
                 Map(CurConfigObject, "SysKeyboard", dwHow, dwFlags);
 
-                printf("cxbx: Detected Key %d on SysKeyboard\n", dwHow);
+                printf("cxbx: Detected Key %lu on SysKeyboard\n", dwHow);
 
-                sprintf(szStatus, "Success: %s Mapped to Key %d on SysKeyboard", m_DeviceNameLookup[CurConfigObject], dwHow);
+                sprintf(szStatus, "Success: %s Mapped to Key %lu on SysKeyboard", m_DeviceNameLookup[CurConfigObject], dwHow);
 
                 return true;
             }
@@ -366,7 +364,7 @@ bool XBController::ConfigPoll(char* szStatus)
             for(int r = 0; r < 4; r++)
             {
                 // 0x80 is the mask for button push
-                if(MouseState.rgbButtons[r] & 0x80)
+                if(MouseState.rgbButtons[r] & 0x80u)
                 {
                     dwHow = r;
                     dwFlags |= DEVICE_FLAG_MOUSE_CLICK;
@@ -380,9 +378,9 @@ bool XBController::ConfigPoll(char* szStatus)
             {
                 Map(CurConfigObject, "SysMouse", dwHow, dwFlags);
 
-                printf("cxbx: Detected Button %d on SysMouse\n", dwHow);
+                printf("cxbx: Detected Button %lu on SysMouse\n", dwHow);
 
-                sprintf(szStatus, "Success: %s Mapped to Button %d on SysMouse", m_DeviceNameLookup[CurConfigObject], dwHow);
+                sprintf(szStatus, "Success: %s Mapped to Button %lu on SysMouse", m_DeviceNameLookup[CurConfigObject], dwHow);
 
                 return true;
             }
@@ -443,7 +441,7 @@ bool XBController::ConfigPoll(char* szStatus)
                 if(dwHow != -1)
                 {
                     const char* szDirection = (dwFlags & DEVICE_FLAG_POSITIVE) ? "Positive" : "Negative";
-                    char* szObjName = "Unknown";
+                    const char* szObjName = "Unknown";
 
                     ObjectInstance.dwSize = sizeof(ObjectInstance);
 
@@ -544,7 +542,7 @@ bool XBController::ListenPoll(XTL::XINPUT_STATE* Controller)
     for(int v = 0; v < XBCTRL_OBJECT_COUNT; v++)
     {
         int dwDevice = m_ObjectConfig[v].dwDevice;
-        int dwFlags = m_ObjectConfig[v].dwFlags;
+        const auto dwFlags = static_cast<unsigned>(m_ObjectConfig[v].dwFlags);
         int dwInfo = m_ObjectConfig[v].dwInfo;
 
         if(!cxbx::ValidMapping(m_ObjectConfig[v]) || dwDevice >= m_dwInputDeviceCount ||
@@ -601,7 +599,7 @@ bool XBController::ListenPoll(XTL::XINPUT_STATE* Controller)
             {
                 BYTE* pbButton = (BYTE*)((uint32)&JoyState + dwInfo);
 
-                if(*pbButton & 0x80)
+                if(*pbButton & 0x80u)
                     wValue = 32767;
                 else
                     wValue = 0;
@@ -620,7 +618,7 @@ bool XBController::ListenPoll(XTL::XINPUT_STATE* Controller)
 
             BYTE bKey = KeyboardState[dwInfo];
 
-            if(bKey & 0x80)
+            if(bKey & 0x80u)
                 wValue = 32767;
             else
                 wValue = 0;
@@ -638,7 +636,7 @@ bool XBController::ListenPoll(XTL::XINPUT_STATE* Controller)
 
             if(dwFlags & DEVICE_FLAG_MOUSE_CLICK)
             {
-                if(MouseState.rgbButtons[dwInfo] & 0x80)
+                if(MouseState.rgbButtons[dwInfo] & 0x80u)
                     wValue = 32767;
                 else
                     wValue = 0;
@@ -878,7 +876,7 @@ void XBController::DInputInit(HWND hwnd)
     // ******************************************************************
     if(m_pDirectInput8 != 0)
     {
-        HRESULT hRet = m_pDirectInput8->EnumDevices(
+        m_pDirectInput8->EnumDevices(
             DI8DEVCLASS_GAMECTRL,
             WrapEnumGameCtrlCallback,
             this,
@@ -886,7 +884,7 @@ void XBController::DInputInit(HWND hwnd)
 
         if(m_CurrentState == XBCTRL_STATE_CONFIG || DeviceIsUsed("SysKeyboard"))
         {
-            hRet = m_pDirectInput8->CreateDevice(XTL::GUID_SysKeyboard, &m_InputDevice[m_dwInputDeviceCount].m_Device, NULL);
+            const HRESULT hRet = m_pDirectInput8->CreateDevice(XTL::GUID_SysKeyboard, &m_InputDevice[m_dwInputDeviceCount].m_Device, NULL);
 
             if(!FAILED(hRet))
             {
@@ -901,7 +899,7 @@ void XBController::DInputInit(HWND hwnd)
 
         if(m_CurrentState == XBCTRL_STATE_CONFIG || DeviceIsUsed("SysMouse"))
         {
-            hRet = m_pDirectInput8->CreateDevice(XTL::GUID_SysMouse, &m_InputDevice[m_dwInputDeviceCount].m_Device, NULL);
+            const HRESULT hRet = m_pDirectInput8->CreateDevice(XTL::GUID_SysMouse, &m_InputDevice[m_dwInputDeviceCount].m_Device, NULL);
 
             if(!FAILED(hRet))
             {
@@ -972,12 +970,13 @@ void XBController::DInputCleanup()
 // ******************************************************************
 // * func: XBController::Map
 // ******************************************************************
-void XBController::Map(XBCtrlObject object, const char* szDeviceName, int dwInfo, int dwFlags)
+void XBController::Map(XBCtrlObject object, const char* szDeviceName, DWORD dwInfo, DWORD dwFlags)
 {
     // Initialize InputMapping instance
     m_ObjectConfig[object].dwDevice = Insert(szDeviceName);
-    m_ObjectConfig[object].dwInfo = dwInfo;
-    m_ObjectConfig[object].dwFlags = dwFlags;
+    // The persisted mapping uses signed 32-bit fields for offsets and flags.
+    m_ObjectConfig[object].dwInfo = static_cast<int>(dwInfo);
+    m_ObjectConfig[object].dwFlags = static_cast<int>(dwFlags);
 
     // Purse unused device slots
     for(int v = 0; v < XBCTRL_MAX_DEVICES; v++)
@@ -1040,12 +1039,11 @@ void XBController::ReorderObjects(const char* szDeviceName, int pos)
         }
     }
 
-    // Swap names, if necessary
-    if(old != pos)
+    if(old < 0 || pos < 0 || pos >= XBCTRL_MAX_DEVICES || old == pos)
     {
-        strcpy(m_DeviceName[old], m_DeviceName[pos]);
-        strcpy(m_DeviceName[pos], szDeviceName);
+        return;
     }
+    std::swap(m_DeviceName[old], m_DeviceName[pos]);
 
     // Update all old values
     for(v = 0; v < XBCTRL_OBJECT_COUNT; v++)

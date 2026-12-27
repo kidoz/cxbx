@@ -29,13 +29,13 @@ double log10(double x)
 // because of its immense speed
 float logf(float x)
 {
-    int* const exp_ptr = (int*)(&x);
-    int i = *exp_ptr;
-    const int log_2 = ((i >> 23) & 255) - 128;
-    i &= ~(255 << 23);
-    i += 127 << 23;
-    *exp_ptr = i;
-    return (x + log_2) / 1.4427f;
+    _Static_assert(sizeof(unsigned) == sizeof(float), "Expected a 32-bit float");
+    unsigned bits = 0;
+    __builtin_memcpy(&bits, &x, sizeof(bits));
+    const int log_2 = (int)((bits >> 23u) & 255u) - 128;
+    bits = (bits & ~(255u << 23u)) | (127u << 23u);
+    __builtin_memcpy(&x, &bits, sizeof(x));
+    return (x + (float)log_2) / 1.4427f;
 }
 
 float log10f(float x)

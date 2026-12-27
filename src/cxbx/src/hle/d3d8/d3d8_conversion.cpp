@@ -31,10 +31,10 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
-#include "emulation_runtime.h"
+// Load the runtime declarations globally before d3d8_emulation.h includes them in XTL.
+#include "emulation_runtime.h" // IWYU pragma: keep
 
 // ******************************************************************
 // * prevent name collisions

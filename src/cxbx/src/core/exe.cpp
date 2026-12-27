@@ -44,16 +44,14 @@
 // ******************************************************************
 Exe::Exe(const char* x_szFilename)
 {
-    ConstructorInit();
-
     printf("Exe::Exe: Opening Exe file...");
 
-    FILE* ExeFile = fopen(x_szFilename, "rb");
+    FILE* ExeFile = nullptr;
 
     // ******************************************************************
     // * verify exe file was opened
     // ******************************************************************
-    if(ExeFile == 0)
+    if(!x_szFilename || fopen_s(&ExeFile, x_szFilename, "rb") != 0)
     {
         SetError("Could not open Exe file.", true);
         return;
@@ -174,17 +172,17 @@ Exe::Exe(const char* x_szFilename)
 
         for(uint32 v = 0; v < m_Header.m_sections; v++)
         {
-            printf("Exe::Exe: Reading Section Header 0x%.04X...", v);
+            printf("Exe::Exe: Reading Section Header 0x%.4lX...", v);
 
             if(fread(&m_SectionHeader[v], sizeof(SectionHeader), 1, ExeFile) != 1)
             {
                 char buffer[255];
-                sprintf(buffer, "Could not read PE section header %d (%Xh)", v, v);
+                std::snprintf(buffer, sizeof(buffer), "Could not read PE section header %lu (%lXh)", v, v);
                 SetError(buffer, true);
                 goto cleanup;
             }
 
-            printf("OK\n", v);
+            printf("OK\n");
         }
     }
 
@@ -204,7 +202,7 @@ Exe::Exe(const char* x_szFilename)
 
         for(uint32 v = 0; v < m_Header.m_sections; v++)
         {
-            printf("Exe::Exe: Reading Section 0x%.04X...", v);
+            printf("Exe::Exe: Reading Section 0x%.4lX...", v);
 
             const uint32 raw_size = m_SectionHeader[v].m_sizeof_raw;
             const uint32 raw_addr = m_SectionHeader[v].m_raw_addr;
@@ -237,7 +235,7 @@ Exe::Exe(const char* x_szFilename)
                    fread(m_bzSection[v], raw_size, 1, ExeFile) != 1)
                 {
                     char buffer[255];
-                    sprintf(buffer, "Could not read PE section %d (%Xh)", v, v);
+                    std::snprintf(buffer, sizeof(buffer), "Could not read PE section %lu (%lXh)", v, v);
                     SetError(buffer, true);
                     goto cleanup;
                 }
@@ -247,7 +245,7 @@ Exe::Exe(const char* x_szFilename)
         }
     }
 
-    printf("Exe::Exe: Exe was successfully opened.\n", x_szFilename);
+    printf("Exe::Exe: Exe was successfully opened.\n");
 
 cleanup:
 
@@ -258,15 +256,6 @@ cleanup:
     }
 
     fclose(ExeFile);
-}
-
-// ******************************************************************
-// * ConstructorInit
-// ******************************************************************
-void Exe::ConstructorInit()
-{
-    m_SectionHeader = 0;
-    m_bzSection = 0;
 }
 
 // ******************************************************************
@@ -362,12 +351,12 @@ void Exe::Export(const char* x_szExeFilename)
 
         for(uint32 v = 0; v < m_Header.m_sections; v++)
         {
-            printf("Exe::Export: Writing Section Header 0x%.04X...", v);
+            printf("Exe::Export: Writing Section Header 0x%.4lX...", v);
 
             if(fwrite(&m_SectionHeader[v], sizeof(SectionHeader), 1, ExeFile) != 1)
             {
                 char buffer[255];
-                sprintf(buffer, "Could not write PE section header %d (%Xh)", v, v);
+                std::snprintf(buffer, sizeof(buffer), "Could not write PE section header %lu (%lXh)", v, v);
                 SetError(buffer, false);
                 goto cleanup;
             }
@@ -384,7 +373,7 @@ void Exe::Export(const char* x_szExeFilename)
 
         for(uint32 v = 0; v < m_Header.m_sections; v++)
         {
-            printf("Exe::Export: Writing Section 0x%.04X...", v);
+            printf("Exe::Export: Writing Section 0x%.4lX...", v);
 
             uint32 RawSize = m_SectionHeader[v].m_sizeof_raw;
             uint32 RawAddr = m_SectionHeader[v].m_raw_addr;
@@ -404,7 +393,7 @@ void Exe::Export(const char* x_szExeFilename)
             if(fwrite(m_bzSection[v], RawSize, 1, ExeFile) != 1)
             {
                 char buffer[255];
-                sprintf(buffer, "Could not write PE section %d (%Xh)", v, v);
+                std::snprintf(buffer, sizeof(buffer), "Could not write PE section %lu (%lXh)", v, v);
                 SetError(buffer, false);
                 goto cleanup;
             }

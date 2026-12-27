@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 // ******************************************************************
@@ -72,7 +71,7 @@ namespace xboxkrnl
 #include "nv2a_push_reader.h"
 #include "runtime_options.h"
 #include "runtime_log.h"
-#include "usb_ohci.h"
+#include <cstdint>
 #include "nv2a_presentation.h"
 #include "nv2a_sampler.h"
 #include "nv2a_gpu_trace.h"
@@ -423,15 +422,9 @@ static void EmuApuMirrorVoiceMethod(ULONG Method, ULONG Value)
     }
 
     ULONG StateOffset = 0xFFFFFFFF;
-    if(Method >= 0x00020300 && Method <= 0x0002031C)
-    {
-        StateOffset = Method - 0x00020300;
-    }
-    else if(Method >= 0x00020360 && Method <= 0x0002036C)
-    {
-        StateOffset = Method - 0x00020300;
-    }
-    else if(Method >= 0x00020374 && Method <= 0x0002037C)
+    if((Method >= 0x00020300 && Method <= 0x0002031C) ||
+       (Method >= 0x00020360 && Method <= 0x0002036C) ||
+       (Method >= 0x00020374 && Method <= 0x0002037C))
     {
         StateOffset = Method - 0x00020300;
     }
@@ -455,12 +448,12 @@ static void EmuApuMirrorVoiceMethod(ULONG Method, ULONG Value)
        StateOffset == 0x58 || StateOffset == 0x5C)
     {
         ULONG& Field = *(ULONG*)(State + StateOffset);
-        Field = (Field & 0xFF000000) | (Value & 0x00FFFFFF);
+        Field = (Field & 0xFF000000) | (Value & 0x00FFFFFFu);
     }
     else if(StateOffset == 0x7C)
     {
         ULONG& Field = *(ULONG*)(State + StateOffset);
-        Field = (Field & 0x0000FFFF) | (Value & 0xFFFF0000);
+        Field = (Field & 0x0000FFFFu) | (Value & 0xFFFF0000);
     }
     else
     {
@@ -503,10 +496,10 @@ static void EmuApuAdvanceSelectedVoice()
     }
 
     const ULONG Format = *(ULONG*)(State + 0x04);
-    const int Pitch = (short)(*(ULONG*)(State + 0x7C) >> 16);
+    const int Pitch = (short)(*(ULONG*)(State + 0x7C) >> 16u);
     const unsigned ContainerBytes[] = { 1, 2, 1, 4 };
-    const ULONG BytesPerSample = ContainerBytes[(Format >> 30) & 3];
-    const ULONG Channels = (Format & 0x08000000) != 0 ? 2 : 1;
+    const ULONG BytesPerSample = ContainerBytes[(Format >> 30u) & 3u];
+    const ULONG Channels = (Format & 0x08000000u) != 0 ? 2 : 1;
     const double SamplesPerSecond = 48000.0 * pow(2.0, Pitch / 4096.0);
     // VP CBO and EBO are sample indices, including for stereo PCM.
     const unsigned __int64 UnitsPerSecond = cxbx::runtime::Current().profile.soulCalibur
@@ -522,11 +515,11 @@ static void EmuApuAdvanceSelectedVoice()
     }
 
     ULONG& OffsetAndLevel = *(ULONG*)(State + 0x58);
-    const ULONG Current = OffsetAndLevel & 0x00FFFFFF;
-    const ULONG LoopStart = *(ULONG*)(State + 0x24) & 0x00FFFFFF;
-    const ULONG End = *(ULONG*)(State + 0x5C) & 0x00FFFFFF;
+    const ULONG Current = OffsetAndLevel & 0x00FFFFFFu;
+    const ULONG LoopStart = *(ULONG*)(State + 0x24) & 0x00FFFFFFu;
+    const ULONG End = *(ULONG*)(State + 0x5C) & 0x00FFFFFFu;
     static std::atomic<LONG> TraceCount{};
-    if(getenv("CXBX_APU_CURSOR_TRACE") != NULL &&
+    if(cxbx::platform::HasEnvironment("CXBX_APU_CURSOR_TRACE") &&
        ++TraceCount <= 32)
     {
         printf("Emu (0x%X): APU cursor voice=0x%02lX state=0x%.08lX "
@@ -541,7 +534,7 @@ static void EmuApuAdvanceSelectedVoice()
     if(Step.ended && cxbx::runtime::Current().profile.soulCalibur)
     {
         *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
-        g_EmuApuVoiceOffPending[Voice >> 5].fetch_or(1u << (Voice & 31));
+        g_EmuApuVoiceOffPending[Voice >> 5u].fetch_or(1u << (Voice & 31u));
     }
 }
 
@@ -599,8 +592,8 @@ extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice)
 {
     if(Voice >= 256)
         return 0;
-    LONG Mask = 1u << (Voice & 31);
-    return (g_EmuApuVoiceOffPending[Voice >> 5].fetch_and(~Mask) & Mask) != 0;
+    const ULONG Mask = 1u << (Voice & 31u);
+    return (g_EmuApuVoiceOffPending[Voice >> 5u].fetch_and(~Mask) & Mask) != 0;
 }
 
 extern "C" ULONG EmuApuPendingVoices(ULONG Group)
@@ -642,14 +635,14 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
     }
     else if(Offset == EmuApuVpVoiceSelect)
     {
-        g_EmuApuSelectedVoice = Value & 0xFFFF;
+        g_EmuApuSelectedVoice = Value & 0xFFFFu;
     }
     else if(Offset == EmuApuVpVoiceOn)
     {
-        BYTE* State = EmuApuGetVoiceState(Value & 0xFFFF);
+        BYTE* State = EmuApuGetVoiceState(Value & 0xFFFFu);
         if(State != NULL)
         {
-            const ULONG Voice = Value & 0xFFFF;
+            const ULONG Voice = Value & 0xFFFFu;
             if(cxbx::runtime::Current().profile.soulCalibur)
             {
                 EmuApuConsumeOffPendingVoice(Voice);
@@ -663,13 +656,13 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
                 const auto* words = reinterpret_cast<const ULONG*>(State);
                 cxbx::audio::PlayBuffer(Voice, { words[1], words[8] & 0xFFFFFFu,
                     words[9] & 0xFFFFFFu, words[23] & 0xFFFFFFu, words[0], words[24],
-                    static_cast<short>(words[31] >> 16) });
+                    static_cast<short>(words[31] >> 16u) });
             }
         }
     }
-    else if(Offset == EmuApuVpVoiceOff && (Value & 0xFFFF) < 256)
+    else if(Offset == EmuApuVpVoiceOff && (Value & 0xFFFFu) < 256)
     {
-        ULONG Voice = Value & 0xFFFF;
+        ULONG Voice = Value & 0xFFFFu;
         if(g_EmuApuOutput)
             cxbx::audio::StopBuffer(Voice);
         BYTE* State = EmuApuGetVoiceState(Voice);
@@ -677,7 +670,7 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
         {
             *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
         }
-        g_EmuApuVoiceOffPending[Voice >> 5].fetch_or(1u << (Voice & 31));
+        g_EmuApuVoiceOffPending[Voice >> 5u].fetch_or(1u << (Voice & 31u));
         if(EmuMmioTraceEnabled())
         {
             printf("Emu (0x%X): APU voice 0x%02lX commanded off.\n",
@@ -726,12 +719,12 @@ extern "C" void EmuApuRaiseVoiceInterrupt()
 extern "C" bool EmuApuRaiseIdleTrap(ULONG Voice)
 {
     const ULONG Control = EmuApuMmioBase + EmuApuFeControl;
-    if(!(EmuApuCachedRegister(EmuApuMmioBase + EmuApuFeTrapForce1, 0) & (1u << 15)))
+    if(!(EmuApuCachedRegister(EmuApuMmioBase + EmuApuFeTrapForce1, 0) & (1u << 15u)))
     {
         return false;
     }
     // FETRAPREASON = requested, FEMETHMODE = trapped.
-    EmuStoreMmioRegister(Control, EmuApuCachedRegister(Control, 0) | 0xF00 | 0xE0);
+    EmuStoreMmioRegister(Control, EmuApuCachedRegister(Control, 0) | 0xF00u | 0xE0u);
     EmuStoreMmioRegister(EmuApuMmioBase + EmuApuFeMethod, EmuApuIdleVoice);
     EmuStoreMmioRegister(EmuApuMmioBase + EmuApuFeParameter, Voice);
     const ULONG Status = EmuApuMmioBase + EmuApuInterruptStatus;
@@ -854,14 +847,14 @@ extern "C" void EmuNv2aAckVblank()
 extern "C" void EmuNv2aEnableGpuInterrupts()
 {
     ULONG En = EmuNv2aCachedRegister(NV_PMC_INTR_EN_0, 0);
-    EmuNv2aStoreRegister(NV_PMC_INTR_EN_0, En | 0x00000001);
+    EmuNv2aStoreRegister(NV_PMC_INTR_EN_0, En | 0x00000001u);
 }
 
 static bool EmuNv2aRamhtLookup(ULONG Handle, ULONG* Instance, ULONG* Class)
 {
     const ULONG Ramht = EmuNv2aCachedRegister(NV_PFIFO_RAMHT, 0);
     const ULONG ChannelId =
-        EmuNv2aCachedRegister(EmuNv2aPfifoCache1Push1, 0) & 0x1F;
+        EmuNv2aCachedRegister(EmuNv2aPfifoCache1Push1, 0) & 0x1Fu;
     const auto Lookup = g_EmuNv2aDeviceState.LookupRamht(
         static_cast<std::uint32_t>(Handle), static_cast<std::uint32_t>(Ramht),
         static_cast<std::uint32_t>(ChannelId));
@@ -1136,7 +1129,7 @@ static bool EmuNv2aIsExecutableGuestAddress(ULONG Address)
 static void EmuNv2aDispatchInsertedCallback(
     ULONG Subchannel, ULONG Method, ULONG Data)
 {
-    const ULONG Index = Subchannel & 0x07;
+    const ULONG Index = Subchannel & 0x07u;
     ULONG Class = g_EmuNv2aSubchannelClass[Index];
     if(Class == 0)
     {
@@ -1327,10 +1320,10 @@ static bool EmuNv2aCanJoinStrips()
     if(g_EmuNv2aTransformState.executionMode == 2 || g_EmuNv2aCombinerState.shaderStageProgram)
         return false;
     const auto& Arrays = g_EmuNv2aVertexState.arrays;
-    if((Arrays[0].format & 255) != 0x32) // three floats
+    if((Arrays[0].format & 255u) != 0x32) // three floats
         return false;
     for(unsigned i = 1; i < Arrays.size(); ++i)
-        if(Arrays[i].format & 0xF0)
+        if(Arrays[i].format & 0xF0u)
             return false;
     return true;
 }
@@ -1340,14 +1333,14 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
 {
     if(Strips && !Strips->Words().empty() && !Strips->Continues(Subchannel, Method, Data))
         EmuNv2aFlushStrips(*Strips);
-    ULONG Class = g_EmuNv2aSubchannelClass[Subchannel & 0x07];
+    ULONG Class = g_EmuNv2aSubchannelClass[Subchannel & 0x07u];
 
     if(Method == 0)
     {
         ULONG Instance = 0;
 
         if(EmuNv2aRamhtLookup(Data, &Instance, &Class))
-            g_EmuNv2aSubchannelClass[Subchannel & 0x07] = Class;
+            g_EmuNv2aSubchannelClass[Subchannel & 0x07u] = Class;
         else
             Class = NV_CLASS_KELVIN;
 
@@ -1550,8 +1543,8 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                             SetSurfaceClipVertical))
                 {
                     printf(
-                        "NVCLIP| tid=0x%X %s = 0x%.08lX -> clip now "
-                        "x=%lu y=%lu w=%lu h=%lu\n",
+                        "NVCLIP| tid=0x%X %s = 0x%.8X -> clip now "
+                        "x=%u y=%u w=%u h=%u\n",
                         cxbx::trace::HostThreadId(),
                         Method == cxbx::nv2a::PgraphSurfaceMethod::
                                       SetSurfaceClipHorizontal
@@ -1649,7 +1642,7 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
 
     // Native D3D pairs NV044_SET_MONOCHROME_COLOR0 with a backend
     // semaphore and polls the pattern register for the same fence tag.
-    const ULONG Register = NV_PGRAPH + (Method & 0x1FFC);
+    const ULONG Register = NV_PGRAPH + (Method & 0x1FFCu);
     if(Class == NV_CLASS_PATTERN && Method == 0x0310)
     {
         EmuNv2aStoreRegister(NV_PGRAPH_PATT_COLOR0, Data);
@@ -1663,7 +1656,7 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
     if(Class == NV_CLASS_KELVIN && Method == NV097_NO_OPERATION && Data != 0)
     {
         ULONG Intr = EmuNv2aCachedRegister(NV_PGRAPH_INTR, 0);
-        EmuNv2aStoreRegister(NV_PGRAPH_INTR, Intr | 0x00100000);
+        EmuNv2aStoreRegister(NV_PGRAPH_INTR, Intr | 0x00100000u);
     }
 
     NV2A_TRACE_METHOD(Class, Method, Data);
@@ -1766,7 +1759,7 @@ ULONG EmuNv2aReadRegister32(ULONG Address)
             break;
 
         case EmuNv2aPfifoCache1Status:
-            Value = EmuNv2aCachedRegister(Offset, 0) | 0x10;
+            Value = EmuNv2aCachedRegister(Offset, 0) | 0x10u;
             break;
 
         case NV_PGRAPH_STATUS:
@@ -1791,7 +1784,7 @@ ULONG EmuNv2aReadRegister32(ULONG Address)
             // Framebuffer memory config. The low two bits report the RAM type/
             // config; nxdk pbkit requires them set (CFG0 & 3 == 3) to proceed with
             // channel setup and otherwise bails into a cleanup path that crashes.
-            Value = EmuNv2aCachedRegister(Offset, 0) | 0x00000003;
+            Value = EmuNv2aCachedRegister(Offset, 0) | 0x00000003u;
             break;
 
         case 0x100240:
@@ -1877,8 +1870,8 @@ void EmuNv2aWriteRegister32(ULONG Address, ULONG Value)
     // masked physical address (low 28 bits).
     if(Offset == EmuNv2aPcrtcStart)
     {
-        g_EmuNv2aScanoutAddress = Value & 0x0FFFFFFF;
-        EmuNv2aDumpScanout(Value & 0x0FFFFFFF);
+        g_EmuNv2aScanoutAddress = Value & 0x0FFFFFFFu;
+        EmuNv2aDumpScanout(Value & 0x0FFFFFFFu);
     }
     else if(Offset == EmuNv2aPvideoBuffer && (Value & 0x11u))
     {
@@ -2039,7 +2032,7 @@ static bool EmuNv2aNotifySatisfyEnabled()
     // diagnosing the raw push-buffer path.
     static int s_Enabled = -1;
     if(s_Enabled < 0)
-        s_Enabled = getenv("CXBX_NV2A_NO_NOTIFY") != NULL ? 0 : 1;
+        s_Enabled = cxbx::platform::HasEnvironment("CXBX_NV2A_NO_NOTIFY") ? 0 : 1;
 
     return s_Enabled != 0;
 }
@@ -2093,8 +2086,8 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
     // repeat so a stall that develops minutes in (e.g. after a title's asset
     // load) is still captured.
     ULONG IntervalMs = 14000;
-    const char* Value = getenv("CXBX_FENCE_DUMP");
-    if(Value != NULL)
+    char Value[128]{};
+    if(cxbx::platform::ReadOption("CXBX_FENCE_DUMP", Value))
     {
         ULONG Seconds = strtoul(Value, NULL, 10);
         if(Seconds >= 1 && Seconds <= 3600)
@@ -2114,8 +2107,8 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
     ULONG WatchBytes = 0x20;
     LONG WatchDerefOffset = -1;
     ULONG WatchDerefDisp = 0;
-    const char* WatchValue = getenv("CXBX_WATCH_MEM");
-    if(WatchValue != NULL)
+    char WatchValue[128]{};
+    if(cxbx::platform::ReadOption("CXBX_WATCH_MEM", WatchValue))
     {
         char* End = NULL;
         WatchAddress = strtoul(WatchValue, &End, 16);
@@ -2548,7 +2541,7 @@ static bool EmuNv2aLoadSamplerPalette(ULONG Stage, EmuNv2aSampler* Sampler)
             static_cast<std::uint32_t>(PaletteState)));
     const ULONG PaletteBase = EmuNv2aResolveDmaBase(PaletteHandle);
     ULONG PaletteAddress = PaletteBase + (PaletteState & 0xFFFFFFC0u);
-    const ULONG PaletteLengthIndex = (PaletteState >> 2) & 3u;
+    const ULONG PaletteLengthIndex = (PaletteState >> 2u) & 3u;
     const ULONG PaletteEntries = 256u >> PaletteLengthIndex;
     const ULONG PaletteBytes = PaletteEntries * sizeof(Sampler->Palette[0]);
 
@@ -2625,9 +2618,9 @@ static bool EmuNv2aSetupSampler(
     }
 
     ULONG Format = static_cast<ULONG>(Texture.format);
-    ULONG Color = (Format >> 8) & 0xFF;
-    ULONG SizeU = (Format >> 20) & 0xF;
-    ULONG SizeV = (Format >> 24) & 0xF;
+    ULONG Color = (Format >> 8u) & 0xFFu;
+    ULONG SizeU = (Format >> 20u) & 0xFu;
+    ULONG SizeV = (Format >> 24u) & 0xFu;
     ULONG ImageRect = static_cast<ULONG>(Texture.imageRect);
     // DXT has normalized coordinates like swizzled textures, but its
     // storage is a linear array of 4x4 blocks.
@@ -2657,8 +2650,8 @@ static bool EmuNv2aSetupSampler(
     }
     else
     {
-        S->Width = (ImageRect >> 16) & 0xFFFF;
-        S->Height = ImageRect & 0xFFFF;
+        S->Width = (ImageRect >> 16u) & 0xFFFFu;
+        S->Height = ImageRect & 0xFFFFu;
     }
     if(S->Width == 0 || S->Height == 0 || S->Width > 4096 || S->Height > 4096)
     {
@@ -2667,14 +2660,14 @@ static bool EmuNv2aSetupSampler(
 
     S->LogW = EmuNv2aLog2(S->Width);
     S->LogH = EmuNv2aLog2(S->Height);
-    S->Bilinear = (((Texture.filter >> 24) & 0xF) == 2); // MAG == LINEAR
+    S->Bilinear = (((Texture.filter >> 24u) & 0xFu) == 2); // MAG == LINEAR
     S->Address = static_cast<ULONG>(Texture.address);
 
     ULONG Base = EmuNv2aResolveDmaBase(EmuNv2aTextureDmaHandle(Format));
     ULONG Address = Base + static_cast<ULONG>(Texture.offset);
     S->SourcePitch = S->Swizzled
                          ? S->Width * S->Bpp
-                         : ((Texture.control1 >> 16) & 0xFFFF);
+                         : ((Texture.control1 >> 16u) & 0xFFFFu);
     if(S->SourcePitch < S->Width * S->Bpp)
     {
         S->SourcePitch = S->Width * S->Bpp;
@@ -2838,6 +2831,10 @@ static bool EmuNv2aSetupSampler(
 // Fetch one texel at integer coordinates (clamped to the edge, swizzle-aware).
 static ULONG EmuNv2aFetchTexel(const EmuNv2aSampler* S, int X, int Y)
 {
+    if(S->Width == 0 || S->Height == 0 || S->Width > 4096 || S->Height > 4096)
+    {
+        return 0;
+    }
     if(X < 0)
     {
         X = 0;
@@ -2874,14 +2871,14 @@ static ULONG EmuNv2aFetchTexel(const EmuNv2aSampler* S, int X, int Y)
         static thread_local DecodedBlock Cache[64] = {};
         const ULONG BlockIndex = (Y / 4) * ((S->Width + 3) / 4) + X / 4;
         const BYTE* Block = S->Source + BlockIndex * S->BlockBytes;
-        auto& Entry = Cache[(BlockIndex ^ (BlockIndex >> 6)) & 63];
+        auto& Entry = Cache[(BlockIndex ^ (BlockIndex >> 6u)) & 63u];
         if(Entry.Format != S->DxtFormat || memcmp(Entry.Bytes, Block, S->BlockBytes) != 0)
         {
             Entry.Format = S->DxtFormat;
             memcpy(Entry.Bytes, Block, S->BlockBytes);
             cxbx::d3d::DecodeDxtBlock(Block, Entry.Format, Entry.Pixels);
         }
-        return Entry.Pixels[(Y & 3) * 4 + (X & 3)];
+        return Entry.Pixels[(static_cast<unsigned>(Y) & 3u) * 4 + (static_cast<unsigned>(X) & 3u)];
     }
     return S->Pixels[static_cast<ULONG>(Y) * S->Width + static_cast<ULONG>(X)];
 }
@@ -2916,7 +2913,7 @@ static const EmuNv2aSampler* EmuNv2aGetSampler(
         static_cast<ULONG>(Texture.address);
     slot.value.Control0 = Texture.control0;
     slot.value.Bilinear =
-        ((Texture.filter >> 24) & 0xFu) == 2u;
+        ((Texture.filter >> 24u) & 0xFu) == 2u;
     if(slot.value.Kind == 5 &&
        slot.value.Source != nullptr)
     {
@@ -2955,7 +2952,7 @@ static float EmuNv2aAddressCoordinate(float Coordinate, ULONG Mode)
             --Whole;
         }
         float Fraction = Coordinate - static_cast<float>(Whole);
-        return (Whole & 1) != 0 ? 1.0f - Fraction : Fraction;
+        return Whole % 2 != 0 ? 1.0f - Fraction : Fraction;
     }
     return Coordinate;
 }
@@ -2963,7 +2960,7 @@ static float EmuNv2aAddressCoordinate(float Coordinate, ULONG Mode)
 static ULONG EmuNv2aSampleNearest(const EmuNv2aSampler* S, float U, float V)
 {
     const float TexU = EmuNv2aAddressCoordinate(U, S->Address & 7u);
-    const float TexV = EmuNv2aAddressCoordinate(V, (S->Address >> 8) & 7u);
+    const float TexV = EmuNv2aAddressCoordinate(V, (S->Address >> 8u) & 7u);
     return EmuNv2aFetchTexel(
         S, static_cast<int>(TexU * static_cast<float>(S->Width)),
         static_cast<int>(TexV * static_cast<float>(S->Height)));
@@ -2973,7 +2970,7 @@ static bool EmuNv2aSse2Available();
 
 __attribute__((target("sse2"))) static __m128 EmuNv2aUnpackChannels(ULONG Color)
 {
-    const __m128i Bytes = _mm_cvtsi32_si128(Color);
+    const __m128i Bytes = _mm_cvtsi32_si128(static_cast<int>(Color));
     const __m128i Words = _mm_unpacklo_epi8(Bytes, _mm_setzero_si128());
     return _mm_cvtepi32_ps(_mm_unpacklo_epi16(Words, _mm_setzero_si128()));
 }
@@ -3005,7 +3002,7 @@ static ULONG EmuNv2aSampleTexel(const EmuNv2aSampler* S, float u, float v)
 
     // Sample the 2x2 texel neighborhood around the point (texel centers at +0.5).
     u = EmuNv2aAddressCoordinate(u, S->Address & 0x7u);
-    v = EmuNv2aAddressCoordinate(v, (S->Address >> 8) & 0x7u);
+    v = EmuNv2aAddressCoordinate(v, (S->Address >> 8u) & 0x7u);
     float fx = u * (float)S->Width - 0.5f;
     float fy = v * (float)S->Height - 0.5f;
     int x0 = (int)fx;
@@ -3024,14 +3021,14 @@ static ULONG EmuNv2aSampleTexel(const EmuNv2aSampler* S, float u, float v)
         return EmuNv2aFilterChannels(c00, c10, c01, c11, wx, wy);
     }
     ULONG Out = 0;
-    for(int sh = 0; sh < 32; sh += 8)
+    for(unsigned sh = 0; sh < 32; sh += 8)
     {
-        float a = (float)((c00 >> sh) & 0xFF), b = (float)((c10 >> sh) & 0xFF);
-        float c = (float)((c01 >> sh) & 0xFF), d = (float)((c11 >> sh) & 0xFF);
+        float a = (float)((c00 >> sh) & 0xFFu), b = (float)((c10 >> sh) & 0xFFu);
+        float c = (float)((c01 >> sh) & 0xFFu), d = (float)((c11 >> sh) & 0xFFu);
         float top = a + (b - a) * wx;
         float bot = c + (d - c) * wx;
         float val = top + (bot - top) * wy;
-        Out |= ((ULONG)(val + 0.5f) & 0xFF) << sh;
+        Out |= EmuNv2aClampByte(val) << sh;
     }
     return Out;
 }
@@ -3091,9 +3088,9 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
         s_DumpedFormats[s_DumpedCount] = Format;
         s_DumpedCount++;
     }
-    ULONG Color = (Format >> 8) & 0xFF;
-    ULONG SizeU = (Format >> 20) & 0xF;
-    ULONG SizeV = (Format >> 24) & 0xF;
+    ULONG Color = (Format >> 8u) & 0xFFu;
+    ULONG SizeU = (Format >> 20u) & 0xFu;
+    ULONG SizeV = (Format >> 24u) & 0xFu;
     ULONG ImageRect = static_cast<ULONG>(Texture.imageRect);
 
     // Byte width and how each texel maps to RGB (see EmuNv2aTextureFormatInfo).
@@ -3118,8 +3115,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
     }
     else
     {
-        Width = (ImageRect >> 16) & 0xFFFF;
-        Height = ImageRect & 0xFFFF;
+        Width = (ImageRect >> 16u) & 0xFFFFu;
+        Height = ImageRect & 0xFFFFu;
     }
 
     if(Width == 0 || Height == 0 || Width > 4096 || Height > 4096)
@@ -3207,9 +3204,9 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
                 Raw |= (ULONG)Source[ByteOffset + b] << (b * 8);
 
             ULONG Argb = Kind == 5
-                             ? Palette[Raw & 0xFF]
+                             ? Palette[Raw & 0xFFu]
                              : cxbx::nv2a::UnpackTexel(Raw, Kind);
-            const ULONG TrueAlpha = Argb >> 24;
+            const ULONG TrueAlpha = Argb >> 24u;
             const ULONG TrueArgb = Argb;
             True[Y * Width + X] = TrueArgb;
             if(TrueAlpha == 0)
@@ -3225,7 +3222,7 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
                 AlphaMid++;
             }
 
-            ULONG Bgra = (Argb & 0x00FFFFFF) | 0xFF000000;
+            ULONG Bgra = (Argb & 0x00FFFFFFu) | 0xFF000000;
             Pixels[Y * Width + X] = Bgra;
 
             if(X == 0 && Y == 0)
@@ -3243,8 +3240,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
     char path[MAX_PATH];
     sprintf(path, "%scxbx_tex%lu.bmp", dir, g_EmuNv2aTextureDumpIndex);
 
-    FILE* f = fopen(path, "wb");
-    if(f != NULL)
+    FILE* f = nullptr;
+    if(fopen_s(&f, path, "wb") == 0)
     {
         ULONG DataSize = Width * Height * 4;
         unsigned char fh[14] = { 0 }, ih[40] = { 0 };
@@ -3252,18 +3249,18 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
         fh[0] = 'B';
         fh[1] = 'M';
         fh[2] = (unsigned char)fileSize;
-        fh[3] = (unsigned char)(fileSize >> 8);
-        fh[4] = (unsigned char)(fileSize >> 16);
-        fh[5] = (unsigned char)(fileSize >> 24);
+        fh[3] = (unsigned char)(fileSize >> 8u);
+        fh[4] = (unsigned char)(fileSize >> 16u);
+        fh[5] = (unsigned char)(fileSize >> 24u);
         fh[10] = 54;
         ih[0] = 40;
         ih[4] = (unsigned char)Width;
-        ih[5] = (unsigned char)(Width >> 8);
-        LONG nh = -(LONG)Height; // negative height => top-down
+        ih[5] = (unsigned char)(Width >> 8u);
+        const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
         ih[8] = (unsigned char)nh;
-        ih[9] = (unsigned char)(nh >> 8);
-        ih[10] = (unsigned char)(nh >> 16);
-        ih[11] = (unsigned char)(nh >> 24);
+        ih[9] = (unsigned char)(nh >> 8u);
+        ih[10] = (unsigned char)(nh >> 16u);
+        ih[11] = (unsigned char)(nh >> 24u);
         ih[12] = 1;
         ih[14] = 32;
         fwrite(fh, 1, 14, f);
@@ -3277,8 +3274,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
         // guest memory (pre-deswizzle, pre-unpack).
         char sidecar[MAX_PATH];
         sprintf(sidecar, "%scxbx_tex%lu.argb", dir, g_EmuNv2aTextureDumpIndex);
-        FILE* sf = fopen(sidecar, "wb");
-        if(sf != NULL)
+        FILE* sf = nullptr;
+        if(fopen_s(&sf, sidecar, "wb") == 0)
         {
             ULONG header[6] = { 0x58455458 /* 'XTEX' */, Width, Height,
                                 Color, Kind, Swizzled ? 1ul : 0ul };
@@ -3287,8 +3284,7 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
             fclose(sf);
         }
         sprintf(sidecar, "%scxbx_tex%lu.raw", dir, g_EmuNv2aTextureDumpIndex);
-        sf = fopen(sidecar, "wb");
-        if(sf != NULL)
+        if(fopen_s(&sf, sidecar, "wb") == 0)
         {
             fwrite(Source, 1, SourceSize, sf);
             fclose(sf);
@@ -3345,7 +3341,7 @@ static LRESULT CALLBACK EmuNv2aWndProc(HWND Hwnd, UINT Msg, WPARAM W, LPARAM L)
 static DWORD WINAPI EmuNv2aWindowThread(LPVOID Param)
 {
     ULONG Packed = (ULONG)(uintptr_t)Param;
-    int W = (int)(Packed >> 16), H = (int)(Packed & 0xFFFF);
+    int W = (int)(Packed >> 16u), H = (int)(Packed & 0xFFFFu);
 
     WNDCLASSA Wc = {};
     Wc.lpfnWndProc = EmuNv2aWndProc;
@@ -3477,7 +3473,7 @@ static void EmuNv2aBlitToWindow(const ULONG* Pixels, ULONG Width, ULONG Height)
     if(g_hEmuNv2aWindow == NULL)
     {
         ULONG WinH = Height > 480 ? 480 : Height; // pbkit hands over-tall buffers
-        ULONG Packed = (Width << 16) | (WinH & 0xFFFF);
+        ULONG Packed = (Width << 16u) | (WinH & 0xFFFFu);
         if(!cxbx::platform::StartDetachedThread(EmuNv2aWindowThread, reinterpret_cast<void*>(Packed)))
         {
             EmuWarning("Could not start the NV2A window");
@@ -3584,7 +3580,7 @@ extern "C" void EmuNv2aBlitResolvedFrame()
                 for(size_t Index = 0;
                     Index < static_cast<size_t>(Width) * Height; ++Index)
                 {
-                    if((Pixels[Index] & 0x00FFFFFF) != 0)
+                    if((Pixels[Index] & 0x00FFFFFFu) != 0)
                     {
                         FirstVisible = Pixels[Index];
                         break;
@@ -3674,7 +3670,7 @@ static ULONG EmuNv2aCrc32(const void* Data, ULONG Size)
             ULONG c = i;
             for(int Bit = 0; Bit < 8; Bit++)
             {
-                c = (c & 1) != 0 ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                c = (c & 1u) != 0 ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
             }
             Table[i] = c;
         }
@@ -3685,7 +3681,7 @@ static ULONG EmuNv2aCrc32(const void* Data, ULONG Size)
     const unsigned char* Bytes = (const unsigned char*)Data;
     for(ULONG i = 0; i < Size; i++)
     {
-        Crc = (Crc >> 8) ^ Table[(Crc ^ Bytes[i]) & 0xFF];
+        Crc = (Crc >> 8u) ^ Table[(Crc ^ Bytes[i]) & 0xFFu];
     }
     return Crc ^ 0xFFFFFFFFu;
 }
@@ -3761,8 +3757,8 @@ static bool EmuNv2aDrawGate(
 static void EmuNv2aWriteDrawStateFile(
     const char* Path, const char* What, ULONG BeginOp, ULONG Count)
 {
-    FILE* f = fopen(Path, "w");
-    if(f == NULL)
+    FILE* f = nullptr;
+    if(fopen_s(&f, Path, "w") != 0)
     {
         return;
     }
@@ -4041,8 +4037,8 @@ static void EmuNv2aDrawPost(
 static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
                                   int PitchB, int Width, int Height)
 {
-    FILE* f = fopen(BmpPath, "wb");
-    if(f == NULL)
+    FILE* f = nullptr;
+    if(fopen_s(&f, BmpPath, "wb") != 0)
     {
         printf("NVDRAW| dump open failed (%s)\n", BmpPath);
         fflush(stdout);
@@ -4055,20 +4051,21 @@ static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
     fh[0] = 'B';
     fh[1] = 'M';
     fh[2] = (unsigned char)FileSize;
-    fh[3] = (unsigned char)(FileSize >> 8);
-    fh[4] = (unsigned char)(FileSize >> 16);
-    fh[5] = (unsigned char)(FileSize >> 24);
+    fh[3] = (unsigned char)(FileSize >> 8u);
+    fh[4] = (unsigned char)(FileSize >> 16u);
+    fh[5] = (unsigned char)(FileSize >> 24u);
     fh[10] = 54;
     ih[0] = 40;
-    ih[4] = (unsigned char)Width;
-    ih[5] = (unsigned char)(Width >> 8);
-    ih[6] = (unsigned char)(Width >> 16);
-    ih[7] = (unsigned char)(Width >> 24);
-    LONG nh = -(LONG)Height; // negative height => top-down
+    const ULONG bitmapWidth = static_cast<ULONG>(Width);
+    ih[4] = (unsigned char)bitmapWidth;
+    ih[5] = (unsigned char)(bitmapWidth >> 8u);
+    ih[6] = (unsigned char)(bitmapWidth >> 16u);
+    ih[7] = (unsigned char)(bitmapWidth >> 24u);
+    const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
     ih[8] = (unsigned char)nh;
-    ih[9] = (unsigned char)(nh >> 8);
-    ih[10] = (unsigned char)(nh >> 16);
-    ih[11] = (unsigned char)(nh >> 24);
+    ih[9] = (unsigned char)(nh >> 8u);
+    ih[10] = (unsigned char)(nh >> 16u);
+    ih[11] = (unsigned char)(nh >> 24u);
     ih[12] = 1;
     ih[14] = 32;
     fwrite(fh, 1, 14, f);
@@ -4293,8 +4290,8 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     char path[MAX_PATH];
     sprintf(path, "%scxbx_fb%lu.bmp", dir, g_EmuNv2aScanoutDumpIndex);
 
-    FILE* f = WantBmp ? fopen(path, "wb") : NULL;
-    if(f != NULL)
+    FILE* f = nullptr;
+    if(WantBmp && fopen_s(&f, path, "wb") == 0)
     {
         ULONG DataSize = Width * Height * 4;
         unsigned char fh[14] = { 0 }, ih[40] = { 0 };
@@ -4302,20 +4299,20 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         fh[0] = 'B';
         fh[1] = 'M';
         fh[2] = (unsigned char)fileSize;
-        fh[3] = (unsigned char)(fileSize >> 8);
-        fh[4] = (unsigned char)(fileSize >> 16);
-        fh[5] = (unsigned char)(fileSize >> 24);
+        fh[3] = (unsigned char)(fileSize >> 8u);
+        fh[4] = (unsigned char)(fileSize >> 16u);
+        fh[5] = (unsigned char)(fileSize >> 24u);
         fh[10] = 54;
         ih[0] = 40;
         ih[4] = (unsigned char)Width;
-        ih[5] = (unsigned char)(Width >> 8);
-        ih[6] = (unsigned char)(Width >> 16);
-        ih[7] = (unsigned char)(Width >> 24);
-        LONG nh = -(LONG)Height; // negative height => top-down
+        ih[5] = (unsigned char)(Width >> 8u);
+        ih[6] = (unsigned char)(Width >> 16u);
+        ih[7] = (unsigned char)(Width >> 24u);
+        const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
         ih[8] = (unsigned char)nh;
-        ih[9] = (unsigned char)(nh >> 8);
-        ih[10] = (unsigned char)(nh >> 16);
-        ih[11] = (unsigned char)(nh >> 24);
+        ih[9] = (unsigned char)(nh >> 8u);
+        ih[10] = (unsigned char)(nh >> 16u);
+        ih[11] = (unsigned char)(nh >> 24u);
         ih[12] = 1;
         ih[14] = 32;
         fwrite(fh, 1, 14, f);
@@ -4412,7 +4409,7 @@ static void EmuNv2aPresentColorSurface()
     const ULONG Previous = g_EmuNv2aScanoutAddress;
     g_EmuNv2aScanoutAddress = EmuContiguousBlockBase(Address, &blockSize) != 0
                                   ? Address
-                                  : Address & 0x0FFFFFFF;
+                                  : Address & 0x0FFFFFFFu;
     if(!EmuNv2aResolveAaColorSurface(g_EmuNv2aScanoutAddress))
     {
         g_EmuPresentation.Flush();
@@ -4445,7 +4442,7 @@ static void EmuNv2aPresentColorSurface()
 static void EmuNv2aTrackAaColorSurface(ULONG Host, ULONG Pitch,
                                        ULONG Width, ULONG Height)
 {
-    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12) & 0x0F;
+    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12u) & 0x0Fu;
     if(AaMode == 0 || Host == 0 || Pitch == 0 || Width == 0 || Height == 0)
     {
         return;
@@ -4591,7 +4588,7 @@ static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size
         return;
     }
     const ULONG RowBytes = (Size & 0xFFFFu) * 4u;
-    const ULONG Height = Size >> 16;
+    const ULONG Height = Size >> 16u;
     const auto Resolve = [=](const cxbx::nv2a::BlitSurface& Surface, bool Write) -> std::span<BYTE>
     {
         // Context methods have already relocated the handle to RAMIN.
@@ -4729,7 +4726,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
     {
         ColorPitchB = 640 * 4;
     }
-    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12) & 0x0Fu;
+    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12u) & 0x0Fu;
     const int HorizontalSamples = AaMode == 1 || AaMode == 2 ? 2 : 1;
     const bool Rgb565 = (g_EmuNv2aSurfaceState.format & 0xFu) == 3 && AaMode == 0;
     const int Width = ColorPitchB / (Rgb565 ? 2 : 4) / HorizontalSamples;
@@ -4740,12 +4737,12 @@ static void EmuNv2aClearSurface(ULONG Flags)
         Height = 480;
     }
 
-    const int ClearMinX = static_cast<int>(g_EmuNv2aSurfaceState.clearRectHorizontal & 0xFFFF);
+    const int ClearMinX = static_cast<int>(g_EmuNv2aSurfaceState.clearRectHorizontal & 0xFFFFu);
     const int ClearMaxX =
-        static_cast<int>((g_EmuNv2aSurfaceState.clearRectHorizontal >> 16) & 0xFFFF);
-    const int ClearMinY = static_cast<int>(g_EmuNv2aSurfaceState.clearRectVertical & 0xFFFF);
+        static_cast<int>((g_EmuNv2aSurfaceState.clearRectHorizontal >> 16u) & 0xFFFFu);
+    const int ClearMinY = static_cast<int>(g_EmuNv2aSurfaceState.clearRectVertical & 0xFFFFu);
     const int ClearMaxY =
-        static_cast<int>((g_EmuNv2aSurfaceState.clearRectVertical >> 16) & 0xFFFF);
+        static_cast<int>((g_EmuNv2aSurfaceState.clearRectVertical >> 16u) & 0xFFFFu);
     if(Width <= 0 || ClearMaxX < ClearMinX || ClearMaxY < ClearMinY)
     {
         return;
@@ -4785,11 +4782,12 @@ static void EmuNv2aClearSurface(ULONG Flags)
     if(GpuTarget)
     {
         // A depth-only clear leaves the color image unchanged.
-        g_EmuPresentation.MarkDraw(Flags >> 4);
+        g_EmuPresentation.MarkDraw(Flags >> 4u);
         cxbx::d3d8::HostBackendSetViewport(0, 0, static_cast<float>(Width), static_cast<float>(Height));
         const int Rect[4] = { MinX, MinY, MaxX + 1, MaxY + 1 };
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
-        const float Depth = g_EmuNv2aSurfaceState.zetaFormat == 2 ? (Z >> 8) / 16777215.0f : (Z & 0xFFFF) / 65535.0f;
+        const float Depth = g_EmuNv2aSurfaceState.zetaFormat == 2 ? static_cast<float>(Z >> 8u) / 16777215.0f
+                                                                  : static_cast<float>(Z & 0xFFFFu) / 65535.0f;
         const ULONG Mask = ((Flags & 0xF0u) ? 1u : 0u) | ((Flags & 3u) << 1u);
         if(cxbx::nv2a::trace::Active())
             cxbx::nv2a::trace::RecordClear(
@@ -4797,10 +4795,10 @@ static void EmuNv2aClearSurface(ULONG Flags)
                 { Mask, g_EmuNv2aSurfaceState.colorClearValue, Depth, Z & 255u, { MinX, MinY, MaxX + 1, MaxY + 1 } });
         cxbx::d3d8::HostBackendClear(Mask,
                                      g_EmuNv2aSurfaceState.colorClearValue, Depth,
-                                     Z & 255, Rect, 1);
+                                     Z & 255u, Rect, 1);
     }
     ULONG ColorHost = 0;
-    if((Flags & 0xF0) != 0 && g_EmuNv2aSurfaceState.colorOffset != 0)
+    if((Flags & 0xF0u) != 0 && g_EmuNv2aSurfaceState.colorOffset != 0)
     {
         ULONG Base = EmuNv2aResolveDmaBase(g_EmuNv2aSurfaceState.contextDmaColor);
         ColorHost = EmuNv2aHostPointer(Base + g_EmuNv2aSurfaceState.colorOffset);
@@ -4811,7 +4809,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
     }
 
     ULONG ZetaHost = 0;
-    if((Flags & 0x03) != 0 && g_EmuNv2aSurfaceState.zetaOffset != 0 &&
+    if((Flags & 0x03u) != 0 && g_EmuNv2aSurfaceState.zetaOffset != 0 &&
        g_EmuNv2aSurfaceState.zetaFormat != 0)
     {
         ULONG Base = EmuNv2aResolveDmaBase(g_EmuNv2aSurfaceState.contextDmaZeta);
@@ -4827,19 +4825,19 @@ static void EmuNv2aClearSurface(ULONG Flags)
         if(ColorHost != 0)
         {
             ULONG Mask = 0;
-            if((Flags & 0x10) != 0)
+            if((Flags & 0x10u) != 0)
             {
-                Mask |= 0x00FF0000;
+                Mask |= 0x00FF0000u;
             }
-            if((Flags & 0x20) != 0)
+            if((Flags & 0x20u) != 0)
             {
-                Mask |= 0x0000FF00;
+                Mask |= 0x0000FF00u;
             }
-            if((Flags & 0x40) != 0)
+            if((Flags & 0x40u) != 0)
             {
-                Mask |= 0x000000FF;
+                Mask |= 0x000000FFu;
             }
-            if((Flags & 0x80) != 0)
+            if((Flags & 0x80u) != 0)
             {
                 Mask |= 0xFF000000;
             }
@@ -4883,8 +4881,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
                 }
                 ULONG* Zeta = reinterpret_cast<ULONG*>(static_cast<uintptr_t>(ZetaHost));
                 int Pitch = PitchB / 4;
-                ULONG Mask = ((Flags & 0x01) != 0 ? 0xFFFFFF00 : 0) |
-                             ((Flags & 0x02) != 0 ? 0x000000FF : 0);
+                ULONG Mask = ((Flags & 0x01u) != 0 ? 0xFFFFFF00 : 0) |
+                             ((Flags & 0x02u) != 0 ? 0x000000FFu : 0u);
                 for(int Y = MinY; Y <= MaxY; ++Y)
                 {
                     for(int X = MinX; X <= MaxX; ++X)
@@ -4894,7 +4892,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
                     }
                 }
             }
-            else if(g_EmuNv2aSurfaceState.zetaFormat == 1 && (Flags & 0x01) != 0)
+            else if(g_EmuNv2aSurfaceState.zetaFormat == 1 && (Flags & 0x01u) != 0)
             {
                 if(PitchB <= 0)
                 {
@@ -4948,9 +4946,9 @@ using EmuNv2aVertexAttributeScratchRow =
 
 struct EmuNv2aVertexAttributeMemoryContext
 {
-    std::span<const BYTE> InlineData;
-    ULONG VertexBase;
-    EmuNv2aVertexAttributeScratchRow* AttributeScratch;
+    std::span<const BYTE> InlineData{};
+    ULONG VertexBase{};
+    EmuNv2aVertexAttributeScratchRow* AttributeScratch{};
 };
 
 static ULONG EmuNv2aResolveVertexAttributeHost(
@@ -5437,9 +5435,9 @@ static int EmuNv2aRunCombinerChannel(ULONG Icw, ULONG Ocw, int Component, bool A
                                      ULONG Diffuse, const ULONG* Textures,
                                      ULONG Factor0, ULONG Factor1, ULONG R0)
 {
-    const ULONG AInput = (Icw >> 24) & 0xFFu;
-    const ULONG BInput = (Icw >> 16) & 0xFFu;
-    const ULONG CInput = (Icw >> 8) & 0xFFu;
+    const ULONG AInput = (Icw >> 24u) & 0xFFu;
+    const ULONG BInput = (Icw >> 16u) & 0xFFu;
+    const ULONG CInput = (Icw >> 8u) & 0xFFu;
     const ULONG DInput = Icw & 0xFFu;
     const int A = EmuNv2aCombinerSource(AInput, Component, Alpha, Diffuse, Textures,
                                         Factor0, Factor1, R0);
@@ -5500,13 +5498,13 @@ static ULONG EmuNv2aRunStage0Combiner(const EmuNv2aRasterTarget* Target,
                                             Target->CombinerColorOcw, 2, false,
                                             Diffuse, Textures, Target->CombinerFactor0,
                                             Target->CombinerFactor1, R0);
-    R0 = (R0 & 0xFF000000u) | (static_cast<ULONG>(R) << 16) |
-         (static_cast<ULONG>(G) << 8) | static_cast<ULONG>(B);
+    R0 = (R0 & 0xFF000000u) | (static_cast<ULONG>(R) << 16u) |
+         (static_cast<ULONG>(G) << 8u) | static_cast<ULONG>(B);
     const int A = EmuNv2aRunCombinerChannel(Target->CombinerAlphaIcw,
                                             Target->CombinerAlphaOcw, 3, true,
                                             Diffuse, Textures, Target->CombinerFactor0,
                                             Target->CombinerFactor1, R0);
-    return (static_cast<ULONG>(A) << 24) | (R0 & 0x00FFFFFFu);
+    return (static_cast<ULONG>(A) << 24u) | (R0 & 0x00FFFFFFu);
 }
 
 static ULONG EmuNv2aClassifyCombiner(const EmuNv2aRasterTarget* Target)
@@ -5546,8 +5544,8 @@ static ULONG EmuNv2aClassifyCombiner(const EmuNv2aRasterTarget* Target)
     // AB = texture0 * primary, with only the scaled AB output routed
     // to R0. CD is discarded regardless of its input selectors.
     if((Target->CombinerControl & 0xFFu) == 1u &&
-       (Target->CombinerColorIcw >> 16) == 0x0804 &&
-       (Target->CombinerAlphaIcw >> 16) == 0x1814 &&
+       (Target->CombinerColorIcw >> 16u) == 0x0804 &&
+       (Target->CombinerAlphaIcw >> 16u) == 0x1814 &&
        Target->CombinerColorOcw == 0x000100C0u &&
        Target->CombinerAlphaOcw == 0x000100C0u)
     {
@@ -5640,7 +5638,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
         const float Limit = Depth24 ? 16777215.0f : 65535.0f;
         const ULONG Source = static_cast<ULONG>(std::clamp(Z, 0.0f, Limit) + 0.5f);
         const auto* Row = static_cast<const BYTE*>(Target->Depth) + Y * Target->DepthPitchB;
-        const ULONG Dest = Depth24 ? reinterpret_cast<const ULONG*>(Row)[X] >> 8
+        const ULONG Dest = Depth24 ? reinterpret_cast<const ULONG*>(Row)[X] >> 8u
                                    : reinterpret_cast<const unsigned short*>(Row)[X];
         if(!cxbx::nv2a::CompareFragment(Target->DepthFunc, Source, Dest))
         {
@@ -5665,7 +5663,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
             }
         }
     }
-    if(Stats && (Textures[0] >> 24) != 0)
+    if(Stats && (Textures[0] >> 24u) != 0)
     {
         if(g_EmuNv2aPixelStats.TexelOpaque == 0)
         {
@@ -5696,7 +5694,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     // passes R0 through unchanged when G also selects R0.a.
     if(Target->FinalCombiner && Target->CombinerMode != EmuNv2aCombinerMaskedModulate &&
        !(Target->FinalCombinerCw0 == 0x13010C00u &&
-         ((Target->FinalCombinerCw1 >> 8) & 0xFFu) == 0x1Cu))
+         ((Target->FinalCombinerCw1 >> 8u) & 0xFFu) == 0x1Cu))
     {
         cxbx::nv2a::FinalCombinerRegisters Registers = {};
         Registers.constant0 = Target->CombinerFactor0;
@@ -5718,7 +5716,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     }
 
     if(Target->AlphaTest &&
-       !cxbx::nv2a::CompareFragment(Target->AlphaFunc, (Color >> 24) & 0xFFu,
+       !cxbx::nv2a::CompareFragment(Target->AlphaFunc, (Color >> 24u) & 0xFFu,
                                     Target->AlphaRef))
     {
         if(Stats)
@@ -5750,7 +5748,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
             ULONG* Slot = static_cast<ULONG*>(Target->Depth) +
                           Y * DepthPitchElements + X;
             const ULONG Stored = *Slot;
-            const ULONG DestinationDepth = Stored >> 8;
+            const ULONG DestinationDepth = Stored >> 8u;
             ULONG Stencil = Stored & 0xFFu;
             const bool StencilPass = !Target->StencilTest ||
                                      cxbx::nv2a::CompareFragment(Target->StencilFunc,
@@ -5774,7 +5772,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
                                            Target->DepthWrite
                                        ? SourceDepth
                                        : DestinationDepth;
-            *Slot = (NewDepth << 8) | (Stencil & 0xFFu);
+            *Slot = (NewDepth << 8u) | (Stencil & 0xFFu);
             if(!StencilPass || !DepthPass)
             {
                 if(Stats)
@@ -5868,7 +5866,7 @@ static void EmuNv2aShadeP8TilePixel(
     ULONG* Depth = static_cast<ULONG*>(Target->Depth) +
                    Y * DepthPitchElements + X;
     const ULONG StoredDepth = *Depth;
-    if(SourceDepth < (StoredDepth >> 8))
+    if(SourceDepth < (StoredDepth >> 8u))
     {
         return;
     }
@@ -5877,7 +5875,7 @@ static void EmuNv2aShadeP8TilePixel(
     {
         return;
     }
-    *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
+    *Depth = (SourceDepth << 8u) | (StoredDepth & 0xFFu);
     ULONG* Destination = &Target->Color[Y * Target->PitchPx + X];
     const ULONG Color = Target->CombinerMode == EmuNv2aCombinerModulate
                             ? cxbx::nv2a::ModulateArgb(Diffuse, Source)
@@ -5895,7 +5893,7 @@ static bool EmuNv2aSse2Available()
     {
         int Registers[4] = {};
         __cpuid(Registers, 1);
-        return (Registers[3] & (1 << 26)) != 0;
+        return (static_cast<unsigned>(Registers[3]) & (1u << 26u)) != 0;
     }();
     return Available;
 }
@@ -5934,7 +5932,7 @@ __attribute__((target("sse2"))) static void EmuNv2aFillP8SpanBlock4(
             continue;
         }
         const ULONG Source = Colors[j];
-        const ULONG Alpha = (Source >> 24) & 0xFFu;
+        const ULONG Alpha = (Source >> 24u) & 0xFFu;
         if(Alpha == 255)
         {
             ColorRow[X + j] = Source;
@@ -5969,7 +5967,7 @@ static void EmuNv2aFillP8LinearQuadSpans(
 {
     const EmuNv2aSampler* S = Target->Sampler[0];
     const ULONG UMode = S->Address & 7u;
-    const ULONG VMode = (S->Address >> 8) & 7u;
+    const ULONG VMode = (S->Address >> 8u) & 7u;
     const float InverseWidth = 1.0f / (Right - Left);
     const float InverseHeight = 1.0f / (Bottom - Top);
     const float FirstTx =
@@ -6117,9 +6115,9 @@ static void EmuNv2aFillP8LinearQuadSpans(
                         const ULONG FourBytes = *reinterpret_cast<const ULONG*>(
                             TexSource + RowBase + IX);
                         Colors[0] = TexPalette[FourBytes & 0xFFu];
-                        Colors[1] = TexPalette[(FourBytes >> 8) & 0xFFu];
-                        Colors[2] = TexPalette[(FourBytes >> 16) & 0xFFu];
-                        Colors[3] = TexPalette[(FourBytes >> 24) & 0xFFu];
+                        Colors[1] = TexPalette[(FourBytes >> 8u) & 0xFFu];
+                        Colors[2] = TexPalette[(FourBytes >> 16u) & 0xFFu];
+                        Colors[3] = TexPalette[(FourBytes >> 24u) & 0xFFu];
                         EmuNv2aFillP8SpanBlock4(
                             DepthRow, ColorRow, X, ZValues, Colors);
                         Target->BlockPixels += 4;
@@ -6155,14 +6153,14 @@ static void EmuNv2aFillP8LinearQuadSpans(
                     const ULONG SourceDepth = static_cast<ULONG>(Z + 0.5f);
                     ULONG* Depth = DepthRow + X;
                     const ULONG StoredDepth = *Depth;
-                    if(SourceDepth >= (StoredDepth >> 8))
+                    if(SourceDepth >= (StoredDepth >> 8u))
                     {
-                        *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
+                        *Depth = (SourceDepth << 8u) | (StoredDepth & 0xFFu);
 
                         const ULONG Source =
                             TexPalette[TexSource[RowBase + IX]];
                         ULONG* Destination = ColorRow + X;
-                        const ULONG Alpha = Source >> 24;
+                        const ULONG Alpha = Source >> 24u;
                         if(Alpha == 255)
                         {
                             *Destination = Source;
@@ -6236,7 +6234,6 @@ static void EmuNv2aFillP8LinearQuadSpans(
                 float UValues[4];
                 ULONG Colors[4];
                 int IXs[4];
-                bool BlockValid = true;
                 for(int j = 0; j < 4 && Col + j < ColCount; ++j)
                 {
                     ZValues[j] = ZSpan.value;
@@ -6284,7 +6281,7 @@ static void EmuNv2aFillP8LinearQuadSpans(
                     for(int j = 0; j < BlockPx; ++j)
                     {
                         const ULONG Source = Colors[j];
-                        const ULONG Alpha = (Source >> 24) & 0xFFu;
+                        const ULONG Alpha = (Source >> 24u) & 0xFFu;
                         if(Alpha == 255)
                         {
                             ColorRow[X + j] = Source;
@@ -6316,9 +6313,9 @@ static void EmuNv2aFillP8LinearQuadSpans(
             const ULONG SourceDepth = static_cast<ULONG>(Z + 0.5f);
             ULONG* Depth = DepthRow + X;
             const ULONG StoredDepth = *Depth;
-            if(SourceDepth >= (StoredDepth >> 8))
+            if(SourceDepth >= (StoredDepth >> 8u))
             {
-                *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
+                *Depth = (SourceDepth << 8u) | (StoredDepth & 0xFFu);
 
                 float u = USpan.value;
                 float v = VSpan.value;
@@ -6399,7 +6396,7 @@ static void EmuNv2aFillFlatBlendQuadSpans(
     const float InverseHeight = 1.0f / (Bottom - Top);
     const float FirstTx =
         (static_cast<float>(MinX) + 0.5f - Left) * InverseWidth;
-    const ULONG Alpha = (Color >> 24) & 0xFFu;
+    const ULONG Alpha = (Color >> 24u) & 0xFFu;
     const ULONG InverseAlpha = 255u - Alpha;
 
     for(int Y = MinY; Y < MaxY; ++Y)
@@ -6434,9 +6431,9 @@ static void EmuNv2aFillFlatBlendQuadSpans(
                 const ULONG SourceDepth = static_cast<ULONG>(Z + 0.5f);
                 ULONG* Depth = DepthRow + X;
                 const ULONG StoredDepth = *Depth;
-                if(SourceDepth >= (StoredDepth >> 8))
+                if(SourceDepth >= (StoredDepth >> 8u))
                 {
-                    *Depth = (SourceDepth << 8) | (StoredDepth & 0xFFu);
+                    *Depth = (SourceDepth << 8u) | (StoredDepth & 0xFFu);
 
                     ULONG* Destination = ColorRow + X;
                     if(Alpha == 0)
@@ -6554,12 +6551,12 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
 
     const bool P8TileFastPath = EmuNv2aCanUseP8TileFastPath(T);
     bool Uniform = (Ca == Cb && Cb == Cc);
-    float Aa = (float)((Ca >> 24) & 0xFF), Ra = (float)((Ca >> 16) & 0xFF);
-    float Ga = (float)((Ca >> 8) & 0xFF), Bva = (float)(Ca & 0xFF);
-    float Ab = (float)((Cb >> 24) & 0xFF), Rb = (float)((Cb >> 16) & 0xFF);
-    float Gb = (float)((Cb >> 8) & 0xFF), Bvb = (float)(Cb & 0xFF);
-    float Ac = (float)((Cc >> 24) & 0xFF), Rc = (float)((Cc >> 16) & 0xFF);
-    float Gc = (float)((Cc >> 8) & 0xFF), Bvc = (float)(Cc & 0xFF);
+    float Aa = (float)((Ca >> 24u) & 0xFFu), Ra = (float)((Ca >> 16u) & 0xFFu);
+    float Ga = (float)((Ca >> 8u) & 0xFFu), Bva = (float)(Ca & 0xFFu);
+    float Ab = (float)((Cb >> 24u) & 0xFFu), Rb = (float)((Cb >> 16u) & 0xFFu);
+    float Gb = (float)((Cb >> 8u) & 0xFFu), Bvb = (float)(Cb & 0xFFu);
+    float Ac = (float)((Cc >> 24u) & 0xFFu), Rc = (float)((Cc >> 16u) & 0xFFu);
+    float Gc = (float)((Cc >> 8u) & 0xFFu), Bvc = (float)(Cc & 0xFFu);
 
     // Incremental edge-function rasterization. Each barycentric weight is linear
     // in (px,py), so it is evaluated once per row seed and advanced with a single
@@ -6649,7 +6646,7 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
                     ULONG R = EmuNv2aClampByte(la * Ra + lb * Rb + lc * Rc);
                     ULONG G = EmuNv2aClampByte(la * Ga + lb * Gb + lc * Gc);
                     ULONG B = EmuNv2aClampByte(la * Bva + lb * Bvb + lc * Bvc);
-                    Color = (A << 24) | (R << 16) | (G << 8) | B;
+                    Color = (A << 24u) | (R << 16u) | (G << 8u) | B;
                 }
 
                 float U[EmuNv2aTextureStageCount] = {};
@@ -6685,9 +6682,9 @@ static void EmuNv2aFillTriangle(const EmuNv2aRasterTarget* T,
                         for(ULONG Shift = 0; Shift < 32; Shift += 8)
                         {
                             const ULONG Value = EmuNv2aClampByte(
-                                la * ((Colors[i0] >> Shift) & 255) +
-                                lb * ((Colors[i1] >> Shift) & 255) +
-                                lc * ((Colors[i2] >> Shift) & 255));
+                                la * static_cast<float>((Colors[i0] >> Shift) & 255u) +
+                                lb * static_cast<float>((Colors[i1] >> Shift) & 255u) +
+                                lc * static_cast<float>((Colors[i2] >> Shift) & 255u));
                             Secondary |= Value << Shift;
                         }
                     }
@@ -6837,7 +6834,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
         (P8FastSampler->Control0 & cxbx::nv2a::TextureControl0AlphaKillEnable) == 0 &&
         !P8FastSampler->Swizzled &&
         (P8FastSampler->Address & 7u) != 2u &&
-        ((P8FastSampler->Address >> 8) & 7u) != 2u;
+        ((P8FastSampler->Address >> 8u) & 7u) != 2u;
     if(Affine)
     {
         if(P8LinearSpanPath)
@@ -6905,9 +6902,9 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
                     ULONG Color = VC[I0];
                     if(!UniformColor)
                     {
-                        Color = EmuNv2aClampByte(Channels[3].value) << 24 |
-                                EmuNv2aClampByte(Channels[2].value) << 16 |
-                                EmuNv2aClampByte(Channels[1].value) << 8 |
+                        Color = EmuNv2aClampByte(Channels[3].value) << 24u |
+                                EmuNv2aClampByte(Channels[2].value) << 16u |
+                                EmuNv2aClampByte(Channels[1].value) << 8u |
                                 EmuNv2aClampByte(Channels[0].value);
                     }
                     if(P8TileFastPath)
@@ -6979,8 +6976,8 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
                         W2 * static_cast<float>((VC[BottomRight] >> Shift) & 0xFFu) +
                         W3 * static_cast<float>((VC[BottomLeft] >> Shift) & 0xFFu));
                 };
-                Color = (Channel(24) << 24) | (Channel(16) << 16) |
-                        (Channel(8) << 8) | Channel(0);
+                Color = (Channel(24) << 24u) | (Channel(16) << 16u) |
+                        (Channel(8) << 8u) | Channel(0);
             }
 
             float U[EmuNv2aTextureStageCount] = {};
@@ -7250,27 +7247,27 @@ struct EmuNv2aProgramArrays
 // Each worker owns a disjoint range and independent fetch scratch storage.
 struct EmuNv2aTransformChunk
 {
-    cxbx::nv2a::trace::VertexInputs Capture;
-    EmuNv2aVertexAttributeMemoryContext AttributeMemory;
+    cxbx::nv2a::trace::VertexInputs Capture{};
+    EmuNv2aVertexAttributeMemoryContext AttributeMemory{};
     EmuNv2aVertexAttributeScratchRow
         AttributeScratch[cxbx::nv2a::PgraphVertexAttributeCount] = {};
-    const cxbx::nv2a::PgraphVertexFetchPlan* VertexFetchPlan;
-    const cxbx::nv2a::PgraphTransformState* TransformState;
-    const EmuNv2aTextureModes* TextureMode;
-    const char* DrawKind;
-    const std::uint32_t* Indices;
-    const EmuNv2aProgramArrays* ProgramArrays;
-    const cxbx::nv2a::FixedVertexStreams* FixedStreams;
-    cxbx::d3d8::RawRasterVertex* GpuVertices;
-    ULONG DepthFormat;
-    bool Unique;
-    ULONG Start;
-    ULONG Begin;
-    ULONG End;
-    bool VpActive;
-    bool Inline;
-    bool DefaultDiffuseToWhite;
-    bool PointSprites;
+    const cxbx::nv2a::PgraphVertexFetchPlan* VertexFetchPlan{};
+    const cxbx::nv2a::PgraphTransformState* TransformState{};
+    const EmuNv2aTextureModes* TextureMode{};
+    const char* DrawKind{};
+    const std::uint32_t* Indices{};
+    const EmuNv2aProgramArrays* ProgramArrays{};
+    const cxbx::nv2a::FixedVertexStreams* FixedStreams{};
+    cxbx::d3d8::RawRasterVertex* GpuVertices{};
+    ULONG DepthFormat{};
+    bool Unique{};
+    ULONG Start{};
+    ULONG Begin{};
+    ULONG End{};
+    bool VpActive{};
+    bool Inline{};
+    bool DefaultDiffuseToWhite{};
+    bool PointSprites{};
 };
 
 enum EmuNv2aPoolWorkKind
@@ -7916,8 +7913,8 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
                                   S->Kind == 5 ? S->Palette : nullptr,
                                   S->Kind == 5 ? S->Pixels : nullptr, false,
                                   S->Kind == 5 ? Texture.palette : 0);
-        HostBackendSetSamplerState(Stage, 0, S->Address & 7);
-        HostBackendSetSamplerState(Stage, 1, (S->Address >> 8) & 7);
+        HostBackendSetSamplerState(Stage, 0, S->Address & 7u);
+        HostBackendSetSamplerState(Stage, 1, (S->Address >> 8u) & 7u);
         HostBackendSetSamplerState(Stage, 2, Mag);
         HostBackendSetSamplerState(Stage, 3, Min);
     }
@@ -8116,7 +8113,7 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         PitchB = 640 * 4;
     }
-    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12) & 0x0Fu;
+    const ULONG AaMode = (g_EmuNv2aSurfaceState.format >> 12u) & 0x0Fu;
     const bool Rgb565 = (g_EmuNv2aSurfaceState.format & 0xFu) == 3 && AaMode == 0;
     const int PitchPx = PitchB / (Rgb565 ? 2 : 4);
     const int HorizontalSamples = AaMode == 1 || AaMode == 2 ? 2 : 1;
@@ -8933,7 +8930,7 @@ static bool EmuNv2aLoadDmaObject(ULONG* BaseAddress, ULONG* Limit)
     const ULONG Instance =
         (EmuNv2aCachedRegister(NV_PFIFO_CACHE1_DMA_INSTANCE, 0) &
          0x0000FFFF)
-        << 4;
+        << 4u;
     const auto DmaObject = g_EmuNv2aDeviceState.DecodeDmaObject(
         static_cast<std::uint32_t>(Instance));
     if(!DmaObject)
@@ -8986,7 +8983,7 @@ static void EmuNv2aRunPusher()
     ULONG Get = EmuNv2aCachedRegister(NV_PFIFO_CACHE1_DMA_GET, 0);
     ULONG Put = EmuNv2aCachedRegister(NV_PFIFO_CACHE1_DMA_PUT, 0);
 
-    if((Push0 & 1) == 0 || (DmaPush & 1) == 0 ||
+    if((Push0 & 1u) == 0 || (DmaPush & 1u) == 0 ||
        (DmaPush & EmuNv2aPfifoDmaPushSuspended) != 0)
     {
         return;
@@ -9275,7 +9272,7 @@ static void EmuNv2aRunPusher()
     if(PusherState.get == Put)
     {
         EmuNv2aStoreRegister(EmuNv2aPfifoCache1Status,
-                             EmuNv2aCachedRegister(EmuNv2aPfifoCache1Status, 0) | 0x10);
+                             EmuNv2aCachedRegister(EmuNv2aPfifoCache1Status, 0) | 0x10u);
     }
 
     // Titles that stall waiting on GPU write-back never reach the EmuCleanup
@@ -9311,7 +9308,7 @@ static bool EmulateRegisterMemoryFlags(cxbx::X86ThreadContext* context, const BY
     }
 
     const BYTE opcode = instruction[0];
-    const ULONG reg = EmuContextRegister(context, (instruction[1] >> 3) & 7);
+    const ULONG reg = EmuContextRegister(context, (static_cast<unsigned>(instruction[1]) >> 3u) & 7u);
     ULONG memory = 0;
     if(space == MemorySpace::Physical)
     {
@@ -9402,7 +9399,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
     // CPU-side resource conversions into a synchronous log workload. Explicit
     // physical tracing retains the complete access stream.
     static std::atomic<LONG> s_PhysicalAccessCount{};
-    static bool s_FullPhysicalAccessTrace = getenv("CXBX_PHYS_TRACE") != NULL;
+    static bool s_FullPhysicalAccessTrace = cxbx::platform::HasEnvironment("CXBX_PHYS_TRACE");
     const ULONG AccessCount = static_cast<ULONG>(++s_PhysicalAccessCount);
     const bool LogAccess = s_FullPhysicalAccessTrace || AccessCount <= 64 ||
                            (AccessCount & (AccessCount - 1)) == 0;
@@ -9414,7 +9411,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         // Reboot-decision trace (opt-in via CXBX_REBOOT_TRACE): log the guest EIP
         // that performed each kernel/physical read so the read sequence can be
         // correlated back to the exact guest instructions and their branch.
-        static bool s_RebootTrace = getenv("CXBX_REBOOT_TRACE") != NULL;
+        static bool s_RebootTrace = cxbx::platform::HasEnvironment("CXBX_REBOOT_TRACE");
         if(s_RebootTrace || g_EmuPhysTraceArmed != 0)
         {
             printf("Emu (0x%X): PHYSFAULT eip=0x%.08lX access=%lu addr=0x%.08lX bytes=%02X %02X %02X %02X %02X %02X %02X\n",
@@ -9430,7 +9427,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         {
             ULONG Count = fault.registers.Ecx;
             ULONG Size = Instruction[1] == 0xAB ? 4 : 1;
-            bool DirectionDown = (fault.registers.EFlags & 0x400) != 0;
+            bool DirectionDown = (fault.registers.EFlags & 0x400u) != 0;
 
             if(!EmuWritePhysicalMapRepeated(FaultAddress, Count, Size, fault.registers.Eax, DirectionDown))
                 return false;
@@ -9462,7 +9459,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             ULONG Count = repeat ? fault.registers.Ecx : 1;
             ULONG Size = opcode == 0xA5 ? 4 : 1;
             ULONG SourceAddress = fault.registers.Esi;
-            bool DirectionDown = (fault.registers.EFlags & 0x400) != 0;
+            bool DirectionDown = (fault.registers.EFlags & 0x400u) != 0;
 
             const ULONG destination = fault.registers.Edi;
             if(!EmuCopyToPhysicalMapRepeated(destination, SourceAddress, Count, Size, DirectionDown))
@@ -9507,7 +9504,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             BYTE Value[16];
             if(!EmuDecodeModRmAddress(&fault.registers, Instruction + 2, &Address, &OperandLength) ||
                Address != FaultAddress || !(FaultIsPhysicalMap || FaultIsBackedAlias) ||
-               !EmuReadContextXmmRegister(fault.floating, (Instruction[3] >> 3) & 7, Value) ||
+               !EmuReadContextXmmRegister(fault.floating, (static_cast<unsigned>(Instruction[3]) >> 3u) & 7u, Value) ||
                !EmuWritePhysicalMapBytes(Address, Value, sizeof(float)))
             {
                 return false;
@@ -9527,7 +9524,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                  (EmuIsPhysicalMapAddress(Address) || EmuPhysicalHostSpan(Address, 16) != NULL))))
             {
                 BYTE Value[16];
-                ULONG RegisterIndex = (Instruction[2] >> 3) & 0x07;
+                ULONG RegisterIndex = (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u;
 
                 if(!EmuReadContextXmmRegister(fault.floating, RegisterIndex, Value))
                 {
@@ -9581,7 +9578,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 (MayBePhysicalStoreFault &&
                  (EmuIsPhysicalMapAddress(Address) || EmuPhysicalHostSpan(Address, 8) != NULL))))
             {
-                ULONG RegisterIndex = (Instruction[2] >> 3) & 0x07;
+                ULONG RegisterIndex = (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u;
                 const BYTE* Mm = (const BYTE*)&fault.floating.registers[RegisterIndex * 10];
 
                 if(!EmuWritePhysicalMapBytes(Address, Mm, 8))
@@ -9633,7 +9630,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Value))
                     return false;
 
-                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Value);
+                EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u, Value);
                 fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
@@ -9650,7 +9647,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         // D9 /0 = fld m32real. Some titles keep CPU-side working arrays in the
         // Xbox physical alias and compare their values directly with x87 code.
         if(AccessType == 0 && Instruction[0] == 0xD9 &&
-           (Instruction[1] & 0x38) == 0)
+           (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9691,7 +9688,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Value))
                     return false;
 
-                EmuSetContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
+                EmuSetContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u, (BYTE)Value);
                 fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
@@ -9719,7 +9716,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, Size, &Value))
                     return false;
 
-                EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, Value);
+                EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u, Value);
                 fault.registers.Eip += 1 + OperandLength;
 
                 if(LogAccess)
@@ -9733,7 +9730,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9757,7 +9754,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9770,7 +9767,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Value))
                     return false;
 
-                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFF, 0x80);
+                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFFu, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%X): Emulated physical byte test 0x%.08lX & 0x%.02lX.\n",
@@ -9782,8 +9779,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && Instruction[0] == 0x80 &&
-           ((Instruction[1] & 0x38) == 0x08 || (Instruction[1] & 0x38) == 0x20 ||
-            (Instruction[1] & 0x38) == 0x30))
+           ((Instruction[1] & 0x38u) == 0x08 || (Instruction[1] & 0x38u) == 0x20 ||
+            (Instruction[1] & 0x38u) == 0x30))
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9793,7 +9790,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             {
                 ULONG Value = 0;
                 ULONG Immediate = Instruction[OperandLength];
-                ULONG Operation = Instruction[1] & 0x38;
+                ULONG Operation = Instruction[1] & 0x38u;
                 const char* OperationName = "or";
 
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Value))
@@ -9801,17 +9798,17 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(Operation == 0x20)
                 {
-                    Value = (Value & Immediate) & 0xFF;
+                    Value = (Value & Immediate) & 0xFFu;
                     OperationName = "and";
                 }
                 else if(Operation == 0x30)
                 {
-                    Value = (Value ^ Immediate) & 0xFF;
+                    Value = (Value ^ Immediate) & 0xFFu;
                     OperationName = "xor";
                 }
                 else
                 {
-                    Value = (Value | Immediate) & 0xFF;
+                    Value = (Value | Immediate) & 0xFFu;
                 }
 
                 if(!EmuWritePhysicalMap(FaultAddress, 1, Value))
@@ -9829,8 +9826,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && (Instruction[0] == 0x83 || Instruction[0] == 0x81) &&
-           ((Instruction[1] & 0x38) == 0x08 || (Instruction[1] & 0x38) == 0x20 ||
-            (Instruction[1] & 0x38) == 0x30))
+           ((Instruction[1] & 0x38u) == 0x08 || (Instruction[1] & 0x38u) == 0x20 ||
+            (Instruction[1] & 0x38u) == 0x30))
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9841,7 +9838,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 ULONG Value = 0;
                 ULONG Immediate = 0;
                 ULONG ImmediateLength = 0;
-                ULONG Operation = Instruction[1] & 0x38;
+                ULONG Operation = Instruction[1] & 0x38u;
                 const char* OperationName = "or";
 
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Value))
@@ -9887,7 +9884,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x80 && (Instruction[1] & 0x38) == 0x38)
+        if(AccessType == 0 && Instruction[0] == 0x80 && (Instruction[1] & 0x38u) == 0x38)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -9900,8 +9897,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Left))
                     return false;
 
-                Left &= 0xFF;
-                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                Left &= 0xFFu;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFFu, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%X): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
@@ -9921,12 +9918,12 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                Address == FaultAddress)
             {
                 ULONG Left = 0;
-                ULONG Right = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Right = EmuContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Left))
                     return false;
 
-                Left &= 0xFF;
-                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                Left &= 0xFFu;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFFu, 0x80);
                 fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%X): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
@@ -9945,13 +9942,13 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Left = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Left = EmuContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 ULONG Right = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Right))
                     return false;
 
-                Right &= 0xFF;
-                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                Right &= 0xFFu;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFFu, 0x80);
                 fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%X): Emulated physical byte compare 0x%.02lX with 0x%.08lX.\n",
@@ -9978,13 +9975,13 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Left = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Left = EmuContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 ULONG Right = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Right))
                     return false;
 
                 EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
-                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Left - Right);
+                EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u, Left - Right);
                 fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%X): Emulated physical subtract 0x%.08lX - [0x%.08lX].\n",
@@ -9995,7 +9992,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38) == 0x38)
+        if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38u) == 0x38)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10022,7 +10019,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         // 0x81 /7 = cmp r/m32, imm32 : same as 0x83 /7 but a full 32-bit immediate.
         // Titles scan low physical memory for a dword signature (e.g. `cmp [eax],
         // 'INIT'`) this way; without it the read faults unemulated.
-        if(AccessType == 0 && Instruction[0] == 0x81 && (Instruction[1] & 0x38) == 0x38)
+        if(AccessType == 0 && Instruction[0] == 0x81 && (Instruction[1] & 0x38u) == 0x38)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10052,7 +10049,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         // The EvolutionX dashboard checks the kernel image's DOS magic this way
         // (`cmp word ptr [ecx], 'MZ'` at 0x80010000).
         if(AccessType == 0 && Instruction[0] == 0x66 && Instruction[1] == 0x81 &&
-           (Instruction[2] & 0x38) == 0x38)
+           (Instruction[2] & 0x38u) == 0x38)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10065,7 +10062,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 if(!EmuReadPhysicalMap(FaultAddress, 2, &Left))
                     return false;
 
-                EmuSetSubtractFlags(&fault.registers, Left & 0xFFFF, Right, (Left & 0xFFFF) - Right, 0x8000);
+                EmuSetSubtractFlags(&fault.registers, Left & 0xFFFFu, Right, (Left & 0xFFFFu) - Right, 0x8000);
                 fault.registers.Eip += 1 + OperandLength + 2;
 
                 printf("Emu (0x%X): Emulated physical word compare 0x%.08lX with 0x%.04lX.\n",
@@ -10102,7 +10099,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 if(!EmuWritePhysicalMap(FaultAddress, 4, Value))
                     return false;
 
@@ -10127,7 +10124,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 if(!EmuWritePhysicalMap(FaultAddress, 1, Value))
                     return false;
 
@@ -10156,7 +10153,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                Address == FaultAddress)
             {
                 const ULONG Value = EmuContextWordRegister(
-                    &fault.registers, (Instruction[2] >> 3) & 0x07);
+                    &fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u);
                 if(!EmuWritePhysicalMap(FaultAddress, 2, Value))
                     return false;
 
@@ -10165,7 +10162,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 1 && Instruction[0] == 0xC7 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 1 && Instruction[0] == 0xC7 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10191,7 +10188,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xC7 &&
-           (Instruction[2] & 0x38) == 0)
+           (Instruction[2] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10216,7 +10213,7 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 1 && Instruction[0] == 0xC6 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 1 && Instruction[0] == 0xC6 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10253,7 +10250,7 @@ static bool EmuTryEmulatePortIo(cxbx::X86Fault& fault)
     const auto emulate = [&]
     {
         BYTE* Instruction = (BYTE*)fault.registers.Eip;
-        ULONG Port = fault.registers.Edx & 0xFFFF;
+        ULONG Port = fault.registers.Edx & 0xFFFFu;
 
         switch(Instruction[0])
         {
@@ -10321,9 +10318,6 @@ static bool EmuTryEmulatePortIo(cxbx::X86Fault& fault)
             // patches (e.g. the soft-mod launcher's atomic xchg into kernel code).
             // The HLE has no real interrupt flag, so treat both as no-ops.
             case 0xFA:
-                fault.registers.Eip += 1;
-                return true;
-
             case 0xFB:
                 fault.registers.Eip += 1;
                 return true;
@@ -10366,7 +10360,7 @@ static bool EmuTryEmulateGdtPatch(cxbx::X86Fault& fault)
             {
                 // The descriptor lives in the real (no-access) GDT, so neither read
                 // nor write it: hand back 0 as the "old" descriptor and step over.
-                ULONG Reg = (Instruction[1] >> 3) & 0x07;
+                ULONG Reg = (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u;
                 EmuSetContextRegister(&fault.registers, Reg, 0);
                 fault.registers.Eip += Length;
                 printf("Emu (0x%X): Emulated GDT-patch xchg [0x%.08lX] (skipped).\n",
@@ -10503,7 +10497,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
            (FaultAddress == fault.registers.Edi || FaultAddress == fault.registers.Esi))
         {
             ULONG Size = Instruction[1] == 0xA5 ? 4 : 1;
-            LONG Step = (fault.registers.EFlags & 0x400) != 0 ? -(LONG)Size : (LONG)Size;
+            LONG Step = (fault.registers.EFlags & 0x400u) != 0 ? -(LONG)Size : (LONG)Size;
             ULONG Count = fault.registers.Ecx;
 
             for(ULONG i = 0; i < Count; i++)
@@ -10562,7 +10556,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         if(AccessType == 0 && Instruction[0] == 0xA0 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
             ULONG Value = EmuReadMmio(FaultAddress, 1);
-            fault.registers.Eax = (fault.registers.Eax & ~0xFFul) | (Value & 0xFF);
+            fault.registers.Eax = (fault.registers.Eax & ~0xFFul) | (Value & 0xFFu);
             fault.registers.Eip += 5;
 
             printf("Emu (0x%X): Emulated MMIO byte read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
@@ -10578,7 +10572,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
            *(ULONG*)&Instruction[2] == FaultAddress)
         {
             ULONG Value = EmuReadMmio(FaultAddress, 2);
-            fault.registers.Eax = (fault.registers.Eax & ~0xFFFFul) | (Value & 0xFFFF);
+            fault.registers.Eax = (fault.registers.Eax & ~0xFFFFul) | (Value & 0xFFFFu);
             fault.registers.Eip += 6;
 
             printf("Emu (0x%X): Emulated MMIO word read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
@@ -10596,7 +10590,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 4);
-                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Value);
+                EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u, Value);
                 fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
@@ -10618,7 +10612,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 2);
-                EmuSetContextWordRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, (WORD)Value);
+                EmuSetContextWordRegister(&fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u, (WORD)Value);
                 fault.registers.Eip += 1 + OperandLength;
 
                 printf("Emu (0x%X): Emulated MMIO word read 0x%.08lX.\n",
@@ -10643,7 +10637,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             {
                 ULONG Size = Instruction[1] == 0xB6 ? 1 : 2;
                 ULONG Value = EmuReadMmio(FaultAddress, Size);
-                EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, Value);
+                EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u, Value);
                 fault.registers.Eip += 1 + OperandLength;
 
                 printf("Emu (0x%X): Emulated MMIO movzx %s read 0x%.08lX.\n",
@@ -10699,7 +10693,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 1);
-                EmuSetContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
+                EmuSetContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u, (BYTE)Value);
                 fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
@@ -10713,10 +10707,10 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x0F && Instruction[1] == 0xB6 &&
-           (Instruction[2] & 0xC7) == 0x40 &&
+           (Instruction[2] & 0xC7u) == 0x40 &&
            fault.registers.Eax + (LONG)(CHAR)Instruction[3] == FaultAddress)
         {
-            EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07,
+            EmuSetContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u,
                                   EmuReadMmio(FaultAddress, 1));
             fault.registers.Eip += 4;
 
@@ -10762,7 +10756,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             return true;
         }
 
-        if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10786,7 +10780,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             }
         }
 
-        if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38) == 0)
+        if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10796,7 +10790,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             {
                 ULONG Immediate = Instruction[OperandLength];
                 ULONG Value = EmuReadMmio(FaultAddress, 1);
-                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFF, 0x80);
+                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFFu, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
                 if(EmuMmioTraceEnabled())
@@ -10815,7 +10809,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             return EmulateRegisterMemoryFlags(&fault.registers, Instruction, FaultAddress, MemorySpace::Mmio);
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38) == 0x38)
+        if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38u) == 0x38)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -10859,11 +10853,11 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         // video-DAC / gamma-ramp writes, e.g. XVideoSetGammaRamp to PRMDIO).
         if(AccessType == 1 && Instruction[0] == 0xA2 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
-            EmuWriteMmio(FaultAddress, 1, fault.registers.Eax & 0xFF);
+            EmuWriteMmio(FaultAddress, 1, fault.registers.Eax & 0xFFu);
             fault.registers.Eip += 5;
 
             printf("Emu (0x%X): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
-                   cxbx::trace::HostThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax) & 0xFF);
+                   cxbx::trace::HostThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax) & 0xFFu);
             fflush(stdout);
 
             return true;
@@ -10875,7 +10869,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xA3 &&
            *(ULONG*)&Instruction[2] == FaultAddress)
         {
-            ULONG Value = fault.registers.Eax & 0xFFFF;
+            ULONG Value = fault.registers.Eax & 0xFFFFu;
             EmuWriteMmio(FaultAddress, 2, Value);
             fault.registers.Eip += 6;
 
@@ -10927,7 +10921,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 EmuWriteMmio(FaultAddress, 4, Value);
                 fault.registers.Eip += OperandLength;
 
@@ -10950,7 +10944,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextWordRegister(&fault.registers, (Instruction[2] >> 3) & 0x07);
+                ULONG Value = EmuContextWordRegister(&fault.registers, (static_cast<unsigned>(Instruction[2]) >> 3u) & 7u);
                 EmuWriteMmio(FaultAddress, 2, Value);
                 fault.registers.Eip += 1 + OperandLength;
 
@@ -10970,7 +10964,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextByteRegister(&fault.registers, (static_cast<unsigned>(Instruction[1]) >> 3u) & 7u);
                 EmuWriteMmio(FaultAddress, 1, Value);
                 fault.registers.Eip += OperandLength;
 
@@ -10986,7 +10980,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xC7 &&
-           (Instruction[2] & 0x38) == 0)
+           (Instruction[2] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -11007,7 +11001,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && Instruction[0] == 0xC7 &&
-           (Instruction[1] & 0x38) == 0)
+           (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -11033,7 +11027,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         // 0x81 /1 = or r/m32, imm32. Network initialization uses this form
         // for read-modify-write updates to fixed NVNET registers.
         if(AccessType == 1 && Instruction[0] == 0x81 &&
-           (Instruction[1] & 0x38) == 0x08)
+           (Instruction[1] & 0x38u) == 0x08)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -11057,7 +11051,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
         // 0x83 /1 = or r/m32, sign-extended imm8.
         if(AccessType == 1 && Instruction[0] == 0x83 &&
-           (Instruction[1] & 0x38) == 0x08)
+           (Instruction[1] & 0x38u) == 0x08)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -11080,7 +11074,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         }
 
         if(AccessType == 1 && Instruction[0] == 0xC6 &&
-           (Instruction[1] & 0x38) == 0)
+           (Instruction[1] & 0x38u) == 0)
         {
             std::uint32_t Address = 0;
             std::uint32_t OperandLength = 0;
@@ -11165,9 +11159,9 @@ static bool EmuLooksLikeReturnAddress(ULONG Address)
     }
     const auto* p = bytes + sizeof(bytes);
     return p[-5] == 0xE8 ||                             // call rel32
-           (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) || // call r/m32, disp32
-           (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10) || // call r/m32, disp8
-           (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10);   // call r/m32 / call reg
+           (p[-6] == 0xFF && (p[-5] & 0x38u) == 0x10) || // call r/m32, disp32
+           (p[-3] == 0xFF && (p[-2] & 0x38u) == 0x10) || // call r/m32, disp8
+           (p[-2] == 0xFF && (p[-1] & 0x38u) == 0x10);   // call r/m32 / call reg
 }
 
 // The initial (main/render) thread; its unrecoverable faults stay fatal, but a
@@ -11198,8 +11192,8 @@ static LONG EmuSsTraceLimit()
 {
     if(g_SsTraceLimit < 0)
     {
-        const char* Value = getenv("CXBX_SS_TRACE");
-        g_SsTraceLimit = Value != NULL ? (LONG)strtoul(Value, NULL, 10) : 0;
+        char Value[32]{};
+        g_SsTraceLimit = cxbx::platform::ReadOption("CXBX_SS_TRACE", Value) ? (LONG)strtoul(Value, NULL, 10) : 0;
     }
     return g_SsTraceLimit;
 }
@@ -11283,9 +11277,9 @@ struct EmuWatchWordDef
 
 struct EmuWatchPageDef
 {
-    ULONG Base;
-    DWORD GuardProtect; // protection while armed
-    DWORD OpenProtect;  // original protection, restored for the step
+    ULONG Base{};
+    DWORD GuardProtect{}; // protection while armed
+    DWORD OpenProtect{};  // original protection, restored for the step
     std::atomic<LONG> Armed{};
 };
 
@@ -11299,11 +11293,11 @@ static std::atomic<LONG> g_WatchPendingPages{};
 struct EmuWatchStepState
 {
     std::atomic<LONG> Tid{}; // 0 = free slot
-    ULONG PageIdx;
-    ULONG Eip;
-    ULONG FaultAddr;
-    ULONG AccessType;
-    ULONG PrevVals[EMU_WATCH_MAX];
+    ULONG PageIdx{};
+    ULONG Eip{};
+    ULONG FaultAddr{};
+    ULONG AccessType{};
+    ULONG PrevVals[EMU_WATCH_MAX]{};
 };
 static EmuWatchStepState g_WatchSteps[16];
 
@@ -11337,7 +11331,7 @@ static void EmuWatchLogHit(const char* Kind, ULONG Eip, ULONG Addr,
             break;
         }
     }
-    if(Count > 8 && (Count & 0xFFF) != 0)
+    if(Count > 8 && (Count & 0xFFFu) != 0)
     {
         return;
     }
@@ -11364,7 +11358,7 @@ static BOOL EmuWatchArmPage(EmuWatchPageDef* Page)
         return FALSE;
     }
 
-    DWORD Cur = mbi.Protect & 0xFF;
+    DWORD Cur = mbi.Protect & 0xFFu;
     DWORD Guard;
     if(g_WatchReads)
     {
@@ -11462,8 +11456,8 @@ static void EmuFlashInit(void)
     char Path[MAX_PATH] = { 0 };
     if(cxbx::platform::ReadEnvironment("CXBX_FLASH_IMAGE", Path) != 0)
     {
-        FILE* File = fopen(Path, "rb");
-        if(File == NULL)
+        FILE* File = nullptr;
+        if(fopen_s(&File, Path, "rb") != 0)
         {
             printf("Emu (0x%X): flash image \"%s\" could not be opened; "
                    "aperture left zero-filled.\n",
@@ -11642,7 +11636,7 @@ static bool EmuWatchTryHandleAccessViolation(cxbx::X86Fault& fault)
     {
         Slot->PrevVals[w] = g_WatchWords[w].PageIdx == PageIdx ? *(volatile ULONG*)(uintptr_t)g_WatchWords[w].Addr : 0;
     }
-    fault.registers.EFlags |= 0x100; // step the access, then re-protect
+    fault.registers.EFlags |= 0x100u; // step the access, then re-protect
     return true;
 }
 
@@ -11998,7 +11992,7 @@ static void EmuCrc32TraceLog(ULONG Esp, const cxbx::X86ThreadContext* Ctx)
         // Hash exactly the bytes printed, so the logged pair is self-consistent.
         uint32_t crc = 0xFFFFFFFF;
         for(uint32_t i = 0; i < n; i++)
-            crc = (crc >> 8) ^ crc32_table[(crc ^ (uint8_t)buf[i]) & 0xFF];
+            crc = (crc >> 8u) ^ crc32_table[(crc ^ (uint8_t)buf[i]) & 0xFFu];
         crc ^= 0xFFFFFFFF;
 
         printf("CRC32| input=\"%s\" len_arg=%u used=%u hash=0x%08X\n", buf, str_len, n, crc);
@@ -12132,9 +12126,9 @@ static void EmuTraceFault(const cxbx::X86Fault& fault)
         static int s_ExcTrace = -1;
         static int s_ExcTraceAll = -1;
         if(s_ExcTrace < 0)
-            s_ExcTrace = getenv("CXBX_EXC_TRACE") != NULL ? 1 : 0;
+            s_ExcTrace = cxbx::platform::HasEnvironment("CXBX_EXC_TRACE") ? 1 : 0;
         if(s_ExcTraceAll < 0)
-            s_ExcTraceAll = getenv("CXBX_EXC_TRACE_ALL") != NULL ? 1 : 0;
+            s_ExcTraceAll = cxbx::platform::HasEnvironment("CXBX_EXC_TRACE_ALL") ? 1 : 0;
 
         bool ExpectedTrap = fault.record.code == cxbx::X86ExceptionRecord::PrivilegedInstruction;
         if(fault.record.code == cxbx::X86ExceptionRecord::AccessViolation &&
@@ -12205,7 +12199,7 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
                 static_cast<std::uint32_t>(fault.registers.Esp));
             if((g_SsTraceBudget & 0x3F) == 0)
                 fflush(stdout);
-            fault.registers.EFlags |= 0x100; // keep stepping
+            fault.registers.EFlags |= 0x100u; // keep stepping
             return true;
         }
 
@@ -12237,7 +12231,7 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
                 g_SsTraceBudget = EmuSsTraceLimit();
 
             *(uint8_t*)g_Crc32BpAddr = g_Crc32OrigByte;
-            fault.registers.EFlags |= 0x100; // Trap Flag
+            fault.registers.EFlags |= 0x100u; // Trap Flag
             ++g_Crc32SingleStep;
             return true;
         }
@@ -12278,7 +12272,7 @@ static cxbx::FaultAction EmuDispatchFault(cxbx::X86Fault& fault, cxbx::FaultStag
     }
     // A worker redirected to the exit routine must resume in the host role.
     if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
-       getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
+       cxbx::platform::HasEnvironment("CXBX_SURVIVE_THREAD_FAULT"))
     {
         printf("Emu (0x%X): worker thread fault survived -- exiting this thread only.\n",
                cxbx::trace::HostThreadId());
@@ -12313,8 +12307,8 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
         if(cxbx::platform::ReadEnvironment("CXBX_CRASH_DUMP", DumpPath) != 0 &&
            !s_CrashDumpDone.test_and_set())
         {
-            FILE* Dump = fopen(DumpPath, "wb");
-            if(Dump != NULL)
+            FILE* Dump = nullptr;
+            if(fopen_s(&Dump, DumpPath, "wb") == 0)
             {
                 for(ULONG Cursor = 0x00010000; Cursor < 0x00600000; Cursor += 0x1000)
                 {
@@ -12538,9 +12532,9 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
             const BYTE* p = (const BYTE*)Ret;
             const bool bAfterCall =
                 p[-5] == 0xE8 ||                             // call rel32
-                (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) || // call r/m32 disp32
-                (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10) || // call r/m32 disp8
-                (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10);   // call r/m32 / reg
+                (p[-6] == 0xFF && (p[-5] & 0x38u) == 0x10) || // call r/m32 disp32
+                (p[-3] == 0xFF && (p[-2] & 0x38u) == 0x10) || // call r/m32 disp8
+                (p[-2] == 0xFF && (p[-1] & 0x38u) == 0x10);   // call r/m32 / reg
             if(bAfterCall)
             {
                 printf("Emu (0x%X): Vectored frame[%02lu] 0x%.08lX = %s (after call)\n",
@@ -12804,7 +12798,7 @@ static void EmuThreadSampleRead(DWORD Tid, EmuThreadSample* Out, const cxbx::X86
             break;
         Out->Frames[Out->FrameCount++] = ReturnAddress;
 
-        if(NextEbp <= Ebp || (NextEbp - Ebp) > 0x00100000 || (NextEbp & 3) != 0)
+        if(NextEbp <= Ebp || (NextEbp - Ebp) > 0x00100000 || (NextEbp & 3u) != 0)
             break;
         Ebp = NextEbp;
     }
@@ -13164,7 +13158,7 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
     const uint32 render = cullMode - (147 - fogEnable) * 4;
     // The full render state array immediately follows the four texture
     // stages. Require both independent operands to agree before writing.
-    if(texture < lower || render >= upper || (texture & 3) != 0 ||
+    if(texture < lower || render >= upper || (texture & 3u) != 0 ||
        render < texture || render - texture != (textureWords + fogEnable) * 4 ||
        upper - render < renderWords * 4 || !EmuIsWritableHostRange(texture, textureWords * 4) ||
        !EmuIsWritableHostRange(render, renderWords * 4))
@@ -13312,7 +13306,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     {
         if(AllocConsole())
         {
-            freopen("CONOUT$", "wt", stdout);
+            FILE* redirected = nullptr;
+            freopen_s(&redirected, "CONOUT$", "wt", stdout);
 
             SetConsoleTitle("cxbx : Kernel Debug Console");
 
@@ -13325,7 +13320,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     {
         FreeConsole();
 
-        freopen(szDebugFilename, "a", stdout);
+        FILE* redirected = nullptr;
+        freopen_s(&redirected, szDebugFilename, "a", stdout);
 
         printf("Emu (0x%X): Debug console allocated (DM_FILE).\n", cxbx::trace::HostThreadId());
     }
@@ -13335,8 +13331,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
         char buffer[16];
 
-        if(GetConsoleTitle(buffer, 16) != NULL)
-            freopen("nul", "w", stdout);
+        if(GetConsoleTitle(buffer, 16) != 0)
+        {
+            FILE* redirected = nullptr;
+            freopen_s(&redirected, "nul", "w", stdout);
+        }
     }
 
     EmuConfigureLogFile();
@@ -13363,7 +13362,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // landscape can be read. Started here, before FS emulation touches this
     // thread -- a bare CreateThread after the FS content-swap is armed hangs
     // the boot (the loader reads TEB fields the swap has repurposed).
-    if(getenv("CXBX_FENCE_DUMP") != NULL && !cxbx::platform::StartDetachedThread(EmuThreadEipWatchdog))
+    if(cxbx::platform::HasEnvironment("CXBX_FENCE_DUMP") && !cxbx::platform::StartDetachedThread(EmuThreadEipWatchdog))
         EmuWarning("Could not start the EIP watchdog");
 
     // ******************************************************************
@@ -13375,14 +13374,14 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
         printf("Emu (0x%X): EmuInit\n"
                "(\n"
-               "   pTLSData            : 0x%.08X\n"
-               "   pTLS                : 0x%.08X\n"
-               "   pLibraryVersion     : 0x%.08X\n"
+               "   pTLSData            : 0x%p\n"
+               "   pTLS                : 0x%p\n"
+               "   pLibraryVersion     : 0x%p\n"
                "   DebugConsole        : 0x%.08X\n"
                "   DebugFilename       : \"%s\"\n"
-               "   pXBEHeader          : 0x%.08X\n"
-               "   pXBEHeaderSize      : 0x%.08X\n"
-               "   Entry               : 0x%.08X\n"
+               "   pXBEHeader          : 0x%p\n"
+               "   pXBEHeaderSize      : 0x%.8lX\n"
+               "   Entry               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pTLSData, pTLS, pLibraryVersion, DbgMode, szDebugFilename, pXbeHeader, dwXbeHeaderSize, Entry);
 
@@ -13466,7 +13465,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         const bool snkProfile = profile.snk;
         const bool nativeD3D = profile.nativeD3D;
         soulCalibur = profile.soulCalibur;
-        const char* skip = getenv("CXBX_HLE_SKIP");
+        char skip[1024]{};
+        cxbx::platform::ReadEnvironment("CXBX_HLE_SKIP", skip);
         if((snkProfile || nativeD3D) && !cxbx::platform::HasEnvironment("CXBX_NV2A_RASTER"))
         {
             g_bEmuNv2aRaster = true;
@@ -13480,7 +13480,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         EmuInstallNestopiaX13Bootstrap(pXbeHeader);
         EmuInstallFceultraBootstrap(pXbeHeader);
         EmuInstallDsoundDspMailboxPatch(pXbeHeader, soulCalibur);
-        EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || (skip && strstr(skip, "D3D8")));
+        EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || strstr(skip, "D3D8") != nullptr);
         EmuInstallDsoundApuAccountingPatch(pXbeHeader);
         EmuInstallDsoundApuContextReleasePatch(pXbeHeader);
         EmuInstallDsoundApuDestructorPatch(pXbeHeader);
@@ -13517,7 +13517,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                 // TODO: HACK: These libraries are packed into one database
                 if(strcmp(szLibraryName, "D3DX8") == 0)
-                    strcpy(szLibraryName, "D3D8");
+                    strcpy_s(szLibraryName, "D3D8");
 
                 if(strcmp(szLibraryName, "D3D8") == 0)
                 {
@@ -13554,7 +13554,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 const bool nativeGraphics = nativeD3D && (!snkProfile || BuildVersion == 5849) &&
                                             strcmp(szLibraryName, "D3D8") == 0;
                 const bool nativeSound = profile.nativeDsound && strcmp(szLibraryName, "DSOUND") == 0;
-                const bool skipped_by_env = skip && strstr(skip, szLibraryName);
+                const bool skipped_by_env = strstr(skip, szLibraryName);
 
                 for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics && !nativeSound; d++)
                 {
@@ -13607,11 +13607,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                 "Emu (0x%X): 0x%.08X -> "
                                 "EmuXapiProcessHeap\n",
                                 cxbx::trace::HostThreadId(),
-                                XTL::EmuXapiProcessHeap);
+                                reinterpret_cast<std::uintptr_t>(XTL::EmuXapiProcessHeap));
                             printf(
                                 "Emu (0x%X): 0x%.08X -> RtlCreateHeap\n",
                                 cxbx::trace::HostThreadId(),
-                                XTL::g_pRtlCreateHeap);
+                                reinterpret_cast<std::uintptr_t>(XTL::g_pRtlCreateHeap));
                         }
                         else
                         {
@@ -13673,8 +13673,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                 XTL::g_pRtlCreateHeap = *(XTL::pfRtlCreateHeap*)((uint32)pFunc + 0x37);
                                 XTL::g_pRtlCreateHeap = (XTL::pfRtlCreateHeap)((uint32)pFunc + (uint32)XTL::g_pRtlCreateHeap + 0x37 + 0x04);
 
-                                printf("Emu (0x%X): 0x%.08X -> EmuXapiProcessHeap\n", cxbx::trace::HostThreadId(), XTL::EmuXapiProcessHeap);
-                                printf("Emu (0x%X): 0x%.08X -> RtlCreateHeap\n", cxbx::trace::HostThreadId(), XTL::g_pRtlCreateHeap);
+                                printf("Emu (0x%X): 0x%.08X -> EmuXapiProcessHeap\n", cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(XTL::EmuXapiProcessHeap));
+                                printf("Emu (0x%X): 0x%.08X -> RtlCreateHeap\n", cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(XTL::g_pRtlCreateHeap));
                             }
                         }
                     }
@@ -13705,7 +13705,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             for(int v = 0; v < 146; v++)
                                 XTL::EmuD3DDeferredRenderState[v] = X_D3DRS_UNK;
 
-                            printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredRenderState\n", cxbx::trace::HostThreadId(), XTL::EmuD3DDeferredRenderState);
+                            printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredRenderState\n", cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(XTL::EmuD3DDeferredRenderState));
                         }
                         else
                         {
@@ -13734,7 +13734,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                 for(int v = 0; v < 32 * 4; v++)
                                     XTL::EmuD3DDeferredTextureState[v] = X_D3DTSS_UNK;
 
-                                printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredTextureState\n", cxbx::trace::HostThreadId(), XTL::EmuD3DDeferredTextureState);
+                                printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredTextureState\n", cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(XTL::EmuD3DDeferredTextureState));
                             }
                             else
                             {
@@ -13752,7 +13752,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         // ******************************************************************
         // * Display XRef Summary
         // ******************************************************************
-        printf("Emu (0x%X): Resolved %d cross reference(s)\n", cxbx::trace::HostThreadId(), OrigUnResolvedXRefs - UnResolvedXRefs);
+        printf("Emu (0x%X): Resolved %lu cross reference(s)\n", cxbx::trace::HostThreadId(), OrigUnResolvedXRefs - UnResolvedXRefs);
     }
 
     // The fake kernel PE image at 0x80010000 is title-agnostic: OpenXDK-style
@@ -13781,9 +13781,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // exception handler logs each call and re-installs the breakpoint.
     // CXBX_CRC_TRACE holds the guest VA in hex; a value that is not a guest
     // address selects the Turok .tre hash function at 0x000267B0.
-    if(getenv("CXBX_CRC_TRACE") != NULL)
+    char crcTrace[32]{};
+    if(cxbx::platform::ReadEnvironment("CXBX_CRC_TRACE", crcTrace))
     {
-        uint32 Addr = strtoul(getenv("CXBX_CRC_TRACE"), NULL, 16);
+        uint32 Addr = strtoul(crcTrace, nullptr, 16);
         if(Addr < 0x00010000 || Addr >= 0x10000000)
             Addr = 0x000267B0;
 
@@ -13793,17 +13794,17 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         // CXBX_CRC_DELAY=<ms>: arm later (via the timer-DPC thread) so a
         // hot-at-boot hook doesn't single-step the title to a crawl before
         // the interesting phase is reached.
-        const char* DelayValue = getenv("CXBX_CRC_DELAY");
-        if(DelayValue != NULL)
+        char DelayValue[128]{};
+        if(cxbx::platform::ReadOption("CXBX_CRC_DELAY", DelayValue))
         {
             g_Crc32ArmAtTick = cxbx::Milliseconds64() + strtoul(DelayValue, NULL, 10);
-            printf("Emu (0x%X): CRC32 trace breakpoint at 0x%.08X armed in %s ms.\n",
+            printf("Emu (0x%X): CRC32 trace breakpoint at 0x%.8lX armed in %s ms.\n",
                    cxbx::trace::HostThreadId(), Addr, DelayValue);
         }
         else
         {
             *(uint8_t*)Addr = 0xCC;
-            printf("Emu (0x%X): CRC32 trace breakpoint installed at 0x%.08X (orig byte 0x%02X).\n",
+            printf("Emu (0x%X): CRC32 trace breakpoint installed at 0x%.8lX (orig byte 0x%02X).\n",
                    cxbx::trace::HostThreadId(), Addr, g_Crc32OrigByte);
         }
     }
@@ -13925,7 +13926,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 // ******************************************************************
 // * func: EmuWarning
 // ******************************************************************
-extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
+extern "C" CXBXKRNL_API void __cdecl EmuWarning(const char* szWarningMessage, ...)
 {
     // Runtime-gated: CXBX_WARN=1 enables warnings without a rebuild
     // (_DEBUG_WARNINGS builds force them on).
@@ -13935,8 +13936,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
 #ifdef _DEBUG_WARNINGS
         s_WarningsEnabled = 1;
 #else
-        const char* enable = getenv("CXBX_WARN");
-        s_WarningsEnabled = (enable != NULL && *enable != '0') ? 1 : 0;
+        char enable[32]{};
+        s_WarningsEnabled = (cxbx::platform::ReadOption("CXBX_WARN", enable) && *enable != '0') ? 1 : 0;
 #endif
     }
 
@@ -13969,7 +13970,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
 // ******************************************************************
 // * func: EmuCleanup
 // ******************************************************************
-extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...)
+extern "C" [[noreturn]] CXBXKRNL_API void __cdecl EmuCleanup(const char* szErrorMessage, ...)
 {
     // ******************************************************************
     // * Print out ErrorMessage (if exists)
@@ -14016,8 +14017,11 @@ extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMe
 
         char buffer[16];
 
-        if(GetConsoleTitle(buffer, 16) != NULL)
-            freopen("nul", "w", stdout);
+        if(GetConsoleTitle(buffer, 16) != 0)
+        {
+            FILE* redirected = nullptr;
+            freopen_s(&redirected, "nul", "w", stdout);
+        }
     }
 
     // A null diagnostic is a normal shutdown (window close, firmware or dashboard).
@@ -14044,12 +14048,16 @@ extern "C" CXBXKRNL_API void NTAPI EmuPanic()
 // ******************************************************************
 // * func: EmuInstallWrapper
 // ******************************************************************
-inline void EmuInstallWrapper(void* FunctionAddr, void* WrapperAddr)
+template <typename Target>
+inline void EmuInstallWrapper(void* FunctionAddr, Target* WrapperAddr)
 {
     uint08* FuncBytes = (uint08*)FunctionAddr;
 
-    *(uint08*)&FuncBytes[0] = 0xE9;
-    *(uint32*)&FuncBytes[1] = (uint32)WrapperAddr - (uint32)FunctionAddr - 5;
+    const auto displacement = reinterpret_cast<std::uintptr_t>(WrapperAddr) - reinterpret_cast<std::uintptr_t>(FunctionAddr) - 5u;
+    static_assert(sizeof(displacement) == 4);
+    uint08 jump[5]{ 0xE9 };
+    std::memcpy(jump + 1, &displacement, sizeof(displacement));
+    std::memcpy(FuncBytes, jump, sizeof(jump));
 }
 
 static const uint32 EmuNestopiaX13DSoundApuHeapUsedPointer = 0x00197048;
@@ -14125,7 +14133,7 @@ static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader)
 
     unsigned char* LaunchData = Page + 0x400;
     *(uint32*)(LaunchData + 0x000) = 0xEE456777;    // CUSTOM_LAUNCH_DATA.magic
-    strncpy((char*)(LaunchData + 0x004), rom, 299); // CUSTOM_LAUNCH_DATA.szFilename[300]
+    std::memcpy(LaunchData + 0x004, rom, romLength + 1); // CUSTOM_LAUNCH_DATA.szFilename[300]
 
     xboxkrnl::LaunchDataPage = (xboxkrnl::DWORD)(uintptr_t)Page;
 
@@ -14181,7 +14189,7 @@ static void EmuInstallFakeKernelImage()
     // and proceeds straight into the app -- no reboot, valid state, no per-title
     // bootstrap patch needed. Opt-in via CXBX_KERNEL_SKIP_INIT while it is proven
     // out against the title set.
-    const bool SkipInit = getenv("CXBX_KERNEL_SKIP_INIT") != NULL;
+    const bool SkipInit = cxbx::platform::HasEnvironment("CXBX_KERNEL_SKIP_INIT");
     BYTE* Sec = Pe + 0x18 + 0xE0;
     struct
     {
@@ -14400,8 +14408,8 @@ extern "C" void EmuCallTraceReport(ULONG SlotIndex, ULONG CallerAddress)
 // with no immediate. Returns the byte count INCLUDING the ModRM byte itself.
 static ULONG EmuCallTraceModRmLength(const uint08* ModRm)
 {
-    const uint08 Mod = (uint08)(ModRm[0] >> 6);
-    const uint08 Rm = (uint08)(ModRm[0] & 7);
+    const uint08 Mod = (uint08)(ModRm[0] >> 6u);
+    const uint08 Rm = (uint08)(ModRm[0] & 7u);
     if(Mod == 3)
     {
         return 1; // reg,reg
@@ -14514,17 +14522,6 @@ static bool EmuCallTraceDecodePrologue(const uint08* Code, EmuCallTracePrologue*
     return Prologue->Length >= 5;
 }
 
-// Back-compat length wrapper (kept for existing callers).
-static ULONG EmuCallTracePrologueLength(const uint08* Code)
-{
-    EmuCallTracePrologue Prologue;
-    if(!EmuCallTraceDecodePrologue(Code, &Prologue))
-    {
-        return 0;
-    }
-    return Prologue.Length;
-}
-
 static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
 {
     char Value[256] = {};
@@ -14537,8 +14534,9 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
     }
 
     ULONG SlotIndex = 0;
-    for(char* Token = strtok(Value, ","); Token != NULL && SlotIndex < EmuCallTraceMaxSlots;
-        Token = strtok(NULL, ","))
+    char* context = nullptr;
+    for(char* Token = strtok_s(Value, ",", &context); Token != NULL && SlotIndex < EmuCallTraceMaxSlots;
+        Token = strtok_s(nullptr, ",", &context))
     {
         const ULONG Address = strtoul(Token, NULL, 16);
         if(Address < pXbeHeader->dwBaseAddr ||
@@ -14548,7 +14546,7 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
             continue;
         }
 
-        EmuCallTracePrologue Prologue;
+        EmuCallTracePrologue Prologue{};
         if(!EmuCallTraceDecodePrologue((const uint08*)Address, &Prologue))
         {
             printf("CALL| skip 0x%.08lX (unsupported prologue %.02X %.02X %.02X)\n",
@@ -14601,7 +14599,6 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
         At += Length;
         Stub[At++] = 0xE9;
         *(LONG*)&Stub[At] = (LONG)(Slot.ReturnAddress - (ULONG)(uintptr_t)(Stub + At + 4));
-        At += 4;
 
         uint08 Patch[16];
         memset(Patch, 0x90, Length);
@@ -14781,9 +14778,9 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
         const uint08 ClearPattern[7] = {
             0x83, 0x25,
             (uint08)(g_EmuDsoundSingletonAddress),
-            (uint08)(g_EmuDsoundSingletonAddress >> 8),
-            (uint08)(g_EmuDsoundSingletonAddress >> 16),
-            (uint08)(g_EmuDsoundSingletonAddress >> 24),
+            (uint08)(g_EmuDsoundSingletonAddress >> 8u),
+            (uint08)(g_EmuDsoundSingletonAddress >> 16u),
+            (uint08)(g_EmuDsoundSingletonAddress >> 24u),
             0x00
         };
         cxbx::kernel::ReadableImageScan clearScan(Base, End, 9 + sizeof(ClearPattern));
@@ -15803,7 +15800,7 @@ static void EmuLocatePushCursor(uint32 address, uint32 lower, uint32 upper)
             uint32 threshold = 0;
             memcpy(&threshold, code + cmpAt + 2, sizeof(threshold));
             if(threshold == put + 4 && put >= lower && put < upper &&
-               !(put & 3) && EmuIsReadableRange(put, 8))
+               !(put & 3u) && EmuIsReadableRange(put, 8))
             {
                 EmuD3DSetPushCursor(reinterpret_cast<DWORD*>(put));
                 return;
@@ -15851,7 +15848,7 @@ static void EmuLocateGamepadType(uint32 open, uint32 lower, uint32 upper)
             if(inImage(type, sizeof(XTL::XPP_DEVICE_TYPE)))
             {
                 XTL::EmuGamepadDeviceType = reinterpret_cast<XTL::PXPP_DEVICE_TYPE>(type);
-                printf("Emu: XID gamepad device type at 0x%.08X.\n", type);
+                printf("Emu: XID gamepad device type at 0x%.8lX.\n", type);
                 return;
             }
         }
@@ -15872,7 +15869,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
     // without _DEBUG_TRACE (which carries the entry names).
     static int HleTrace = -1;
     if(HleTrace < 0)
-        HleTrace = (getenv("CXBX_HLE_TRACE") != NULL) ? 1 : 0;
+        HleTrace = (cxbx::platform::HasEnvironment("CXBX_HLE_TRACE")) ? 1 : 0;
 
     // ******************************************************************
     // * traverse the full OOVPA table
@@ -15881,7 +15878,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
     {
         // WhiteOut uses aligned SSE stores into heap blocks. Keep the whole
         // guest heap API together to preserve the XDK's 16-byte alignment.
-        const auto redirect = OovpaTable[a].lpRedirect;
+        const auto redirect = OovpaTable[a].lpRedirect.address;
         if(nativeHeap && (redirect == reinterpret_cast<void*>(XTL::EmuRtlCreateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlAllocateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlFreeHeap) ||
@@ -15904,12 +15901,12 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
             Matches++;
 
 #ifdef _DEBUG_TRACE
-            printf("Emu (0x%X): 0x%.08X -> %s\n", cxbx::trace::HostThreadId(), pFunc, OovpaTable[a].szFuncName);
+            printf("Emu (0x%X): 0x%p -> %s\n", cxbx::trace::HostThreadId(), pFunc, OovpaTable[a].szFuncName);
 #endif
 
             if(HleTrace)
-                printf("HLE| patch entry=%u addr=0x%.08X redirect=0x%.08X flags=%u\n",
-                       a, (uint32)pFunc, (uint32)OovpaTable[a].lpRedirect, OovpaTable[a].Flags);
+                printf("HLE| patch entry=%lu addr=0x%.8lX redirect=0x%.8lX flags=%lu\n",
+                       a, (uint32)pFunc, (uint32)OovpaTable[a].lpRedirect.address, OovpaTable[a].Flags);
 
             if(Oovpa == reinterpret_cast<OOVPA*>(&XInputOpen_1_0_5849))
             {
@@ -15918,10 +15915,10 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
             if(Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849) ||
                Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstant4_1_0_5849))
                 EmuLocatePushCursor(reinterpret_cast<uint32>(pFunc), lower, upper);
-            if(OovpaTable[a].lpRedirect == 0)
+            if(OovpaTable[a].lpRedirect.address == 0)
                 EmuInstallWrapper(pFunc, EmuXRefFailure);
             else
-                EmuInstallWrapper(pFunc, OovpaTable[a].lpRedirect);
+                EmuInstallWrapper(pFunc, OovpaTable[a].lpRedirect.address);
 
             // A PATCH_ALL entry keeps scanning past the match; the E9 jmp
             // just written makes re-matching the same address impossible.
@@ -15934,7 +15931,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
         // "table Found" and "what actually hooked" is invisible -- the exact
         // blind spot behind the unhooked DSOUND Play chain.
         if(HleTrace && Matches == 0)
-            printf("HLE| miss entry=%u\n", a);
+            printf("HLE| miss entry=%lu\n", a);
     }
 }
 
@@ -15970,7 +15967,7 @@ static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
                                           {
             DWORD* Stack = (DWORD*)fault.registers.Esp;
 
-            printf("Emu (0x%X): Stack: 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X\n",
+            printf("Emu (0x%X): Stack: 0x%.8lX 0x%.8lX 0x%.8lX 0x%.8lX 0x%.8lX 0x%.8lX 0x%.8lX 0x%.8lX\n",
                    cxbx::trace::HostThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]); }))
         {
             printf("Emu (0x%X): Stack unavailable.\n", cxbx::trace::HostThreadId());
@@ -15995,7 +15992,7 @@ static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
         // instead of terminating the whole title. The initial/render thread
         // stays fatal so a broken render path is still surfaced.
         if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
-           getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
+           cxbx::platform::HasEnvironment("CXBX_SURVIVE_THREAD_FAULT"))
         {
             printf("Emu (0x%X): worker thread fault survived -- terminating this thread only.\n",
                    cxbx::trace::HostThreadId());

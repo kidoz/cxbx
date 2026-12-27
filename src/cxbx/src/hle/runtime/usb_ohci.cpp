@@ -1,4 +1,5 @@
 #include "usb_ohci.h"
+#include "core/environment.h"
 #include "core/xid_input_report.h"
 #include "core/usb_options.h"
 #include "core/usb_gamepad.h"
@@ -35,18 +36,18 @@ static const std::uint32_t EmuUsbPortCount = 4;
 // and no over-current reporting, and POTPGT stays 0 so the driver's
 // power-on-to-power-good delay is a no-op.
 static const std::uint32_t EmuUsbRhDescriptorANdpMask = 0x000000FF;
-static const std::uint32_t EmuUsbRhDescriptorANps = 1u << 9;   // NoPowerSwitching
-static const std::uint32_t EmuUsbRhDescriptorANocp = 1u << 12; // NoOverCurrentProtection
+static const std::uint32_t EmuUsbRhDescriptorANps = 1u << 9u;   // NoPowerSwitching
+static const std::uint32_t EmuUsbRhDescriptorANocp = 1u << 12u; // NoOverCurrentProtection
 // HcRhPortStatus bit fields.
-static const std::uint32_t EmuUsbPortCCS = 1u << 0;   // CurrentConnectStatus
-static const std::uint32_t EmuUsbPortPES = 1u << 1;   // PortEnableStatus
-static const std::uint32_t EmuUsbPortPRS = 1u << 4;   // PortResetStatus
-static const std::uint32_t EmuUsbPortPPS = 1u << 8;   // PortPowerStatus
-static const std::uint32_t EmuUsbPortCSC = 1u << 16;  // ConnectStatusChange
-static const std::uint32_t EmuUsbPortPESC = 1u << 17; // PortEnableStatusChange
-static const std::uint32_t EmuUsbPortPSSC = 1u << 18; // PortSuspendStatusChange
-static const std::uint32_t EmuUsbPortOCIC = 1u << 19; // OverCurrentIndicatorChange
-static const std::uint32_t EmuUsbPortPRSC = 1u << 20; // PortResetStatusChange
+static const std::uint32_t EmuUsbPortCCS = 1u << 0u;   // CurrentConnectStatus
+static const std::uint32_t EmuUsbPortPES = 1u << 1u;   // PortEnableStatus
+static const std::uint32_t EmuUsbPortPRS = 1u << 4u;   // PortResetStatus
+static const std::uint32_t EmuUsbPortPPS = 1u << 8u;   // PortPowerStatus
+static const std::uint32_t EmuUsbPortCSC = 1u << 16u;  // ConnectStatusChange
+static const std::uint32_t EmuUsbPortPESC = 1u << 17u; // PortEnableStatusChange
+static const std::uint32_t EmuUsbPortPSSC = 1u << 18u; // PortSuspendStatusChange
+static const std::uint32_t EmuUsbPortOCIC = 1u << 19u; // OverCurrentIndicatorChange
+static const std::uint32_t EmuUsbPortPRSC = 1u << 20u; // PortResetStatusChange
 static const std::uint32_t EmuUsbPortChangeMask =
     EmuUsbPortCSC | EmuUsbPortPESC | EmuUsbPortPSSC | EmuUsbPortOCIC | EmuUsbPortPRSC;
 static std::uint32_t g_EmuUsb0PortStatus[EmuUsbPortCount] = { 0, 0, 0, 0 };
@@ -58,9 +59,9 @@ static const std::uint32_t EmuUsbHcInterruptStatus = 0x0000000C;
 static const std::uint32_t EmuUsbHcInterruptEnable = 0x00000010;
 static const std::uint32_t EmuUsbHcInterruptDisable = 0x00000014;
 static const std::uint32_t EmuUsbHcFmNumber = 0x0000003C;
-static const std::uint32_t EmuUsbIntStatusSF = 1u << 2;   // StartOfFrame
-static const std::uint32_t EmuUsbIntStatusRHSC = 1u << 6; // RootHubStatusChange
-static const std::uint32_t EmuUsbIntMIE = 1u << 31;       // MasterInterruptEnable
+static const std::uint32_t EmuUsbIntStatusSF = 1u << 2u;   // StartOfFrame
+static const std::uint32_t EmuUsbIntStatusRHSC = 1u << 6u; // RootHubStatusChange
+static const std::uint32_t EmuUsbIntMIE = 1u << 31u;       // MasterInterruptEnable
 static std::uint32_t g_EmuUsb0IntStatus = 0;
 static std::uint32_t g_EmuUsb0IntEnable = 0;
 static std::uint32_t g_EmuUsb0FmNumber = 0;
@@ -69,17 +70,17 @@ static std::uint32_t g_EmuUsb0FmNumber = 0;
 // list-filled bits are consumed when the engine services the lists; the HCCA
 // receives the per-frame number and the retired-TD done head.
 static const std::uint32_t EmuUsbHcControl = 0x00000004;
-static const std::uint32_t EmuUsbHcControlPle = 1u << 2;
-static const std::uint32_t EmuUsbHcControlCle = 1u << 4;
-static const std::uint32_t EmuUsbHcControlBle = 1u << 5;
-static const std::uint32_t EmuUsbHcControlHcfsMask = 3u << 6;
-static const std::uint32_t EmuUsbHcControlHcfsOperational = 2u << 6;
-static const std::uint32_t EmuUsbHcCommandStatusClf = 1u << 1;
-static const std::uint32_t EmuUsbHcCommandStatusBlf = 1u << 2;
+static const std::uint32_t EmuUsbHcControlPle = 1u << 2u;
+static const std::uint32_t EmuUsbHcControlCle = 1u << 4u;
+static const std::uint32_t EmuUsbHcControlBle = 1u << 5u;
+static const std::uint32_t EmuUsbHcControlHcfsMask = 3u << 6u;
+static const std::uint32_t EmuUsbHcControlHcfsOperational = 2u << 6u;
+static const std::uint32_t EmuUsbHcCommandStatusClf = 1u << 1u;
+static const std::uint32_t EmuUsbHcCommandStatusBlf = 1u << 2u;
 static const std::uint32_t EmuUsbHcHcca = 0x00000018;
 static const std::uint32_t EmuUsbHcControlHeadEd = 0x00000020;
 static const std::uint32_t EmuUsbHcBulkHeadEd = 0x00000028;
-static const std::uint32_t EmuUsbIntStatusWDH = 1u << 1; // WritebackDoneHead
+static const std::uint32_t EmuUsbIntStatusWDH = 1u << 1u; // WritebackDoneHead
 static const std::uint32_t EmuUsbHccaFrameNumberOffset = 0x80;
 static const std::uint32_t EmuUsbHccaDoneHeadOffset = 0x84;
 
@@ -107,8 +108,8 @@ static int EmuUsb0ConfiguredConnectPorts()
     {
         if(cxbx::usb::HidEnabled())
             return 1;
-        const auto* value = std::getenv("CXBX_USB_CONNECT");
-        const auto ports = value ? std::strtoul(value, nullptr, 0) : 0;
+        char value[32]{};
+        const auto ports = cxbx::platform::ReadOption("CXBX_USB_CONNECT", value) ? std::strtoul(value, nullptr, 0) : 0;
         return static_cast<int>(ports < EmuUsbPortCount ? ports : EmuUsbPortCount);
     }();
     return count;
@@ -194,7 +195,7 @@ void EmuUsb0SignalInterrupt(void (*service)())
     }
 
     std::unique_lock lock(controllerMutex);
-    g_EmuUsb0FmNumber = (g_EmuUsb0FmNumber + 1) & 0xFFFF;
+    g_EmuUsb0FmNumber = (g_EmuUsb0FmNumber + 1) & 0xFFFFu;
 
     if((g_EmuUsb0IntEnable & EmuUsbIntStatusSF) != 0)
         g_EmuUsb0IntStatus |= EmuUsbIntStatusSF;
@@ -234,7 +235,7 @@ static std::uint32_t& EmuUsb0CachedRegister(std::uint32_t address)
 static bool EmuUsb0IsPortStatus(std::uint32_t Offset, std::uint32_t* PortIndex)
 {
     if(Offset < EmuUsbHcRhPortStatus0 ||
-       Offset >= EmuUsbHcRhPortStatus0 + EmuUsbPortCount * 4 || (Offset & 3) != 0)
+       Offset >= EmuUsbHcRhPortStatus0 + EmuUsbPortCount * 4 || (Offset & 3u) != 0)
         return false;
     *PortIndex = (Offset - EmuUsbHcRhPortStatus0) / 4;
     return true;
@@ -245,10 +246,10 @@ static bool EmuUsb0IsPortStatus(std::uint32_t Offset, std::uint32_t* PortIndex)
 // contiguous guest buffers. Isochronous endpoints and disjoint page pairs
 // are outside the current model.
 
-static const std::uint32_t EmuUsbEdSkip = 1u << 14;
-static const std::uint32_t EmuUsbEdIsochronous = 1u << 15;
-static const std::uint32_t EmuUsbEdHeadHalted = 1u << 0;
-static const std::uint32_t EmuUsbEdHeadToggleCarry = 1u << 1;
+static const std::uint32_t EmuUsbEdSkip = 1u << 14u;
+static const std::uint32_t EmuUsbEdIsochronous = 1u << 15u;
+static const std::uint32_t EmuUsbEdHeadHalted = 1u << 0u;
+static const std::uint32_t EmuUsbEdHeadToggleCarry = 1u << 1u;
 static const std::uint32_t EmuUsbTdCcNoError = 0;
 static const std::uint32_t EmuUsbTdCcStall = 4;
 
@@ -296,8 +297,8 @@ static std::uint32_t ReadGamepad(std::uint32_t port, std::uint8_t (&report)[EmuX
 
 struct EmuUsb0StubDeviceState
 {
-    std::uint8_t Address;
-    std::uint8_t Configuration;
+    std::uint8_t Address{};
+    std::uint8_t Configuration{};
     cxbx::usb::HidIdle idle;
 };
 static EmuUsb0StubDeviceState g_EmuUsb0StubDevices[EmuUsbPortCount];
@@ -397,8 +398,8 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
 {
     const std::uint8_t RequestType = Slot->Setup[0];
     const std::uint8_t Request = Slot->Setup[1];
-    const std::uint32_t ValueW = Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8);
-    const std::uint32_t LengthW = Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8);
+    const std::uint32_t ValueW = Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8u);
+    const std::uint32_t LengthW = Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8u);
 
     Slot->ResponseLength = 0;
     Slot->ResponseOffset = 0;
@@ -436,9 +437,9 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
         const bool gamepadInterface = Slot->Setup[4] == 0 && Slot->Setup[5] == 0;
         if(RequestType == 0x21 && Request == 10) // SET_IDLE
         {
-            if(!gamepadInterface || (ValueW & 0xFF) != 0 || LengthW != 0)
+            if(!gamepadInterface || (ValueW & 0xFFu) != 0 || LengthW != 0)
                 return false;
-            Device->idle.rate = static_cast<std::uint8_t>(ValueW >> 8);
+            Device->idle.rate = static_cast<std::uint8_t>(ValueW >> 8u);
             return true;
         }
         if(RequestType == 0xA1 && Request == 2) // GET_IDLE
@@ -454,7 +455,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
 
     if(RequestType == 0x80 && Request == 6) // GET_DESCRIPTOR
     {
-        const std::uint32_t DescriptorType = ValueW >> 8;
+        const std::uint32_t DescriptorType = ValueW >> 8u;
         if(DescriptorType == 1)
         {
             EmuUsb0SlotSetResponse(Slot, g_EmuUsb0DeviceDescriptor,
@@ -472,13 +473,13 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
 
     if(RequestType == 0x00 && Request == 5) // SET_ADDRESS
     {
-        Device->Address = (std::uint8_t)(ValueW & 0x7F);
+        Device->Address = (std::uint8_t)(ValueW & 0x7Fu);
         return true;
     }
 
     if(RequestType == 0x00 && Request == 9) // SET_CONFIGURATION
     {
-        Device->Configuration = (std::uint8_t)(ValueW & 0xFF);
+        Device->Configuration = (std::uint8_t)(ValueW & 0xFFu);
         Device->idle = {};
         return true;
     }
@@ -527,13 +528,13 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
         std::uint8_t Capabilities[20];
         memset(Capabilities, 0xFF, sizeof(Capabilities));
         Capabilities[0] = 0x00;
-        if((ValueW >> 8) == 1) // input capabilities: 20-byte report
+        if((ValueW >> 8u) == 1) // input capabilities: 20-byte report
         {
             Capabilities[1] = 0x14;
             EmuUsb0SlotSetResponse(Slot, Capabilities, 20, LengthW);
             return true;
         }
-        if((ValueW >> 8) == 2) // output capabilities: 6-byte report
+        if((ValueW >> 8u) == 2) // output capabilities: 6-byte report
         {
             Capabilities[1] = 0x06;
             EmuUsb0SlotSetResponse(Slot, Capabilities, 6, LengthW);
@@ -542,7 +543,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
         return false;
     }
 
-    if(RequestType == 0xA1 && Request == 1 && (ValueW >> 8) == 1) // GET_REPORT
+    if(RequestType == 0xA1 && Request == 1 && (ValueW >> 8u) == 1) // GET_REPORT
     {
         // Use the same input snapshot and encoding as interrupt IN.
         std::uint8_t Report[EmuXidInputReportSize] = { 0 };
@@ -585,8 +586,8 @@ static bool EmuUsb0TdTraceEnabled(void)
 {
     static const bool enabled = []
     {
-        const auto* value = std::getenv("CXBX_USB_TD_TRACE");
-        return value && *value;
+        char value[2]{};
+        return cxbx::platform::ReadEnvironment("CXBX_USB_TD_TRACE", value) != 0;
     }();
     return enabled;
 }
@@ -607,7 +608,7 @@ static void EmuUsb0RetireTd(std::uint32_t EdPhys, std::uint32_t TdPhys, std::uin
     static_cast<void>(EmuUsb0ReadGuestDword(EdPhys + 8, &HeadP));
 
     // Preserve the transfer fields, clear the error count, set the condition.
-    const std::uint32_t UpdatedControl = (TdControl & 0x03FFFFFF) | (ConditionCode << 28);
+    const std::uint32_t UpdatedControl = (TdControl & 0x03FFFFFFu) | (ConditionCode << 28u);
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 0, UpdatedControl));
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 4, NewBufferPointer));
     static_cast<void>(EmuUsb0WriteGuestDword(TdPhys + 8, g_EmuUsb0DoneQueueHead));
@@ -639,7 +640,7 @@ static void EmuUsb0RetireTd(std::uint32_t EdPhys, std::uint32_t TdPhys, std::uin
 static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t EdControl,
                                             std::uint32_t TailP)
 {
-    const std::uint32_t FunctionAddress = EdControl & 0x7F;
+    const std::uint32_t FunctionAddress = EdControl & 0x7Fu;
     EmuUsb0StubDeviceState* Device = EmuUsb0StubDeviceForFunction(FunctionAddress);
     if(Device == NULL)
     {
@@ -665,10 +666,10 @@ static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t 
         return;
     }
 
-    std::uint32_t Direction = (EdControl >> 11) & 3;
+    std::uint32_t Direction = (EdControl >> 11u) & 3u;
     if(Direction != 1 && Direction != 2)
     {
-        Direction = (Td[0] >> 19) & 3;
+        Direction = (Td[0] >> 19u) & 3u;
     }
 
     const std::uint32_t Cbp = Td[1];
@@ -678,7 +679,7 @@ static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t 
     const bool Quiet = !EmuUsb0TdTraceEnabled();
 
     const bool hid = cxbx::usb::HidEnabled();
-    if(!cxbx::usb::GamepadEndpoint(hid, (EdControl >> 7) & 0xF, Direction))
+    if(!cxbx::usb::GamepadEndpoint(hid, (EdControl >> 7u) & 0xFu, Direction))
     {
         EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
         return;
@@ -713,7 +714,7 @@ static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t 
         {
             std::fprintf(UsbTraceStream(), "Emu (0x%X): USB0 TDT intr-IN ep 0x%X report "
                                            "btn=%.02X%.02X copy=%u -> TD 0x%.08X.\n",
-                         UsbThreadId(), (EdControl >> 7) & 0xF, Report[3],
+                         UsbThreadId(), (EdControl >> 7u) & 0xFu, Report[3],
                          Report[2], Copy, TdPhys);
             std::fflush(UsbTraceStream());
         }
@@ -750,7 +751,7 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
         std::uint32_t HeadNow = 0;
         static_cast<void>(EmuUsb0ReadGuestDword(EdPhys + 8, &HeadNow));
         static std::uint32_t s_LastReported[8][4];
-        const std::uint32_t Slot = (EdPhys >> 4) & 7;
+        const std::uint32_t Slot = (EdPhys >> 4u) & 7u;
         if(s_LastReported[Slot][0] != EdPhys || s_LastReported[Slot][1] != EdControl ||
            s_LastReported[Slot][2] != TailP || s_LastReported[Slot][3] != HeadNow)
         {
@@ -771,8 +772,8 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
         return;
     }
 
-    const std::uint32_t FunctionAddress = EdControl & 0x7F;
-    const std::uint32_t EndpointNumber = (EdControl >> 7) & 0xF;
+    const std::uint32_t FunctionAddress = EdControl & 0x7Fu;
+    const std::uint32_t EndpointNumber = (EdControl >> 7u) & 0xFu;
     if(EndpointNumber != 0)
     {
         EmuUsb0ProcessInterruptEndpoint(EdPhys, EdControl, TailP);
@@ -803,7 +804,7 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
             return;
         }
 
-        const std::uint32_t Direction = (Td[0] >> 19) & 3; // 0=SETUP, 1=OUT, 2=IN
+        const std::uint32_t Direction = (Td[0] >> 19u) & 3u; // 0=SETUP, 1=OUT, 2=IN
         const std::uint32_t Cbp = Td[1];
         const std::uint32_t BufferEnd = Td[3];
         const std::uint32_t BufferLength =
@@ -826,8 +827,8 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
                                            "wValue=0x%.04X wLength=%u -> %s.\n",
                          UsbThreadId(), FunctionAddress, Slot->Setup[0],
                          Slot->Setup[1],
-                         (std::uint32_t)(Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8)),
-                         (std::uint32_t)(Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8)),
+                         (std::uint32_t)(Slot->Setup[2] | ((std::uint32_t)Slot->Setup[3] << 8u)),
+                         (std::uint32_t)(Slot->Setup[6] | ((std::uint32_t)Slot->Setup[7] << 8u)),
                          Slot->Stalled ? "STALL" : "ok");
             std::fflush(UsbTraceStream());
 
@@ -1064,7 +1065,7 @@ static void EmuUsb0RunTransferEngine(bool tick)
     if(Hcca != 0)
     {
         static_cast<void>(EmuUsb0WriteGuestDword(
-            Hcca + EmuUsbHccaFrameNumberOffset, g_EmuUsb0FmNumber & 0xFFFF));
+            Hcca + EmuUsbHccaFrameNumberOffset, g_EmuUsb0FmNumber & 0xFFFFu));
     }
 
     if((Control & EmuUsbHcControlCle) != 0)
@@ -1167,11 +1168,11 @@ static void EmuUsb0WritePortStatus(std::uint32_t PortIndex, std::uint32_t Value)
 {
     std::uint32_t Status = g_EmuUsb0PortStatus[PortIndex];
 
-    if(Value & (1u << 0)) // ClearPortEnable
+    if(Value & (1u << 0u)) // ClearPortEnable
         Status &= ~EmuUsbPortPES;
-    if((Value & (1u << 1)) && (Status & EmuUsbPortCCS)) // SetPortEnable
+    if((Value & (1u << 1u)) && (Status & EmuUsbPortCCS)) // SetPortEnable
         Status |= EmuUsbPortPES;
-    if((Value & (1u << 4)) && (Status & EmuUsbPortCCS)) // SetPortReset -> in progress
+    if((Value & (1u << 4u)) && (Status & EmuUsbPortCCS)) // SetPortReset -> in progress
     {
         // Port disabled while the reset runs; EmuUsb0AdvancePortResets
         // completes it (PES + PRSC) a couple of ticks later.
@@ -1180,9 +1181,9 @@ static void EmuUsb0WritePortStatus(std::uint32_t PortIndex, std::uint32_t Value)
         // A bus reset returns the attached device to its default state.
         g_EmuUsb0StubDevices[PortIndex] = {};
     }
-    if(Value & (1u << 8)) // SetPortPower
+    if(Value & (1u << 8u)) // SetPortPower
         Status |= EmuUsbPortPPS;
-    if(Value & (1u << 9)) // ClearPortPower
+    if(Value & (1u << 9u)) // ClearPortPower
         Status &= ~EmuUsbPortPPS;
 
     Status &= ~(Value & EmuUsbPortChangeMask); // write-1-to-clear change bits

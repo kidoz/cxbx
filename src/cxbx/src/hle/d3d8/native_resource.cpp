@@ -154,7 +154,7 @@ UINT ResolveLevelCount(UINT requestedLevels, UINT width, UINT height, UINT depth
     UINT levels = 1;
     while(largest > 1 && levels < kMaxLevels)
     {
-        largest >>= 1;
+        largest >>= 1u;
         ++levels;
     }
     return levels;

@@ -105,31 +105,25 @@ int NVSetVideoMode(u32 dwResolution, u32 dwPixelFormat)
     u8* vNewFramebuffer;
     ULONG TotalSize;
     ULONG Pitch;
-    u32 res;
-    u32 pix;
 
     switch(dwResolution)
     {
         case RES_640X480:
-            res = RESOLUTION_640;
             Pitch = 640;
             TotalSize = Pitch * 480;
             break;
 
         case RES_720X480:
-            res = RESOLUTION_720;
             Pitch = 720;
             TotalSize = Pitch * 480;
             break;
 
         case RES_800X600:
-            res = RESOLUTION_800;
             Pitch = 800;
             TotalSize = Pitch * 600;
             break;
 
         case RES_1024X768:
-            res = RESOLUTION_1024;
             Pitch = 1024;
             TotalSize = Pitch * 768;
             break;
@@ -142,14 +136,8 @@ int NVSetVideoMode(u32 dwResolution, u32 dwPixelFormat)
     switch(dwPixelFormat)
     {
         case _16BITCOLOUR:
-            pix = PIXEL_16BITS_555;
-            Pitch *= 4; // till we can change screen mode... it HAS to stay a 32 bit pitch
-            TotalSize *= 4;
-            break;
-
         case _32BITCOLOUR:
-            pix = PIXEL_32BITS;
-            Pitch *= 4;
+            // Both modes currently use a 32-bit framebuffer.
             TotalSize *= 4;
             break;
 
@@ -180,7 +168,7 @@ int NVSetVideoMode(u32 dwResolution, u32 dwPixelFormat)
         RtlMoveMemory((PVOID)vNewFramebuffer, (PVOID)vOldFramebuffer, 0x40);
 
         // Wait for vblank start
-        while(CRTC_READ(NV_INPUT_STATUS) & 0x08)
+        while(CRTC_READ(NV_INPUT_STATUS) & 0x08u)
             ;
 
         AvSetSavedDataAddress(vNewFramebuffer);
@@ -198,7 +186,7 @@ int NVSetVideoMode(u32 dwResolution, u32 dwPixelFormat)
         vNewFramebuffer = vOldFramebuffer;
 
         // Wait for vblank start
-        while(CRTC_READ(NV_INPUT_STATUS) & 0x08)
+        while(CRTC_READ(NV_INPUT_STATUS) & 0x08u)
             ;
     }
 
@@ -209,16 +197,6 @@ int NVSetVideoMode(u32 dwResolution, u32 dwPixelFormat)
     BackBuffer = FrontBuffer + (TotalSize / 2);
 
     RtlZeroMemory((PVOID)_FrontBuffer, TotalSize);
-
-    /*	AvSetDisplayMode(
-            (PVOID)NV_REGBASE,
-            0,
-            (ULONG)res,
-            (ULONG)pix,
-            (ULONG)Pitch,
-            FrontBuffer
-        );
-    */
 
     // if (bPAL60)
     /*	{
@@ -251,7 +229,7 @@ VOID NVSetClippingRectangle(u32 x1, u32 y1, u32 x2, u32 y2)
     int Width = x2 - x1 + 1;
 
     NV_WAIT_FIFO(Clip, 2);
-    Clip->TopLeft = (y1 << 16) | (x1 & 0xffff);
+    Clip->TopLeft = (y1 << 16u) | (x1 & 0xffffu);
     Clip->WidthHeight = (Height << 16) | Width;
 }
 

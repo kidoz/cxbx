@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #include "cxbx.h"
@@ -109,9 +108,9 @@ uint16 EmuAllocateLDT(uint32 dwBaseAddr, uint32 dwLimit)
     // * Set up selector information
     // ******************************************************************
     {
-        LDTEntry.BaseLow = (WORD)(dwBaseAddr & 0xFFFF);
-        LDTEntry.HighWord.Bits.BaseMid = (dwBaseAddr >> 16) & 0xFF;
-        LDTEntry.HighWord.Bits.BaseHi = (dwBaseAddr >> 24) & 0xFF;
+        LDTEntry.BaseLow = (WORD)(dwBaseAddr & 0xFFFFu);
+        LDTEntry.HighWord.Bits.BaseMid = (dwBaseAddr >> 16u) & 0xFFu;
+        LDTEntry.HighWord.Bits.BaseHi = (dwBaseAddr >> 24u) & 0xFFu;
         LDTEntry.HighWord.Bits.Type = 0x13; // RW data segment
         LDTEntry.HighWord.Bits.Dpl = 3;     // user segment
         LDTEntry.HighWord.Bits.Pres = 1;    // present
@@ -121,10 +120,10 @@ uint16 EmuAllocateLDT(uint32 dwBaseAddr, uint32 dwLimit)
         LDTEntry.HighWord.Bits.Granularity = (dwLimit >= 0x00100000) ? 1 : 0;
 
         if(LDTEntry.HighWord.Bits.Granularity)
-            dwLimit >>= 12;
+            dwLimit >>= 12u;
 
-        LDTEntry.LimitLow = (WORD)(dwLimit & 0xFFFF);
-        LDTEntry.HighWord.Bits.LimitHi = (dwLimit >> 16) & 0xF;
+        LDTEntry.LimitLow = (WORD)(dwLimit & 0xFFFFu);
+        LDTEntry.HighWord.Bits.LimitHi = (dwLimit >> 16u) & 0xFu;
     }
 
     // ******************************************************************
@@ -137,7 +136,7 @@ uint16 EmuAllocateLDT(uint32 dwBaseAddr, uint32 dwLimit)
         {
             LeaveCriticalSection(&EmuLDTLock);
             g_bEmuFSUnavailable = true;
-            printf("EmuLDT (0x%X): NtSetLdtEntries is unavailable.\n", (uint32)GetCurrentThreadId());
+            printf("EmuLDT (0x%lX): NtSetLdtEntries is unavailable.\n", (uint32)GetCurrentThreadId());
 
             return 0;
         }
@@ -148,7 +147,7 @@ uint16 EmuAllocateLDT(uint32 dwBaseAddr, uint32 dwLimit)
         {
             LeaveCriticalSection(&EmuLDTLock);
             g_bEmuFSUnavailable = true;
-            printf("EmuLDT (0x%X): NtSetLdtEntries failed with status 0x%.08X.\n",
+            printf("EmuLDT (0x%lX): NtSetLdtEntries failed with status 0x%.8lX.\n",
                    (uint32)GetCurrentThreadId(), (uint32)Status);
 
             return 0;
@@ -178,7 +177,7 @@ void EmuDeallocateLDT(uint16 wSelector)
 
     NtDll::NtSetLdtEntries(wSelector, LDTEntry, 0, LDTEntry);
 
-    FreeLDTEntries[(wSelector >> 3) - 1] = wSelector;
+    FreeLDTEntries[(wSelector >> 3u) - 1] = wSelector;
 
     LeaveCriticalSection(&EmuLDTLock);
 

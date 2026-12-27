@@ -1,8 +1,9 @@
-#include "emulation_runtime.h"
 #include "xbe_sections.h"
 
 #include "image_section.h"
 #include "core/section_reference.h"
+#include <windows.h>
+#include <cstdio>
 #include <mutex>
 #include <vector>
 
@@ -48,7 +49,7 @@ bool EmuInitializeXbeSections(const Xbe::Header& image, uint08* shadow, uint32 s
     }
     const auto validCounter = [=](uint32 address) {
         const auto offset = address - reinterpret_cast<uint32>(shadow);
-        return !(address & 1) && offset <= shadowSize - sizeof(WORD);
+        return !(address & 1u) && offset <= shadowSize - sizeof(WORD);
     };
     sections.reserve(image.dwSections);
     for(uint32 i = 0; i < image.dwSections; ++i)
@@ -59,7 +60,7 @@ bool EmuInitializeXbeSections(const Xbe::Header& image, uint08* shadow, uint32 s
            h.dwVirtualSize > image.dwSizeofImage - offset ||
            !validCounter(h.dwHeadSharedRefCountAddr) || !validCounter(h.dwTailSharedRefCountAddr))
         {
-            printf("Emu: invalid XBE section %u at %08X size %X, counters %08X/%08X.\n",
+            printf("Emu: invalid XBE section %lu at %08lX size %lX, counters %08lX/%08lX.\n",
                    i, h.dwVirtualAddr, h.dwVirtualSize, h.dwHeadSharedRefCountAddr, h.dwTailSharedRefCountAddr);
             return false;
         }

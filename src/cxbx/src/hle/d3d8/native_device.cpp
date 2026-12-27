@@ -304,29 +304,29 @@ bool WriteSurfaceRect(const BackendHooks& hooks, Surface& surface, const RECT& r
 // The packed texel a clear writes for a color, per format.
 void PackColor(D3DFORMAT format, D3DCOLOR color, std::uint8_t* texel, UINT texelBytes)
 {
-    const UINT red = (color >> 16) & 0xFF;
-    const UINT green = (color >> 8) & 0xFF;
-    const UINT blue = color & 0xFF;
-    const UINT alpha = (color >> 24) & 0xFF;
+    const UINT red = (color >> 16u) & 0xFFu;
+    const UINT green = (color >> 8u) & 0xFFu;
+    const UINT blue = color & 0xFFu;
+    const UINT alpha = (color >> 24u) & 0xFFu;
     DWORD packed = color;
     switch(format)
     {
         case D3DFMT_R5G6B5:
-            packed = ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3);
+            packed = ((red >> 3u) << 11u) | ((green >> 2u) << 5u) | (blue >> 3u);
             break;
         case D3DFMT_X1R5G5B5:
-            packed = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
+            packed = ((red >> 3u) << 10u) | ((green >> 3u) << 5u) | (blue >> 3u);
             break;
         case D3DFMT_A1R5G5B5:
-            packed = ((alpha >> 7) << 15) | ((red >> 3) << 10) | ((green >> 3) << 5) |
-                     (blue >> 3);
+            packed = ((alpha >> 7u) << 15u) | ((red >> 3u) << 10u) | ((green >> 3u) << 5u) |
+                     (blue >> 3u);
             break;
         case D3DFMT_A4R4G4B4:
-            packed = ((alpha >> 4) << 12) | ((red >> 4) << 8) | ((green >> 4) << 4) |
-                     (blue >> 4);
+            packed = ((alpha >> 4u) << 12u) | ((red >> 4u) << 8u) | ((green >> 4u) << 4u) |
+                     (blue >> 4u);
             break;
         case D3DFMT_X4R4G4B4:
-            packed = ((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4);
+            packed = ((red >> 4u) << 8u) | ((green >> 4u) << 4u) | (blue >> 4u);
             break;
         case D3DFMT_A8:
             packed = alpha;
@@ -349,10 +349,10 @@ void PackDepth(D3DFORMAT format, float z, DWORD stencil, std::uint8_t* texel, UI
     switch(format)
     {
         case D3DFMT_D24S8:
-            packed = (static_cast<DWORD>(clamped * 16777215.0f) << 8) | (stencil & 0xFF);
+            packed = (static_cast<DWORD>(clamped * 16777215.0f) << 8u) | (stencil & 0xFFu);
             break;
         case D3DFMT_D24X4S4:
-            packed = (static_cast<DWORD>(clamped * 16777215.0f) << 8) | (stencil & 0xF);
+            packed = (static_cast<DWORD>(clamped * 16777215.0f) << 8u) | (stencil & 0xFu);
             break;
         case D3DFMT_D24X8:
         case D3DFMT_D32:
@@ -363,7 +363,7 @@ void PackDepth(D3DFORMAT format, float z, DWORD stencil, std::uint8_t* texel, UI
             packed = static_cast<DWORD>(clamped * 65535.0f);
             break;
         case D3DFMT_D15S1:
-            packed = (static_cast<DWORD>(clamped * 32767.0f) << 1) | (stencil & 0x1);
+            packed = (static_cast<DWORD>(clamped * 32767.0f) << 1u) | (stencil & 0x1u);
             break;
         default:
             break;
@@ -1741,7 +1741,6 @@ HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT* rects, DWORD
     // Without it the color rectangles go through a read-modify-write and the
     // depth and stencil rectangles are dropped. Whatever the backend does
     // not take ends in CPU storage below.
-    bool targetOnBackend = false;
     bool depthOnBackend = false;
     bool depthRectsDropped = false;
     if(target != nullptr && target->IsBackendTarget())
@@ -1752,7 +1751,6 @@ HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT* rects, DWORD
                           count != 0 ? reinterpret_cast<const int*>(rects)
                                      : nullptr,
                           count);
-            targetOnBackend = clearTarget;
             depthOnBackend = clearDepth;
         }
         else
@@ -1760,6 +1758,7 @@ HRESULT STDMETHODCALLTYPE Device::Clear(DWORD count, const D3DRECT* rects, DWORD
             depthRectsDropped = clearDepth && count != 0;
             if(clearTarget)
             {
+                bool targetOnBackend = false;
                 const UINT width = target->Description().Width;
                 const UINT height = target->Description().Height;
                 const UINT pitch = width * 4;

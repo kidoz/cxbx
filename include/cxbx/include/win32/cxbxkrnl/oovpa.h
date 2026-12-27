@@ -50,7 +50,7 @@ inline void* MFPtoFP(MFT pMemFunc)
 
     ThisConv.pMemFunc = pMemFunc;
 
-    return ThisConv.pFunc;
+    return reinterpret_cast<void*>(ThisConv.pFunc);
 }
 
 #pragma pack(1)
@@ -119,18 +119,27 @@ struct SOOVPA
 // ******************************************************************
 // * OOVPATable
 // ******************************************************************
+// Keep the table an aggregate. Wrapper functions have different calling
+// conventions, but the dispatcher only needs their native entry addresses.
+struct OOVPARedirect
+{
+    void* address;
+
+    constexpr OOVPARedirect(void* target) noexcept : address(target) {}
+
+    template <typename Function>
+    OOVPARedirect(Function* target) noexcept : address(reinterpret_cast<void*>(target)) {}
+};
+static_assert(sizeof(OOVPARedirect) == sizeof(void*));
+
 struct OOVPATable
 {
     OOVPA* Oovpa;
-
-    void* lpRedirect;
-
+    OOVPARedirect lpRedirect;
 #ifdef _DEBUG_TRACE
-    char* szFuncName;
+    const char* szFuncName;
 #endif
-
-    // OOVPA_FLAG_* bits; existing aggregate initializers leave this 0.
-    uint32 Flags;
+    uint32 Flags = 0;
 };
 
 #pragma pack()

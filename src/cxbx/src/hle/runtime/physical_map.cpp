@@ -1,10 +1,10 @@
 #include "emulation_runtime.h"
+#include "core/environment.h"
 #include "core/trace.h"
 #include "win32/native_call.h"
 #include "physical_map.h"
 #include "guest_memory_range.h"
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <new>
 
@@ -120,7 +120,7 @@ BYTE* EmuPhysicalHostSpan(ULONG Address, ULONG Size)
 {
     // Kill switch for A/B attribution: CXBX_PHYS_NO_HOST_SPAN=1 restores the
     // pure-shadow behavior so regressions can be bisected against this path.
-    static const bool disabled = getenv("CXBX_PHYS_NO_HOST_SPAN") != nullptr;
+    static const bool disabled = cxbx::platform::HasEnvironment("CXBX_PHYS_NO_HOST_SPAN");
     if(disabled)
     {
         return nullptr;
@@ -139,7 +139,7 @@ BYTE* EmuPhysicalHostSpan(ULONG Address, ULONG Size)
         // host low 28 bits, so recover and validate that pointer first. This
         // also covers aliases above the nominal shadow aperture, but only when
         // they resolve to real host backing; MMIO stays on its normal path.
-        const ULONG HostAlias = Address & 0x0FFFFFFF;
+        const ULONG HostAlias = Address & 0x0FFFFFFFu;
         ULONG Base = EmuContiguousBlockBase(HostAlias, &BlockSize);
         if(Base != 0 && HostAlias + Size >= HostAlias && HostAlias + Size <= Base + BlockSize)
         {
@@ -181,7 +181,7 @@ BYTE* EmuPhysicalHostSpan(ULONG Address, ULONG Size)
     // alias only when the complete recovered span is committed and writable.
     // The loaded XBE occupies the same low-address space, so never reinterpret
     // its bytes as backing for the synthesized 0x80010000 kernel image.
-    const ULONG HostAlias = Address & 0x0FFFFFFF;
+    const ULONG HostAlias = Address & 0x0FFFFFFFu;
     if(!IsGuestImageAddress(HostAlias) && EmuIsWritableHostRange(HostAlias, Size))
     {
         return (BYTE*)(uintptr_t)HostAlias;
@@ -388,7 +388,7 @@ static bool EmuReadMemoryValue(ULONG Address, ULONG Size, ULONG* Value)
         return EmuReadPhysicalMap(Address, Size, Value);
     }
 
-    if(Size != 1 && Size != sizeof(*Value))
+    if(Address == 0 || (Size != 1 && Size != sizeof(*Value)))
     {
         return false;
     }

@@ -38,8 +38,8 @@ unsigned ScanoutDumpBudget()
 {
     static const unsigned budget = []
     {
-        const auto* value = std::getenv("CXBX_NV2A_SCANOUT_LOG");
-        if(value && std::strlen(value) < 16 && !std::strchr(value, '-'))
+        char value[16]{};
+        if(cxbx::platform::ReadOption("CXBX_NV2A_SCANOUT_LOG", value) && !std::strchr(value, '-'))
         {
             const auto count = std::strtoul(value, nullptr, 0);
             if(count > 0 && count <= INT32_MAX)

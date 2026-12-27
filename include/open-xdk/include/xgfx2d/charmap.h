@@ -36,7 +36,7 @@ extern "C"
 #define CHARMAP_DEBUG 0x80000000 // character map debug mode, force update after every write
                                  // slow, but visible. Does NOT update on single character outs
 
-#define MAP_TOUCHED 0x8000 // this character has been touched, and needs redrawing
+#define MAP_TOUCHED 0x8000u // this character has been touched, and needs redrawing
 
 #define FONT_WIDTH  8  // our assumed character width
 #define FONT_HEIGHT 15 // and height. These could be variable for user fonts

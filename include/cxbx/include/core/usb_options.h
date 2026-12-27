@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdlib>
+#include "core/environment.h"
 
 namespace cxbx::usb
 {
@@ -10,8 +10,8 @@ inline bool HidEnabled()
 {
     static const bool enabled = []
     {
-        const auto* value = std::getenv("CXBX_USB_HID");
-        return value && value[0] == '1' && value[1] == '\0';
+        char value[2]{};
+        return cxbx::platform::ReadOption("CXBX_USB_HID", value) && value[0] == '1';
     }();
     return enabled;
 }

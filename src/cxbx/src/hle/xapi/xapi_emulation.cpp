@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #undef FIELD_OFFSET // prevent macro redefinition warnings
@@ -274,7 +273,7 @@ static bool EmuXInputHandleToPort(HANDLE handle, DWORD* port, DWORD* generation)
     constexpr std::uintptr_t PortMask = 0x07u;
     const std::uintptr_t handleValue = reinterpret_cast<std::uintptr_t>(handle);
     const std::uintptr_t portValue = handleValue & PortMask;
-    const std::uintptr_t generationValue = handleValue >> 3;
+    const std::uintptr_t generationValue = handleValue >> 3u;
     if(port == nullptr || generation == nullptr || portValue < 1 ||
        portValue > 4 || generationValue == 0)
     {
@@ -333,12 +332,12 @@ PVOID WINAPI XTL::EmuRtlCreateHeap(
     {
         printf("EmuXapi (0x%X): EmuRtlCreateHeap\n"
                "(\n"
-               "   Flags               : 0x%.08X\n"
-               "   Base                : 0x%.08X\n"
-               "   Reserve             : 0x%.08X\n"
-               "   Commit              : 0x%.08X\n"
+               "   Flags               : 0x%.8lX\n"
+               "   Base                : 0x%p\n"
+               "   Reserve             : 0x%.8lX\n"
+               "   Commit              : 0x%.8lX\n"
                "   Lock                : 0x%.08X\n"
-               "   RtlHeapParams       : 0x%.08X\n"
+               "   RtlHeapParams       : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), Flags, Base, Reserve, Commit, Lock, RtlHeapParams);
     }
@@ -374,9 +373,9 @@ PVOID WINAPI XTL::EmuRtlAllocateHeap(
     {
         printf("EmuXapi (0x%X): EmuRtlAllocateHeap\n"
                "(\n"
-               "   hHeap               : 0x%.08X\n"
-               "   dwFlags             : 0x%.08X\n"
-               "   dwBytes             : 0x%.08X\n"
+               "   hHeap               : 0x%p\n"
+               "   dwFlags             : 0x%.8lX\n"
+               "   dwBytes             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), hHeap, dwFlags, dwBytes);
     }
@@ -449,9 +448,9 @@ BOOL WINAPI XTL::EmuRtlFreeHeap(
     {
         printf("EmuXapi (0x%X): EmuRtlFreeHeap\n"
                "(\n"
-               "   hHeap               : 0x%.08X\n"
-               "   dwFlags             : 0x%.08X\n"
-               "   lpMem               : 0x%.08X\n"
+               "   hHeap               : 0x%p\n"
+               "   dwFlags             : 0x%.8lX\n"
+               "   lpMem               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hHeap, dwFlags, lpMem);
     }
@@ -506,9 +505,9 @@ SIZE_T WINAPI XTL::EmuRtlSizeHeap(
     {
         printf("EmuXapi (0x%X): EmuRtlSizeHeap\n"
                "(\n"
-               "   hHeap               : 0x%.08X\n"
-               "   dwFlags             : 0x%.08X\n"
-               "   lpMem               : 0x%.08X\n"
+               "   hHeap               : 0x%p\n"
+               "   dwFlags             : 0x%.8lX\n"
+               "   lpMem               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hHeap, dwFlags, lpMem);
     }
@@ -537,7 +536,7 @@ VOID WINAPI XTL::EmuXapiUnknownBad1(
     {
         printf("EmuXapi (0x%X): EmuXapiUnknownBad1\n"
                "(\n"
-               "   dwUnknown           : 0x%.08X\n"
+               "   dwUnknown           : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), dwUnknown);
     }
@@ -563,7 +562,7 @@ BOOL WINAPI XTL::EmuQueryPerformanceCounter(
     {
         printf("EmuXapi (0x%X): EmuQueryPerformanceCounter\n"
                "(\n"
-               "   lpPerformanceCount  : 0x%.08X\n"
+               "   lpPerformanceCount  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), lpPerformanceCount);
     }
@@ -592,7 +591,7 @@ BOOL WINAPI XTL::EmuQueryPerformanceFrequency(
     {
         printf("EmuXapi (0x%X): EmuQueryPerformanceFrequency\n"
                "(\n"
-               "   lpFrequency         : 0x%.08X\n"
+               "   lpFrequency         : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), lpFrequency);
     }
@@ -645,8 +644,8 @@ VOID WINAPI XTL::EmuXInitDevices(
     {
         printf("EmuXapi (0x%X): EmuXInitDevices\n"
                "(\n"
-               "   Unknown1            : 0x%.08X\n"
-               "   Unknown2            : 0x%.08X\n"
+               "   Unknown1            : 0x%.8lX\n"
+               "   Unknown2            : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), Unknown1, Unknown2);
     }
@@ -674,7 +673,7 @@ DWORD WINAPI XTL::EmuXGetDevices(
     {
         printf("EmuXapi (0x%X): EmuXGetDevices\n"
                "(\n"
-               "   DeviceType          : 0x%.08X\n"
+               "   DeviceType          : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), DeviceType);
     }
@@ -718,9 +717,9 @@ BOOL WINAPI XTL::EmuXGetDeviceChanges(
     {
         printf("EmuXapi (0x%X): EmuXGetDeviceChanges\n"
                "(\n"
-               "   DeviceType          : 0x%.08X\n"
-               "   pdwInsertions       : 0x%.08X\n"
-               "   pdwRemovals         : 0x%.08X\n"
+               "   DeviceType          : 0x%p\n"
+               "   pdwInsertions       : 0x%p\n"
+               "   pdwRemovals         : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), DeviceType, pdwInsertions, pdwRemovals);
     }
@@ -784,10 +783,10 @@ HANDLE WINAPI XTL::EmuXInputOpen(
     {
         printf("EmuXapi (0x%X): EmuXInputOpen\n"
                "(\n"
-               "   DeviceType          : 0x%.08X\n"
-               "   dwPort              : 0x%.08X\n"
-               "   dwSlot              : 0x%.08X\n"
-               "   pPollingParameters  : 0x%.08X\n"
+               "   DeviceType          : 0x%p\n"
+               "   dwPort              : 0x%.8lX\n"
+               "   dwSlot              : 0x%.8lX\n"
+               "   pPollingParameters  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), DeviceType, dwPort, dwSlot, pPollingParameters);
     }
@@ -825,7 +824,7 @@ VOID WINAPI XTL::EmuXInputClose(
     {
         printf("EmuXapi (0x%X): EmuXInputClose\n"
                "(\n"
-               "   hDevice             : 0x%.08X\n"
+               "   hDevice             : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hDevice);
     }
@@ -854,8 +853,8 @@ DWORD WINAPI XTL::EmuXInputGetCapabilities(
     {
         printf("EmuXapi (0x%X): EmuXInputGetCapabilities\n"
                "(\n"
-               "   hDevice             : 0x%.08X\n"
-               "   pCapabilities       : 0x%.08X\n"
+               "   hDevice             : 0x%p\n"
+               "   pCapabilities       : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hDevice, pCapabilities);
     }
@@ -1098,8 +1097,8 @@ DWORD WINAPI XTL::EmuXInputGetState(
     {
         printf("EmuXapi (0x%X): EmuXInputGetState\n"
                "(\n"
-               "   hDevice             : 0x%.08X\n"
-               "   pState              : 0x%.08X\n"
+               "   hDevice             : 0x%p\n"
+               "   pState              : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hDevice, pState);
     }
@@ -1164,7 +1163,7 @@ DWORD WINAPI XTL::EmuXInputPoll(
     {
         printf("EmuXapi (0x%X): EmuXInputPoll\n"
                "(\n"
-               "   hDevice             : 0x%.08X\n"
+               "   hDevice             : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hDevice);
     }
@@ -1215,8 +1214,8 @@ DWORD WINAPI XTL::EmuXInputSetState(
     {
         printf("EmuXapi (0x%X): EmuXInputSetState\n"
                "(\n"
-               "   hDevice             : 0x%.08X\n"
-               "   pFeedback           : 0x%.08X\n"
+               "   hDevice             : 0x%p\n"
+               "   pFeedback           : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hDevice, pFeedback);
     }
@@ -1272,9 +1271,9 @@ HANDLE WINAPI XTL::EmuCreateMutex(
     {
         printf("EmuXapi (0x%X): EmuCreateMutex\n"
                "(\n"
-               "   lpMutexAttributes   : 0x%.08X\n"
+               "   lpMutexAttributes   : 0x%p\n"
                "   bInitialOwner       : 0x%.08X\n"
-               "   lpName              : 0x%.08X (%s)\n"
+               "   lpName              : 0x%p (%s)\n"
                ");\n",
                cxbx::trace::HostThreadId(), lpMutexAttributes, bInitialOwner, lpName, lpName);
     }
@@ -1317,7 +1316,7 @@ BOOL WINAPI XTL::EmuCloseHandle(
     {
         printf("EmuXapi (0x%X): EmuCloseHandle\n"
                "(\n"
-               "   hObject             : 0x%.08X\n"
+               "   hObject             : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hObject);
     }
@@ -1349,7 +1348,7 @@ BOOL WINAPI XTL::EmuSetThreadPriority(
     {
         printf("EmuXapi (0x%X): EmuSetThreadPriority\n"
                "(\n"
-               "   hThread             : 0x%.08X\n"
+               "   hThread             : 0x%p\n"
                "   nPriority           : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), hThread, nPriority);
@@ -1379,8 +1378,8 @@ BOOL WINAPI XTL::EmuGetExitCodeThread(
     {
         printf("EmuXapi (0x%X): EmuGetExitCodeThread\n"
                "(\n"
-               "   hThread             : 0x%.08X\n"
-               "   lpExitCode          : 0x%.08X\n"
+               "   hThread             : 0x%p\n"
+               "   lpExitCode          : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), hThread, lpExitCode);
     }
@@ -1424,7 +1423,6 @@ VOID WINAPI XTL::EmuXapiInitProcess()
         uint32 dwPeHeapReserve = g_pXbeHeader->dwPeHeapReserve;
         uint32 dwPeHeapCommit = g_pXbeHeader->dwPeHeapCommit;
 
-        PVOID dwResult = 0;
 
 #define HEAP_GROWABLE 0x00000002
 
@@ -1460,8 +1458,8 @@ VOID WINAPI XTL::EmuXapiThreadStartup(
     {
         printf("EmuXapi (0x%X): EmuXapiThreadStartup\n"
                "(\n"
-               "   dwDummy1            : 0x%.08X\n"
-               "   dwDummy2            : 0x%.08X\n"
+               "   dwDummy1            : 0x%.8lX\n"
+               "   dwDummy2            : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), dwDummy1, dwDummy2);
     }
@@ -1523,9 +1521,9 @@ VOID WINAPI XTL::EmuXapiBootDash(DWORD UnknownA, DWORD UnknownB, DWORD UnknownC)
     {
         printf("EmuXapi (0x%X): EmuXapiBootDash\n"
                "(\n"
-               "   UnknownA            : 0x%.08X\n"
-               "   UnknownB            : 0x%.08X\n"
-               "   UnknownC            : 0x%.08X\n"
+               "   UnknownA            : 0x%.8lX\n"
+               "   UnknownB            : 0x%.8lX\n"
+               "   UnknownC            : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), UnknownA, UnknownB, UnknownC);
     }
@@ -1548,7 +1546,7 @@ HANDLE WINAPI XTL::EmuXCalculateSignatureBegin(DWORD dwFlags)
     {
         printf("EmuXapi (0x%X): XCalculateSignatureBegin\n"
                "(\n"
-               "   dwFlags             : 0x%.08X\n"
+               "   dwFlags             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), dwFlags);
     }

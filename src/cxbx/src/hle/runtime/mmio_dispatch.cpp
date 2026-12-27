@@ -1,5 +1,6 @@
 #define POINTER_64 __ptr64
 #include "mmio_dispatch.h"
+#include "core/environment.h"
 #include "usb_ohci.h"
 #include "core/trace.h"
 #include <atomic>
@@ -25,7 +26,7 @@ static std::atomic<ULONG> g_EmuMmioMemoSlot[EmuMmioMemoCount] = {};
 
 static auto& EmuMmioMemoEntry(ULONG Address)
 {
-    const ULONG Index = ((Address >> 2) ^ (Address >> 13)) & (EmuMmioMemoCount - 1);
+    const ULONG Index = ((Address >> 2u) ^ (Address >> 13u)) & (EmuMmioMemoCount - 1);
     return g_EmuMmioMemoSlot[Index];
 }
 
@@ -60,7 +61,7 @@ static ULONG EmuMmioMemoFind(ULONG Address, ULONG HashSlot)
 
 bool EmuLookupMmioRegister(ULONG Address, ULONG* Value)
 {
-    const ULONG Slot = (Address >> 2) & (EmuMmioRegisterSlotCount - 1);
+    const ULONG Slot = (Address >> 2u) & (EmuMmioRegisterSlotCount - 1);
     const ULONG Index = EmuMmioMemoFind(Address, Slot);
 
     if(g_EmuMmioRegisters[Index].Used && g_EmuMmioRegisters[Index].Address == Address)
@@ -78,7 +79,7 @@ bool EmuLookupMmioRegister(ULONG Address, ULONG* Value)
 
 void EmuStoreMmioRegister(ULONG Address, ULONG Value)
 {
-    const ULONG Slot = (Address >> 2) & (EmuMmioRegisterSlotCount - 1);
+    const ULONG Slot = (Address >> 2u) & (EmuMmioRegisterSlotCount - 1);
     const ULONG Index = EmuMmioMemoFind(Address, Slot);
 
     if(g_EmuMmioRegisters[Index].Used && g_EmuMmioRegisters[Index].Address == Address)
@@ -110,7 +111,7 @@ bool EmuIsMmioAddress(ULONG Address)
 
 bool EmuMmioTraceEnabled()
 {
-    static bool Enabled = getenv("CXBX_MMIO_TRACE") != NULL;
+    static bool Enabled = cxbx::platform::HasEnvironment("CXBX_MMIO_TRACE");
     return Enabled;
 }
 
@@ -187,15 +188,15 @@ ULONG EmuReadMmio(ULONG Address, ULONG Size)
         Value = EmuStubMmioRead(AlignedAddress);
     }
 
-    ULONG Shift = (Address & 3) * 8;
+    ULONG Shift = (Address & 3u) * 8;
 
     if(Size == 1)
     {
-        Value = (Value >> Shift) & 0xFF;
+        Value = (Value >> Shift) & 0xFFu;
     }
     else if(Size == 2)
     {
-        Value = (Value >> Shift) & 0xFFFF;
+        Value = (Value >> Shift) & 0xFFFFu;
     }
 
     // One value-carrying line per read regardless of which opcode decoder
@@ -226,7 +227,7 @@ void EmuWriteMmio(ULONG Address, ULONG Size, ULONG Value)
     if(Size == 1 || Size == 2)
     {
         ULONG OldValue = EmuReadMmio(AlignedAddress, 4);
-        ULONG Shift = (Address & 3) * 8;
+        ULONG Shift = (Address & 3u) * 8;
         ULONG Mask = (Size == 1 ? 0xFF : 0xFFFF) << Shift;
         Value = (OldValue & ~Mask) | ((Value & (Size == 1 ? 0xFF : 0xFFFF)) << Shift);
         Address = AlignedAddress;

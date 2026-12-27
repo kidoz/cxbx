@@ -771,7 +771,7 @@ extern "C"
     // * because the write may not be completed yet.)
     // *
     // ******************************************************************
-    static VOID WRITE_REGISTER_UCHAR(PVOID Address, UCHAR Value)
+    static inline VOID WRITE_REGISTER_UCHAR(PVOID Address, UCHAR Value)
     {
         __asm
             {
@@ -792,7 +792,7 @@ extern "C"
     // * because the write may not be completed yet.)
     // *
     // ******************************************************************
-    static VOID WRITE_REGISTER_USHORT(PVOID Address, USHORT Value)
+    static inline VOID WRITE_REGISTER_USHORT(PVOID Address, USHORT Value)
     {
         __asm
             {
@@ -813,7 +813,7 @@ extern "C"
     // * because the write may not be completed yet.)
     // *
     // ******************************************************************
-    static VOID WRITE_REGISTER_ULONG(PVOID Address, ULONG Value)
+    static inline VOID WRITE_REGISTER_ULONG(PVOID Address, ULONG Value)
     {
         __asm
             {

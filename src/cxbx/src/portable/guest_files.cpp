@@ -118,7 +118,7 @@ std::uint32_t GuestFiles::NextLink(std::uint32_t handle, std::uint32_t index, ch
     {
         return 0x8000001a;
     }
-    letter = std::next(links.begin(), index)->first;
+    letter = std::next(links.begin(), static_cast<std::ptrdiff_t>(index))->first;
     return 0;
 }
 
@@ -236,8 +236,8 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
     }
     const std::string_view path{ name ? name : "" };
     options = kernel::FileOptions(options, path.ends_with('\\') || path.ends_with('/'));
-    const bool directory = (options & 1) != 0;
-    const bool removable = (access & 0x10000) != 0;
+    const bool directory = (options & 1u) != 0;
+    const bool removable = (access & 0x10000u) != 0;
     if(!writable && !directory && disposition != 1)
     {
         return { AccessDenied };
@@ -435,7 +435,7 @@ IoResult QueryPath(const fs::path& path, std::uint32_t type, std::span<char> buf
     switch(type)
     {
         case 4: return CopyInfo(buffer, std::array{ time, time, time, time, attributes });
-        case 5: return CopyInfo(buffer, std::array<std::uint64_t, 3>{ allocation, size, 1ull | (std::uint64_t(pending) << 32) | (std::uint64_t(directory) << 40) });
+        case 5: return CopyInfo(buffer, std::array<std::uint64_t, 3>{ allocation, size, 1ull | (std::uint64_t(pending) << 32u) | (std::uint64_t(directory) << 40u) });
         case 34: return CopyInfo(buffer, std::array<std::uint64_t, 7>{ time, time, time, time, allocation, size, attributes });
         default: return { BadClass };
     }
@@ -534,7 +534,7 @@ IoResult GuestFiles::Information(std::uint32_t handle, std::uint32_t type, std::
         {
             return { IoError };
         }
-        return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / 16384, space.available / 16384, 32ull | (512ull << 32) });
+        return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / 16384, space.available / 16384, 32ull | (512ull << 32u) });
     }
     if(!set)
     {
@@ -624,8 +624,8 @@ IoResult GuestFiles::Control(std::uint32_t handle, std::uint32_t code, std::span
             {
                 return { IoError };
             }
-            constexpr std::uint64_t cylinder = 512 * 63 * 16;
-            return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / cylinder, 12ull | (16ull << 32), 63ull | (512ull << 32) });
+            constexpr std::uint64_t cylinder = 512ull * 63 * 16;
+            return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / cylinder, 12ull | (16ull << 32u), 63ull | (512ull << 32u) });
         }
         default: return { 0xc0000010 }; // STATUS_INVALID_DEVICE_REQUEST
     }

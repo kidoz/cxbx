@@ -7,10 +7,8 @@ namespace xboxkrnl
 #include "core/environment.h"
 #include <atomic>
 #include <cstdio>
-#include <cctype>
 
 #include "win32/native_sync.h"
-#include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
 #include "object_handles.h"
@@ -27,7 +25,7 @@ using cxbx::trace::SyncStage;
 // from guest memory just to distinguish a poll from a finite deadline.
 static std::uint32_t WaitFlags(BOOLEAN alertable, const void* timeout, ULONG mode, ULONG type = 1)
 {
-    return (type == 1 ? 1u : 0u) | (alertable ? 2u : 0u) | (timeout ? 4u : 0u) | (mode << 8);
+    return (type == 1 ? 1u : 0u) | (alertable ? 2u : 0u) | (timeout ? 4u : 0u) | (mode << 8u);
 }
 
 // Opt-in guest sync-object audit (CXBX_SYNC_TRACE=1). One line per Nt-level
@@ -54,7 +52,7 @@ static NTSTATUS WithWaitHandles(const HANDLE* guest, ULONG count, SyncTrace& tra
         return static_cast<NTSTATUS>(0xC000000D);
     struct Pins
     {
-        HANDLE handles[capacity];
+        HANDLE handles[capacity]{};
         std::shared_ptr<void> owners[capacity];
         ULONG size = 0;
         ~Pins()
@@ -161,7 +159,7 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     if(cxbx::kernel::ValidWaitSet(Count, WaitType))
     {
         Status = EmuStatusAccessViolation;
-        if(EmuIsReadableMemoryRange(Handles, Count * sizeof(*Handles)))
+        if(EmuIsReadableMemoryRange(static_cast<const void*>(Handles), Count * sizeof(*Handles)))
         {
             const auto wait = [&](HANDLE* pins)
             {
@@ -186,7 +184,7 @@ static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID 
     if(EmuSyncTraceEnabled())
     {
         const LONG Call = ++WaitCount;
-        if(Call <= 400 || (Call & 0x3FF) == 0)
+        if(Call <= 400 || (static_cast<ULONG>(Call) & 0x3FFu) == 0)
         {
             printf("SYNC| wait tid=0x%X handle=0x%lX timeout=%s caller=0x%08lX (call %ld)\n",
                    cxbx::trace::HostThreadId(), (uint32)(uintptr_t)Handle,
@@ -251,10 +249,10 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
     {
         printf("EmuKrnl (0x%X): NtWaitForSingleObjectEx\n"
                "(\n"
-               "   Handle               : 0x%.08X\n"
-               "   WaitMode             : 0x%.08X\n"
+               "   Handle               : 0x%p\n"
+               "   WaitMode             : 0x%.8lX\n"
                "   Alertable            : 0x%.08X\n"
-               "   Timeout              : 0x%.08X\n"
+               "   Timeout              : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), Handle, WaitMode, Alertable, Timeout);
     }

@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 // ******************************************************************
@@ -309,8 +308,8 @@ extern "C" NTSTATUS NTAPI EmuRtlMultiByteToUnicodeSize(PULONG BytesInUnicodeStri
 extern "C" VOID NTAPI EmuRtlRaiseException(PEXCEPTION_RECORD ExceptionRecord);
 extern "C" VOID NTAPI EmuRtlRaiseStatus(NTSTATUS Status);
 extern "C" VOID NTAPI EmuRtlRip(PVOID ApiName, PVOID Expression, PVOID Message, PVOID Address);
-extern "C" LONG NTAPI EmuRtlSnprintf(PCHAR Buffer, SIZE_T Count, const char* Format, ...);
-extern "C" LONG NTAPI EmuRtlSprintf(PCHAR Buffer, const char* Format, ...);
+extern "C" LONG __cdecl EmuRtlSnprintf(PCHAR Buffer, SIZE_T Count, const char* Format, ...);
+extern "C" LONG __cdecl EmuRtlSprintf(PCHAR Buffer, const char* Format, ...);
 extern "C" BOOLEAN NTAPI EmuRtlTimeFieldsToTime(const void* TimeFields, xboxkrnl::PLARGE_INTEGER Time);
 extern "C" VOID NTAPI EmuRtlTimeToTimeFields(const xboxkrnl::LARGE_INTEGER* Time, void* TimeFields);
 extern "C" BOOLEAN NTAPI EmuRtlTryEnterCriticalSection(xboxkrnl::PRTL_CRITICAL_SECTION CriticalSection);

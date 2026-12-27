@@ -44,8 +44,8 @@ static void EmuReportSystemMemoryArenaFailure(ULONG Address, DWORD Error)
     }
 
     printf("EmuKrnl (0x%X): *ARENA FAILED* system memory 0x%.08lX-0x%.08lX "
-           "is not reserved (error %lu): 0x%.08lX +0x%.08lX is %s %s "
-           "protect=0x%.08lX. MmAllocateSystemMemory returns NULL for this run.\n",
+           "is not reserved (error %lu): 0x%.08lX +0x%.8X is %s %s "
+           "protect=0x%.8X. MmAllocateSystemMemory returns NULL for this run.\n",
            cxbx::trace::HostThreadId(), EmuSystemMemoryBase, EmuSystemMemoryLimit,
            (ULONG)Error, Region.Base != 0 ? Region.Base : Address,
            Region.Size, State, Type, Region.Protect);

@@ -103,7 +103,7 @@ class XBController : public Error, private XBControllerSettings
     // ******************************************************************
     // * Object Mapping
     // ******************************************************************
-    void Map(XBCtrlObject object, const char* szDeviceName, int dwInfo, int dwFlags);
+    void Map(XBCtrlObject object, const char* szDeviceName, DWORD dwInfo, DWORD dwFlags);
 
     // ******************************************************************
     // * Find the look-up value for a DeviceName (creating if needed)
@@ -138,8 +138,8 @@ class XBController : public Error, private XBControllerSettings
     struct InputDevice
     {
         XTL::LPDIRECTINPUTDEVICE8 m_Device;
-        int m_Flags;
-    } m_InputDevice[XBCTRL_MAX_DEVICES];
+        unsigned m_Flags;
+    } m_InputDevice[XBCTRL_MAX_DEVICES]{};
 
     // ******************************************************************
     // * DirectInput Enumeration Types
@@ -158,14 +158,14 @@ class XBController : public Error, private XBControllerSettings
     // ******************************************************************
     // * Config State Variables
     // ******************************************************************
-    LONG lPrevMouseX, lPrevMouseY, lPrevMouseZ;
-    XBCtrlObject CurConfigObject;
+    LONG lPrevMouseX{}, lPrevMouseY{}, lPrevMouseZ{};
+    XBCtrlObject CurConfigObject{};
 
     // ******************************************************************
     // * Etc State Variables
     // ******************************************************************
     int m_dwInputDeviceCount;
-    int m_dwCurObject;
+    int m_dwCurObject{};
 };
 
 // ******************************************************************

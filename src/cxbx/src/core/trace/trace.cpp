@@ -57,9 +57,9 @@ std::atomic<std::uint64_t> g_ClockOrigin{ 0 };
 
 struct FlightThreadSlot
 {
-    std::atomic<std::uint32_t> osThreadId{ 0 };
-    TraceConcurrentFlightRing<kFlightRecordCapacity> flight{};
     TraceSpscRing<kBinaryRingCapacity> binary{};
+    TraceConcurrentFlightRing<kFlightRecordCapacity> flight{};
+    std::atomic<std::uint32_t> osThreadId{ 0 };
     MmioPollQueue polls{};
 };
 

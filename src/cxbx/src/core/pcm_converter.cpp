@@ -2,7 +2,6 @@
 
 #include "core/pcm_converter.h"
 
-#include <climits>
 #include <cstring>
 
 namespace cxbx::audio

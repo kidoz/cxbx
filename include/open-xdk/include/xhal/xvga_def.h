@@ -130,7 +130,7 @@ extern "C"
 #define VGAMEM_CTEXT 0xB800
 #define VGAMEM_MTEXT 0xB000
 
-    Register Mode320x200[];
+    extern Register Mode320x200[];
 
     // ******************************************************************
     // * functions needed for xvga.c

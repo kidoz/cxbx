@@ -31,21 +31,21 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #undef FIELD_OFFSET // prevent macro redefinition warnings
 #define POINTER_64 __ptr64
 
 #include <windows.h>
+#ifdef _DEBUG_TRACE
 #include "core/trace.h"
+#include <cstdio>
+#endif
 #include "core/environment.h"
 
 #include <bit>
 #include <cstdint>
-#include <vector>
 
-#include "emulation_runtime.h"
 #include "win32/native_call.h"
 #include "fs_emulation.h"
 
@@ -128,22 +128,22 @@ static SwizzleMasks EmuXGSwizzleMasks(DWORD width, DWORD height, DWORD depth)
 {
     SwizzleMasks masks;
     DWORD output = 1;
-    for(DWORD bit = 1; bit != 0 && (bit < width || bit < height || bit < depth); bit <<= 1)
+    for(DWORD bit = 1; bit != 0 && (bit < width || bit < height || bit < depth); bit <<= 1u)
     {
         if(bit < width)
         {
             masks.x |= output;
-            output <<= 1;
+            output <<= 1u;
         }
         if(bit < height)
         {
             masks.y |= output;
-            output <<= 1;
+            output <<= 1u;
         }
         if(bit < depth)
         {
             masks.z |= output;
-            output <<= 1;
+            output <<= 1u;
         }
     }
     return masks;
@@ -154,12 +154,12 @@ static DWORD EmuXGSpreadBits(DWORD value, DWORD mask)
     DWORD result = 0;
     while(mask != 0)
     {
-        if(value & 1)
+        if(value & 1u)
         {
             result |= mask & (0u - mask);
         }
         mask &= mask - 1;
-        value >>= 1;
+        value >>= 1u;
     }
     return result;
 }
@@ -201,14 +201,14 @@ VOID WINAPI XTL::EmuXGSwizzleRect(
     {
         printf("EmuXapi (0x%X): EmuXGSwizzleRect\n"
                "(\n"
-               "   pSource             : 0x%.08X\n"
-               "   Pitch               : 0x%.08X\n"
-               "   pRect               : 0x%.08X\n"
-               "   pDest               : 0x%.08X\n"
-               "   Width               : 0x%.08X\n"
-               "   Height              : 0x%.08X\n"
-               "   pPoint              : 0x%.08X\n"
-               "   BytesPerPixel       : 0x%.08X\n"
+               "   pSource             : 0x%p\n"
+               "   Pitch               : 0x%.8lX\n"
+               "   pRect               : 0x%p\n"
+               "   pDest               : 0x%p\n"
+               "   Width               : 0x%.8lX\n"
+               "   Height              : 0x%.8lX\n"
+               "   pPoint              : 0x%p\n"
+               "   BytesPerPixel       : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pSource, Pitch, pRect, pDest, Width, Height,
                pPoint, BytesPerPixel);

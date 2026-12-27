@@ -35,14 +35,14 @@
 #include "xbe_logo.h"
 #include "core/xbe.h"
 #include "core/exe.h"
-#include "emulation_runtime.h"
 
-#include <memory.h>
+#include <bit>
 #include <clocale>
 #include <cstdlib>
 #include <ctime>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <new>
 
 namespace
@@ -94,6 +94,17 @@ bool XbeAddressToFileOffset(uint32 Address, uint32 BaseAddress, std::uint64_t Si
     Offset = static_cast<std::uint64_t>(Address) - BaseAddress;
     return Offset <= FileBytes && Size <= FileBytes - Offset;
 }
+
+void ReadCertificateTitle(const wchar_t (&title)[40], char (&display)[40])
+{
+    // The certificate may use all 40 code units without a terminator.
+    wchar_t terminated[41]{};
+    std::memcpy(terminated, title, sizeof(title));
+    if(wcstombs_s(nullptr, display, sizeof(display), terminated, sizeof(display) - 1) != 0)
+    {
+        display[0] = '\0';
+    }
+}
 } // namespace
 
 // ******************************************************************
@@ -112,8 +123,8 @@ Xbe::Xbe(const char* x_szFilename)
     }
 
     printf("Xbe::Xbe: Opening Xbe file...");
-    FILE* XbeFile = fopen(x_szFilename, "rb");
-    if(XbeFile == 0)
+    FILE* XbeFile = nullptr;
+    if(fopen_s(&XbeFile, x_szFilename, "rb") != 0)
     {
         SetError("Could not open Xbe file.", true);
         return;
@@ -125,33 +136,28 @@ Xbe::Xbe(const char* x_szFilename)
     // ******************************************************************
     {
         printf("Xbe::Xbe Storing Xbe Path...");
-        strcpy(m_szPath, x_szFilename);
-
-        int v = 0, c = 0;
-        while(m_szPath[v] != '\0')
-        {
-            if(m_szPath[v] == '\\')
-            {
-                c = v + 1;
-            }
-            v++;
-        }
-        m_szPath[c] = '\0';
+        const char* separator = std::strrchr(x_szFilename, '\\');
+        const auto length = separator ? separator + 1 - x_szFilename : 0;
+        std::memcpy(m_szPath, x_szFilename, length);
+        m_szPath[length] = '\0';
         printf("OK\n");
     }
 
+    std::uint64_t FileBytes = 0;
     if(_fseeki64(XbeFile, 0, SEEK_END) != 0)
     {
         SetError("Could not seek to the end of the Xbe file.", true);
         goto cleanup;
     }
-    const std::int64_t FileSize = _ftelli64(XbeFile);
-    if(FileSize < 0 || _fseeki64(XbeFile, 0, SEEK_SET) != 0)
+    if(const auto fileSize = _ftelli64(XbeFile); fileSize < 0 || _fseeki64(XbeFile, 0, SEEK_SET) != 0)
     {
         SetError("Could not determine the Xbe file size.", true);
         goto cleanup;
     }
-    const std::uint64_t FileBytes = static_cast<std::uint64_t>(FileSize);
+    else
+    {
+        FileBytes = static_cast<std::uint64_t>(fileSize);
+    }
     if(FileBytes < sizeof(m_Header))
     {
         SetError("Xbe file is too small for an image header.", true);
@@ -168,7 +174,7 @@ Xbe::Xbe(const char* x_szFilename)
             SetError("Unexpected end of file while reading Xbe Image Header", true);
             goto cleanup;
         }
-        if(m_Header.dwMagic != *(uint32*)"XBEH")
+        if(std::memcmp(&m_Header.dwMagic, "XBEH", sizeof(m_Header.dwMagic)) != 0)
         {
             SetError("Invalid magic number in Xbe file", true);
             goto cleanup;
@@ -228,14 +234,7 @@ Xbe::Xbe(const char* x_szFilename)
 
         setlocale(LC_ALL, "English");
 
-        wchar_t TitleName[40 + 1] = {};
-        memcpy(TitleName, m_Certificate.wszTitleName, sizeof(m_Certificate.wszTitleName));
-        m_szAsciiTitle[0] = '\0';
-        const size_t Converted = wcstombs(m_szAsciiTitle, TitleName, sizeof(m_szAsciiTitle) - 1);
-        if(Converted != static_cast<size_t>(-1))
-        {
-            m_szAsciiTitle[Converted] = '\0';
-        }
+        ReadCertificateTitle(m_Certificate.wszTitleName, m_szAsciiTitle);
         printf("OK\n");
         printf("Xbe::Xbe: Title identified as %s\n", m_szAsciiTitle);
     }
@@ -290,7 +289,7 @@ Xbe::Xbe(const char* x_szFilename)
 
         for(uint32 v = 0; v < m_Header.dwSections; v++)
         {
-            printf("Xbe::Xbe: Reading Section 0x%.04X...", v);
+            printf("Xbe::Xbe: Reading Section 0x%.4lX...", v);
 
             const uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
             const uint32 RawAddr = m_SectionHeader[v].dwRawAddr;
@@ -299,7 +298,7 @@ Xbe::Xbe(const char* x_szFilename)
                static_cast<std::uint64_t>(RawAddr) > FileBytes ||
                static_cast<std::uint64_t>(RawSize) > FileBytes - RawAddr)
             {
-                sprintf(szBuffer, "Xbe section %d lies outside the file", v);
+                std::snprintf(szBuffer, sizeof(szBuffer), "Xbe section %lu lies outside the file", v);
                 SetError(szBuffer, true);
                 goto cleanup;
             }
@@ -318,7 +317,7 @@ Xbe::Xbe(const char* x_szFilename)
             }
             if(!XbeReadAt(XbeFile, RawAddr, m_bzSection[v], RawSize))
             {
-                sprintf(szBuffer, "Unexpected end of file while reading Xbe Section %d (%Xh)", v, v);
+                std::snprintf(szBuffer, sizeof(szBuffer), "Unexpected end of file while reading Xbe Section %lu (%lXh)", v, v);
                 SetError(szBuffer, true);
                 goto cleanup;
             }
@@ -342,7 +341,7 @@ Xbe::Xbe(const char* x_szFilename)
 
         for(uint32 v = 0; v < m_Header.dwSections; v++)
         {
-            printf("Xbe::Xbe: Reading Section Name 0x%.04X...", v);
+            printf("Xbe::Xbe: Reading Section Name 0x%.4lX...", v);
             uint08* sn = GetAddrRange(m_SectionHeader[v].dwSectionNameAddr, 8);
             if(sn != 0)
             {
@@ -521,7 +520,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         // ******************************************************************
         // * standard xbe magic number
         // ******************************************************************
-        m_Header.dwMagic = *(uint32*)"XBEH";
+        std::memcpy(&m_Header.dwMagic, "XBEH", sizeof(m_Header.dwMagic));
 
         // ******************************************************************
         // * nobody has the private key yet, so zero this out
@@ -695,7 +694,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
             m_Header.dwEntryAddr = ep;
 
-            printf("OK (0x%.08X)\n", ep);
+            printf("OK (0x%.8lX)\n", ep);
         }
 
         // ******************************************************************
@@ -743,9 +742,13 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
             // * title name
             // ******************************************************************
             {
-                memset(m_Certificate.wszTitleName, 0, 40);
-
-                mbstowcs(m_Certificate.wszTitleName, x_szTitle, 40);
+                wchar_t title[41]{};
+                if(!x_szTitle || mbstowcs_s(nullptr, title, std::size(title), x_szTitle, std::size(m_Certificate.wszTitleName)) != 0)
+                {
+                    SetError("Could not convert Xbe title.", true);
+                    return;
+                }
+                std::memcpy(m_Certificate.wszTitleName, title, sizeof(m_Certificate.wszTitleName));
             }
 
             // ******************************************************************
@@ -811,9 +814,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
         {
             setlocale(LC_ALL, "English");
 
-            m_szAsciiTitle[0] = '\0';
-            wcstombs(m_szAsciiTitle, m_Certificate.wszTitleName, sizeof(m_szAsciiTitle) - 1);
-            m_szAsciiTitle[sizeof(m_szAsciiTitle) - 1] = '\0';
+            ReadCertificateTitle(m_Certificate.wszTitleName, m_szAsciiTitle);
         }
 
         // ******************************************************************
@@ -850,18 +851,15 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
             for(uint32 v = 0; v < m_Header.dwSections; v++)
             {
-                printf("Xbe::Xbe: Generating Section Header %.04X...", v);
+                printf("Xbe::Xbe: Generating Section Header %.4lX...", v);
 
-                uint32 characteristics = x_Exe->m_SectionHeader[v].m_characteristics;
+                const uint32 characteristics = x_Exe->m_SectionHeader[v].m_characteristics;
+                constexpr uint32 executable = uint32{ IMAGE_SCN_MEM_EXECUTE } | uint32{ IMAGE_SCN_CNT_CODE };
 
                 memset(&m_SectionHeader[v].dwFlags, 0, sizeof(m_SectionHeader->dwFlags));
 
-                if(characteristics & IMAGE_SCN_MEM_WRITE)
-                    m_SectionHeader[v].dwFlags.bWritable = true;
-
-                if((characteristics & IMAGE_SCN_MEM_EXECUTE) || (characteristics & IMAGE_SCN_CNT_CODE))
-                    m_SectionHeader[v].dwFlags.bExecutable = true;
-
+                m_SectionHeader[v].dwFlags.bWritable = (characteristics & IMAGE_SCN_MEM_WRITE) != 0;
+                m_SectionHeader[v].dwFlags.bExecutable = (characteristics & executable) != 0;
                 m_SectionHeader[v].dwFlags.bPreload = true;
                 m_SectionHeader[v].dwVirtualAddr = x_Exe->m_SectionHeader[v].m_virtual_addr + m_Header.dwPeBaseAddr;
 
@@ -969,7 +967,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
 
             for(uint32 v = 0; v < m_Header.dwSections; v++)
             {
-                printf("Xbe::Xbe: Generating Section %.04X...", v);
+                printf("Xbe::Xbe: Generating Section %.4lX...", v);
 
                 uint32 RawSize = m_SectionHeader[v].dwSizeofRaw;
 
@@ -1080,7 +1078,7 @@ Xbe::Xbe(class Exe* x_Exe, const char* x_szTitle, bool x_bRetail)
                 }
             }
 
-            printf("OK (%d Fixups)\n", fixCount);
+            printf("OK (%lu Fixups)\n", fixCount);
         }
 
         // ******************************************************************
@@ -1214,8 +1212,8 @@ static const char* BetterTime(uint32 timestamp)
 {
     // XBE timestamps are 32-bit; the host CRT's time_t can be 64-bit.
     const time_t host_time = static_cast<time_t>(timestamp);
-    char* text = ctime(&host_time);
-    if(text == nullptr)
+    static thread_local char text[26]{};
+    if(ctime_s(text, sizeof(text), &host_time) != 0)
     {
         return "Invalid timestamp";
     }
@@ -1253,20 +1251,20 @@ void Xbe::DumpInformation(FILE* x_file)
         fprintf(x_file, "\n                                   </Hex Dump>\n");
     }
 
-    fprintf(x_file, "Base Address                     : 0x%.08X\n", m_Header.dwBaseAddr);
-    fprintf(x_file, "Size of Headers                  : 0x%.08X\n", m_Header.dwSizeofHeaders);
-    fprintf(x_file, "Size of Image                    : 0x%.08X\n", m_Header.dwSizeofImage);
-    fprintf(x_file, "Size of Image Header             : 0x%.08X\n", m_Header.dwSizeofImageHeader);
-    fprintf(x_file, "TimeDate Stamp                   : 0x%.08X (%s)\n", m_Header.dwTimeDate, BetterTime(m_Header.dwTimeDate));
-    fprintf(x_file, "Certificate Address              : 0x%.08X\n", m_Header.dwCertificateAddr);
-    fprintf(x_file, "Number of Sections               : 0x%.08X\n", m_Header.dwSections);
-    fprintf(x_file, "Section Headers Address          : 0x%.08X\n", m_Header.dwSectionHeadersAddr);
+    fprintf(x_file, "Base Address                     : 0x%.8lX\n", m_Header.dwBaseAddr);
+    fprintf(x_file, "Size of Headers                  : 0x%.8lX\n", m_Header.dwSizeofHeaders);
+    fprintf(x_file, "Size of Image                    : 0x%.8lX\n", m_Header.dwSizeofImage);
+    fprintf(x_file, "Size of Image Header             : 0x%.8lX\n", m_Header.dwSizeofImageHeader);
+    fprintf(x_file, "TimeDate Stamp                   : 0x%.8lX (%s)\n", m_Header.dwTimeDate, BetterTime(m_Header.dwTimeDate));
+    fprintf(x_file, "Certificate Address              : 0x%.8lX\n", m_Header.dwCertificateAddr);
+    fprintf(x_file, "Number of Sections               : 0x%.8lX\n", m_Header.dwSections);
+    fprintf(x_file, "Section Headers Address          : 0x%.8lX\n", m_Header.dwSectionHeadersAddr);
 
     // ******************************************************************
     // * print init flags
     // ******************************************************************
     {
-        fprintf(x_file, "Init Flags                       : 0x%.08X ", m_Header.dwInitFlags);
+        fprintf(x_file, "Init Flags                       : 0x%.08X ", std::bit_cast<unsigned>(m_Header.dwInitFlags));
 
         if(m_Header.dwInitFlags.bMountUtilityDrive)
             fprintf(x_file, "[Mount Utility Drive] ");
@@ -1313,34 +1311,37 @@ void Xbe::DumpInformation(FILE* x_file)
 
     setlocale(LC_ALL, "English");
 
-    wcstombs(AsciiFilename, wideFile, sizeof(AsciiFilename) - 1);
+    if(wcstombs_s(nullptr, AsciiFilename, sizeof(AsciiFilename), wideFile, sizeof(AsciiFilename) - 1) != 0)
+    {
+        AsciiFilename[0] = '\0';
+    }
 
-    fprintf(x_file, "Entry Point                      : 0x%.08X (Retail: 0x%.08X, Debug: 0x%.08X)\n", m_Header.dwEntryAddr, m_Header.dwEntryAddr ^ XOR_EP_RETAIL, m_Header.dwEntryAddr ^ XOR_EP_DEBUG);
-    fprintf(x_file, "TLS Address                      : 0x%.08X\n", m_Header.dwTLSAddr);
-    fprintf(x_file, "(PE) Stack Commit                : 0x%.08X\n", m_Header.dwPeStackCommit);
-    fprintf(x_file, "(PE) Heap Reserve                : 0x%.08X\n", m_Header.dwPeHeapReserve);
-    fprintf(x_file, "(PE) Heap Commit                 : 0x%.08X\n", m_Header.dwPeHeapCommit);
-    fprintf(x_file, "(PE) Base Address                : 0x%.08X\n", m_Header.dwPeBaseAddr);
-    fprintf(x_file, "(PE) Size of Image               : 0x%.08X\n", m_Header.dwPeSizeofImage);
-    fprintf(x_file, "(PE) Checksum                    : 0x%.08X\n", m_Header.dwPeChecksum);
-    fprintf(x_file, "(PE) TimeDate Stamp              : 0x%.08X (%s)\n", m_Header.dwPeTimeDate, BetterTime(m_Header.dwPeTimeDate));
-    fprintf(x_file, "Debug Pathname Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugPathnameAddr, debugPath);
-    fprintf(x_file, "Debug Filename Address           : 0x%.08X (\"%s\")\n", m_Header.dwDebugFilenameAddr, debugFile);
-    fprintf(x_file, "Debug Unicode filename Address   : 0x%.08X (L\"%s\")\n", m_Header.dwDebugUnicodeFilenameAddr, AsciiFilename);
-    fprintf(x_file, "Kernel Image Thunk Address       : 0x%.08X (Retail: 0x%.08X, Debug: 0x%.08X)\n", m_Header.dwKernelImageThunkAddr, m_Header.dwKernelImageThunkAddr ^ XOR_KT_RETAIL, m_Header.dwKernelImageThunkAddr ^ XOR_KT_DEBUG);
-    fprintf(x_file, "NonKernel Import Dir Address     : 0x%.08X\n", m_Header.dwNonKernelImportDirAddr);
-    fprintf(x_file, "Library Versions                 : 0x%.08X\n", m_Header.dwLibraryVersions);
-    fprintf(x_file, "Library Versions Address         : 0x%.08X\n", m_Header.dwLibraryVersionsAddr);
-    fprintf(x_file, "Kernel Library Version Address   : 0x%.08X\n", m_Header.dwKernelLibraryVersionAddr);
-    fprintf(x_file, "XAPI Library Version Address     : 0x%.08X\n", m_Header.dwXAPILibraryVersionAddr);
-    fprintf(x_file, "Logo Bitmap Address              : 0x%.08X\n", m_Header.dwLogoBitmapAddr);
-    fprintf(x_file, "Logo Bitmap Size                 : 0x%.08X\n", m_Header.dwSizeofLogoBitmap);
+    fprintf(x_file, "Entry Point                      : 0x%.8lX (Retail: 0x%.8lX, Debug: 0x%.8lX)\n", m_Header.dwEntryAddr, m_Header.dwEntryAddr ^ XOR_EP_RETAIL, m_Header.dwEntryAddr ^ XOR_EP_DEBUG);
+    fprintf(x_file, "TLS Address                      : 0x%.8lX\n", m_Header.dwTLSAddr);
+    fprintf(x_file, "(PE) Stack Commit                : 0x%.8lX\n", m_Header.dwPeStackCommit);
+    fprintf(x_file, "(PE) Heap Reserve                : 0x%.8lX\n", m_Header.dwPeHeapReserve);
+    fprintf(x_file, "(PE) Heap Commit                 : 0x%.8lX\n", m_Header.dwPeHeapCommit);
+    fprintf(x_file, "(PE) Base Address                : 0x%.8lX\n", m_Header.dwPeBaseAddr);
+    fprintf(x_file, "(PE) Size of Image               : 0x%.8lX\n", m_Header.dwPeSizeofImage);
+    fprintf(x_file, "(PE) Checksum                    : 0x%.8lX\n", m_Header.dwPeChecksum);
+    fprintf(x_file, "(PE) TimeDate Stamp              : 0x%.8lX (%s)\n", m_Header.dwPeTimeDate, BetterTime(m_Header.dwPeTimeDate));
+    fprintf(x_file, "Debug Pathname Address           : 0x%.8lX (\"%s\")\n", m_Header.dwDebugPathnameAddr, debugPath);
+    fprintf(x_file, "Debug Filename Address           : 0x%.8lX (\"%s\")\n", m_Header.dwDebugFilenameAddr, debugFile);
+    fprintf(x_file, "Debug Unicode filename Address   : 0x%.8lX (L\"%s\")\n", m_Header.dwDebugUnicodeFilenameAddr, AsciiFilename);
+    fprintf(x_file, "Kernel Image Thunk Address       : 0x%.8lX (Retail: 0x%.8lX, Debug: 0x%.8lX)\n", m_Header.dwKernelImageThunkAddr, m_Header.dwKernelImageThunkAddr ^ XOR_KT_RETAIL, m_Header.dwKernelImageThunkAddr ^ XOR_KT_DEBUG);
+    fprintf(x_file, "NonKernel Import Dir Address     : 0x%.8lX\n", m_Header.dwNonKernelImportDirAddr);
+    fprintf(x_file, "Library Versions                 : 0x%.8lX\n", m_Header.dwLibraryVersions);
+    fprintf(x_file, "Library Versions Address         : 0x%.8lX\n", m_Header.dwLibraryVersionsAddr);
+    fprintf(x_file, "Kernel Library Version Address   : 0x%.8lX\n", m_Header.dwKernelLibraryVersionAddr);
+    fprintf(x_file, "XAPI Library Version Address     : 0x%.8lX\n", m_Header.dwXAPILibraryVersionAddr);
+    fprintf(x_file, "Logo Bitmap Address              : 0x%.8lX\n", m_Header.dwLogoBitmapAddr);
+    fprintf(x_file, "Logo Bitmap Size                 : 0x%.8lX\n", m_Header.dwSizeofLogoBitmap);
     fprintf(x_file, "\n");
     fprintf(x_file, "Dumping XBE Certificate...\n");
     fprintf(x_file, "\n");
-    fprintf(x_file, "Size of Certificate              : 0x%.08X\n", m_Certificate.dwSize);
-    fprintf(x_file, "TimeDate Stamp                   : 0x%.08X (%s)\n", m_Certificate.dwTimeDate, BetterTime(m_Certificate.dwTimeDate));
-    fprintf(x_file, "Title ID                         : 0x%.08X\n", m_Certificate.dwTitleId);
+    fprintf(x_file, "Size of Certificate              : 0x%.8lX\n", m_Certificate.dwSize);
+    fprintf(x_file, "TimeDate Stamp                   : 0x%.8lX (%s)\n", m_Certificate.dwTimeDate, BetterTime(m_Certificate.dwTimeDate));
+    fprintf(x_file, "Title ID                         : 0x%.8lX\n", m_Certificate.dwTitleId);
     fprintf(x_file, "Title                            : L\"%s\"\n", m_szAsciiTitle);
 
     // ******************************************************************
@@ -1353,7 +1354,7 @@ void Xbe::DumpInformation(FILE* x_file)
         {
             if(v != 0)
                 fprintf(x_file, "                                   ");
-            fprintf(x_file, "0x%.08X", m_Certificate.dwAlternateTitleId[v]);
+            fprintf(x_file, "0x%.8lX", m_Certificate.dwAlternateTitleId[v]);
             if(v != 0x0F)
                 fprintf(x_file, "\n");
         }
@@ -1361,11 +1362,11 @@ void Xbe::DumpInformation(FILE* x_file)
         fprintf(x_file, "\n");
     }
 
-    fprintf(x_file, "Allowed Media                    : 0x%.08X\n", m_Certificate.dwAllowedMedia);
-    fprintf(x_file, "Game Region                      : 0x%.08X\n", m_Certificate.dwGameRegion);
-    fprintf(x_file, "Game Ratings                     : 0x%.08X\n", m_Certificate.dwGameRatings);
-    fprintf(x_file, "Disk Number                      : 0x%.08X\n", m_Certificate.dwDiskNumber);
-    fprintf(x_file, "Version                          : 0x%.08X\n", m_Certificate.dwVersion);
+    fprintf(x_file, "Allowed Media                    : 0x%.8lX\n", m_Certificate.dwAllowedMedia);
+    fprintf(x_file, "Game Region                      : 0x%.8lX\n", m_Certificate.dwGameRegion);
+    fprintf(x_file, "Game Ratings                     : 0x%.8lX\n", m_Certificate.dwGameRatings);
+    fprintf(x_file, "Disk Number                      : 0x%.8lX\n", m_Certificate.dwDiskNumber);
+    fprintf(x_file, "Version                          : 0x%.8lX\n", m_Certificate.dwVersion);
 
     // ******************************************************************
     // * print lan key
@@ -1411,13 +1412,13 @@ void Xbe::DumpInformation(FILE* x_file)
     {
         for(uint32 v = 0; v < m_Header.dwSections; v++)
         {
-            fprintf(x_file, "Section Name                     : 0x%.08X (\"%s\")\n", m_SectionHeader[v].dwSectionNameAddr, m_szSectionName[v]);
+            fprintf(x_file, "Section Name                     : 0x%.8lX (\"%s\")\n", m_SectionHeader[v].dwSectionNameAddr, m_szSectionName[v]);
 
             // ******************************************************************
             // * print flags
             // ******************************************************************
             {
-                fprintf(x_file, "Flags                            : 0x%.08X ", m_SectionHeader[v].dwFlags);
+                fprintf(x_file, "Flags                            : 0x%.08X ", std::bit_cast<unsigned>(m_SectionHeader[v].dwFlags));
 
                 if(m_SectionHeader[v].dwFlags.bWritable)
                     fprintf(x_file, "(Writable) ");
@@ -1440,14 +1441,14 @@ void Xbe::DumpInformation(FILE* x_file)
                 fprintf(x_file, "\n");
             }
 
-            fprintf(x_file, "Virtual Address                  : 0x%.08X\n", m_SectionHeader[v].dwVirtualAddr);
-            fprintf(x_file, "Virtual Size                     : 0x%.08X\n", m_SectionHeader[v].dwVirtualSize);
-            fprintf(x_file, "Raw Address                      : 0x%.08X\n", m_SectionHeader[v].dwRawAddr);
-            fprintf(x_file, "Size of Raw                      : 0x%.08X\n", m_SectionHeader[v].dwSizeofRaw);
-            fprintf(x_file, "Section Name Address             : 0x%.08X\n", m_SectionHeader[v].dwSectionNameAddr);
-            fprintf(x_file, "Section Reference Count          : 0x%.08X\n", m_SectionHeader[v].dwSectionRefCount);
-            fprintf(x_file, "Head Shared Reference Count Addr : 0x%.08X\n", m_SectionHeader[v].dwHeadSharedRefCountAddr);
-            fprintf(x_file, "Tail Shared Reference Count Addr : 0x%.08X\n", m_SectionHeader[v].dwTailSharedRefCountAddr);
+            fprintf(x_file, "Virtual Address                  : 0x%.8lX\n", m_SectionHeader[v].dwVirtualAddr);
+            fprintf(x_file, "Virtual Size                     : 0x%.8lX\n", m_SectionHeader[v].dwVirtualSize);
+            fprintf(x_file, "Raw Address                      : 0x%.8lX\n", m_SectionHeader[v].dwRawAddr);
+            fprintf(x_file, "Size of Raw                      : 0x%.8lX\n", m_SectionHeader[v].dwSizeofRaw);
+            fprintf(x_file, "Section Name Address             : 0x%.8lX\n", m_SectionHeader[v].dwSectionNameAddr);
+            fprintf(x_file, "Section Reference Count          : 0x%.8lX\n", m_SectionHeader[v].dwSectionRefCount);
+            fprintf(x_file, "Head Shared Reference Count Addr : 0x%.8lX\n", m_SectionHeader[v].dwHeadSharedRefCountAddr);
+            fprintf(x_file, "Tail Shared Reference Count Addr : 0x%.8lX\n", m_SectionHeader[v].dwTailSharedRefCountAddr);
 
             // ******************************************************************
             // * print section digest
@@ -1534,12 +1535,12 @@ void Xbe::DumpInformation(FILE* x_file)
     // ******************************************************************
     if(m_TLS != 0)
     {
-        fprintf(x_file, "Data Start Address               : 0x%.08X\n", m_TLS->dwDataStartAddr);
-        fprintf(x_file, "Data End Address                 : 0x%.08X\n", m_TLS->dwDataEndAddr);
-        fprintf(x_file, "TLS Index Address                : 0x%.08X\n", m_TLS->dwTLSIndexAddr);
-        fprintf(x_file, "TLS Callback Address             : 0x%.08X\n", m_TLS->dwTLSCallbackAddr);
-        fprintf(x_file, "Size of Zero Fill                : 0x%.08X\n", m_TLS->dwSizeofZeroFill);
-        fprintf(x_file, "Characteristics                  : 0x%.08X\n", m_TLS->dwCharacteristics);
+        fprintf(x_file, "Data Start Address               : 0x%.8lX\n", m_TLS->dwDataStartAddr);
+        fprintf(x_file, "Data End Address                 : 0x%.8lX\n", m_TLS->dwDataEndAddr);
+        fprintf(x_file, "TLS Index Address                : 0x%.8lX\n", m_TLS->dwTLSIndexAddr);
+        fprintf(x_file, "TLS Callback Address             : 0x%.8lX\n", m_TLS->dwTLSCallbackAddr);
+        fprintf(x_file, "Size of Zero Fill                : 0x%.8lX\n", m_TLS->dwSizeofZeroFill);
+        fprintf(x_file, "Characteristics                  : 0x%.8lX\n", m_TLS->dwCharacteristics);
     }
     else
     {

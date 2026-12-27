@@ -277,8 +277,8 @@ inline D3DFORMAT EmuXB2PC_D3DFormat(X_D3DFORMAT Format)
     // kill the process: titles register bump/luminance formats we cannot
     // express and never miss them (Turok Evolution's frontend registers a
     // G8B8 the menu does not visibly use).
-    EmuWarning("EmuXB2PC_D3DFormat: Unknown Format (0x%.08X) -> A8R8G8B8", Format);
-    printf("*Warning* EmuXB2PC_D3DFormat: Unknown Format (0x%.08X) -> A8R8G8B8\n", Format);
+    EmuWarning("EmuXB2PC_D3DFormat: Unknown Format (0x%.8lX) -> A8R8G8B8", Format);
+    printf("*Warning* EmuXB2PC_D3DFormat: Unknown Format (0x%.8lX) -> A8R8G8B8\n", Format);
 
     return D3DFMT_A8R8G8B8;
 }
@@ -326,11 +326,9 @@ inline X_D3DFORMAT EmuPC2XB_D3DFormat(D3DFORMAT Format)
         case D3DFMT_A8R8G8B8:
             //            return 0x12;    // Linear (X_D3DFMT_LIN_A8R8G8B8)
             return 0x06;
+        default:
+            EmuCleanup("EmuPC2XB_D3DFormat: Unknown Format (%d)", Format);
     }
-
-    EmuCleanup("EmuPC2XB_D3DFormat: Unknown Format (%d)", Format);
-
-    return Format;
 }
 
 // ******************************************************************
@@ -406,34 +404,34 @@ struct X_D3DVertexShader
 // ******************************************************************
 // * D3DResource "Common" Masks
 // ******************************************************************
-#define X_D3DCOMMON_REFCOUNT_MASK 0x0000FFFF
+#define X_D3DCOMMON_REFCOUNT_MASK 0x0000FFFFu
 
-#define X_D3DCOMMON_TYPE_MASK         0x00070000
-#define X_D3DCOMMON_TYPE_SHIFT        16
-#define X_D3DCOMMON_TYPE_VERTEXBUFFER 0x00000000
-#define X_D3DCOMMON_TYPE_INDEXBUFFER  0x00010000
-#define X_D3DCOMMON_TYPE_PUSHBUFFER   0x00020000
-#define X_D3DCOMMON_TYPE_PALETTE      0x00030000
-#define X_D3DCOMMON_TYPE_TEXTURE      0x00040000
-#define X_D3DCOMMON_TYPE_SURFACE      0x00050000
-#define X_D3DCOMMON_TYPE_FIXUP        0x00060000
+#define X_D3DCOMMON_TYPE_MASK         0x00070000u
+#define X_D3DCOMMON_TYPE_SHIFT        16u
+#define X_D3DCOMMON_TYPE_VERTEXBUFFER 0x00000000u
+#define X_D3DCOMMON_TYPE_INDEXBUFFER  0x00010000u
+#define X_D3DCOMMON_TYPE_PUSHBUFFER   0x00020000u
+#define X_D3DCOMMON_TYPE_PALETTE      0x00030000u
+#define X_D3DCOMMON_TYPE_TEXTURE      0x00040000u
+#define X_D3DCOMMON_TYPE_SURFACE      0x00050000u
+#define X_D3DCOMMON_TYPE_FIXUP        0x00060000u
 
-#define X_D3DCOMMON_INTREFCOUNT_MASK  0x00780000
-#define X_D3DCOMMON_INTREFCOUNT_SHIFT 19
+#define X_D3DCOMMON_INTREFCOUNT_MASK  0x00780000u
+#define X_D3DCOMMON_INTREFCOUNT_SHIFT 19u
 
-#define X_D3DCOMMON_D3DCREATED 0x01000000
+#define X_D3DCOMMON_D3DCREATED 0x01000000u
 
-#define X_D3DCOMMON_UNUSED_MASK  0xFE000000
-#define X_D3DCOMMON_UNUSED_SHIFT 25
+#define X_D3DCOMMON_UNUSED_MASK  0xFE000000u
+#define X_D3DCOMMON_UNUSED_SHIFT 25u
 
 // ******************************************************************
 // * D3DTexture "Size" Masks
 // ******************************************************************
-#define X_D3DSIZE_WIDTH_MASK   0x00000FFF // Width  (Texels - 1)
-#define X_D3DSIZE_HEIGHT_MASK  0x00FFF000 // Height (Texels - 1)
-#define X_D3DSIZE_HEIGHT_SHIFT 12
-#define X_D3DSIZE_PITCH_MASK   0xFF000000 // Pitch / 64 - 1
-#define X_D3DSIZE_PITCH_SHIFT  24
+#define X_D3DSIZE_WIDTH_MASK   0x00000FFFu // Width  (Texels - 1)
+#define X_D3DSIZE_HEIGHT_MASK  0x00FFF000u // Height (Texels - 1)
+#define X_D3DSIZE_HEIGHT_SHIFT 12u
+#define X_D3DSIZE_PITCH_MASK   0xFF000000u // Pitch / 64 - 1
+#define X_D3DSIZE_PITCH_SHIFT  24u
 
 // ******************************************************************
 // * X_D3DResource
@@ -503,27 +501,27 @@ typedef enum _X_D3DPALETTESIZE
 // ******************************************************************
 // * X_D3DPixelContainer "Format" Masks
 // ******************************************************************
-#define X_D3DFORMAT_RESERVED1_MASK 0x00000003 // Must be zero
+#define X_D3DFORMAT_RESERVED1_MASK 0x00000003u // Must be zero
 
-#define X_D3DFORMAT_DMACHANNEL_MASK    0x00000003
-#define X_D3DFORMAT_DMACHANNEL_A       0x00000001 // DMA channel A - the default for all system memory
-#define X_D3DFORMAT_DMACHANNEL_B       0x00000002 // DMA channel B - unused
-#define X_D3DFORMAT_CUBEMAP            0x00000004 // Set if the texture if a cube map
-#define X_D3DFORMAT_BORDERSOURCE_COLOR 0x00000008
-#define X_D3DFORMAT_DIMENSION_MASK     0x000000F0 // # of dimensions
-#define X_D3DFORMAT_DIMENSION_SHIFT    4
+#define X_D3DFORMAT_DMACHANNEL_MASK    0x00000003u
+#define X_D3DFORMAT_DMACHANNEL_A       0x00000001u // DMA channel A - the default for all system memory
+#define X_D3DFORMAT_DMACHANNEL_B       0x00000002u // DMA channel B - unused
+#define X_D3DFORMAT_CUBEMAP            0x00000004u // Set if the texture if a cube map
+#define X_D3DFORMAT_BORDERSOURCE_COLOR 0x00000008u
+#define X_D3DFORMAT_DIMENSION_MASK     0x000000F0u // # of dimensions
+#define X_D3DFORMAT_DIMENSION_SHIFT    4u
 #define X_D3DFORMAT_DIMENSION_FLAT     2 // A flat texture or a cubemap
 #define X_D3DFORMAT_DIMENSION_VOLUME   3 // A volume texture
-#define X_D3DFORMAT_FORMAT_MASK        0x0000FF00
-#define X_D3DFORMAT_FORMAT_SHIFT       8
-#define X_D3DFORMAT_MIPMAP_MASK        0x000F0000
-#define X_D3DFORMAT_MIPMAP_SHIFT       16
-#define X_D3DFORMAT_USIZE_MASK         0x00F00000 // Log 2 of the U size of the base texture
-#define X_D3DFORMAT_USIZE_SHIFT        20
-#define X_D3DFORMAT_VSIZE_MASK         0x0F000000 // Log 2 of the V size of the base texture
-#define X_D3DFORMAT_VSIZE_SHIFT        24
-#define X_D3DFORMAT_PSIZE_MASK         0xF0000000 // Log 2 of the P size of the base texture
-#define X_D3DFORMAT_PSIZE_SHIFT        28
+#define X_D3DFORMAT_FORMAT_MASK        0x0000FF00u
+#define X_D3DFORMAT_FORMAT_SHIFT       8u
+#define X_D3DFORMAT_MIPMAP_MASK        0x000F0000u
+#define X_D3DFORMAT_MIPMAP_SHIFT       16u
+#define X_D3DFORMAT_USIZE_MASK         0x00F00000u // Log 2 of the U size of the base texture
+#define X_D3DFORMAT_USIZE_SHIFT        20u
+#define X_D3DFORMAT_VSIZE_MASK         0x0F000000u // Log 2 of the V size of the base texture
+#define X_D3DFORMAT_VSIZE_SHIFT        24u
+#define X_D3DFORMAT_PSIZE_MASK         0xF0000000u // Log 2 of the P size of the base texture
+#define X_D3DFORMAT_PSIZE_SHIFT        28u
 
 // ******************************************************************
 // * X_D3DPixelContainer

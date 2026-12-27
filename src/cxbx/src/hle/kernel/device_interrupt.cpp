@@ -1,11 +1,10 @@
-#include "emulation_runtime.h"
+#include "core/environment.h"
 #include "interrupt_worker.h"
 #include "device_interrupt.h"
 #include "../runtime/usb_ohci.h"
 #include "core/usb_options.h"
 
 #include <chrono>
-#include <cstdlib>
 #include <thread>
 
 namespace
@@ -49,7 +48,7 @@ void EmuStartDeviceInterrupt(ULONG level)
                                 { EmuNvnetInterruptLevel, "CXBX_NVNET_IRQ" } };
     for(auto& device : devices)
     {
-        if(level != device.level || !std::getenv(device.option))
+        if(level != device.level || !cxbx::platform::HasEnvironment(device.option))
         {
             continue;
         }

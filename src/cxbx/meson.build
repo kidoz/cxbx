@@ -185,7 +185,7 @@ if have_sdl_input
 endif
 cxbx_host_input = static_library('cxbx_host_input', 'src/core/host_input.cpp', gamepad_source,
   include_directories : [cxbx_public_inc, include_directories('src')],
-  dependencies : gamepad_deps)
+  dependencies : [gamepad_deps, cxbx_environment_dep])
 cxbx_host_input_dep = declare_dependency(link_with : cxbx_host_input,
   include_directories : cxbx_public_inc, dependencies : gamepad_deps)
 
@@ -761,6 +761,7 @@ cxbx_launcher_service = static_library(
   include_directories : include_directories('../xiso', '../../include/common'),
   dependencies : [
     cxbx_disc_dep,
+    cxbx_environment_dep,
     cxbx_platform_win32_dep,
     cxbx_core_dep,
   ],

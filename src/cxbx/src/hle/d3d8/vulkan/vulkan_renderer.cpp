@@ -9,6 +9,7 @@
 #include "shader_spirv.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <array>
@@ -61,7 +62,7 @@ constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = DrawDescriptors::Capacity;
 // Native NV2A titles can render at twice the scanout size on both axes.
-constexpr VkDeviceSize kReadbackSamples = 2 * 2;
+constexpr VkDeviceSize kReadbackSamples = 2ull * 2;
 
 // d3d8 texture-stage defaults (stage 0 MODULATEs, later stages disabled).
 constexpr unsigned int kDefaultColorOp = 4;    // D3DTOP_MODULATE
@@ -684,7 +685,7 @@ enum CombinerProgram : unsigned int
 bool IsModulate2xProgram()
 {
     const auto& c = g_R.lastConfig;
-    const unsigned stages = c[96] & 15;
+    const unsigned stages = c[96] & 15u;
     const bool textureAlpha = c[98] == 0x1C80;
     if((c[97] != 0x200C0300 && c[97] != 0x130C0300) ||
        (!textureAlpha && c[98] != 0x1180) || stages < 2 || stages > 7 ||
@@ -741,9 +742,9 @@ CombinerProgram ClassifyCombiner()
     if(!g_R.useCombiner || c[98] != 0x1C80)
         return General;
 
-    const unsigned int stages = c[96] & 15;
+    const unsigned int stages = c[96] & 15u;
     const unsigned int special = g_R.stageCubeMask | g_R.stageVolumeMask;
-    const bool plain = !(special & 1) && !g_R.stageDepthView[0];
+    const bool plain = !(special & 1u) && !g_R.stageDepthView[0];
     if(stages == 1 && (c[97] == 12 || c[97] == 14))
     {
         // Pass r0 through, optionally adding secondary RGB in the final sum.
@@ -763,8 +764,8 @@ CombinerProgram ClassifyCombiner()
     {
         if(c[36] == 0 && c[38] == 0)
             return Lit;
-        const unsigned int mode = (c[104] >> 5) & 31;
-        if(c[36] == 0xD8C920CC && c[38] == 0xC00 && !(special & 2) &&
+        const unsigned int mode = (c[104] >> 5u) & 31u;
+        if(c[36] == 0xD8C920CC && c[38] == 0xC00 && !(special & 2u) &&
            !g_R.stageDepthView[1] && mode != 6 && mode != 7)
             return LitDetail;
     }
@@ -1208,8 +1209,9 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
         static unsigned int depthReadbackTarget = 0;
         if(depthReadbackTarget == 0)
         {
-            const auto* value = std::getenv("CXBX_DEPTH_FRAME");
-            depthReadbackTarget = value && std::strlen(value) < 16
+            char value[16]{};
+            std::size_t size = 0;
+            depthReadbackTarget = getenv_s(&size, value, sizeof(value), "CXBX_DEPTH_FRAME") == 0 && size
                                       ? static_cast<unsigned int>(std::strtoul(value, nullptr, 0))
                                       : 400u;
             if(depthReadbackTarget == 0)
@@ -1320,18 +1322,12 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
     switch(hostFormat)
     {
         case 0x31545844: blockBytes = 8; break; // 'DXT1'
-        case 0x32545844:
-            blockBytes = 16;
-            alphaMode = 1;
-            break; // 'DXT2'
+        case 0x32545844: // 'DXT2'
         case 0x33545844:
             blockBytes = 16;
             alphaMode = 1;
             break; // 'DXT3'
-        case 0x34545844:
-            blockBytes = 16;
-            alphaMode = 2;
-            break; // 'DXT4'
+        case 0x34545844: // 'DXT4'
         case 0x35545844:
             blockBytes = 16;
             alphaMode = 2;
@@ -1343,14 +1339,14 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
     const unsigned int blocksX = (width + 3) / 4;
     const unsigned int blocksY = (height + 3) / 4;
     const std::uint8_t* base = static_cast<const std::uint8_t*>(pixels);
-    const auto expand565 = [](std::uint16_t value, std::uint8_t rgb[3])
+    const auto expand565 = [](unsigned value, std::uint8_t rgb[3])
     {
-        const unsigned r = (value >> 11) & 0x1F;
-        const unsigned g = (value >> 5) & 0x3F;
-        const unsigned b = value & 0x1F;
-        rgb[0] = static_cast<std::uint8_t>((r << 3) | (r >> 2));
-        rgb[1] = static_cast<std::uint8_t>((g << 2) | (g >> 4));
-        rgb[2] = static_cast<std::uint8_t>((b << 3) | (b >> 2));
+        const unsigned r = (value >> 11u) & 0x1Fu;
+        const unsigned g = (value >> 5u) & 0x3Fu;
+        const unsigned b = value & 0x1Fu;
+        rgb[0] = static_cast<std::uint8_t>((r << 3u) | (r >> 2u));
+        rgb[1] = static_cast<std::uint8_t>((g << 2u) | (g >> 4u));
+        rgb[2] = static_cast<std::uint8_t>((b << 3u) | (b >> 2u));
     };
     for(unsigned int by = 0; by < blocksY; ++by)
     {
@@ -1366,7 +1362,7 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
                 for(unsigned int i = 0; i < 16; ++i)
                 {
                     alpha[i] = static_cast<std::uint8_t>(
-                        ((block[i >> 1] >> ((i & 1) * 4)) & 0xF) * 17);
+                        ((static_cast<unsigned>(block[i >> 1u]) >> ((i & 1u) * 4)) & 0xFu) * 17);
                 }
             }
             else if(alphaMode == 2)
@@ -1401,15 +1397,15 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
                 }
                 for(unsigned int i = 0; i < 16; ++i)
                 {
-                    alpha[i] = palette[(codes >> (3 * i)) & 7];
+                    alpha[i] = palette[(codes >> (3 * i)) & 7u];
                 }
             }
             const std::uint8_t* colorBlock =
                 block + (blockBytes == 16 ? 8 : 0);
             const std::uint16_t c0 = static_cast<std::uint16_t>(
-                colorBlock[0] | (colorBlock[1] << 8));
+                colorBlock[0] | (static_cast<unsigned>(colorBlock[1]) << 8u));
             const std::uint16_t c1 = static_cast<std::uint16_t>(
-                colorBlock[2] | (colorBlock[3] << 8));
+                colorBlock[2] | (static_cast<unsigned>(colorBlock[3]) << 8u));
             std::uint8_t color[4][3];
             expand565(c0, color[0]);
             expand565(c1, color[1]);
@@ -1430,13 +1426,13 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
             }
             for(unsigned int i = 0; i < 16; ++i)
             {
-                const unsigned int x = bx * 4 + (i & 3);
-                const unsigned int y = by * 4 + (i >> 2);
+                const unsigned int x = bx * 4 + (i & 3u);
+                const unsigned int y = by * 4 + (i >> 2u);
                 if(x >= width || y >= height)
                 {
                     continue;
                 }
-                const unsigned index = (indices >> (2 * i)) & 3;
+                const unsigned index = (indices >> (2 * i)) & 3u;
                 std::uint8_t a = alpha[i];
                 if(threeColorMode && index == 3)
                 {
@@ -1444,9 +1440,9 @@ bool DecodeDxtToBgra(unsigned int hostFormat, const void* pixels,
                 }
                 const std::uint8_t* rgb = color[index];
                 (*out)[static_cast<size_t>(y) * width + x] =
-                    (static_cast<std::uint32_t>(a) << 24) |
-                    (static_cast<std::uint32_t>(rgb[0]) << 16) |
-                    (static_cast<std::uint32_t>(rgb[1]) << 8) | rgb[2];
+                    (static_cast<std::uint32_t>(a) << 24u) |
+                    (static_cast<std::uint32_t>(rgb[0]) << 16u) |
+                    (static_cast<std::uint32_t>(rgb[1]) << 8u) | rgb[2];
             }
         }
     }
@@ -2363,7 +2359,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     {
         VkBufferCreateInfo bufferInfo = {};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bufferInfo.size = kCombinerSlotSize * kCombinerSlotCount;
+        bufferInfo.size = VkDeviceSize{ kCombinerSlotSize } * kCombinerSlotCount;
         bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if(vkCreateBuffer(device, &bufferInfo, nullptr,
                           &g_R.combinerBuffer) == VK_SUCCESS)
@@ -3012,13 +3008,13 @@ static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
     {
         attachments[attachmentCount].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         attachments[attachmentCount].clearValue.color.float32[0] =
-            static_cast<float>((color >> 16) & 0xFF) / 255.0f;
+            static_cast<float>((color >> 16u) & 0xFFu) / 255.0f;
         attachments[attachmentCount].clearValue.color.float32[1] =
-            static_cast<float>((color >> 8) & 0xFF) / 255.0f;
+            static_cast<float>((color >> 8u) & 0xFFu) / 255.0f;
         attachments[attachmentCount].clearValue.color.float32[2] =
-            static_cast<float>(color & 0xFF) / 255.0f;
+            static_cast<float>(color & 0xFFu) / 255.0f;
         attachments[attachmentCount].clearValue.color.float32[3] =
-            static_cast<float>((color >> 24) & 0xFF) / 255.0f;
+            static_cast<float>((color >> 24u) & 0xFFu) / 255.0f;
         ++attachmentCount;
     }
     if(clearDepth)
@@ -3147,15 +3143,15 @@ bool RendererClear(unsigned int flags, unsigned int color, float z,
     // components are channel roles (R, G, B, A), not format byte order. The
     // clears ride on the next rendering instance's loadOp so they cannot be
     // lost against the draw batch or reordered ahead of a submit.
-    if((flags & 0x1) != 0)
+    if((flags & 0x1u) != 0)
     {
-        g_R.pendingClear[0] = static_cast<float>((color >> 16) & 0xFF) / 255.0f;
-        g_R.pendingClear[1] = static_cast<float>((color >> 8) & 0xFF) / 255.0f;
-        g_R.pendingClear[2] = static_cast<float>(color & 0xFF) / 255.0f;
-        g_R.pendingClear[3] = static_cast<float>((color >> 24) & 0xFF) / 255.0f;
+        g_R.pendingClear[0] = static_cast<float>((color >> 16u) & 0xFFu) / 255.0f;
+        g_R.pendingClear[1] = static_cast<float>((color >> 8u) & 0xFFu) / 255.0f;
+        g_R.pendingClear[2] = static_cast<float>(color & 0xFFu) / 255.0f;
+        g_R.pendingClear[3] = static_cast<float>((color >> 24u) & 0xFFu) / 255.0f;
         g_R.hasPendingClear = true;
     }
-    if((flags & 0x2) != 0)
+    if((flags & 0x2u) != 0)
     {
         g_R.pendingClearZ = z;
         g_R.hasPendingClearZ = true;
@@ -3225,10 +3221,10 @@ void RendererSetRasterState(unsigned int state, unsigned int value)
         // D3DRS_BLENDCOLOR (0xAARRGGBB), the constant of the constant blend
         // factors (14..17).
         case 72:
-            g_R.blendColor[0] = static_cast<float>((value >> 16) & 0xFF) / 255.0f;
-            g_R.blendColor[1] = static_cast<float>((value >> 8) & 0xFF) / 255.0f;
-            g_R.blendColor[2] = static_cast<float>(value & 0xFF) / 255.0f;
-            g_R.blendColor[3] = static_cast<float>((value >> 24) & 0xFF) / 255.0f;
+            g_R.blendColor[0] = static_cast<float>((value >> 16u) & 0xFFu) / 255.0f;
+            g_R.blendColor[1] = static_cast<float>((value >> 8u) & 0xFFu) / 255.0f;
+            g_R.blendColor[2] = static_cast<float>(value & 0xFFu) / 255.0f;
+            g_R.blendColor[3] = static_cast<float>((value >> 24u) & 0xFFu) / 255.0f;
             break;
         default: break;
     }
@@ -3596,7 +3592,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             g_R.valid = false;
             return false;
         }
-        constexpr VkDeviceSize kVertexStagingMax = 16 * 1024 * 1024;
+        constexpr VkDeviceSize kVertexStagingMax = 16ull * 1024 * 1024;
         if(bytes > kVertexStagingMax ||
            !EnsureStaging(bytes < g_R.vertexStagingSize * 2
                               ? g_R.vertexStagingSize * 2
@@ -3866,9 +3862,9 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
         {
             return static_cast<unsigned int>(value * 255.0f + 0.5f);
         };
-        const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24) |
-                                        (channel(g_R.blendColor[0]) << 16) |
-                                        (channel(g_R.blendColor[1]) << 8) |
+        const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24u) |
+                                        (channel(g_R.blendColor[0]) << 16u) |
+                                        (channel(g_R.blendColor[1]) << 8u) |
                                         channel(g_R.blendColor[2]);
         printf("VKDRAW| draw=%u prim=%u vcount=%u vp=%.1f,%.1f,%.1f,%.1f "
                "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u op=%u bc=%08X "
@@ -3966,7 +3962,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
             g_R.valid = false;
             return false;
         }
-        constexpr VkDeviceSize kIndexStagingMax = 16 * 1024 * 1024;
+        constexpr VkDeviceSize kIndexStagingMax = 16ull * 1024 * 1024;
         const VkDeviceSize grown =
             indexBytes < g_R.indexStagingSize * 2 ? g_R.indexStagingSize * 2
                                                   : indexBytes;
@@ -4393,7 +4389,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
         }
     }
     if(width > 4096 || height > 4096 ||
-       static_cast<VkDeviceSize>(uploadPitch) * height > 16 * 1024 * 1024)
+       static_cast<VkDeviceSize>(uploadPitch) * height > 16ull * 1024 * 1024)
     {
         printf("VULKAN| texture %ux%u exceeds the P3 upload budget\n", width,
                height);
@@ -5108,7 +5104,7 @@ void RendererSetPixelShader(const std::uint32_t* def60)
     config[100 + 0] = def60[43];
     config[100 + 1] = def60[44];
     config[104] = def60[54] & 0x00FFFFFFu;   // meta3.x = PSTextureModes
-    config[105] = (def60[56] >> 16) & 0xFFu; // meta3.y = PSInputTexture
+    config[105] = (def60[56] >> 16u) & 0xFFu; // meta3.y = PSInputTexture
     // Fog start/end/density/state are device state like the bump-environment
     // words below; the shaders read them from meta3.zw and bumpLum[1].zw.
     config[106] = g_R.lastConfig[106]; // meta3.z = FOGSTART float bits
@@ -5751,7 +5747,7 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
         return false;
     }
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(width) * height * 4;
-    if(bytes > 16 * 1024 * 1024)
+    if(bytes > 16ull * 1024 * 1024)
     {
         return false;
     }

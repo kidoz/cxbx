@@ -309,7 +309,7 @@ std::uint16_t ConsoleSettings::ReadEeprom(std::uint8_t offset, bool word) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     const auto next = static_cast<std::uint8_t>(offset + 1u);
-    return static_cast<std::uint16_t>(image_[offset] | (word ? image_[next] << 8 : 0));
+    return static_cast<std::uint16_t>(image_[offset] | (word ? static_cast<unsigned>(image_[next]) << 8u : 0u));
 }
 
 void ConsoleSettings::WriteEeprom(std::uint8_t offset, bool word, std::uint16_t value)
@@ -319,7 +319,7 @@ void ConsoleSettings::WriteEeprom(std::uint8_t offset, bool word, std::uint16_t 
     if(word)
     {
         // Model the EEPROM address counter as eight bits.
-        image_[static_cast<std::uint8_t>(offset + 1u)] = static_cast<std::uint8_t>(value >> 8);
+        image_[static_cast<std::uint8_t>(offset + 1u)] = static_cast<std::uint8_t>(value >> 8u);
     }
 }
 

@@ -1,7 +1,8 @@
 // Access to the active emulation window without exposing D3D8 declarations.
 #include "emulation_window_access.h"
 
-#include "emulation_runtime.h"
+#define POINTER_64 __ptr64
+#include <windows.h>
 
 namespace XTL
 {

@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #undef FIELD_OFFSET // prevent macro redefinition warnings
@@ -442,12 +441,12 @@ HLEData HLEDataBase[] = {
 // ******************************************************************
 // * HLEDataBaseSize
 // ******************************************************************
-extern uint32 HLEDataBaseSize = sizeof(HLEDataBase);
+uint32 HLEDataBaseSize = sizeof(HLEDataBase);
 
 // ******************************************************************
 // * XRefDataBase
 // ******************************************************************
-extern uint32 XRefDataBase[] = {
+uint32 XRefDataBase[] = {
     -1, // XREF_XNINIT
     -1, // XREF_FCLOSEDEVICE
     -1, // XREF_CLEARSTATEBLOCKFLAGS
@@ -679,9 +678,9 @@ extern uint32 XRefDataBase[] = {
 // ******************************************************************
 // * track XRef location
 // ******************************************************************
-extern uint32 UnResolvedXRefs = sizeof(XRefDataBase) / sizeof(uint32);
+uint32 UnResolvedXRefs = sizeof(XRefDataBase) / sizeof(uint32);
 
 // ******************************************************************
 // * Search Speed Optimization
 // ******************************************************************
-extern bool bXRefFirstPass = true;
+bool bXRefFirstPass = true;

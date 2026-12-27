@@ -59,6 +59,8 @@ XBSYSAPI VOID* HalRequestSoftwareInterrupt = 0;
 XBSYSAPI EXPORTNUM(49) VOID DECLSPEC_NORETURN HalReturnToFirmware(
     RETURN_FIRMWARE Routine)
 {
+    // This import stub has no firmware to transfer control to.
+    __builtin_trap();
 }
 
 // ******************************************************************

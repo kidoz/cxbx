@@ -95,7 +95,11 @@ struct PresentDpiScope
 // when a stalled title resumes between two log samples.
 void RecordPresentProgress()
 {
-    static const bool enabled = std::getenv("CXBX_PRESENT_STATS") != nullptr;
+    static const bool enabled = []
+    {
+        std::size_t size = 0;
+        return getenv_s(&size, nullptr, 0, "CXBX_PRESENT_STATS") == 0 && size != 0;
+    }();
     if(!enabled)
     {
         return;
@@ -131,8 +135,9 @@ void CaptureVisualFrame(const void* pixels, unsigned int width,
     RecordPresentProgress();
     static const std::string selection = []
     {
-        const auto* frames = std::getenv("CXBX_VISUAL_FRAMES");
-        return frames && std::strlen(frames) < 768 ? frames : "";
+        char frames[768]{};
+        std::size_t size = 0;
+        return getenv_s(&size, frames, sizeof(frames), "CXBX_VISUAL_FRAMES") == 0 ? std::string(frames) : std::string{};
     }();
     static const char* next = selection.data();
     const char* end = selection.data() + selection.size();

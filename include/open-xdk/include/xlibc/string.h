@@ -35,7 +35,7 @@ extern "C"
     char* strncpy(char* dest, const char* src, unsigned int count);
     char* strcpy(char* dest, const char* src);
     size_t strlen(const char* string);
-    void* memcpy(void* dest, const void* src, int count);
+    void* memcpy(void* dest, const void* src, size_t count);
     void* memccpy(void* dest, const void* src, int c, unsigned int count);
     int memcmp(const void* buff1, const void* buff2, size_t count);
     void* memset(void* Dest, int fill, size_t length);

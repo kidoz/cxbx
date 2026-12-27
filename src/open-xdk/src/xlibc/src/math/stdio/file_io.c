@@ -92,10 +92,10 @@ int _open(char* filename, int oflag, int permission)
 // ********************************************************
 int _read(int handle, void* buffer, unsigned int count)
 {
-    unsigned int AmountRead;
+    unsigned int AmountRead = 0;
     int status = ReadFile((HANDLE)handle, buffer, count, &AmountRead, NULL);
 
-    return AmountRead;
+    return status ? (int)AmountRead : -1;
 }
 
 // ********************************************************
@@ -106,10 +106,10 @@ int _read(int handle, void* buffer, unsigned int count)
 // ********************************************************
 int _write(int handle, void* buffer, unsigned int count)
 {
-    unsigned int AmountWritten;
+    unsigned int AmountWritten = 0;
     int status = WriteFile((HANDLE)handle, buffer, count, &AmountWritten, NULL);
 
-    return AmountWritten;
+    return status ? (int)AmountWritten : -1;
 }
 
 // ********************************************************
@@ -140,6 +140,7 @@ int _lseek(int handle, u32 offset, int base)
         case SEEK_SET: flags = FILE_BEGIN; break;
         case SEEK_CUR: flags = FILE_CURRENT; break;
         case SEEK_END: flags = FILE_END; break;
+        default: return -1;
     }
     Distance.u.HighPart = 0;
     Distance.u.LowPart = offset;
@@ -147,6 +148,9 @@ int _lseek(int handle, u32 offset, int base)
     NewLocation.u.HighPart = 0;
     NewLocation.u.LowPart = 0;
 
-    SetFilePointerEx((HANDLE)handle, Distance, &NewLocation, flags);
-    return NewLocation.u.LowPart;
+    if(!SetFilePointerEx((HANDLE)handle, Distance, &NewLocation, flags))
+    {
+        return -1;
+    }
+    return (int)NewLocation.u.LowPart;
 }

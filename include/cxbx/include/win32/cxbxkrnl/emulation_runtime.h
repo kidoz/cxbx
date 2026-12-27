@@ -66,12 +66,12 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanThread();
 // by building with _DEBUG_WARNINGS). Warnings used to be an inline no-op in
 // non-_DEBUG_WARNINGS builds, which made every "unsupported X, degrading"
 // diagnostic invisible without a rebuild.
-extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...);
+extern "C" CXBXKRNL_API void __cdecl EmuWarning(const char* szWarningMessage, ...);
 
 // ******************************************************************
 // * func: EmuCleanup
 // ******************************************************************
-extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMessage, ...);
+extern "C" [[noreturn]] CXBXKRNL_API void __cdecl EmuCleanup(const char* szErrorMessage, ...);
 
 // ******************************************************************
 // * func: EmuPanic

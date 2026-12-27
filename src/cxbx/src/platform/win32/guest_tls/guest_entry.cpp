@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "win32/guest_entry.h"
-#include "emulation_runtime.h"
 #include "win32/exception_dispatch.h"
 #include "fs_emulation.h"
 #include "kernel_lifecycle.h"
@@ -41,7 +40,7 @@ void EnterGuestWorker(kernel::GuestThreadStart start)
     // ******************************************************************
     __try
     {
-        printf("EmuKrnl (0x%X): PCSTProxy entering XBE thread routine 0x%.08X.\n",
+        printf("EmuKrnl (0x%lX): PCSTProxy entering XBE thread routine 0x%.8lX.\n",
                (uint32)GetCurrentThreadId(), StartRoutine);
         fflush(stdout);
 
@@ -68,7 +67,7 @@ callComplete:
     {
         EmuSwapFS();
     }
-    printf("EmuKrnl (0x%X): PCSTProxy returned from XBE thread routine.\n", (uint32)GetCurrentThreadId());
+    printf("EmuKrnl (0x%lX): PCSTProxy returned from XBE thread routine.\n", (uint32)GetCurrentThreadId());
     fflush(stdout);
     EmuFinishGuestThread(0);
 }

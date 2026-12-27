@@ -73,7 +73,7 @@ std::uint32_t PgraphLightingState::Shade(const std::array<float, 4>& normal, std
     // With vertex ambient and material emission, Kelvin uses the scene
     // register as the base and the emission register as a vertex multiplier.
     Vector sum = emission;
-    for(unsigned i = 0, active = mask & 0xFFFFu; active; ++i, active >>= 2)
+    for(unsigned i = 0, active = mask & 0xFFFFu; active; ++i, active >>= 2u)
     {
         if((active & 3u) != 1u)
             continue;
@@ -111,7 +111,7 @@ bool ApplyPgraphRenderStateMethod(
             break;
         case PgraphRenderStateMethod::SetFogColor:
             // Kelvin stores red in the low byte, the host uses ARGB.
-            state.fogColor = ((data & 0xFFu) << 16) | (data & 0xFF00u) | ((data >> 16) & 0xFFu);
+            state.fogColor = ((data & 0xFFu) << 16u) | (data & 0xFF00u) | ((data >> 16u) & 0xFFu);
             break;
         case PgraphRenderStateMethod::SetFogBias:
             state.fogBias = std::bit_cast<float>(data);

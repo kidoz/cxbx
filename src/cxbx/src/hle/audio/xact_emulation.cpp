@@ -1,8 +1,6 @@
 // Xbox Audio Creation Tool engine lifecycle HLE.
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
-#include "emulation_runtime.h"
 #include "fs_emulation.h"
 
 #include <cstring>
@@ -180,9 +178,9 @@ bool IsWaveBankRegionValid(const XactWaveBankRegion& region, DWORD size)
 
 bool IsWaveBankFormatValid(DWORD format)
 {
-    const DWORD formatTag = format & 0x3;
-    const DWORD channels = (format >> 2) & 0x7;
-    const DWORD samplesPerSecond = (format >> 5) & 0x03FFFFFF;
+    const DWORD formatTag = format & 0x3u;
+    const DWORD channels = (format >> 2u) & 0x7u;
+    const DWORD samplesPerSecond = (format >> 5u) & 0x03FFFFFFu;
     return formatTag <= 2 && channels > 0 && channels <= 6 &&
            samplesPerSecond > 0;
 }
@@ -401,9 +399,9 @@ bool ResolveWaveBankEntry(
         return false;
     }
 
-    const WORD channels = static_cast<WORD>((encodedFormat >> 2) & 0x7);
+    const WORD channels = static_cast<WORD>((encodedFormat >> 2u) & 0x7u);
     const DWORD samplesPerSecond =
-        (encodedFormat >> 5) & 0x03FFFFFF;
+        (encodedFormat >> 5u) & 0x03FFFFFFu;
     const bool adpcm = (encodedFormat & 3u) == 1;
     const WORD bitsPerSample =
         adpcm || (encodedFormat & 0x80000000u) != 0 ? 16 : 8;
@@ -478,8 +476,8 @@ bool ResolveSoundCueAudio(
         return false;
     }
 
-    const DWORD waveEntryIndex = packedWaveIndex & 0xFFFF;
-    const DWORD waveBankIndex = packedWaveIndex >> 16;
+    const DWORD waveEntryIndex = packedWaveIndex & 0xFFFFu;
+    const DWORD waveBankIndex = packedWaveIndex >> 16u;
     DWORD waveBankNamesOffset = 0;
     WORD waveBankCount = 0;
     if(!ReadXactDword(

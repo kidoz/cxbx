@@ -31,11 +31,12 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
-#include "emulation_runtime.h"
+#ifdef _DEBUG_TRACE
 #include "core/trace.h"
+#include <cstdio>
+#endif
 #include "fs_emulation.h"
 #include "core/host_sockets.h"
 #include <cstring>
@@ -65,7 +66,7 @@ int WINAPI XTL::EmuWSAStartup(
         printf("EmuXapi (0x%X): EmuWSAStartup\n"
                "(\n"
                "   wVersionRequested   : 0x%.08X\n"
-               "   lpWSAData           : 0x%.08X\n"
+               "   lpWSAData           : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), wVersionRequested, lpWSAData);
     }
@@ -99,7 +100,7 @@ INT WINAPI XTL::EmuXNetStartup(
     {
         printf("EmuXapi (0x%X): EmuXNetStartup\n"
                "(\n"
-               "   pDummy              : 0x%.08X\n"
+               "   pDummy              : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pDummy);
     }
@@ -150,7 +151,7 @@ SOCKET XTL::EmuThis::Emusocket(
     {
         printf("EmuXapi (0x%X): EmuThis::Emusocket\n"
                "(\n"
-               "   this                : 0x%.08X\n"
+               "   this                : 0x%p\n"
                "   af                  : 0x%.08X\n"
                "   type                : 0x%.08X\n"
                "   protocol            : 0x%.08X\n"
@@ -180,9 +181,9 @@ int XTL::EmuThis::Emubind(SOCKET s, const struct sockaddr FAR* name, int namelen
     {
         printf("EmuXapi (0x%X): EmuThis::Emubind\n"
                "(\n"
-               "   this                : 0x%.08X\n"
+               "   this                : 0x%p\n"
                "   s                   : 0x%.08X\n"
-               "   name                : 0x%.08X\n"
+               "   name                : 0x%p\n"
                "   namelen             : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), this, s, name, namelen);
@@ -210,7 +211,7 @@ int XTL::EmuThis::Emulisten(SOCKET s, int backlog)
     {
         printf("EmuXapi (0x%X): EmuThis::Emulisten\n"
                "(\n"
-               "   this                : 0x%.08X\n"
+               "   this                : 0x%p\n"
                "   s                   : 0x%.08X\n"
                "   listen              : 0x%.08X\n"
                ");\n",
@@ -239,10 +240,10 @@ int XTL::EmuThis::Emuioctlsocket(SOCKET s, long cmd, u_long FAR* argp)
     {
         printf("EmuXapi (0x%X): EmuThis::Emuioctlsocket\n"
                "(\n"
-               "   this                : 0x%.08X\n"
+               "   this                : 0x%p\n"
                "   s                   : 0x%.08X\n"
-               "   cmd                 : 0x%.08X\n"
-               "   argp                : 0x%.08X\n"
+               "   cmd                 : 0x%.8lX\n"
+               "   argp                : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), this, s, cmd, argp);
     }

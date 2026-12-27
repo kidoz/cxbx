@@ -1,4 +1,3 @@
-#include "emulation_runtime.h"
 #include "file_handles.h"
 #include "object_handles.h"
 #include "guest_handle_table.h"

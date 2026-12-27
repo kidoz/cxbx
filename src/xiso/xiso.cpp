@@ -7,7 +7,6 @@
 #include "atomic_output.h"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -16,8 +15,6 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
-#include <set>
-#include <sstream>
 #include <utility>
 #include <vector>
 

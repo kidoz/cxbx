@@ -80,28 +80,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if(bBatchRun && szLogFile == NULL)
     {
-        GetModuleFileName(NULL, szDefaultLogFile, 260);
-
-        sint32 spot = -1;
-        for(int v = 0; v < 260; v++)
+        constexpr char logName[] = "cxbx-run.log";
+        const DWORD length = GetModuleFileNameA(nullptr, szDefaultLogFile, sizeof(szDefaultLogFile));
+        const auto* separator = length && length < sizeof(szDefaultLogFile) ? std::strrchr(szDefaultLogFile, '\\') : nullptr;
+        const std::size_t prefix = separator ? separator + 1 - szDefaultLogFile : 0;
+        if(prefix + sizeof(logName) <= sizeof(szDefaultLogFile))
         {
-            if(szDefaultLogFile[v] == '\\')
-            {
-                spot = v;
-            }
-            else if(szDefaultLogFile[v] == '\0')
-            {
-                break;
-            }
-        }
-
-        if(spot != -1)
-        {
-            strcpy(&szDefaultLogFile[spot + 1], "cxbx-run.log");
+            std::memcpy(szDefaultLogFile + prefix, logName, sizeof(logName));
         }
         else
         {
-            strcpy(szDefaultLogFile, "cxbx-run.log");
+            std::memcpy(szDefaultLogFile, logName, sizeof(logName));
         }
 
         szLogFile = szDefaultLogFile;

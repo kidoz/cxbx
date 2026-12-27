@@ -29,7 +29,7 @@ void Store(std::uint8_t* dest, Word value, Word size = 4)
 
 Word ColorMask(Word rgba)
 {
-    return ((rgba & 1) ? 0xff0000u : 0u) | ((rgba & 2) ? 0xff00u : 0u) | ((rgba & 4) ? 0xffu : 0u) | ((rgba & 8) ? 0xff000000u : 0u);
+    return ((rgba & 1u) ? 0xff0000u : 0u) | ((rgba & 2u) ? 0xff00u : 0u) | ((rgba & 4u) ? 0xffu : 0u) | ((rgba & 8u) ? 0xff000000u : 0u);
 }
 
 struct Plane
@@ -46,7 +46,8 @@ Word Interpolate(Word a, Word b, float t)
     Word color = 0;
     for(unsigned shift = 0; shift < 32; shift += 8)
     {
-        const float x = (a >> shift) & 255, y = (b >> shift) & 255;
+        const auto x = static_cast<float>((a >> shift) & 255u);
+        const auto y = static_cast<float>((b >> shift) & 255u);
         color |= static_cast<Word>(x + (y - x) * t + 0.5f) << shift;
     }
     return color;
@@ -63,12 +64,12 @@ Word Combine(const PgraphCombinerState& state, Word diffuse, const std::array<Wo
     regs.texture2 = samples[2];
     regs.texture3 = samples[3];
     regs.r0 = samples[0] & 0xff000000u;
-    const auto count = std::min(state.control & 15, PgraphCombinerStageCount);
+    const auto count = std::min(state.control & 15u, PgraphCombinerStageCount);
     for(Word i = 0; i < count; ++i)
     {
         const auto& stage = state.stages[i];
-        regs.constant0 = state.stages[(state.control & 0x1000) ? i : 0].factor0;
-        regs.constant1 = state.stages[(state.control & 0x10000) ? i : 0].factor1;
+        regs.constant0 = state.stages[(state.control & 0x1000u) ? i : 0].factor0;
+        regs.constant1 = state.stages[(state.control & 0x10000u) ? i : 0].factor1;
         Word next = 0;
         for(int component = 0; component < 4; ++component)
         {
@@ -77,7 +78,7 @@ Word Combine(const PgraphCombinerState& state, Word diffuse, const std::array<Wo
             const auto input = [&](unsigned shift)
             {
                 constexpr int unused[3]{};
-                return detail::FinalCombinerInput((icw >> shift) & 255, component, regs, unused, unused);
+                return detail::FinalCombinerInput((icw >> shift) & 255u, component, regs, unused, unused);
             };
             const auto product = [](int a, int b)
             { return (a * b + (a * b < 0 ? -127 : 127)) / 255; };
@@ -116,12 +117,13 @@ struct Texture
             }
             return std::clamp(coord, 0, extent - 1);
         };
-        const auto u = wrap(x, width, address & 15), v = wrap(y, height, (address >> 8) & 15);
+        const auto u = wrap(x, static_cast<int>(width), address & 15u);
+        const auto v = wrap(y, static_cast<int>(height), (address >> 8u) & 15u);
         Word offset = v * pitch + u * layout.bytes;
         if(layout.swizzled)
         {
             Word index = 0, bit = 1;
-            for(Word mask = 1; mask < width || mask < height; mask <<= 1)
+            for(Word mask = 1; mask < width || mask < height; mask <<= 1u)
             {
                 if(mask < width)
                 {
@@ -129,7 +131,7 @@ struct Texture
                     {
                         index |= bit;
                     }
-                    bit <<= 1;
+                    bit <<= 1u;
                 }
                 if(mask < height)
                 {
@@ -137,7 +139,7 @@ struct Texture
                     {
                         index |= bit;
                     }
-                    bit <<= 1;
+                    bit <<= 1u;
                 }
             }
             offset = index * layout.bytes;
@@ -189,21 +191,21 @@ SoftwareRenderer::Target SoftwareRenderer::Bind() const
     for(unsigned i = 0; i < textures.stages.size(); ++i)
     {
         const auto& stage = textures.stages[i];
-        if(!(stage.control0 & 0x40000000))
+        if(!(stage.control0 & 0x40000000u))
         {
             continue;
         }
-        const auto layout = DecodeTexelLayout((stage.format >> 8) & 255);
-        const Word width = layout.swizzled ? 1u << ((stage.format >> 20) & 15) : stage.imageRect >> 16;
-        const Word height = layout.swizzled ? 1u << ((stage.format >> 24) & 15) : stage.imageRect & 65535;
-        const Word pitch = layout.swizzled || !(stage.control1 >> 16) ? width * layout.bytes : stage.control1 >> 16;
+        const auto layout = DecodeTexelLayout((stage.format >> 8u) & 255u);
+        const Word width = layout.swizzled ? 1u << ((stage.format >> 20u) & 15u) : stage.imageRect >> 16u;
+        const Word height = layout.swizzled ? 1u << ((stage.format >> 24u) & 15u) : stage.imageRect & 65535u;
+        const Word pitch = layout.swizzled || !(stage.control1 >> 16u) ? width * layout.bytes : stage.control1 >> 16u;
         const auto bytes = map(SelectPgraphTextureDmaHandle(textures, stage.format), stage.offset);
         if(!width || !height || width > 4096 || height > 4096 || !layout.bytes || layout.kind == 5 || pitch < width * layout.bytes ||
            std::uint64_t(pitch) * height > bytes.size())
         {
             continue;
         }
-        target.samplers[i] = { bytes, layout, width, height, pitch, stage.address, stage.control0, ((stage.filter >> 24) & 15) == 2 };
+        target.samplers[i] = { bytes, layout, width, height, pitch, stage.address, stage.control0, ((stage.filter >> 24u) & 15u) == 2 };
     }
     return target;
 }
@@ -217,11 +219,11 @@ void SoftwareRenderer::Clear(Word flags)
         {
             return;
         }
-        const auto right = std::min(plane.Width(), (surface.clearRectHorizontal >> 16) + 1);
-        const auto bottom = std::min(plane.Height(), (surface.clearRectVertical >> 16) + 1);
-        for(Word y = surface.clearRectVertical & 65535; y < bottom; ++y)
+        const auto right = std::min(plane.Width(), (surface.clearRectHorizontal >> 16u) + 1);
+        const auto bottom = std::min(plane.Height(), (surface.clearRectVertical >> 16u) + 1);
+        for(Word y = surface.clearRectVertical & 65535u; y < bottom; ++y)
         {
-            for(Word x = surface.clearRectHorizontal & 65535; x < right; ++x)
+            for(Word x = surface.clearRectHorizontal & 65535u; x < right; ++x)
             {
                 auto* pixel = plane.Pixel(x, y);
                 Store(pixel, (Load(pixel, plane.bpp) & ~mask) | (value & mask), plane.bpp);
@@ -229,9 +231,9 @@ void SoftwareRenderer::Clear(Word flags)
         }
     };
     // CLEAR_SURFACE has its own write enables, independent of fragment masks.
-    fill(target.color, surface.colorClearValue, ColorMask(flags >> 4));
+    fill(target.color, surface.colorClearValue, ColorMask(flags >> 4u));
     const Word zMask = target.depth.bpp == 4 ? 0xffffff00u : 0xffffu;
-    fill(target.depth, surface.zStencilClearValue, ((flags & 1) ? zMask : 0u) | ((flags & 2) && target.depth.bpp == 4 ? 255u : 0u));
+    fill(target.depth, surface.zStencilClearValue, ((flags & 1u) ? zMask : 0u) | ((flags & 2u) && target.depth.bpp == 4 ? 255u : 0u));
 }
 
 bool SoftwareRenderer::Fetch(Vertex& result, const PgraphVertexFetchPlan& plan, Word index, std::span<const std::uint8_t> inlined) const
@@ -271,7 +273,7 @@ bool SoftwareRenderer::Fetch(Vertex& result, const PgraphVertexFetchPlan& plan, 
         values[i] = DecodePgraphVertexAttribute(attribute, bytes);
         supplied |= 1u << i;
     }
-    if(!(supplied & 1))
+    if(!(supplied & 1u))
     {
         return false;
     }
@@ -299,7 +301,7 @@ bool SoftwareRenderer::Fetch(Vertex& result, const PgraphVertexFetchPlan& plan, 
         {
             const auto pack = [](float c) -> Word
             { return std::isfinite(c) ? static_cast<Word>(std::clamp(c, 0.0f, 1.0f) * 255 + 0.5f) : 0; };
-            result.color = pack(v.colors[3]) << 24 | pack(v.colors[0]) << 16 | pack(v.colors[1]) << 8 | pack(v.colors[2]);
+            result.color = pack(v.colors[3]) << 24u | pack(v.colors[0]) << 16u | pack(v.colors[1]) << 8u | pack(v.colors[2]);
         }
         for(unsigned i = 0; i < 4; ++i)
         {
@@ -456,7 +458,7 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
         const auto& tex = target.samplers[i];
         const auto fullExtent = [&](const Vertex& vertex)
         { return std::abs(vertex.uv[i][0]) >= tex.width || std::abs(vertex.uv[i][1]) >= tex.height; };
-        texelSpace[i] = !tex.layout.swizzled && (tex.address & 0xf0f) == 0x303 && tex.width > 1 && tex.height > 1 &&
+        texelSpace[i] = !tex.layout.swizzled && (tex.address & 0xf0fu) == 0x303 && tex.width > 1 && tex.height > 1 &&
                         (fullExtent(a) || fullExtent(b) || fullExtent(c));
     }
     const auto& color = target.color;
@@ -482,7 +484,7 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
                 src = 0;
                 for(unsigned shift = 0; shift < 32; shift += 8)
                 {
-                    const float component = u0 * ((a.color >> shift) & 255) + u1 * ((v.color >> shift) & 255) + u2 * ((w.color >> shift) & 255);
+                    const float component = u0 * static_cast<float>((a.color >> shift) & 255u) + u1 * static_cast<float>((v.color >> shift) & 255u) + u2 * static_cast<float>((w.color >> shift) & 255u);
                     src |= std::min(255u, static_cast<Word>(component + 0.5f)) << shift;
                 }
             }
@@ -516,16 +518,16 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
                     break;
                 }
                 samples[stage] = sample;
-                if(!(combiner.control & 15))
+                if(!(combiner.control & 15u))
                 {
                     src = ModulateArgb(src, sample);
                 }
             }
-            if(combiner.control & 15)
+            if(combiner.control & 15u)
             {
                 src = Combine(combiner, src, samples);
             }
-            if(killed || (render.alphaTest && !CompareFragment(render.alphaFunc, src >> 24, render.alphaRef & 255)))
+            if(killed || (render.alphaTest && !CompareFragment(render.alphaFunc, src >> 24u, render.alphaRef & 255u)))
             {
                 continue;
             }
@@ -534,8 +536,8 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
                 auto* pixel = depth.Pixel(x, y);
                 const auto old = Load(pixel, depth.bpp);
                 const bool packed = depth.bpp == 4;
-                const Word stencil = old & 255;
-                const Word mask = render.stencilFuncMask & 255;
+                const Word stencil = old & 255u;
+                const Word mask = render.stencilFuncMask & 255u;
                 const bool stencilPass =
                     !packed || !render.stencilTest || CompareFragment(render.stencilFunc, render.stencilRef & mask, stencil & mask);
                 const float z = u0 * a.z + u1 * v.z + u2 * w.z;
@@ -546,18 +548,18 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
                 const float maximum = packed ? 16777215.0f : 65535.0f;
                 const float scaled = transform.executionMode == 2 ? z : z * maximum;
                 const auto zValue = static_cast<Word>(std::clamp(scaled, 0.0f, maximum));
-                const bool depthPass = !render.depthTest || CompareFragment(render.depthFunc, zValue, packed ? old >> 8 : old);
+                const bool depthPass = !render.depthTest || CompareFragment(render.depthFunc, zValue, packed ? old >> 8u : old);
                 auto value = old;
                 if(packed && render.stencilTest)
                 {
                     const Word op = !stencilPass ? render.stencilOpFail : depthPass ? render.stencilOpZPass
                                                                                     : render.stencilOpZFail;
-                    const Word writeMask = render.stencilMask & 255;
+                    const Word writeMask = render.stencilMask & 255u;
                     value = (old & ~writeMask) | (ApplyStencilOp(op, stencil, render.stencilRef) & writeMask);
                 }
                 if(stencilPass && depthPass && render.depthTest && render.depthWrite)
                 {
-                    value = packed ? (zValue << 8) | (value & 255) : zValue;
+                    value = packed ? (zValue << 8u) | (value & 255u) : zValue;
                 }
                 Store(pixel, value, depth.bpp);
                 if(!stencilPass || !depthPass)

@@ -2,13 +2,13 @@
 #pragma once
 
 #include <cstdlib>
-#include <cstring>
 
 namespace cxbx::d3d8::vulkan
 {
 inline bool Enabled(const char* name)
 {
-    const char* value = std::getenv(name);
-    return value && *value == '1' && std::strlen(value) < 8;
+    char value[8]{};
+    std::size_t size = 0;
+    return getenv_s(&size, value, sizeof(value), name) == 0 && value[0] == '1';
 }
 } // namespace cxbx::d3d8::vulkan

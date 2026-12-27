@@ -34,8 +34,9 @@ bool EmuSuspendTraceEnabled()
 {
     static const bool enabled = []
     {
-        const auto* value = std::getenv("CXBX_SUSPEND_TRACE");
-        return value && value[0] == '1';
+        char value[32]{};
+        std::size_t length = 0;
+        return getenv_s(&length, value, sizeof(value), "CXBX_SUSPEND_TRACE") == 0 && value[0] == '1';
     }();
     return enabled;
 }

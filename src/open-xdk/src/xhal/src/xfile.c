@@ -365,8 +365,8 @@ HANDLE CreateFile(
     // overwritten (we know from Information), an error code is set even
     // though the function succeeds.  This is so the application can know
     // the difference.
-    if(((dwCreationDisposition == (u32)FILE_OVERWRITE_IF) && (IoStatusBlock.Information == (u32*)FILE_OVERWRITTEN)) ||
-       ((dwCreationDisposition == (u32)FILE_OPEN_IF) && (IoStatusBlock.Information == (u32*)FILE_OPENED)))
+    if(((dwCreationDisposition == (u32)FILE_OVERWRITE_IF) && (IoStatusBlock.Information == (ULONG_PTR)FILE_OVERWRITTEN)) ||
+       ((dwCreationDisposition == (u32)FILE_OPEN_IF) && (IoStatusBlock.Information == (ULONG_PTR)FILE_OPENED)))
         SetLastError((u32)ERROR_ALREADY_EXISTS);
     // If not an error and not the case above, clear the error
     else
@@ -510,8 +510,8 @@ int GetFileSizeEx(HANDLE hFile, PLARGE_INTEGER lpFileSize)
     // We use FileNetworkOpenInformation from NtQueryInformationFile to get
     // the file size.  This trick I got from Windows XP's implementation,
     // which seems to work on XBOX.
-    if(!NT_SUCCESS(Status = NtQueryInformationFile(hFile, &IoStatusBlock,
-                                                   &OpenInfo, sizeof(OpenInfo), FileNetworkOpenInformation)))
+    Status = NtQueryInformationFile(hFile, &IoStatusBlock, &OpenInfo, sizeof(OpenInfo), FileNetworkOpenInformation);
+    if(!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));
         return FALSE;

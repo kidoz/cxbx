@@ -33,7 +33,7 @@
 // ******************************************************************
 #include "core/error.h"
 
-#include <cstring>
+#include <cstdio>
 
 // ******************************************************************
 // * func : ClearError
@@ -57,11 +57,12 @@ bool Error::ClearError()
 // ******************************************************************
 void Error::SetError(const char* x_szError, bool x_bFatal)
 {
-    if(m_szError == 0)
+    if(!m_szError)
+    {
         m_szError = new char[256];
+    }
 
-    strncpy(m_szError, x_szError, 255);
-    m_szError[255] = '\0';
+    std::snprintf(m_szError, 256, "%s", x_szError);
 
     m_bFatal = x_bFatal;
 

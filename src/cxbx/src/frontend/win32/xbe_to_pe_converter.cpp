@@ -78,8 +78,6 @@ bool CheckedRoundUp32(uint32 Value, uint32 Alignment, uint32& Result)
 // ******************************************************************
 EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe()
 {
-    ConstructorInit();
-
     printf("EmuExe::EmuExe: Generating Exe file...\n");
 
     // Validate the parsed XBE image before any generated section arithmetic or
@@ -242,7 +240,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         {
             for(uint32 v = 0; v < XbeSectionCount; v++)
             {
-                printf("EmuExe::EmuExe: Generating Section Header 0x%.04X...", v);
+                printf("EmuExe::EmuExe: Generating Section Header 0x%.4lX...", v);
 
                 // ******************************************************************
                 // * generate xbe section name
@@ -351,7 +349,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         {
             uint32 i = m_Header.m_sections - 2;
 
-            printf("EmuExe::EmuExe: Generating Section Header 0x%.04X (.cxbximp)...", i);
+            printf("EmuExe::EmuExe: Generating Section Header 0x%.4lX (.cxbximp)...", i);
 
             memcpy(m_SectionHeader[i].m_name, ".cxbximp", 8);
 
@@ -424,7 +422,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         {
             uint32 i = m_Header.m_sections - 1;
 
-            printf("EmuExe::EmuExe: Generating Section Header 0x%.04X (.cxbxplg)...", i);
+            printf("EmuExe::EmuExe: Generating Section Header 0x%.4lX (.cxbxplg)...", i);
 
             memcpy(m_SectionHeader[i].m_name, ".cxbxplg", 8);
 
@@ -578,7 +576,6 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
                     SetError("Generated section table is too large.", true);
                     return;
                 }
-                dwSectionCursor = nextCursor;
             }
 
             // ******************************************************************
@@ -619,7 +616,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         // ******************************************************************
         for(uint32 v = 0; v < XbeSectionCount; v++)
         {
-            printf("EmuExe::EmuExe: Generating Section 0x%.04X...", v);
+            printf("EmuExe::EmuExe: Generating Section 0x%.4lX...", v);
 
             const uint32 SectionSize = m_SectionHeader[v].m_sizeof_raw;
             m_bzSection[v] = new(std::nothrow) uint08[SectionSize]();
@@ -653,7 +650,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
         {
             uint32 i = m_Header.m_sections - 2;
 
-            printf("EmuExe::EmuExe: Generating Section 0x%.04X (.cxbximp)...", i);
+            printf("EmuExe::EmuExe: Generating Section 0x%.4lX (.cxbximp)...", i);
 
             uint32 dwVirtAddr = m_SectionHeader[i].m_virtual_addr;
             uint32 dwRawSize = m_SectionHeader[i].m_sizeof_raw;
@@ -700,7 +697,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
             uint32 ep = x_Xbe->m_Header.dwEntryAddr;
             uint32 i = m_Header.m_sections - 1;
 
-            printf("EmuExe::EmuExe: Generating Section 0x%.04X (.cxbxplg)...", i);
+            printf("EmuExe::EmuExe: Generating Section 0x%.4lX (.cxbxplg)...", i);
 
             // ******************************************************************
             // * decode entry point
@@ -966,7 +963,7 @@ EmuExe::EmuExe(Xbe* x_Xbe, DebugMode x_debug_mode, char* x_debug_filename) : Exe
             const std::uint64_t section_end = section_start + virt_size;
             if(kt >= section_start && static_cast<std::uint64_t>(kt) < section_end)
             {
-                printf("EmuExe::EmuExe: Located Thunk Table in Section 0x%.04X (0x%.08X)...", v, kt);
+                printf("EmuExe::EmuExe: Located Thunk Table in Section 0x%.4lX (0x%.8lX)...", v, kt);
 
                 const std::uint64_t Offset = static_cast<std::uint64_t>(kt) - section_start;
                 const uint32 SectionRawSize = m_SectionHeader[v].m_sizeof_raw;

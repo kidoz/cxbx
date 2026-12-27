@@ -1,10 +1,9 @@
-#include "emulation_runtime.h"
+#include "core/environment.h"
 #include "interrupt_worker.h"
 #include "display_interrupt.h"
 #include "core/display_clock.h"
 #include "../runtime/runtime_options.h"
 
-#include <cstdlib>
 #include <thread>
 
 // ---------------------------------------------------------------------------
@@ -24,8 +23,8 @@ extern "C" int EmuNv2aVblankEnabled();
 
 bool EmuNativeVblankEnabled()
 {
-    const auto* value = std::getenv("CXBX_ENABLE_VBLANK");
-    return value && *value ? *value != '0' : cxbx::runtime::Current().profile.nativeVblank;
+    char value[32]{};
+    return cxbx::platform::ReadOption("CXBX_ENABLE_VBLANK", value) ? *value != '0' : cxbx::runtime::Current().profile.nativeVblank;
 }
 
 extern "C" void EmuD3DVerticalBlankTick();

@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 // ******************************************************************
@@ -42,9 +41,7 @@ namespace xboxkrnl
 #include <xboxkrnl/xboxkrnl.h>
 };
 
-#include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -888,9 +885,9 @@ HRESULT WINAPI XTL::EmuDirectSoundCreate(
     {
         printf("EmuDSound (0x%X): EmuDirectSoundCreate\n"
                "(\n"
-               "   pguidDeviceId             : 0x%.08X\n"
-               "   ppDirectSound             : 0x%.08X\n"
-               "   pUnknown                  : 0x%.08X\n"
+               "   pguidDeviceId             : 0x%p\n"
+               "   ppDirectSound             : 0x%p\n"
+               "   pUnknown                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pguidDeviceId, ppDirectSound, pUnknown);
     }
@@ -942,8 +939,8 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     {
         printf("EmuDSound (0x%X): EmuDirectSoundCreateBuffer\n"
                "(\n"
-               "   pdsbd                     : 0x%.08X\n"
-               "   ppBuffer                  : 0x%.08X\n"
+               "   pdsbd                     : 0x%p\n"
+               "   ppBuffer                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pdsbd, ppBuffer);
     }
@@ -983,7 +980,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         // flags are not among them by value: every Xbox voice takes volume,
         // pitch and mix bins, and the DSBCAPS_* constants do not line up
         // (Xbox CTRLVOLUME is host CTRLFREQUENCY).
-        const DWORD dwAcceptableMask = cxbx::dsound::kXbVoiceCtrl3D | 0x00000020 | 0x00000080 |
+        const DWORD dwAcceptableMask = cxbx::dsound::kXbVoiceCtrl3D | 0x00000020u | 0x00000080u |
                                        0x00000100 | cxbx::dsound::kXbBufferLocDefer |
                                        cxbx::audio::VoiceInternal3D | cxbx::audio::VoiceExternalData;
         const DWORD dwHostFlags = DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLPAN |
@@ -1002,7 +999,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
             static int s_UnsupportedFlagWarnings = 0;
             if(s_UnsupportedFlagWarnings++ < 16)
             {
-                printf("*Warning* use of unsupported pdsbd->dwFlags mask(s) (0x%.08X)\n",
+                printf("*Warning* use of unsupported pdsbd->dwFlags mask(s) (0x%.8lX)\n",
                        pdsbd->dwFlags & (~(dwAcceptableMask | cxbx::dsound::kXbVoiceMixin | cxbx::dsound::kXbBufferFxIn | cxbx::dsound::kXbBufferFxIn2)));
             }
         }
@@ -1136,8 +1133,8 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateStream(
     {
         printf("EmuDSound (0x%X): EmuDirectSoundCreateStream\n"
                "(\n"
-               "   pdssd                     : 0x%.08X\n"
-               "   ppStream                  : 0x%.08X\n"
+               "   pdssd                     : 0x%p\n"
+               "   ppStream                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pdssd, ppStream);
     }
@@ -1148,7 +1145,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateStream(
 #ifdef _DEBUG_TRACE
     if(pdssd != NULL && pdssd->lpwfxFormat != NULL)
     {
-        printf("EmuDSound: stream format tag=0x%.04X channels=%u rate=%u bits=%u packet_cap=%u result=0x%.08X\n",
+        printf("EmuDSound: stream format tag=0x%.04X channels=%u rate=%lu bits=%u packet_cap=%lu result=0x%.8lX\n",
                pdssd->lpwfxFormat->wFormatTag,
                pdssd->lpwfxFormat->nChannels,
                pdssd->lpwfxFormat->nSamplesPerSec,
@@ -1181,10 +1178,10 @@ HRESULT WINAPI XTL::EmuIDirectSound8_CreateStream(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_CreateStream\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pdssd                     : 0x%.08X\n"
-               "   ppStream                  : 0x%.08X\n"
-               "   pUnknown                  : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pdssd                     : 0x%p\n"
+               "   ppStream                  : 0x%p\n"
+               "   pUnknown                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pdssd, ppStream, pUnknown);
     }
@@ -1214,10 +1211,10 @@ HRESULT WINAPI XTL::EmuIDirectSound8_CreateBuffer(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_CreateBuffer\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pdssd                     : 0x%.08X\n"
-               "   ppBuffer                  : 0x%.08X\n"
-               "   pUnknown                  : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pdssd                     : 0x%p\n"
+               "   ppBuffer                  : 0x%p\n"
+               "   pUnknown                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pdssd, ppBuffer, pUnknown);
         EmuSwapFS(); // XBox FS
@@ -1241,8 +1238,8 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_SetVolume(X_CDirectSoundStream* pThis, L
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetVolume\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   lVolume                   : %d\n"
+               "   pThis                     : 0x%p\n"
+               "   lVolume                   : %ld\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, lVolume);
     }
@@ -1285,9 +1282,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetRolloffFactor(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetRolloffFactor\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fRolloffFactor            : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fRolloffFactor, dwApply);
     }
@@ -1314,7 +1311,7 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_AddRef(X_CDirectSoundStream* pThis)
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_AddRef\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1346,7 +1343,7 @@ ULONG WINAPI XTL::EmuCDirectSoundStream_Release(X_CDirectSoundStream* pThis)
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_Release\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1381,9 +1378,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Process(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_Process\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pInputBuffer              : 0x%.08X\n"
-               "   pOutputBuffer             : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pInputBuffer              : 0x%p\n"
+               "   pOutputBuffer             : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pInputBuffer, pOutputBuffer);
     }
@@ -1492,7 +1489,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Discontinuity(X_CDirectSoundStream* pT
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_Discontinuity\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1526,8 +1523,8 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Pause(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_Pause\n"
                "(\n"
-               "   pStream                   : 0x%.08X\n"
-               "   dwPause                   : 0x%.08X\n"
+               "   pStream                   : 0x%p\n"
+               "   dwPause                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pStream, dwPause);
     }
@@ -1589,7 +1586,7 @@ ULONG WINAPI XTL::EmuIDirectSound8_AddRef(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_AddRef\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1617,7 +1614,7 @@ ULONG WINAPI XTL::EmuIDirectSound8_Release(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_Release\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1655,7 +1652,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SynchPlayback(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_SynchPlayback\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -1715,8 +1712,8 @@ HRESULT WINAPI XTL::EmuIDirectSound8_GetOutputLevels(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_GetOutputLevels\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pOutputLevels             : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pOutputLevels             : 0x%p\n"
                "   fResetPeakValues          : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pOutputLevels, fResetPeakValues);
@@ -1753,11 +1750,11 @@ HRESULT WINAPI XTL::EmuIDirectSound8_DownloadEffectsImage(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_DownloadEffectsImage\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pvImageBuffer             : 0x%.08X\n"
-               "   dwImageSize               : 0x%.08X\n"
-               "   pImageLoc                 : 0x%.08X\n"
-               "   ppImageDesc               : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pvImageBuffer             : 0x%p\n"
+               "   dwImageSize               : 0x%.8lX\n"
+               "   pImageLoc                 : 0x%p\n"
+               "   ppImageDesc               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pvImageBuffer, dwImageSize, pImageLoc, ppImageDesc);
     }
@@ -1804,8 +1801,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetHeadroom(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetHeadroom\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwHeadroom                : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwHeadroom                : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwHeadroom);
     }
@@ -1849,10 +1846,10 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetConeAngles(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetConeAngles\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwInsideConeAngle         : 0x%.08X\n"
-               "   dwOutsideConeAngle        : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwInsideConeAngle         : 0x%.8lX\n"
+               "   dwOutsideConeAngle        : 0x%.8lX\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwInsideConeAngle, dwOutsideConeAngle, dwApply);
     }
@@ -1882,9 +1879,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetConeOutsideVolume(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetConeOutsideVolume\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   lConeOutsideVolume        : %d\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   lConeOutsideVolume        : %ld\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, lConeOutsideVolume, dwApply);
     }
@@ -1914,9 +1911,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetAllParameters(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetAllParameters\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pUnknown                  : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pUnknown                  : 0x%p\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pUnknown, dwApply);
     }
@@ -1946,9 +1943,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetMaxDistance(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetMaxDistance\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fMaxDistance              : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fMaxDistance, dwApply);
     }
@@ -1978,9 +1975,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetMinDistance(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetMinDistance\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fMinDistance              : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fMinDistance, dwApply);
     }
@@ -2012,11 +2009,11 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetVelocity(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetVelocity\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
     }
@@ -2048,11 +2045,11 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetConeOrientation(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetConeOrientation\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
     }
@@ -2084,11 +2081,11 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetPosition(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetPosition\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
     }
@@ -2117,8 +2114,8 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_SetFrequency(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundStream_SetFrequency\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwFrequency               : %d\n"
+               "   pThis                     : 0x%p\n"
+               "   dwFrequency               : %lu\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwFrequency);
     }
@@ -2162,9 +2159,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetI3DL2Source(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetI3DL2Source\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pds3db                    : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pds3db                    : 0x%p\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pds3db, dwApply);
     }
@@ -2199,14 +2196,14 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetOrientation(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetOrientation\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   xFront                    : %f\n"
                "   yFront                    : %f\n"
                "   zFront                    : %f\n"
                "   xTop                      : %f\n"
                "   yTop                      : %f\n"
                "   zTop                      : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, xFront, yFront, zFront, xTop, yTop, zTop, dwApply);
     }
@@ -2236,9 +2233,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDistanceFactor(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetDistanceFactor\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fDistanceFactor           : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fDistanceFactor, dwApply);
     }
@@ -2268,9 +2265,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetRolloffFactor(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetRolloffFactor\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fRolloffFactor            : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fRolloffFactor, dwApply);
     }
@@ -2300,9 +2297,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDopplerFactor(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetDopplerFactor\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   fDopplerFactor            : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, fDopplerFactor, dwApply);
     }
@@ -2332,9 +2329,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_CreateSoundBuffer(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_CreateSoundBuffer\n"
                "(\n"
-               "   pdsbd                     : 0x%.08X\n"
-               "   ppBuffer                  : 0x%.08X\n"
-               "   pUnkOuter                 : 0x%.08X\n"
+               "   pdsbd                     : 0x%p\n"
+               "   ppBuffer                  : 0x%p\n"
+               "   pUnkOuter                 : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pdsbd, ppBuffer, pUnkOuter);
         EmuSwapFS(); // XBox FS
@@ -2361,9 +2358,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_CreateSoundStream(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_CreateSoundStream\n"
                "(\n"
-               "   pdssd                     : 0x%.08X\n"
-               "   ppStream                  : 0x%.08X\n"
-               "   pUnkOuter                 : 0x%.08X\n"
+               "   pdssd                     : 0x%p\n"
+               "   ppStream                  : 0x%p\n"
+               "   pUnkOuter                 : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pdssd, ppStream, pUnkOuter);
         EmuSwapFS(); // XBox FS
@@ -2389,9 +2386,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetI3DL2Listener(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetI3DL2Listener\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pDummy                    : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pDummy                    : 0x%p\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pDummy, dwApply);
         EmuSwapFS(); // XBox FS
@@ -2419,9 +2416,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetMixBinHeadroom(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetMixBinHeadroom\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwMixBinMask              : 0x%.08X\n"
-               "   dwHeadroom                : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwMixBinMask              : 0x%.8lX\n"
+               "   dwHeadroom                : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwMixBinMask, dwHeadroom);
         EmuSwapFS(); // XBox FS
@@ -2451,11 +2448,11 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetPosition(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetPosition\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
         EmuSwapFS(); // XBox FS
@@ -2485,11 +2482,11 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetVelocity(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetVelocity\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
         EmuSwapFS(); // XBox FS
@@ -2517,9 +2514,9 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetAllParameters(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetAllParameters\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pTodo                     : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pTodo                     : 0x%p\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pTodo, dwApply);
         EmuSwapFS(); // XBox FS
@@ -2549,9 +2546,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetBufferData\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pvBufferData              : 0x%.08X\n"
-               "   dwBufferBytes             : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pvBufferData              : 0x%p\n"
+               "   dwBufferBytes             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pvBufferData, dwBufferBytes);
     }
@@ -2712,8 +2709,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetOutputBuffer(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetOutputBuffer\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pOutputBuffer             : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pOutputBuffer             : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pOutputBuffer);
     }
@@ -2854,8 +2851,8 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_Calculate3D(
     PVOID pListener, PVOID pBuffer)
 {
     const HostAudioScope hostScope;
-    cxbx::audio::Listener3D listener;
-    cxbx::audio::Source3D source;
+    cxbx::audio::Listener3D listener{};
+    cxbx::audio::Source3D source{};
     if(!EmuIsWritableMemoryRange(pListener, sizeof(listener)) ||
        (pBuffer != nullptr && !EmuIsWritableMemoryRange(pBuffer, sizeof(source))))
     {
@@ -2879,9 +2876,9 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
     PVOID pI3DL2Buffer, PVOID pVoiceData)
 {
     const HostAudioScope hostScope;
-    cxbx::audio::Listener3D listener;
-    cxbx::audio::Source3D source;
-    cxbx::audio::VoiceData3D result;
+    cxbx::audio::Listener3D listener{};
+    cxbx::audio::Source3D source{};
+    cxbx::audio::VoiceData3D result{};
     if(!EmuIsReadableMemoryRange(pListener, sizeof(listener)) || !EmuIsReadableMemoryRange(pBuffer, sizeof(source)) ||
        !EmuIsWritableMemoryRange(pVoiceData, sizeof(result)))
     {
@@ -2910,7 +2907,7 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
         DWORD changes;
         LONG direct, directHF, room;
     };
-    Levels levels;
+    Levels levels{};
     if(pI3DL2Listener != nullptr && pI3DL2Buffer != nullptr &&
        EmuIsReadableMemoryRange(pI3DL2Buffer, sizeof(levels)))
     {
@@ -2921,7 +2918,7 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
         {
             result.direct = direct;
             result.room = room;
-            result.changes |= 0x10;
+            result.changes |= 0x10u;
         }
     }
     std::memcpy(pVoiceData, &result, sizeof(result));
@@ -3089,8 +3086,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFormat(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetFormat\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pWaveFormat               : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pWaveFormat               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pWaveFormat);
     }
@@ -3155,9 +3152,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetPlayRegion\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwPlayStart               : 0x%.08X\n"
-               "   dwPlayLength              : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwPlayStart               : 0x%.8lX\n"
+               "   dwPlayLength              : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwPlayStart, dwPlayLength);
     }
@@ -3262,9 +3259,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetLoopRegion(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetLoopRegion\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwLoopStart               : 0x%.08X\n"
-               "   dwLoopLength              : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwLoopStart               : 0x%.8lX\n"
+               "   dwLoopLength              : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwLoopStart, dwLoopLength);
     }
@@ -3294,8 +3291,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetVolume(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetVolume\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   lVolume                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   lVolume                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, lVolume);
     }
@@ -3325,8 +3322,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetHeadroom(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetHeadroom\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwHeadroom                : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwHeadroom                : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwHeadroom);
     }
@@ -3365,8 +3362,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetCurrentPosition(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetCurrentPosition\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwNewPosition             : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwNewPosition             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwNewPosition);
     }
@@ -3421,9 +3418,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetCurrentPosition(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_GetCurrentPosition\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pdwCurrentPlayCursor      : 0x%.08X\n"
-               "   pdwCurrentWriteCursor     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pdwCurrentPlayCursor      : 0x%p\n"
+               "   pdwCurrentWriteCursor     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pdwCurrentPlayCursor, pdwCurrentWriteCursor);
     }
@@ -3590,10 +3587,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Play(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Play\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwReserved1               : 0x%.08X\n"
-               "   dwReserved2               : 0x%.08X\n"
-               "   dwFlags                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwReserved1               : 0x%.8lX\n"
+               "   dwReserved2               : 0x%.8lX\n"
+               "   dwFlags                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwReserved1, dwReserved2, dwFlags);
     }
@@ -3762,7 +3759,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Stop(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Stop\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -3807,9 +3804,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_StopEx(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_StopEx\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   rtTimeStamp               : 0x%.016I64X\n"
-               "   dwFlags                   : 0x%.08X\n"
+               "   dwFlags                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, rtTimeStamp, dwFlags);
     }
@@ -3867,10 +3864,10 @@ HRESULT WINAPI XTL::EmuXAudioDownloadEffectsImage(
     {
         printf("EmuDSound (0x%X): EmuXAudioDownloadEffectsImage\n"
                "(\n"
-               "   pszImageName              : 0x%.08X\n"
-               "   pImageLoc                 : 0x%.08X\n"
-               "   dwFlags                   : 0x%.08X\n"
-               "   ppImageDesc               : 0x%.08X\n"
+               "   pszImageName              : 0x%p\n"
+               "   pImageLoc                 : 0x%p\n"
+               "   dwFlags                   : 0x%.8lX\n"
+               "   ppImageDesc               : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pszImageName, pImageLoc, dwFlags, ppImageDesc);
     }
@@ -3934,7 +3931,7 @@ HRESULT WINAPI XTL::EmuCDirectSoundStream_Flush(X_CDirectSoundStream* pThis)
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuCDirectSoundStream_Flush(0x%.08X);\n", cxbx::trace::HostThreadId(), pThis);
+    printf("EmuDSound (0x%X): EmuCDirectSoundStream_Flush(0x%p);\n", cxbx::trace::HostThreadId(), pThis);
 #endif
 
     X_CDirectSoundStream* stream = ResolveStream(pThis);
@@ -3964,7 +3961,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_FlushEx(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_FlushEx(0x%.08X, 0x%.08X);\n", cxbx::trace::HostThreadId(), pThis, dwFlags);
+    printf("EmuDSound (0x%X): EmuIDirectSoundStream_FlushEx(0x%p, 0x%.8lX);\n", cxbx::trace::HostThreadId(), pThis, dwFlags);
 #endif
 
     X_CDirectSoundStream* stream = ResolveStream(pThis);
@@ -3993,7 +3990,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetEG(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetEG(0x%.08X, 0x%.08X);\n", cxbx::trace::HostThreadId(), pThis, pEnvelopeDesc);
+    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetEG(0x%p, 0x%p);\n", cxbx::trace::HostThreadId(), pThis, pEnvelopeDesc);
 #endif
 
     // Xbox-only DSP envelope generator; accept and ignore.
@@ -4013,7 +4010,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetMixBins(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetMixBins(0x%.08X, 0x%.08X);\n", cxbx::trace::HostThreadId(), pThis, pMixBins);
+    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetMixBins(0x%p, 0x%p);\n", cxbx::trace::HostThreadId(), pThis, pMixBins);
 #endif
 
     HRESULT hRet = DSERR_INVALIDPARAM;
@@ -4079,7 +4076,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetOutputBuffer(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetOutputBuffer(0x%.08X, 0x%.08X);\n", cxbx::trace::HostThreadId(), pThis, pOutputBuffer);
+    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetOutputBuffer(0x%p, 0x%p);\n", cxbx::trace::HostThreadId(), pThis, pOutputBuffer);
 #endif
 
     // The stream now plays into the mix-in buffer: through its mixbins, at
@@ -4117,7 +4114,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetFormat(0x%.08X, 0x%.08X);\n", cxbx::trace::HostThreadId(), pThis, pWaveFormat);
+    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetFormat(0x%p, 0x%p);\n", cxbx::trace::HostThreadId(), pThis, pWaveFormat);
 #endif
 
     HRESULT hRet = DSERR_INVALIDPARAM;
@@ -4169,10 +4166,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Lock\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwOffset                  : 0x%.08X\n"
-               "   dwBytes                   : 0x%.08X\n"
-               "   dwFlags                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwOffset                  : 0x%.8lX\n"
+               "   dwBytes                   : 0x%.8lX\n"
+               "   dwFlags                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwOffset, dwBytes, dwFlags);
     }
@@ -4329,9 +4326,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Unlock(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Unlock\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pvLock1                   : 0x%.08X\n"
-               "   dwLockSize1               : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pvLock1                   : 0x%p\n"
+               "   dwLockSize1               : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pvLock1, dwLockSize1);
     }
@@ -4366,8 +4363,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBins(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetMixBins\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pMixBins                  : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pMixBins                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pMixBins);
     }
@@ -4406,8 +4403,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetStatus(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_GetStatus\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pdwStatus                 : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pdwStatus                 : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pdwStatus);
     }
@@ -4448,7 +4445,7 @@ HRESULT WINAPI XTL::EmuCDirectSound_CommitDeferredSettings(
     {
         printf("EmuDSound (0x%X): EmuCDirectSound_CommitDeferredSettings\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -4477,8 +4474,8 @@ HRESULT WINAPI XTL::EmuIDirectSound8_GetCaps(
     {
         printf("EmuDSound (0x%X): EmuIDirectSound8_GetCaps\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pDSCaps                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pDSCaps                   : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pDSCaps);
     }
@@ -4517,7 +4514,7 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_Release\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis);
     }
@@ -4611,8 +4608,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetMixBinVolumes\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pMixBins                  : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pMixBins                  : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pMixBins);
     }
@@ -4650,8 +4647,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFrequency(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetFrequency\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwFrequency               : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwFrequency               : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwFrequency);
     }
@@ -4692,10 +4689,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetConeAngles(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetConeAngles\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwInsideConeAngle         : 0x%.08X\n"
-               "   dwOutsideConeAngle        : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwInsideConeAngle         : 0x%.8lX\n"
+               "   dwOutsideConeAngle        : 0x%.8lX\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwInsideConeAngle, dwOutsideConeAngle, dwApply);
     }
@@ -4725,9 +4722,9 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetI3DL2Source(
     {
         printf("EmuDSound (0x%X): EmuIDirectSoundBuffer8_SetI3DL2Source\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   pds3db                    : 0x%.08X\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   pds3db                    : 0x%p\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, pds3db, dwApply);
     }
@@ -4762,11 +4759,11 @@ HRESULT WINAPI XTL::EmuCDirectSoundBuffer_SetDeferred3dVector(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundBuffer_SetDeferred3dVector\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
                "   x                         : %f\n"
                "   y                         : %f\n"
                "   z                         : %f\n"
-               "   dwApply                   : 0x%.08X\n"
+               "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
     }
@@ -4798,9 +4795,9 @@ HRESULT WINAPI XTL::EmuCDirectSoundBuffer_SetDeferred3dParam(
     {
         printf("EmuDSound (0x%X): EmuCDirectSoundBuffer_SetDeferred3dParam\n"
                "(\n"
-               "   pThis                     : 0x%.08X\n"
-               "   dwArg1                    : 0x%.08X\n"
-               "   dwArg2                    : 0x%.08X\n"
+               "   pThis                     : 0x%p\n"
+               "   dwArg1                    : 0x%.8lX\n"
+               "   dwArg2                    : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, dwArg1, dwArg2);
     }

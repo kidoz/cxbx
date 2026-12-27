@@ -57,7 +57,7 @@ bool Open()
         const auto result = std::from_chars(frame, frame + size, lastFrame);
         if(result.ec == std::errc{} && result.ptr == frame + size && lastFrame && lastFrame <= 3600)
         {
-            file = std::fopen(path, "wbx");
+            fopen_s(&file, path, "wbx");
         }
     }
     if(!file)

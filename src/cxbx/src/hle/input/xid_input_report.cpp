@@ -3,11 +3,11 @@
 // endpoint (and to XID GET_REPORT), from the host gamepad backend or the
 // injected-state environment variables.
 #include "core/xid_input_report.h"
+#include "core/environment.h"
 
 #include "core/host_input.h"
 
 #include <chrono>
-#include <cstdlib>
 #include <mutex>
 
 #include <cstdio>
@@ -25,7 +25,7 @@ void BuildXidReport(const HostInput::GamepadState& state,
     report[0] = 0;
     report[1] = EmuXidInputReportSize;
     report[2] = static_cast<unsigned char>(state.buttons & 0xFFu);
-    report[3] = static_cast<unsigned char>((state.buttons >> 8) & 0xFFu);
+    report[3] = static_cast<unsigned char>(static_cast<unsigned>(state.buttons) >> 8u);
     for(std::size_t i = 0; i < state.analogButtons.size(); ++i)
     {
         report[4 + i] = state.analogButtons[i];
@@ -36,7 +36,7 @@ void BuildXidReport(const HostInput::GamepadState& state,
     {
         const std::uint16_t value = static_cast<std::uint16_t>(axes[i]);
         report[12 + i * 2] = static_cast<unsigned char>(value & 0xFFu);
-        report[13 + i * 2] = static_cast<unsigned char>(value >> 8);
+        report[13 + i * 2] = static_cast<unsigned char>(value >> 8u);
     }
 }
 
@@ -78,8 +78,8 @@ void SeedNeutralReportsLocked()
 
 Injection::Injection()
 {
-    const auto* sequenceText = std::getenv("CXBX_INPUT_STATE_SEQUENCE");
-    if(sequenceText && std::strlen(sequenceText) < 16384 &&
+    static char sequenceText[16384]{};
+    if(cxbx::platform::ReadOption("CXBX_INPUT_STATE_SEQUENCE", sequenceText) &&
        sequence.Parse(sequenceText))
     {
         mode = InjectionMode::Sequence;
@@ -90,8 +90,8 @@ Injection::Injection()
         return;
     }
 
-    const auto* stateText = std::getenv("CXBX_INPUT_STATE");
-    if(stateText && std::strlen(stateText) < 256 &&
+    char stateText[256]{};
+    if(cxbx::platform::ReadOption("CXBX_INPUT_STATE", stateText) &&
        HostInput::ParseInjectedGamepadState(stateText, state))
     {
         mode = InjectionMode::Static;

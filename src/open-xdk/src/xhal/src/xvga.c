@@ -50,7 +50,7 @@ u32 g_nPaper = 0x000000; //
 // **************************************************************************
 void vga_testpattern(int shift)
 {
-    int x, y, i;
+    int x, y;
     uint32* pix = (uint32*)g_ScreenBase;
 
     for(y = 0; y < 480; y++)
@@ -98,8 +98,8 @@ void vga_flip(void)
             size = size >> 1;
             while(i != size)
             {
-                u16 a = *pSource++;
-                *pScr++ = (a << 16) | a;
+                const u32 a = *pSource++;
+                *pScr++ = (a << 16u) | a;
                 i++;
             }
         }
@@ -180,7 +180,7 @@ void vga_init_mode(int Mode)
         _BackBuffer = _FrontBuffer;            // Single buffer
 
         // Get HW address for setting buffers
-        FrontBuffer = XBOX_SCREENRAM & 0xfffffff; // Get Physical address
+        FrontBuffer = XBOX_SCREENRAM & 0xfffffffu; // Get Physical address
         BackBuffer = FrontBuffer;                 // Single buffer
 
         g_ScreenWidth = 640;
@@ -349,7 +349,7 @@ void vga_vsync(void)
     while(1)
     {
         unsigned char a = *((volatile unsigned char*)(VBL));
-        if((a & 8) != 8)
+        if((a & 8u) != 8)
         {
             break;
         }
@@ -357,7 +357,7 @@ void vga_vsync(void)
     while(1)
     {
         unsigned char a = *((volatile unsigned char*)(VBL));
-        if((a & 8) != 0)
+        if((a & 8u) != 0)
         {
             break;
         }

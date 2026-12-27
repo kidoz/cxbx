@@ -28,7 +28,7 @@ bool Contains(std::uint32_t base, std::uint32_t size, std::uint32_t address, std
 template <class T>
 T Read(const GuestImage& image, std::uint32_t address)
 {
-    T result;
+    T result{};
     std::memcpy(&result, image.bytes.data() + (address - Base), sizeof(result));
     return result;
 }
@@ -97,7 +97,7 @@ GuestImage LoadGuestImage(const std::filesystem::path& file)
         ranges.emplace_back(address, address + size);
         for(auto counter : { section.dwHeadSharedRefCountAddr, section.dwTailSharedRefCountAddr })
         {
-            if(counter && ((counter & 1) || !Contains(Base, header.dwSizeofHeaders, counter, 2)))
+            if(counter && ((counter & 1u) || !Contains(Base, header.dwSizeofHeaders, counter, 2)))
             {
                 throw std::runtime_error("Invalid XBE section reference counter");
             }

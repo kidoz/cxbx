@@ -30,8 +30,7 @@ void blit(Bitmap* dest, Bitmap* src, int dx, int dy, int sx, int sy, int sw, int
 
     uint32 *s, *d;
 
-    int dstx = xstartd,
-        dsty = ystartd;
+    int dsty = ystartd;
 
     // if outside dest bail out
     if(xstartd < -width || ystartd < -height || xstartd >= dest->w || ystartd >= dest->h) return;

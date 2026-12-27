@@ -301,6 +301,10 @@ struct GuestFilePathTranslation
 // letter, leaving path components for the bounded translator above.
 [[nodiscard]] inline char GuestDriveLetter(const char* name) noexcept
 {
+    if(!name)
+    {
+        return 0;
+    }
     if(std::strncmp(name, "\\??\\", 4) == 0)
     {
         name += 4;

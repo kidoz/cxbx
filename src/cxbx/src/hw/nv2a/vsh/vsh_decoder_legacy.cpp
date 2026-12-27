@@ -40,7 +40,7 @@ XTL::VshInternal::CopyXboxFunction(const DWORD* xboxFunction)
         return function;
     }
 
-    const std::uint32_t encodedCount = versionToken >> 16;
+    const std::uint32_t encodedCount = versionToken >> 16u;
     const std::size_t instructionCount =
         encodedCount == 0 || encodedCount > MaxXboxInstructionCount
             ? MaxXboxInstructionCount
@@ -80,7 +80,7 @@ XTL::VshInternal::CopyXboxDeclaration(const DWORD* xboxDeclaration)
             break;
         }
 
-        const std::uint32_t tokenType = token >> 29;
+        const std::uint32_t tokenType = token >> 29u;
         if(tokenType >= 6)
         {
             break;
@@ -88,11 +88,11 @@ XTL::VshInternal::CopyXboxDeclaration(const DWORD* xboxDeclaration)
         std::size_t payloadCount = 0;
         if(tokenType == 4)
         {
-            payloadCount = static_cast<std::size_t>((token >> 25) & 0xFu) * 4;
+            payloadCount = static_cast<std::size_t>((token >> 25u) & 0xFu) * 4;
         }
         else if(tokenType == 5)
         {
-            payloadCount = (token >> 24) & 0x1Fu;
+            payloadCount = (token >> 24u) & 0x1Fu;
         }
         if(payloadCount > MaxDeclarationTokenCount - tokenIndex)
         {

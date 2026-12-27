@@ -10,7 +10,7 @@
 // *
 // ******************************************************************
 
-#include <stdlib.h>
+#include <xlibc/stdlib.h>
 
 // return the quotient AND the remainder
 div_t div(int number, int divisor)

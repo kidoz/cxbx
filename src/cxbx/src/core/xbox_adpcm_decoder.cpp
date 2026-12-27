@@ -1,7 +1,6 @@
 #include "core/xbox_adpcm_decoder.h"
 
 #include <array>
-#include <climits>
 #include <cstring>
 #include <limits>
 
@@ -130,8 +129,7 @@ struct DecoderState
 
 std::int16_t ReadInt16(const std::uint8_t* source) noexcept
 {
-    const std::uint16_t value = static_cast<std::uint16_t>(source[0]) |
-                                (static_cast<std::uint16_t>(source[1]) << 8);
+    const unsigned value = source[0] | (static_cast<unsigned>(source[1]) << 8u);
     return static_cast<std::int16_t>(value);
 }
 
@@ -152,20 +150,20 @@ bool ReadHeader(const std::uint8_t* source, DecoderState& state) noexcept
 std::int16_t DecodeNibble(DecoderState& state, std::uint8_t nibble) noexcept
 {
     const int step = kStepTable[state.StepIndex];
-    int difference = step >> 3;
-    if((nibble & 4) != 0)
+    int difference = step / 8;
+    if((nibble & 4u) != 0)
     {
         difference += step;
     }
-    if((nibble & 2) != 0)
+    if((nibble & 2u) != 0)
     {
-        difference += step >> 1;
+        difference += step / 2;
     }
-    if((nibble & 1) != 0)
+    if((nibble & 1u) != 0)
     {
-        difference += step >> 2;
+        difference += step / 4;
     }
-    if((nibble & 8) != 0)
+    if((nibble & 8u) != 0)
     {
         difference = -difference;
     }
@@ -180,7 +178,7 @@ std::int16_t DecodeNibble(DecoderState& state, std::uint8_t nibble) noexcept
         state.Predictor = INT16_MIN;
     }
 
-    state.StepIndex += kIndexAdjust[nibble & 0x0f];
+    state.StepIndex += kIndexAdjust[nibble & 0x0fu];
     if(state.StepIndex < 0)
     {
         state.StepIndex = 0;
@@ -208,7 +206,7 @@ bool DecodeMonoBlock(const std::uint8_t* source,
         ++sample)
     {
         const std::uint8_t packed = source[sample / 2];
-        const unsigned shift = (sample & 1) != 0 ? 4 : 0;
+        const unsigned shift = (sample & 1u) != 0 ? 4 : 0;
         WriteInt16(destination, DecodeNibble(state, packed >> shift));
     }
     return true;
@@ -234,7 +232,7 @@ bool DecodeStereoBlock(const std::uint8_t* source,
     {
         const std::size_t group = sample / 8;
         const std::size_t nibble = sample % 8;
-        const unsigned shift = static_cast<unsigned>((nibble & 1) * 4);
+        const unsigned shift = static_cast<unsigned>((nibble & 1u) * 4);
         const std::size_t byte = nibble / 2;
         const std::uint8_t* groupSource = source + group * 8;
         WriteInt16(destination, DecodeNibble(left, groupSource[byte] >> shift));

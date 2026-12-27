@@ -24,11 +24,12 @@ class AtomicOutput final
                 continue;
             }
 #ifdef _WIN32
-            stream_ = _wfopen(temporary_.c_str(), L"wbx");
+            const int error = _wfopen_s(&stream_, temporary_.c_str(), L"wbx");
 #else
             stream_ = std::fopen(temporary_.c_str(), "wbx");
+            const int error = stream_ ? 0 : errno;
 #endif
-            if(stream_ != nullptr || errno != EEXIST)
+            if(error != EEXIST)
             {
                 break;
             }

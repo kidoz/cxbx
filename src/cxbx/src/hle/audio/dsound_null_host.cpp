@@ -2,7 +2,6 @@
 #define _XBOXKRNL_LOCAL_
 
 #include "emulation_runtime.h"
-#include "fs_emulation.h"
 #include "guest_memory_range.h"
 #include "core/null_audio.h"
 

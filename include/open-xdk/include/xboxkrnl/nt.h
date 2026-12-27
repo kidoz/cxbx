@@ -290,6 +290,6 @@ XBSYSAPI VOID* NtWriteFileGather;
 // ******************************************************************
 // * NtYieldExecution
 // ******************************************************************
-XBSYSAPI EXPORTNUM(238) VOID NTAPI NtYieldExecution();
+XBSYSAPI EXPORTNUM(238) VOID NTAPI NtYieldExecution(void);
 
 #endif

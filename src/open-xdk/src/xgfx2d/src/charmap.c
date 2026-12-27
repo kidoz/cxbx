@@ -53,7 +53,7 @@ void charmap_set_flags(u32 flags)
 void charmap_render_character(s32 x, s32 y)
 {
     u32 nPaper, nInk;
-    u16 c;
+    u32 c;
     int i, i2, index, baseindex;
     u8* pData;
     int ScrMod, DataMod;
@@ -64,9 +64,9 @@ void charmap_render_character(s32 x, s32 y)
     c = pMap[(y * pCharMap->width) + x];
     baseindex = (y * FONT_HEIGHT * pCharMap->pixwidth) + (x * FONT_WIDTH); // 32bit modes only
 
-    nInk = CharMap_Attrib[(c >> 8) & 7];    // extract INK
-    nPaper = CharMap_Attrib[(c >> 11) & 7]; // extract PAPER
-    c &= 0xff;                              // mask off flags+ink+paper, Keep character only
+    nInk = CharMap_Attrib[(c >> 8u) & 7u];    // extract INK
+    nPaper = CharMap_Attrib[(c >> 11u) & 7u]; // extract PAPER
+    c &= 0xffu;                              // mask off flags+ink+paper, Keep character only
 
     // Workout character address inside FONT texture page
     c -= 32;
@@ -174,7 +174,7 @@ void charmap_clear(void)
 
     PCharMap pCharMap = g_pCharMap; // get current screen
     int size = pCharMap->width * pCharMap->height;
-    int data = pCharMap->attrib_char | MAP_TOUCHED;
+    const u16 data = pCharMap->attrib_char | MAP_TOUCHED;
     u16* pMap = pCharMap->pCharMap;
 
     while(size > 0)
@@ -245,8 +245,6 @@ void charmap_init(s32 baseX, s32 baseY, s32 width, s32 height)
 void charmap_display(void)
 {
     PCharMap pCharMap = g_pCharMap; // get current screen
-    int size = pCharMap->width * pCharMap->height;
-    int data = pCharMap->attrib_char | MAP_TOUCHED;
     u16* pMap = pCharMap->pCharMap;
     s32 xs, ys, y, x;
 
@@ -357,7 +355,7 @@ void charmap_newline(void)
 // ******************************************************************
 void charmap_outchar(char Ch)
 {
-    u16 attrib = (g_pCharMap->attrib_char & 0xff00) | MAP_TOUCHED; // get current ink and paper
+    u16 attrib = (g_pCharMap->attrib_char & 0xff00u) | MAP_TOUCHED; // get current ink and paper
 
     if((Ch == 0x0a) | (Ch == 0x0d))
     {
@@ -427,12 +425,16 @@ void charmap_printf(const char* format, ...)
 {
     PCharMap pCharMap = g_pCharMap; // get current screen
     va_list Params;
-    int ret;
     char* pStr;
 
     va_start(Params, format);
-    ret = vsnprintf(g_TempString, 0x4000, (char*)format, Params);
+    const int ret = vsnprintf(g_TempString, sizeof(g_TempString), (char*)format, Params);
     va_end(Params);
+    if(ret < 0)
+    {
+        return;
+    }
+    g_TempString[sizeof(g_TempString) - 1] = 0;
 
     pStr = &g_TempString[0];
     while(*pStr != 0x00)
@@ -480,7 +482,7 @@ void charmap_printat(s32 x, s32 y, char* pStr)
 // ******************************************************************
 void charmap_setink(u8 ink)
 {
-    g_pCharMap->attrib_char = (g_pCharMap->attrib_char & ~(7 << 8)) | ((ink & 7) << 8);
+    g_pCharMap->attrib_char = (g_pCharMap->attrib_char & ~(7u << 8u)) | ((ink & 7u) << 8u);
 }
 
 // ******************************************************************
@@ -492,7 +494,7 @@ void charmap_setink(u8 ink)
 // ******************************************************************
 void charmap_setpaper(u8 paper)
 {
-    g_pCharMap->attrib_char = (g_pCharMap->attrib_char & ~(7 << 11)) | ((paper & 7) << 11);
+    g_pCharMap->attrib_char = (g_pCharMap->attrib_char & ~(7u << 11u)) | ((paper & 7u) << 11u);
 }
 
 // ******************************************************************

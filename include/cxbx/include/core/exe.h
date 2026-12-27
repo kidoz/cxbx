@@ -60,7 +60,7 @@ class Exe : public Error
 // ******************************************************************
 // * DOSHeader
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct DOSHeader
     {
         uint16 m_magic;    // DOS .EXE magic number
@@ -83,13 +83,14 @@ class Exe : public Error
         uint16 m_res2[10]; // reserved words
         uint32 m_lfanew;   // file address of new .EXE header
     };
-#include "align_postfix_1.h"
+#pragma pack(pop)
+    static_assert(sizeof(DOSHeader) == 64);
     DOSHeader m_DOSHeader{};
 
 // ******************************************************************
 // * Header (PE)
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct Header
     {
         uint32 m_magic;                  // magic number [should be "PE\0\0"]
@@ -101,13 +102,14 @@ class Exe : public Error
         uint16 m_sizeof_optional_header; // size of optional header
         uint16 m_characteristics;        // characteristics
     };
-#include "align_postfix_1.h"
+#pragma pack(pop)
+    static_assert(sizeof(Header) == 24);
     Header m_Header{};
 
 // ******************************************************************
 // * OptionalHeader (PE)
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct OptionalHeader
     {
         uint16 m_magic;                     // magic number [should be 0x010B]
@@ -147,13 +149,14 @@ class Exe : public Error
             uint32 m_size;         // size
         } m_image_data_directory[0x10];
     };
-#include "align_postfix_1.h"
+#pragma pack(pop)
+    static_assert(sizeof(OptionalHeader) == 224);
     OptionalHeader m_OptionalHeader{};
 
 // ******************************************************************
 // * PE Section Header
 // ******************************************************************
-#include "align_prefix_1.h"
+#pragma pack(push, 1)
     struct SectionHeader
     {
         char m_name[8];            // name of section
@@ -166,25 +169,21 @@ class Exe : public Error
         uint16 m_relocations;      // number of relocations
         uint16 m_linenumbers;      // number of linenumbers
         uint32 m_characteristics;  // characteristics for this segment
-    }
-#include "align_postfix_1.h"
-        * m_SectionHeader;
+    };
+#pragma pack(pop)
+    static_assert(sizeof(SectionHeader) == 40);
+    SectionHeader* m_SectionHeader = nullptr;
 
     // ******************************************************************
     // * array of section data
     // ******************************************************************
-    uint08** m_bzSection;
+    uint08** m_bzSection = nullptr;
 
   protected:
     // ******************************************************************
     // * Protected Default Constructor
     // ******************************************************************
-    Exe() {};
-
-    // ******************************************************************
-    // * constructor initialization
-    // ******************************************************************
-    void ConstructorInit();
+    Exe() = default;
 
     // ******************************************************************
     // * return a modifiable pointer inside this structure that

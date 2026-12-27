@@ -26,7 +26,7 @@ DECLARE_BLITTER(normal_blit, none)
 DECLARE_BLITTER(sprite_blit, none)
 {
     for(; len; len--, s++, d++)
-        if((*s & 0xFF00FF) != 0xFF00FF) *d = *s;
+        if((*s & 0xFF00FFu) != 0xFF00FF) *d = *s;
 }
 
 // use for fonts and stuff
@@ -35,7 +35,9 @@ DECLARE_BLITTER(colorize_sprite_blit, color)
 {
 #ifndef __GNUC__
     if(len == 0)
+    {
         return;
+    }
     // clang-format off
 	__asm {
 		pushad
@@ -424,20 +426,20 @@ DECLARE_BLITTER(invert_blit, none)
 {
     for(; len; len--)
     {
-        int r1 = 255 - ((*s & 0xff0000) >> 16);
-        int g1 = 255 - ((*s & 0xff00) >> 8);
-        int b1 = 255 - (*s & 0xff);
-        int r2 = (*d & 0xff0000) >> 16;
-        int g2 = (*d & 0xff00) >> 8;
-        int b2 = *d & 0xff;
+        const unsigned r1 = 255 - ((*s & 0xff0000u) >> 16u);
+        const unsigned g1 = 255 - ((*s & 0xff00u) >> 8u);
+        const unsigned b1 = 255 - (*s & 0xffu);
+        const unsigned r2 = (*d & 0xff0000u) >> 16u;
+        const unsigned g2 = (*d & 0xff00u) >> 8u;
+        const unsigned b2 = *d & 0xffu;
 
-        int r3 = (r1 * r2 + (255 - r1) * (255 - r2)) >> 8;
+        const unsigned r3 = (r1 * r2 + (255 - r1) * (255 - r2)) >> 8u;
         // r3=(r1*r2+65025-255*r2-255*r1+r1*r2);
 
-        int g3 = (g1 * g2 + (255 - g1) * (255 - g2)) >> 8;
-        int b3 = (b1 * b2 + (255 - b1) * (255 - b2)) >> 8;
+        const unsigned g3 = (g1 * g2 + (255 - g1) * (255 - g2)) >> 8u;
+        const unsigned b3 = (b1 * b2 + (255 - b1) * (255 - b2)) >> 8u;
 
-        *d = (r3 << 16) | (g3 << 8) | b3;
+        *d = (r3 << 16u) | (g3 << 8u) | b3;
         s++;
         d++;
     }

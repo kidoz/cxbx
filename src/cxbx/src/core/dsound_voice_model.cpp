@@ -201,7 +201,7 @@ std::int32_t AmplitudeToVolume(float amplitude) noexcept
         return kVolumeMax;
     }
 
-    const float volume = 2000.0f * std::log10(static_cast<double>(amplitude));
+    const float volume = static_cast<float>(2000.0 * std::log10(static_cast<double>(amplitude)));
     return std::max(kVolumeMin, static_cast<std::int32_t>(volume));
 }
 
@@ -249,7 +249,7 @@ std::int32_t DistanceVolume(const Listener3D& listener, const Source3D& source,
     {
         return 0;
     }
-    if(distance >= high && (source.flags & 4) != 0)
+    if(distance >= high && (source.flags & 4u) != 0)
     {
         return kVolumeMin;
     }
@@ -288,7 +288,7 @@ void Calculate3D(Listener3D& listener, Source3D* source) noexcept
     const Vector3 forward = Unit(listener.front, { 0, 0, 1 });
     const Vector3 right = Unit(Cross(listener.up, forward), { 1, 0, 0 });
     Update(listener.right, right, listener.changes, 0x40);
-    listener.valid |= 0x40;
+    listener.valid |= 0x40u;
     if(source == nullptr || source->mode == 2)
     {
         return;
@@ -328,10 +328,11 @@ void CalculateVoiceData(const Listener3D& listener, const Source3D& source,
     const bool enabled = source.mode != 2;
     const float azimuth = enabled ? std::clamp(Finite(source.azimuth), -180.f, 180.f) : 0;
     const float elevation = enabled ? std::clamp(Finite(source.elevation), -90.f, 90.f) : 0;
-    const float span = static_cast<float>(source.outsideAngle) - source.insideAngle;
-    const float delta = 2 * Finite(source.coneAngle) - source.insideAngle;
+    const auto insideAngle = static_cast<float>(source.insideAngle);
+    const float span = static_cast<float>(source.outsideAngle) - insideAngle;
+    const float delta = 2 * Finite(source.coneAngle) - insideAngle;
     const float blend = span > 0 ? std::clamp(delta / span, 0.f, 1.f) : (delta > 0 ? 1.f : 0.f);
-    const auto cone = static_cast<std::int32_t>(blend * ClampVolume(source.outsideVolume));
+    const auto cone = static_cast<std::int32_t>(blend * static_cast<float>(ClampVolume(source.outsideVolume)));
 
     const double speed = static_cast<double>(Finite(source.radialSpeed)) *
                          Finite(source.distanceFactor) * Finite(listener.distanceFactor) *
@@ -342,8 +343,8 @@ void CalculateVoiceData(const Listener3D& listener, const Source3D& source,
     // The guest can request separate front/rear and center sends. The
     // stereo host folds these back down and uses the angles for panning.
     const float forward = std::cos(azimuth / kDegrees) * std::cos(elevation / kDegrees);
-    const float rear = enabled && (source.flags & 1) != 0 ? (1.f - forward) * 0.5f : 0.f;
-    const float center = enabled && (source.flags & 2) != 0 ? std::max(0.f, forward) : 0.f;
+    const float rear = enabled && (source.flags & 1u) != 0 ? (1.f - forward) * 0.5f : 0.f;
+    const float center = enabled && (source.flags & 2u) != 0 ? std::max(0.f, forward) : 0.f;
     Update(data.distance, enabled ? DistanceVolume(listener, source, curve) : 0, data.changes, 1);
     Update(data.cone, enabled ? cone : 0, data.changes, 2);
     Update(data.front, AmplitudeToVolume(std::sqrt(1.f - rear)), data.changes, 4);

@@ -59,7 +59,7 @@ extern SOOVPA<12> XLaunchNewImageA_1_0_5849;
 // ******************************************************************
 extern struct HLEData
 {
-    char* Library;
+    const char* Library;
 
     uint16 MajorVersion;
     uint16 MinorVersion;

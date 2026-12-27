@@ -25,9 +25,9 @@ bool WriteU32(std::FILE* file, std::uint32_t value) noexcept
 {
     const std::array<unsigned char, 4> bytes = {
         static_cast<unsigned char>(value),
-        static_cast<unsigned char>(value >> 8),
-        static_cast<unsigned char>(value >> 16),
-        static_cast<unsigned char>(value >> 24),
+        static_cast<unsigned char>(value >> 8u),
+        static_cast<unsigned char>(value >> 16u),
+        static_cast<unsigned char>(value >> 24u),
     };
     return WriteBytes(file, bytes.data(), bytes.size());
 }
@@ -35,7 +35,7 @@ bool WriteU32(std::FILE* file, std::uint32_t value) noexcept
 bool WriteU64(std::FILE* file, std::uint64_t value) noexcept
 {
     return WriteU32(file, static_cast<std::uint32_t>(value)) &&
-           WriteU32(file, static_cast<std::uint32_t>(value >> 32));
+           WriteU32(file, static_cast<std::uint32_t>(value >> 32u));
 }
 
 } // namespace
@@ -50,7 +50,7 @@ std::uint32_t CaptureCrc32(const void* data, std::size_t size) noexcept
         for(unsigned bit = 0; bit < 8; ++bit)
         {
             const std::uint32_t mask = 0u - (crc & 1u);
-            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+            crc = (crc >> 1u) ^ (0xEDB88320u & mask);
         }
     }
     return ~crc;

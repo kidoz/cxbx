@@ -89,7 +89,7 @@ bool Register(X_D3DVertexShader* shader, bool cpuFallback,
 
         metadata.enabled = true;
         metadata.hash = VshDiagnostics::HashXboxFunction(xboxFunction);
-        const std::uint32_t encodedCount = (xboxFunction[0] >> 16) & 0xFFFFu;
+        const std::uint32_t encodedCount = (xboxFunction[0] >> 16u) & 0xFFFFu;
         metadata.instructionCount =
             encodedCount == 0 || encodedCount > CpuFallbackMetadata::maxInstructions
                 ? (xboxFunction.size() - 1) / 4

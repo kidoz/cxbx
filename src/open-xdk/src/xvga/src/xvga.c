@@ -65,11 +65,11 @@ void xvga_setmode(xvga_mode mode)
 void xvga_wait_vblank()
 {
     // wait until we are not vblank
-    while(CRTC_READ(VERTICAL_BLANK) & 0x08)
+    while(CRTC_READ(VERTICAL_BLANK) & 0x08u)
         ;
 
     // wait until we are in vblank
-    while(!(CRTC_READ(VERTICAL_BLANK) & 0x08))
+    while(!(CRTC_READ(VERTICAL_BLANK) & 0x08u))
         ;
 }
 
@@ -79,11 +79,11 @@ void xvga_wait_vblank()
 void xvga_wait_vblank_end()
 {
     // wait until we are in vblank
-    while(CRTC_READ(VERTICAL_BLANK) ^ 0x08)
+    while(CRTC_READ(VERTICAL_BLANK) ^ 0x08u)
         ;
 
     // wait until we are not vblank
-    while(CRTC_READ(VERTICAL_BLANK) & 0x08)
+    while(CRTC_READ(VERTICAL_BLANK) & 0x08u)
         ;
 }
 
@@ -96,7 +96,7 @@ void init_unchained(void)
 
     CRTC_WRITE(CRTC_REG_INDEX, 0x11);
 
-    x = CRTC_READ(CRTC_REG_DATA) & 0x7F;
+    x = CRTC_READ(CRTC_REG_DATA) & 0x7Fu;
 
     CRTC_WRITE(CRTC_REG_INDEX, 0x11);
 

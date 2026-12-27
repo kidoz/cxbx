@@ -4,7 +4,6 @@ namespace xboxkrnl
 #include <xboxkrnl/xboxkrnl.h>
 }
 
-#include "emulation_runtime.h"
 #include "win32/native_thread.h"
 #include "win32/native_sync.h"
 #include "fs_emulation.h"

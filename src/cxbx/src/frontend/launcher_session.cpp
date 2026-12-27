@@ -59,14 +59,14 @@ void configure_log_file(const char* szLogFile)
 
     SetEnvironmentVariable("CXBX_LOG_FILE", szLogFile);
 
-    FILE* out = freopen(szLogFile, "a", stdout);
-    if(out != NULL)
+    FILE* out = nullptr;
+    if(freopen_s(&out, szLogFile, "a", stdout) == 0)
     {
         setvbuf(out, NULL, _IONBF, 0);
     }
 
-    FILE* err = freopen(szLogFile, "a", stderr);
-    if(err != NULL)
+    FILE* err = nullptr;
+    if(freopen_s(&err, szLogFile, "a", stderr) == 0)
     {
         setvbuf(err, NULL, _IONBF, 0);
     }
@@ -124,7 +124,7 @@ launcher_session::launcher_session() : state_(std::make_unique<impl>())
         ReadPreferences(file, preferences);
         return;
     }
-    if(const auto* custom = std::getenv("CXBX_CONFIG_DIR"); error || (custom && *custom))
+    if(error || GetEnvironmentVariableA("CXBX_CONFIG_DIR", nullptr, 0) > 1)
     {
         return;
     }
@@ -375,8 +375,8 @@ void launcher_session::dump(const std::string& path)
     {
         throw std::runtime_error("Open an XBE first.");
     }
-    FILE* file = path.empty() ? stdout : fopen(absolute_path(path).c_str(), "w");
-    if(!file)
+    FILE* file = stdout;
+    if(!path.empty() && fopen_s(&file, absolute_path(path).c_str(), "w") != 0)
     {
         throw std::runtime_error("Could not open information file.");
     }
@@ -400,11 +400,12 @@ void launcher_session::logo_file(const std::string& path, bool importing)
     }
     auto full = absolute_path(path);
     using file_ptr = std::unique_ptr<FILE, decltype(&fclose)>;
-    file_ptr file(fopen(full.c_str(), importing ? "rb" : "wb"), fclose);
-    if(!file)
+    FILE* stream = nullptr;
+    if(fopen_s(&stream, full.c_str(), importing ? "rb" : "wb") != 0)
     {
         throw std::runtime_error("Could not open bitmap file.");
     }
+    file_ptr file(stream, fclose);
     BITMAPFILEHEADER header{};
     BITMAPINFOHEADER info{};
     std::array<unsigned char, 5100> pixels{};

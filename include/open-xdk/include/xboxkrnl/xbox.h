@@ -15,7 +15,7 @@
 // ******************************************************************
 // * AvGetSavedDataAddress
 // ******************************************************************
-XBSYSAPI EXPORTNUM(1) PVOID NTAPI AvGetSavedDataAddress();
+XBSYSAPI EXPORTNUM(1) PVOID NTAPI AvGetSavedDataAddress(void);
 
 // ******************************************************************
 // * AvSendTVEncoderOption

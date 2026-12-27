@@ -25,7 +25,7 @@ void xohci_init()
     // * verify revision (BCD representation of the lowest 8 bits)
     // ******************************************************************
     {
-        uint32 revision = READ_REGISTER_ULONG(&g_xohci_regs->hc_revision) & 0x000000FF;
+        uint32 revision = READ_REGISTER_ULONG(&g_xohci_regs->hc_revision) & 0x000000FFu;
 
         if(revision != 0x10)
             HalReturnToFirmware(ReturnFirmwareReboot); // TODO: Fatal Error
@@ -140,7 +140,7 @@ void xohci_init()
             WRITE_REGISTER_ULONG(&g_xohci_regs->hc_periodic_start, (fminterval * 9) / 10);
 
             // make sure fminterval is set correctly (from usb_ohci.c linux 2.4.19)
-            fminterval |= ((((fminterval - 210) * 6) / 7) << 16);
+            fminterval |= ((((fminterval - 210) * 6) / 7) << 16u);
             WRITE_REGISTER_ULONG(&g_xohci_regs->hc_fm_interval, fminterval);
 
             // this is not really necessary, because this value is probably already correct?
@@ -168,7 +168,7 @@ void xohci_init()
 
             vga_print(50, 50, buffer);
 
-            sprintf(buffer, "Current Done Head : %.08X", READ_REGISTER_ULONG(&g_xohci.m_hcca->done_head));
+            sprintf(buffer, "Current Done Head : %.8lX", READ_REGISTER_ULONG(&g_xohci.m_hcca->done_head));
 
             vga_print(50, 80, buffer);
 
@@ -188,7 +188,7 @@ void xohci_init()
 
             vga_print(50, 50, buffer);
 
-            sprintf(buffer, "Current Done Head : %.08X", READ_REGISTER_ULONG(&g_xohci.m_hcca->done_head));
+            sprintf(buffer, "Current Done Head : %.8lX", READ_REGISTER_ULONG(&g_xohci.m_hcca->done_head));
 
             vga_print(50, 80, buffer);
 

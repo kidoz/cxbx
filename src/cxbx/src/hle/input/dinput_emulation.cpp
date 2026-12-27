@@ -31,11 +31,9 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #include "core/host_input.h"
-#include "emulation_runtime.h"
 #include "xbox_controller.h"
 #include "emulation_window_access.h"
 #include "host_input_lifecycle.h"

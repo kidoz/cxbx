@@ -3,10 +3,12 @@ namespace xboxkrnl
 {
 #include <xboxkrnl/xboxkrnl.h>
 }
+#ifdef _DEBUG_TRACE
 #include "core/trace.h"
+#include <cstdio>
+#endif
 #include <map>
 #include <mutex>
-#include <cstdio>
 
 #include "guest_completion.h"
 #include "win32/native_status.h"
@@ -164,9 +166,9 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
     {
         printf("EmuKrnl (0x%X): NtUserIoApcDispatcher\n"
                "(\n"
-               "   ApcContext           : 0x%.08X\n"
-               "   IoStatusBlock        : 0x%.08X\n"
-               "   Reserved             : 0x%.08X\n"
+               "   ApcContext           : 0x%p\n"
+               "   IoStatusBlock        : 0x%p\n"
+               "   Reserved             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), ApcContext, IoStatusBlock, Reserved);
     }

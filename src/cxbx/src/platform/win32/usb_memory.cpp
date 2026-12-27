@@ -36,7 +36,7 @@ std::uint32_t EmuUsb0HostFromPhysical(std::uint32_t Physical)
     ULONG Address = Physical;
     if((Address & 0xF8000000) == 0x80000000)
     {
-        Address &= 0x07FFFFFF;
+        Address &= 0x07FFFFFFu;
     }
 
     if(Address == 0)

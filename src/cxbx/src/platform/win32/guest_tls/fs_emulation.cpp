@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 // ******************************************************************
@@ -304,8 +303,8 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
             // here as a small span (NFS Underground exhausted a ~124 KiB
             // guest-thread stack inside a host-side VirtualQuery).
             NT_TIB* Tib = (NT_TIB*)NtCurrentTeb();
-            printf("EmuFS (0x%X): pre-committed 0x%X stack bytes for guest code "
-                   "(base=%p limit=%p reserve=0x%X)\n",
+            printf("EmuFS (0x%lX): pre-committed 0x%lX stack bytes for guest code "
+                   "(base=%p limit=%p reserve=0x%lX)\n",
                    (uint32)GetCurrentThreadId(), (uint32)Precommitted,
                    Tib->StackBase, Tib->StackLimit,
                    (uint32)((BYTE*)Tib->StackBase -
@@ -329,7 +328,7 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
     {
         EmuCleanup("TLS data is missing for non-empty TLS range");
     }
-    printf("EmuFS (0x%X): GenerateFS pTLS=0x%.08X pTLSData=0x%.08X copy=0x%.08X zero=0x%.08X\n",
+    printf("EmuFS (0x%lX): GenerateFS pTLS=0x%.8lX pTLSData=0x%.8lX copy=0x%.08X zero=0x%.08X\n",
            (uint32)GetCurrentThreadId(), (uint32)pTLS, (uint32)pTLSData, copy, zero);
 
     // Native XBE templates take precedence over a worker's requested size.
@@ -377,7 +376,7 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
     owner.installed = true;
     if(!owner.selector)
     {
-        printf("EmuFS (0x%X): LDT unavailable; running without Xbox FS selector.\n", (uint32)GetCurrentThreadId());
+        printf("EmuFS (0x%lX): LDT unavailable; running without Xbox FS selector.\n", (uint32)GetCurrentThreadId());
         roles.host = ReadSlots();
         roles.guest = { base, reinterpret_cast<std::uint32_t>(pcr.Prcb),
                         roles.host.irqlOrThreadId & 0xffffff00u,

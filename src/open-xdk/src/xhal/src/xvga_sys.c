@@ -15,7 +15,6 @@
 #include <open-xdk/openxdk.h>
 
 #include "xhal/xvga_def.h"
-#include "xhal/xnvidia.h"
 
 // These will get binned soon
 Register Mode320x240[] = {
@@ -120,7 +119,7 @@ void readyVgaRegs(void)
 {
     u8 v;
     outportb(0x3d4, 0x11);
-    v = inportb(0x3d5) & 0x7f;
+    v = inportb(0x3d5) & 0x7fu;
     outportb(0x3d4, 0x11);
     outportb(0x3d5, (u8)v);
 }
@@ -138,7 +137,7 @@ void outReg(Register r)
 
         case ATTRCON_ADDR:
             inportb(STATUS_ADDR); // reset read/write flip-flop
-            outportb(ATTRCON_ADDR, (u8)(r.index | 0x20));
+            outportb(ATTRCON_ADDR, (u8)(r.index | 0x20u));
             // ensure VGA output is enabled
             outportb(ATTRCON_ADDR, r.value);
             break;

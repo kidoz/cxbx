@@ -36,12 +36,8 @@
 // ******************************************************************
 // * Constructor
 // ******************************************************************
-Mutex::Mutex()
+Mutex::Mutex() : m_MutexLock(0), m_OwnerProcess(0), m_OwnerThread(0), m_LockCount(0)
 {
-    InterlockedExchange(&m_MutexLock, 0);
-    InterlockedExchange(&m_OwnerProcess, 0);
-    InterlockedExchange(&m_OwnerThread, 0);
-    InterlockedExchange(&m_LockCount, 0);
 }
 
 // ******************************************************************

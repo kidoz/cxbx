@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 // ******************************************************************
@@ -119,7 +118,6 @@ using cxbx::trace::SyncStage;
 #include "system_memory_reservation.h"
 #include "image_alias.h"
 #include "shared_runtime_state.h"
-#include "core/detached_thread.h"
 #include "framebuffer_dump.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
@@ -234,10 +232,12 @@ static ULONG g_EmuPhyInitialized = 0;
 static ULONG g_EmuPhyLinkState = 0;
 static ULONG g_EmuFscCachePages = 0;
 
+static constexpr NTSTATUS EmuStatusNotImplemented = static_cast<NTSTATUS>(0xC0000002u);
+static constexpr NTSTATUS EmuStatusNoMemory = static_cast<NTSTATUS>(0xC0000017u);
+static constexpr NTSTATUS EmuStatusObjectNameNotFound = static_cast<NTSTATUS>(STATUS_OBJECT_NAME_NOT_FOUND);
 static const NTSTATUS EmuStatusInvalidParameter = (NTSTATUS)0xC000000D;
 static const NTSTATUS EmuStatusInvalidDeviceRequest = (NTSTATUS)0xC0000010;
 static const NTSTATUS EmuStatusObjectPathNotFound = (NTSTATUS)0xC000003A;
-static const NTSTATUS EmuStatusObjectTypeMismatch = (NTSTATUS)0xC0000024;
 static const NTSTATUS EmuStatusSuspendCountExceeded = (NTSTATUS)0xC000004A;
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
@@ -370,14 +370,12 @@ static bool EmuCopyAnsiToWide(const char* Source, wchar_t* Destination, SIZE_T C
         return false;
     }
 
-    const SIZE_T Converted = mbstowcs(Destination, Source, Capacity);
-    if(Converted == (SIZE_T)-1 || Converted >= Capacity)
+    if(mbstowcs_s(nullptr, Destination, Capacity, Source, Capacity - 1) != 0)
     {
         Destination[0] = L'\0';
         return false;
     }
 
-    Destination[Converted] = L'\0';
     return true;
 }
 
@@ -435,7 +433,7 @@ extern "C" NTSTATUS NTAPI EmuRtlAppendStringToString(xboxkrnl::PSTRING Destinati
         return STATUS_SUCCESS;
 
     if((ULONG)Destination->Length + Source->Length > Destination->MaximumLength)
-        return 0xC0000023;
+        return EmuStatusBufferTooSmall;
 
     if(Source->Length != 0)
         memcpy(Destination->Buffer + Destination->Length, Source->Buffer, Source->Length);
@@ -450,7 +448,7 @@ extern "C" NTSTATUS NTAPI EmuRtlAppendUnicodeStringToString(xboxkrnl::PUNICODE_S
         return STATUS_SUCCESS;
 
     if((ULONG)Destination->Length + Source->Length > Destination->MaximumLength)
-        return 0xC0000023;
+        return EmuStatusBufferTooSmall;
 
     if(Source->Length != 0)
         memcpy((BYTE*)Destination->Buffer + Destination->Length, Source->Buffer, Source->Length);
@@ -479,13 +477,11 @@ extern "C" NTSTATUS NTAPI EmuRtlAppendUnicodeToString(xboxkrnl::PUNICODE_STRING 
 
 extern "C" NTSTATUS NTAPI EmuRtlCharToInteger(const char* String, ULONG Base, PULONG Value)
 {
-    const NTSTATUS StatusInvalidParameter = 0xC000000D;
-
     if(Base != 0 && Base != 2 && Base != 8 && Base != 10 && Base != 16)
-        return StatusInvalidParameter;
+        return EmuStatusInvalidParameter;
 
     if(String == NULL || Value == NULL)
-        return StatusInvalidParameter;
+        return EmuStatusInvalidParameter;
 
     while(*String == ' ' || *String == '\t')
         String++;
@@ -858,14 +854,26 @@ extern "C" LONG NTAPI EmuRtlVsnprintf(PCHAR Buffer, SIZE_T Count, const char* Fo
 
 extern "C" LONG NTAPI EmuRtlVsprintf(PCHAR Buffer, const char* Format, va_list Args)
 {
-    if(Buffer == NULL || Format == NULL)
+    if(!Buffer || !Format)
+    {
         return -1;
+    }
 
-    int Written = vsprintf(Buffer, Format, Args);
-    return (Written < 0) ? -1 : (LONG)Written;
+    // The guest vsprintf export has no count. Bound it by the contiguous
+    // writable mapping, including adjacent writable regions.
+    const auto address = reinterpret_cast<std::uintptr_t>(Buffer);
+    const auto capacity = cxbx::kernel::MappedPrefix(address, UINTPTR_MAX - address,
+                                                     cxbx::kernel::MemoryAccess::Write,
+                                                     cxbx::kernel::host::QueryRegion);
+    if(!capacity)
+    {
+        return -1;
+    }
+    const int written = std::vsnprintf(Buffer, capacity, Format, Args);
+    return written >= 0 && static_cast<std::size_t>(written) < capacity ? written : -1;
 }
 
-extern "C" LONG NTAPI EmuRtlSnprintf(PCHAR Buffer, SIZE_T Count, const char* Format, ...)
+extern "C" LONG __cdecl EmuRtlSnprintf(PCHAR Buffer, SIZE_T Count, const char* Format, ...)
 {
     va_list Args;
     va_start(Args, Format);
@@ -874,7 +882,7 @@ extern "C" LONG NTAPI EmuRtlSnprintf(PCHAR Buffer, SIZE_T Count, const char* For
     return Written;
 }
 
-extern "C" LONG NTAPI EmuRtlSprintf(PCHAR Buffer, const char* Format, ...)
+extern "C" LONG __cdecl EmuRtlSprintf(PCHAR Buffer, const char* Format, ...)
 {
     va_list Args;
     va_start(Args, Format);
@@ -926,7 +934,7 @@ extern "C" NTSTATUS NTAPI EmuRtlIntegerToChar(ULONG Value, ULONG Base, ULONG Len
 
     const ULONG RequiredLength = (ULONG)strlen(Buffer);
     if(Length != 0 && RequiredLength > Length)
-        return 0xC0000023;
+        return EmuStatusBufferTooSmall;
 
     memcpy(String, Buffer, RequiredLength);
     if(Length == 0 || RequiredLength < Length)
@@ -947,7 +955,7 @@ extern "C" NTSTATUS NTAPI EmuRtlIntegerToUnicodeString(ULONG Value, ULONG Base, 
 
     const ULONG RequiredLength = (ULONG)strlen(Buffer) * sizeof(USHORT);
     if(RequiredLength > String->MaximumLength)
-        return 0xC0000023;
+        return EmuStatusBufferTooSmall;
 
     if(RequiredLength != 0 && String->Buffer == NULL)
         return EmuStatusInvalidParameter;
@@ -1119,17 +1127,17 @@ extern "C" VOID NTAPI EmuRtlUpperString(xboxkrnl::PSTRING DestinationString, con
 static ULONG EmuReadLittleEndianUlong(const UCHAR* Buffer)
 {
     return (ULONG)Buffer[0] |
-           ((ULONG)Buffer[1] << 8) |
-           ((ULONG)Buffer[2] << 16) |
-           ((ULONG)Buffer[3] << 24);
+           ((ULONG)Buffer[1] << 8u) |
+           ((ULONG)Buffer[2] << 16u) |
+           ((ULONG)Buffer[3] << 24u);
 }
 
 static void EmuStoreLittleEndianUlong(UCHAR* Buffer, ULONG Value)
 {
     Buffer[0] = (UCHAR)Value;
-    Buffer[1] = (UCHAR)(Value >> 8);
-    Buffer[2] = (UCHAR)(Value >> 16);
-    Buffer[3] = (UCHAR)(Value >> 24);
+    Buffer[1] = (UCHAR)(Value >> 8u);
+    Buffer[2] = (UCHAR)(Value >> 16u);
+    Buffer[3] = (UCHAR)(Value >> 24u);
 }
 
 using cxbx::kernel::sha::EmuSha1Context;
@@ -1290,8 +1298,8 @@ extern "C" VOID NTAPI EmuXcHMAC(
     UCHAR OuterPad[64];
     for(ULONG i = 0; i < sizeof(KeyBlock); i++)
     {
-        InnerPad[i] = (UCHAR)(KeyBlock[i] ^ 0x36);
-        OuterPad[i] = (UCHAR)(KeyBlock[i] ^ 0x5C);
+        InnerPad[i] = (UCHAR)(KeyBlock[i] ^ 0x36u);
+        OuterPad[i] = (UCHAR)(KeyBlock[i] ^ 0x5Cu);
     }
 
     UCHAR InnerDigest[20];
@@ -1377,7 +1385,7 @@ static void EmuAddModBignum(std::vector<ULONG>& Left, const std::vector<ULONG>& 
     {
         const ULONGLONG Sum = (ULONGLONG)Left[i] + Right[i] + Carry;
         Left[i] = (ULONG)Sum;
-        Carry = Sum >> 32;
+        Carry = Sum >> 32u;
     }
 
     if(Carry != 0 || EmuCompareBignum(Left, Modulus) >= 0)
@@ -1390,8 +1398,8 @@ static void EmuDoubleModBignum(std::vector<ULONG>& Value, const std::vector<ULON
 
     for(size_t i = 0; i < Value.size(); i++)
     {
-        const ULONG NextCarry = Value[i] >> 31;
-        Value[i] = (Value[i] << 1) | Carry;
+        const ULONG NextCarry = Value[i] >> 31u;
+        Value[i] = (Value[i] << 1u) | Carry;
         Carry = NextCarry;
     }
 
@@ -1409,10 +1417,10 @@ static std::vector<ULONG> EmuMulModBignum(const std::vector<ULONG>& Left, const 
         ULONG Bits = Right[Limb];
         for(size_t Bit = 0; Bit < 32; Bit++)
         {
-            if((Bits & 1) != 0)
+            if((Bits & 1u) != 0)
                 EmuAddModBignum(Result, Addend, Modulus);
 
-            Bits >>= 1;
+            Bits >>= 1u;
             EmuDoubleModBignum(Addend, Modulus);
         }
     }
@@ -1427,10 +1435,10 @@ static std::vector<ULONG> EmuPowModBignum(std::vector<ULONG> Base, ULONG Exponen
 
     while(Exponent != 0)
     {
-        if((Exponent & 1) != 0)
+        if((Exponent & 1u) != 0)
             Result = EmuMulModBignum(Result, Base, Modulus);
 
-        Exponent >>= 1;
+        Exponent >>= 1u;
         if(Exponent != 0)
             Base = EmuMulModBignum(Base, Base, Modulus);
     }
@@ -1512,11 +1520,11 @@ extern "C" ULONG NTAPI EmuXcModExp(PULONG Output, PULONG Base, PULONG Exponent, 
 
     while(Power != 0)
     {
-        if((Power & 1) != 0)
+        if((Power & 1u) != 0)
             Result = (Result * Factor) % *Modulus;
 
         Factor = (Factor * Factor) % *Modulus;
-        Power >>= 1;
+        Power >>= 1u;
     }
 
     *Output = (ULONG)Result;
@@ -1642,12 +1650,14 @@ static const UCHAR EmuDesXboxSubkeyMap[48] = {
     62, 63, 32, 33, 34, 35
 };
 
-static ULONGLONG EmuDesPermute(ULONGLONG Value, const UCHAR* Table, int OutputBits, int InputBits)
+static ULONGLONG EmuDesPermute(ULONGLONG Value, const UCHAR* Table, unsigned OutputBits, unsigned InputBits)
 {
     ULONGLONG Output = 0;
 
-    for(int i = 0; i < OutputBits; i++)
-        Output = (Output << 1) | ((Value >> (InputBits - Table[i])) & 1);
+    for(unsigned i = 0; i < OutputBits; i++)
+    {
+        Output = (Output << 1u) | ((Value >> (InputBits - Table[i])) & 1u);
+    }
 
     return Output;
 }
@@ -1657,7 +1667,7 @@ static ULONGLONG EmuDesReadBlock(const UCHAR* Input)
     ULONGLONG Value = 0;
 
     for(int i = 0; i < 8; i++)
-        Value = (Value << 8) | Input[i];
+        Value = (Value << 8u) | Input[i];
 
     return Value;
 }
@@ -1667,13 +1677,13 @@ static void EmuDesWriteBlock(UCHAR* Output, ULONGLONG Value)
     for(int i = 7; i >= 0; i--)
     {
         Output[i] = (UCHAR)Value;
-        Value >>= 8;
+        Value >>= 8u;
     }
 }
 
 static ULONG EmuDesRotateLeft28(ULONG Value, UCHAR Bits)
 {
-    return ((Value << Bits) | (Value >> (28 - Bits))) & 0x0FFFFFFF;
+    return ((Value << Bits) | (Value >> (28u - Bits))) & 0x0FFFFFFFu;
 }
 
 static void EmuDesPackXboxSubkey(ULONGLONG Subkey, ULONG* Low, ULONG* High)
@@ -1681,9 +1691,9 @@ static void EmuDesPackXboxSubkey(ULONGLONG Subkey, ULONG* Low, ULONG* High)
     *Low = 0;
     *High = 0;
 
-    for(int i = 0; i < 48; i++)
+    for(unsigned i = 0; i < 48; i++)
     {
-        if(((Subkey >> (47 - i)) & 1) == 0)
+        if(((Subkey >> (47u - i)) & 1u) == 0)
             continue;
 
         const UCHAR Position = EmuDesXboxSubkeyMap[i];
@@ -1698,12 +1708,12 @@ static ULONGLONG EmuDesUnpackXboxSubkey(ULONG Low, ULONG High)
 {
     ULONGLONG Subkey = 0;
 
-    for(int i = 0; i < 48; i++)
+    for(unsigned i = 0; i < 48; i++)
     {
         const UCHAR Position = EmuDesXboxSubkeyMap[i];
         const ULONG Source = Position < 32 ? Low : High;
         const UCHAR Bit = Position < 32 ? Position : Position - 32;
-        Subkey = (Subkey << 1) | ((Source >> Bit) & 1);
+        Subkey = (Subkey << 1u) | ((Source >> Bit) & 1u);
     }
 
     return Subkey;
@@ -1713,15 +1723,15 @@ static void EmuDesCreateXboxKeySchedule(UCHAR* KeyTable, const UCHAR* Key)
 {
     const ULONGLONG KeyValue = EmuDesReadBlock(Key);
     const ULONGLONG PermutedKey = EmuDesPermute(KeyValue, EmuDesPermutedChoice1, 56, 64);
-    ULONG Left = (ULONG)(PermutedKey >> 28);
-    ULONG Right = (ULONG)(PermutedKey & 0x0FFFFFFF);
+    ULONG Left = (ULONG)(PermutedKey >> 28u);
+    ULONG Right = (ULONG)(PermutedKey & 0x0FFFFFFFu);
 
     for(int i = 0; i < 16; i++)
     {
         Left = EmuDesRotateLeft28(Left, EmuDesKeyRotations[i]);
         Right = EmuDesRotateLeft28(Right, EmuDesKeyRotations[i]);
 
-        const ULONGLONG Joined = ((ULONGLONG)Left << 28) | Right;
+        const ULONGLONG Joined = ((ULONGLONG)Left << 28u) | Right;
         const ULONGLONG Subkey = EmuDesPermute(Joined, EmuDesPermutedChoice2, 48, 56);
         ULONG Low;
         ULONG High;
@@ -1746,12 +1756,12 @@ static ULONG EmuDesFeistel(ULONG HalfBlock, ULONGLONG Subkey)
     const ULONGLONG Expanded = EmuDesPermute(HalfBlock, EmuDesExpansionPermutation, 48, 32) ^ Subkey;
     ULONG SBoxOutput = 0;
 
-    for(int i = 0; i < 8; i++)
+    for(unsigned i = 0; i < 8; i++)
     {
-        const UCHAR Block = (UCHAR)((Expanded >> (42 - i * 6)) & 0x3F);
-        const UCHAR Row = (UCHAR)(((Block & 0x20) >> 4) | (Block & 1));
-        const UCHAR Column = (UCHAR)((Block >> 1) & 0x0F);
-        SBoxOutput = (SBoxOutput << 4) | EmuDesSBoxes[i][Row * 16 + Column];
+        const auto Block = static_cast<unsigned>((Expanded >> (42u - i * 6u)) & 0x3Fu);
+        const unsigned Row = ((Block & 0x20u) >> 4u) | (Block & 1u);
+        const unsigned Column = (Block >> 1u) & 0x0Fu;
+        SBoxOutput = (SBoxOutput << 4u) | EmuDesSBoxes[i][Row * 16 + Column];
     }
 
     return (ULONG)EmuDesPermute(SBoxOutput, EmuDesPermutation, 32, 32);
@@ -1760,7 +1770,7 @@ static ULONG EmuDesFeistel(ULONG HalfBlock, ULONGLONG Subkey)
 static void EmuDesCryptBlock(const UCHAR* Input, UCHAR* Output, const ULONGLONG Subkeys[16], bool Encrypt)
 {
     const ULONGLONG Permuted = EmuDesPermute(EmuDesReadBlock(Input), EmuDesInitialPermutation, 64, 64);
-    ULONG Left = (ULONG)(Permuted >> 32);
+    ULONG Left = (ULONG)(Permuted >> 32u);
     ULONG Right = (ULONG)Permuted;
 
     for(int i = 0; i < 16; i++)
@@ -1771,7 +1781,7 @@ static void EmuDesCryptBlock(const UCHAR* Input, UCHAR* Output, const ULONGLONG 
         Left = NextLeft;
     }
 
-    const ULONGLONG Final = EmuDesPermute(((ULONGLONG)Right << 32) | Left, EmuDesFinalPermutation, 64, 64);
+    const ULONGLONG Final = EmuDesPermute(((ULONGLONG)Right << 32u) | Left, EmuDesFinalPermutation, 64, 64);
     EmuDesWriteBlock(Output, Final);
 }
 
@@ -1811,14 +1821,14 @@ extern "C" VOID NTAPI EmuXcDESKeyParity(PUCHAR Key, ULONG KeyLength)
 
     for(ULONG i = 0; i < KeyLength; i++)
     {
-        UCHAR Value = Key[i] & 0xFE;
+        UCHAR Value = Key[i] & 0xFEu;
         UCHAR Ones = 0;
 
         for(UCHAR Bit = 1; Bit < 8; Bit++)
             Ones += (Value >> Bit) & 1;
 
-        if((Ones & 1) == 0)
-            Value |= 1;
+        if((Ones & 1u) == 0)
+            Value |= 1u;
 
         Key[i] = Value;
     }
@@ -2120,7 +2130,7 @@ extern "C" USHORT NTAPI EmuRtlDowncaseUnicodeChar(USHORT SourceCharacter)
 extern "C" NTSTATUS NTAPI EmuRtlDowncaseUnicodeString(xboxkrnl::PUNICODE_STRING DestinationString, xboxkrnl::PUNICODE_STRING SourceString, BOOLEAN AllocateDestinationString)
 {
     if(DestinationString == NULL || SourceString == NULL)
-        return 0xC000000D;
+        return EmuStatusInvalidParameter;
 
     USHORT Length = SourceString->Length;
 
@@ -2128,7 +2138,7 @@ extern "C" NTSTATUS NTAPI EmuRtlDowncaseUnicodeString(xboxkrnl::PUNICODE_STRING 
     {
         DestinationString->Buffer = (USHORT*)EmuExAllocatePoolWithTag(Length, 0);
         if(DestinationString->Buffer == NULL && Length != 0)
-            return 0xC0000017;
+            return EmuStatusNoMemory;
 
         DestinationString->MaximumLength = Length;
     }
@@ -2137,8 +2147,10 @@ extern "C" NTSTATUS NTAPI EmuRtlDowncaseUnicodeString(xboxkrnl::PUNICODE_STRING 
         Length = DestinationString->MaximumLength;
     }
 
-    for(USHORT i = 0; i < Length / sizeof(USHORT); i++)
+    for(std::size_t i = 0; i < Length / sizeof(USHORT); ++i)
+    {
         DestinationString->Buffer[i] = EmuRtlLowerUshort(SourceString->Buffer[i]);
+    }
 
     DestinationString->Length = Length;
     return STATUS_SUCCESS;
@@ -2162,7 +2174,7 @@ extern "C" NTSTATUS NTAPI EmuRtlUpcaseUnicodeString(xboxkrnl::PUNICODE_STRING De
     {
         DestinationString->Buffer = (USHORT*)EmuExAllocatePoolWithTag(Length, 0);
         if(DestinationString->Buffer == NULL && Length != 0)
-            return 0xC0000017;
+            return EmuStatusNoMemory;
 
         DestinationString->MaximumLength = Length;
     }
@@ -2174,8 +2186,10 @@ extern "C" NTSTATUS NTAPI EmuRtlUpcaseUnicodeString(xboxkrnl::PUNICODE_STRING De
     if(Length != 0 && DestinationString->Buffer == NULL)
         return EmuStatusInvalidParameter;
 
-    for(USHORT i = 0; i < Length / sizeof(USHORT); i++)
+    for(std::size_t i = 0; i < Length / sizeof(USHORT); ++i)
+    {
         DestinationString->Buffer[i] = EmuRtlUpperUshort(SourceString->Buffer[i]);
+    }
 
     DestinationString->Length = Length;
     return STATUS_SUCCESS;
@@ -2812,7 +2826,7 @@ static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
         return NULL;
     }
 
-    const ULONG AliasOffset = Value & 0x0FFFFFFF;
+    const ULONG AliasOffset = Value & 0x0FFFFFFFu;
     for(ULONG i = 0; i < g_EmuContiguousHighWater;
         i++)
     {
@@ -2992,14 +3006,14 @@ extern "C" EmuObjectType g_EmuObDirectoryObjectType = { (PVOID)&EmuExAllocatePoo
 extern "C" EmuObjectType g_EmuObSymbolicLinkObjectType = { (PVOID)&EmuExAllocatePoolWithTag, (PVOID)&EmuExFreePool, NULL, (PVOID)&EmuObjectTypeProcedure, NULL, NULL, 0x626D7953 };
 extern "C" EmuObjectType g_EmuPsThreadObjectType = { (PVOID)&EmuExAllocatePoolWithTag, (PVOID)&EmuExFreePool, NULL, NULL, NULL, NULL, 0x65726854 };
 
-XBSYSAPI EXPORTNUM(16) PVOID xboxkrnl::ExEventObjectType = &g_EmuExEventObjectType;
-XBSYSAPI EXPORTNUM(22) PVOID xboxkrnl::ExMutantObjectType = &g_EmuExMutantObjectType;
-XBSYSAPI EXPORTNUM(30) PVOID xboxkrnl::ExSemaphoreObjectType = &g_EmuExSemaphoreObjectType;
-XBSYSAPI EXPORTNUM(31) PVOID xboxkrnl::ExTimerObjectType = &g_EmuExTimerObjectType;
-XBSYSAPI EXPORTNUM(64) PVOID xboxkrnl::IoCompletionObjectType = &g_EmuIoCompletionObjectType;
-XBSYSAPI EXPORTNUM(70) PVOID xboxkrnl::IoDeviceObjectType = &g_EmuIoDeviceObjectType;
-XBSYSAPI EXPORTNUM(71) PVOID xboxkrnl::IoFileObjectType = &g_EmuIoFileObjectType;
-XBSYSAPI EXPORTNUM(259) PVOID xboxkrnl::PsThreadObjectType = &g_EmuPsThreadObjectType;
+EXPORTNUM(16) PVOID xboxkrnl::ExEventObjectType = &g_EmuExEventObjectType;
+EXPORTNUM(22) PVOID xboxkrnl::ExMutantObjectType = &g_EmuExMutantObjectType;
+EXPORTNUM(30) PVOID xboxkrnl::ExSemaphoreObjectType = &g_EmuExSemaphoreObjectType;
+EXPORTNUM(31) PVOID xboxkrnl::ExTimerObjectType = &g_EmuExTimerObjectType;
+EXPORTNUM(64) PVOID xboxkrnl::IoCompletionObjectType = &g_EmuIoCompletionObjectType;
+EXPORTNUM(70) PVOID xboxkrnl::IoDeviceObjectType = &g_EmuIoDeviceObjectType;
+EXPORTNUM(71) PVOID xboxkrnl::IoFileObjectType = &g_EmuIoFileObjectType;
+EXPORTNUM(259) PVOID xboxkrnl::PsThreadObjectType = &g_EmuPsThreadObjectType;
 
 struct EmuDeviceObject
 {
@@ -3204,12 +3218,12 @@ extern "C" NTSTATUS NTAPI EmuIoCreateDevice(
     OUT PVOID* DeviceObject)
 {
     if(DeviceObject == NULL)
-        return 0xC000000D;
+        return EmuStatusInvalidParameter;
 
     *DeviceObject = NULL;
 
     if(DeviceName == NULL || DeviceName->Buffer == NULL || DeviceName->Buffer[0] == '\0')
-        return 0xC0000033;
+        return EmuStatusObjectNameInvalid;
 
     size_t AllocationSize = sizeof(EmuDeviceObject) + DeviceExtensionSize;
     BYTE* Allocation = new BYTE[AllocationSize];
@@ -3242,22 +3256,22 @@ extern "C" NTSTATUS NTAPI EmuObOpenObjectByName(
     OUT PHANDLE Handle)
 {
     if(Handle == NULL)
-        return 0xC0000008;
+        return EmuStatusInvalidHandle;
 
     *Handle = INVALID_HANDLE_VALUE;
 
     if(ObjectAttributes == NULL || ObjectAttributes->ObjectName == NULL || ObjectAttributes->ObjectName->Buffer == NULL)
-        return 0xC0000033;
+        return EmuStatusObjectNameInvalid;
 
     std::string Name(ObjectAttributes->ObjectName->Buffer, ObjectAttributes->ObjectName->Length);
     if(g_EmuDeviceObject == NULL || Name != g_EmuDeviceObjectName)
-        return 0xC0000034;
+        return EmuStatusObjectNameNotFound;
 
     EmuSwapFS();
     *Handle = CreateEvent(NULL, FALSE, FALSE, NULL);
     EmuRecordGuestHandle(*Handle);
     EmuSwapFS();
-    return (*Handle != NULL) ? STATUS_SUCCESS : 0xC0000008;
+    return (*Handle != NULL) ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtCreateIoCompletion(
@@ -3267,13 +3281,13 @@ extern "C" NTSTATUS NTAPI EmuNtCreateIoCompletion(
     IN ULONG Count)
 {
     if(IoCompletionHandle == NULL)
-        return 0xC0000008;
+        return EmuStatusInvalidHandle;
 
     EmuSwapFS(); // Win2k/XP FS
 
     *IoCompletionHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, Count);
     EmuRecordGuestHandle(*IoCompletionHandle);
-    NTSTATUS ret = (*IoCompletionHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
+    NTSTATUS ret = (*IoCompletionHandle != NULL) ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 
     EmuSwapFS(); // Xbox FS
 
@@ -3290,7 +3304,7 @@ extern "C" NTSTATUS NTAPI EmuNtSetIoCompletion(
     EmuSwapFS(); // Win2k/XP FS
 
     BOOL Posted = PostQueuedCompletionStatus(IoCompletionHandle, IoStatusInformation, (ULONG_PTR)KeyContext, (LPOVERLAPPED)ApcContext);
-    NTSTATUS ret = Posted ? STATUS_SUCCESS : 0xC0000008;
+    NTSTATUS ret = Posted ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 
     EmuSwapFS(); // Xbox FS
 
@@ -3320,7 +3334,7 @@ extern "C" NTSTATUS NTAPI EmuNtRemoveIoCompletion(
     LPOVERLAPPED Overlapped = NULL;
     BOOL Removed = GetQueuedCompletionStatus(IoCompletionHandle, &BytesTransferred, &CompletionKey, &Overlapped, Milliseconds);
 
-    NTSTATUS ret = Removed ? STATUS_SUCCESS : 0xC0000010;
+    NTSTATUS ret = Removed ? NTSTATUS{ 0 } : EmuStatusInvalidDeviceRequest;
     if(Removed)
     {
         if(KeyContext != NULL)
@@ -3512,7 +3526,7 @@ extern "C" VOID NTAPI EmuExAcquireReadWriteLockShared(PVOID Lock)
             InterlockedIncrement((volatile LONG*)&Fields[0]);
             InterlockedIncrement((volatile LONG*)&Fields[2]);
             Waiting = true;
-            printf("EmuKrnl (0x%X): ExAcquireReadWriteLockShared waiting lock=0x%.08X fields=%ld,%ld,%ld,%ld owner=%ld readers=%ld.\n",
+            printf("EmuKrnl (0x%X): ExAcquireReadWriteLockShared waiting lock=0x%.8lX fields=%ld,%ld,%ld,%ld owner=%ld readers=%ld.\n",
                    cxbx::trace::HostThreadId(), (uint32)Lock, Fields[0], Fields[1], Fields[2], Fields[3], *ExclusiveOwner, *ReaderCount);
         }
 
@@ -3588,7 +3602,7 @@ XBSYSAPI EXPORTNUM(45) NTSTATUS NTAPI xboxkrnl::HalReadSMBusValue(
     {
         const auto result = EmuConsoleSmbus().Read(Address, Command, WordFlag != FALSE);
         *Value = result.value_or(0);
-        status = result.has_value() ? STATUS_SUCCESS : EmuStatusIoDeviceError;
+        status = result.has_value() ? NTSTATUS{ 0 } : EmuStatusIoDeviceError;
     }
 
     EmuSwapFS(); // Xbox FS
@@ -3645,7 +3659,7 @@ XBSYSAPI EXPORTNUM(50) NTSTATUS NTAPI xboxkrnl::HalWriteSMBusValue(
                                                 static_cast<std::uint16_t>(Value));
     EmuSwapFS(); // Xbox FS
 
-    return success ? STATUS_SUCCESS : EmuStatusIoDeviceError;
+    return success ? NTSTATUS{ 0 } : EmuStatusIoDeviceError;
 }
 
 extern "C" VOID NTAPI EmuREAD_PORT_BUFFER_UCHAR(PUCHAR Port, PUCHAR Buffer, ULONG Count)
@@ -4028,7 +4042,7 @@ extern "C" VOID NTAPI EmuKeBugCheck(ULONG BugCheckCode)
     // byte is emulator contamination, not a real raised-IRQL condition. With
     // CXBX_SURVIVE_BUGCHECK set, log the event, restore the Xbox role and
     // heal the Irql byte back to PASSIVE_LEVEL, then let the title continue.
-    if(getenv("CXBX_SURVIVE_BUGCHECK") != NULL)
+    if(cxbx::platform::HasEnvironment("CXBX_SURVIVE_BUGCHECK"))
     {
         printf("EmuKrnl (0x%X): CXBX_SURVIVE_BUGCHECK set; ignoring KeBugCheck and re-anchoring the Xbox FS role.\n",
                cxbx::trace::HostThreadId());
@@ -4428,7 +4442,7 @@ extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistrat
     // debugger.
     if(!Register)
     {
-        ULONG* Stack = (ULONG*)&ShutdownRegistration;
+        const auto stackAddress = reinterpret_cast<std::uintptr_t>(&ShutdownRegistration);
         int Printed = 0;
 
         // Bound the scan by the committed stack region instead of probing each
@@ -4439,24 +4453,29 @@ extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistrat
         // gfx_present PARTIAL flake -- all CHKs delivered, #result lost).
         SIZE_T Limit = 0;
         MEMORY_BASIC_INFORMATION Info;
-        if(cxbx::platform::QueryVirtual(Stack, Info) &&
+        if(cxbx::platform::QueryVirtual(static_cast<const void*>(&ShutdownRegistration), Info) &&
            Info.State == MEM_COMMIT && (Info.Protect & PAGE_GUARD) == 0 &&
            (Info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ |
                             PAGE_EXECUTE_READWRITE)) != 0)
         {
             const ULONG_PTR End = (ULONG_PTR)Info.BaseAddress + Info.RegionSize;
-            Limit = (End - (ULONG_PTR)Stack) / sizeof(ULONG);
+            Limit = (End - stackAddress) / sizeof(ULONG);
             if(Limit > 512)
                 Limit = 512;
         }
 
         for(SIZE_T i = 0; i < Limit && Printed < 24; i++)
         {
-            ULONG Word = Stack[i];
+            ULONG Word = 0;
+            const auto address = stackAddress + i * sizeof(Word);
+            if(!EmuReadMemory(reinterpret_cast<const void*>(address), &Word, sizeof(Word)))
+            {
+                break;
+            }
 
             if(Word >= 0x00011000 && Word < 0x00400000)
             {
-                printf("EmuKrnl (0x%X): HalShutdown unwind stack[%03zu] = 0x%.08lX\n",
+                printf("EmuKrnl (0x%X): HalShutdown unwind stack[%03lu] = 0x%.08lX\n",
                        cxbx::trace::HostThreadId(), i, Word);
                 Printed++;
             }
@@ -4561,8 +4580,8 @@ static const ULONG EmuAudioInterruptLevels[2] = { 5, 6 };
 
 static bool EmuInterruptOption(const char* name)
 {
-    const auto* value = std::getenv(name);
-    return value && *value;
+    char value[2]{};
+    return cxbx::platform::ReadEnvironment(name, value) != 0;
 }
 
 extern "C" void EmuAciSignalAudioInterrupt(); // emulation_runtime.cpp: raise GLOB_STA PCM-out status
@@ -4799,7 +4818,7 @@ static void EmuApuVoiceThread()
             // (flags & 3) == 3 per CMcpxBuffer::GetStatus).
             static int s_VoiceHitTrace = -1;
             if(s_VoiceHitTrace < 0)
-                s_VoiceHitTrace = getenv("CXBX_MMIO_TRACE") != NULL ? 1 : 0;
+                s_VoiceHitTrace = cxbx::platform::HasEnvironment("CXBX_MMIO_TRACE") ? 1 : 0;
 
             for(int Slot = 0; Slot < 8; Slot++)
             {
@@ -4823,7 +4842,7 @@ static void EmuApuVoiceThread()
                     // (bit15); a client still playing on another instance
                     // shares the voice number and must not be touched.
                     USHORT Before = *(USHORT*)(Client + 0x12);
-                    if((Before & 0x8000) == 0)
+                    if((Before & 0x8000u) == 0)
                         continue;
 
                     *(USHORT*)(Client + 0x12) &= ~0x8003;
@@ -4860,7 +4879,7 @@ static void EmuApuVoiceThread()
 
         static int s_VoiceTraceEnabled = -1;
         if(s_VoiceTraceEnabled < 0)
-            s_VoiceTraceEnabled = getenv("CXBX_MMIO_TRACE") != NULL ? 1 : 0;
+            s_VoiceTraceEnabled = cxbx::platform::HasEnvironment("CXBX_MMIO_TRACE") ? 1 : 0;
         if(s_VoiceTraceEnabled == 1)
         {
             printf("EmuKrnl (0x%X): APUVOICE completing %d voice(s).\n",
@@ -5444,9 +5463,9 @@ static void EmuServiceApuIdleTraps()
     for(ULONG group = 0; group < 8; ++group)
     {
         ULONG pending = EmuApuPendingVoices(group);
-        for(ULONG voice = group * 32; pending; ++voice, pending >>= 1)
+        for(ULONG voice = group * 32; pending; ++voice, pending >>= 1u)
         {
-            if((pending & 1) && EmuApuConsumeOffPendingVoice(voice) && EmuApuRaiseIdleTrap(voice))
+            if((pending & 1u) && EmuApuConsumeOffPendingVoice(voice) && EmuApuRaiseIdleTrap(voice))
             {
                 EmuDeliverInterrupt(5);
             }
@@ -5571,14 +5590,14 @@ extern "C" VOID NTAPI EmuIoFreeIrp(
     EmuSwapFS(); // Win2k/XP FS
 
     EmuIrp* Object = EmuGetIrp(Irp);
-    if(Object != NULL)
+    printf("EmuKrnl (0x%X): IoFreeIrp irp=%p owned=%lu.\n",
+           cxbx::trace::HostThreadId(), Irp, static_cast<ULONG>(Object != nullptr));
+
+    if(Object)
     {
         Object->Magic = 0;
         delete Object;
     }
-
-    printf("EmuKrnl (0x%X): IoFreeIrp irp=%p owned=%lu.\n",
-           cxbx::trace::HostThreadId(), Irp, (ULONG)(Object != NULL));
 
     EmuSwapFS(); // Xbox FS
 }
@@ -5903,7 +5922,7 @@ static DWORD WINAPI PCSTProxy(PVOID parameter)
        EmuIsWritableMemoryRange((PVOID)StartContext2, 16))
     {
         const DWORD* Ctx = (const DWORD*)StartContext2;
-        printf("SYNC| thread-ctx tid=0x%X ctx=0x%.08X [0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX]\n",
+        printf("SYNC| thread-ctx tid=0x%X ctx=0x%.8lX [0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX]\n",
                cxbx::trace::HostThreadId(), (uint32)(uintptr_t)StartContext2,
                Ctx[0], Ctx[1], Ctx[2], Ctx[3]);
         fflush(stdout);
@@ -5940,7 +5959,7 @@ XBSYSAPI EXPORTNUM(14) xboxkrnl::PVOID NTAPI xboxkrnl::ExAllocatePool(
     {
         printf("EmuKrnl (0x%X): ExAllocatePool\n"
                "(\n"
-               "   NumberOfBytes       : 0x%.08X\n"
+               "   NumberOfBytes       : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), NumberOfBytes);
     }
@@ -5972,11 +5991,11 @@ XBSYSAPI EXPORTNUM(24) NTSTATUS NTAPI xboxkrnl::ExQueryNonVolatileSetting(
     {
         printf("EmuKrnl (0x%X): ExQueryNonVolatileSetting\n"
                "(\n"
-               "   ValueIndex          : 0x%.08X\n"
-               "   Type                : 0x%.08X\n"
-               "   Value               : 0x%.08X\n"
-               "   ValueLength         : 0x%.08X\n"
-               "   ResultLength        : 0x%.08X\n"
+               "   ValueIndex          : 0x%.8lX\n"
+               "   Type                : 0x%p\n"
+               "   Value               : 0x%p\n"
+               "   ValueLength         : 0x%.8lX\n"
+               "   ResultLength        : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), ValueIndex, Type, Value, ValueLength, ResultLength);
     }
@@ -6122,7 +6141,7 @@ XBSYSAPI EXPORTNUM(37) xboxkrnl::LONG NTAPI xboxkrnl::FscSetCacheSize(ULONG uCac
     {
         printf("EmuKrnl (0x%X): FscSetCacheSize\n"
                "(\n"
-               "   uCachePages         : 0x%.08X\n"
+               "   uCachePages         : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), uCachePages);
     }
@@ -6143,26 +6162,26 @@ extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine)
     void* CallerRet = __builtin_return_address(0);
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("EmuKrnl (0x%X): HalReturnToFirmware(%d) called from guest 0x%.08X.\n",
+    printf("EmuKrnl (0x%X): HalReturnToFirmware(%d) called from guest 0x%.8lX.\n",
            cxbx::trace::HostThreadId(), Routine, (uint32)CallerRet);
     fflush(stdout);
 
     // Reboot-decision trace (opt-in via CXBX_REBOOT_TRACE): walk the guest stack and
     // report every return-address-looking value inside the loaded XBE image, so the
     // call chain that led to the reboot can be reconstructed and disassembled.
-    if(getenv("CXBX_REBOOT_TRACE") != NULL)
+    if(cxbx::platform::HasEnvironment("CXBX_REBOOT_TRACE"))
     {
         ULONG GuestEsp = 0;
         __asm { mov GuestEsp, esp }
         ULONG* Stk = (ULONG*)GuestEsp;
-        printf("EmuKrnl (0x%X): REBOOT stack walk (esp=0x%.08X):\n", cxbx::trace::HostThreadId(), GuestEsp);
+        printf("EmuKrnl (0x%X): REBOOT stack walk (esp=0x%.8lX):\n", cxbx::trace::HostThreadId(), GuestEsp);
         for(int i = 0; i < 64; i++)
         {
             if(!EmuIsReadableMemoryRange(&Stk[i], 4))
                 break;
             ULONG v = Stk[i];
             if(v >= 0x00010000 && v < 0x00080000) // loaded XBE image range
-                printf("  [esp+%03X] = 0x%.08X\n", i * 4, v);
+                printf("  [esp+%03X] = 0x%.8lX\n", i * 4, v);
         }
         fflush(stdout);
     }
@@ -6175,8 +6194,8 @@ extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine)
         char DumpPath[MAX_PATH] = { 0 };
         if(cxbx::platform::ReadEnvironment("CXBX_REBOOT_DUMP", DumpPath) != 0)
         {
-            FILE* Dump = fopen(DumpPath, "wb");
-            if(Dump != NULL)
+            FILE* Dump = nullptr;
+            if(fopen_s(&Dump, DumpPath, "wb") == 0)
             {
                 for(ULONG Cursor = 0x00010000; Cursor < 0x00600000; Cursor += 0x1000)
                 {
@@ -6237,16 +6256,16 @@ XBSYSAPI EXPORTNUM(66) NTSTATUS NTAPI xboxkrnl::IoCreateFile(
     {
         printf("EmuKrnl (0x%X): IoCreateFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   DesiredAccess       : 0x%.08X\n"
-               "   ObjectAttributes    : 0x%.08X (%s)\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   AllocationSize      : 0x%.08X\n"
-               "   FileAttributes      : 0x%.08X\n"
-               "   ShareAccess         : 0x%.08X\n"
-               "   Disposition         : 0x%.08X\n"
-               "   CreateOptions       : 0x%.08X\n"
-               "   Options             : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   DesiredAccess       : 0x%.8lX\n"
+               "   ObjectAttributes    : 0x%p (%s)\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   AllocationSize      : 0x%p\n"
+               "   FileAttributes      : 0x%.8lX\n"
+               "   ShareAccess         : 0x%.8lX\n"
+               "   Disposition         : 0x%.8lX\n"
+               "   CreateOptions       : 0x%.8lX\n"
+               "   Options             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, DesiredAccess, ObjectAttributes, "<counted name>",
                IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, Disposition, CreateOptions, Options);
@@ -6283,8 +6302,8 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
     {
         printf("EmuKrnl (0x%X): IoCreateSymbolicLink\n"
                "(\n"
-               "   SymbolicLinkName    : 0x%.08X (%s)\n"
-               "   DeviceName          : 0x%.08X (%s)\n"
+               "   SymbolicLinkName    : 0x%p (%s)\n"
+               "   DeviceName          : 0x%p (%s)\n"
                ");\n",
                cxbx::trace::HostThreadId(), SymbolicLinkName, SymbolicLinkName->Buffer,
                DeviceName, DeviceName->Buffer);
@@ -6308,7 +6327,7 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
     }
     else if(!TargetStringValid)
     {
-        ret = 0xc000000du;
+        ret = EmuStatusInvalidParameter;
     }
     else
     {
@@ -6332,21 +6351,18 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         {
             ret = EmuStatusObjectNameInvalid;
         }
-        else if(!cxbx::kernel::IsValidObjectName(TargetName))
+        else if(!cxbx::kernel::IsValidObjectName(TargetName) ||
+                _strnicmp(TargetName.c_str(), "\\Device\\", 8) != 0)
         {
-            ret = 0xc000000du;
-        }
-        else if(_strnicmp(TargetName.c_str(), "\\Device\\", 8) != 0)
-        {
-            ret = 0xc000000du;
+            ret = EmuStatusInvalidParameter;
         }
         else if(!mounted && !EmuObjectNameExists(TargetName))
         {
-            ret = cxbx::kernel::ObjectNameIsBelowKnownDevice(TargetName) ? STATUS_OBJECT_NAME_NOT_FOUND : EmuStatusObjectPathNotFound;
+            ret = cxbx::kernel::ObjectNameIsBelowKnownDevice(TargetName) ? EmuStatusObjectNameNotFound : EmuStatusObjectPathNotFound;
         }
         else if(!mounted && !cxbx::kernel::IsKnownDeviceObject(TargetName))
         {
-            ret = 0xc000000du;
+            ret = EmuStatusInvalidParameter;
         }
         else if(g_EmuSymbolicLinks.find(LinkName) != g_EmuSymbolicLinks.end())
         {
@@ -6388,7 +6404,7 @@ XBSYSAPI EXPORTNUM(69) NTSTATUS xboxkrnl::IoDeleteSymbolicLink(
     {
         printf("EmuKrnl (0x%X): IoDeleteSymbolicLink\n"
                "(\n"
-               "   SymbolicLinkName    : 0x%.08X (%s)\n"
+               "   SymbolicLinkName    : 0x%p (%s)\n"
                ");\n",
                cxbx::trace::HostThreadId(), SymbolicLinkName, SymbolicLinkName->Buffer);
     }
@@ -6399,11 +6415,7 @@ XBSYSAPI EXPORTNUM(69) NTSTATUS xboxkrnl::IoDeleteSymbolicLink(
 
     const bool LinkStringValid = EmuObjectStringToStdString(SymbolicLinkName, &LinkName);
 
-    if(!LinkStringValid)
-    {
-        ret = EmuStatusObjectNameInvalid;
-    }
-    else if(!cxbx::kernel::IsValidSymbolicLinkName(LinkName))
+    if(!LinkStringValid || !cxbx::kernel::IsValidSymbolicLinkName(LinkName))
     {
         ret = EmuStatusObjectNameInvalid;
     }
@@ -6461,7 +6473,7 @@ XBSYSAPI EXPORTNUM(99) NTSTATUS NTAPI xboxkrnl::KeDelayExecutionThread(
                "(\n"
                "   WaitMode            : 0x%.08X\n"
                "   Alertable           : 0x%.08X\n"
-               "   Interval            : 0x%.08X\n"
+               "   Interval            : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), WaitMode, Alertable, Interval);
     }
@@ -6493,9 +6505,9 @@ XBSYSAPI EXPORTNUM(107) VOID NTAPI xboxkrnl::KeInitializeDpc(
     {
         printf("EmuKrnl (0x%X): KeInitializeDpc\n"
                "(\n"
-               "   Dpc                 : 0x%.08X\n"
-               "   DeferredRoutine     : 0x%.08X\n"
-               "   DeferredContext     : 0x%.08X\n"
+               "   Dpc                 : 0x%p\n"
+               "   DeferredRoutine     : 0x%p\n"
+               "   DeferredContext     : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), Dpc, DeferredRoutine, DeferredContext);
     }
@@ -6531,7 +6543,7 @@ XBSYSAPI EXPORTNUM(113) VOID NTAPI xboxkrnl::KeInitializeTimerEx(
     {
         printf("EmuKrnl (0x%X): KeInitializeTimerEx\n"
                "(\n"
-               "   Timer               : 0x%.08X\n"
+               "   Timer               : 0x%p\n"
                "   Type                : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), Timer, Type);
@@ -6574,7 +6586,7 @@ XBSYSAPI EXPORTNUM(128) VOID NTAPI xboxkrnl::KeQuerySystemTime(
     {
         printf("EmuKrnl (0x%X): KeQuerySystemTime\n"
                "(\n"
-               "   CurrentTime         : 0x%.08X\n"
+               "   CurrentTime         : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), CurrentTime);
     }
@@ -6634,11 +6646,11 @@ XBSYSAPI EXPORTNUM(149) xboxkrnl::BOOLEAN NTAPI xboxkrnl::KeSetTimer(
     {
         printf("EmuKrnl (0x%X): KeSetTimer\n"
                "(\n"
-               "   Timer               : 0x%.08X\n"
+               "   Timer               : 0x%p\n"
                "   DueTime             : 0x%I64X\n"
-               "   Dpc                 : 0x%.08X\n"
+               "   Dpc                 : 0x%p\n"
                ");\n",
-               cxbx::trace::HostThreadId(), Timer, DueTime, Dpc);
+               cxbx::trace::HostThreadId(), Timer, static_cast<unsigned long long>(DueTime.QuadPart), Dpc);
     }
 #endif
 
@@ -7091,7 +7103,7 @@ extern "C" VOID NTAPI EmuKeStallExecutionProcessor(ULONG Microseconds)
     {
         printf("EmuKrnl (0x%X): KeStallExecutionProcessor\n"
                "(\n"
-               "   Microseconds        : 0x%.08X\n"
+               "   Microseconds        : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), Microseconds);
     }
@@ -7105,12 +7117,12 @@ extern "C" VOID NTAPI EmuKeStallExecutionProcessor(ULONG Microseconds)
 // ******************************************************************
 // * 0x009C - KeTickCount
 // ******************************************************************
-XBSYSAPI EXPORTNUM(156) volatile xboxkrnl::DWORD xboxkrnl::KeTickCount = 0;
+EXPORTNUM(156) volatile xboxkrnl::DWORD xboxkrnl::KeTickCount = 0;
 
 // ******************************************************************
 // * 0x00A4 - LaunchDataPage (actually a pointer)
 // ******************************************************************
-XBSYSAPI EXPORTNUM(164) xboxkrnl::DWORD xboxkrnl::LaunchDataPage = 0;
+EXPORTNUM(164) xboxkrnl::DWORD xboxkrnl::LaunchDataPage = 0;
 
 // ******************************************************************
 // * 0x00A5 - MmAllocateContiguousMemory
@@ -7127,7 +7139,7 @@ XBSYSAPI EXPORTNUM(165) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     {
         printf("EmuKrnl (0x%X): MmAllocateContiguousMemory\n"
                "(\n"
-               "   NumberOfBytes            : 0x%.08X\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), NumberOfBytes);
     }
@@ -7164,11 +7176,11 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     {
         printf("EmuKrnl (0x%X): MmAllocateContiguousMemoryEx\n"
                "(\n"
-               "   NumberOfBytes            : 0x%.08X\n"
-               "   LowestAcceptableAddress  : 0x%.08X\n"
-               "   HighestAcceptableAddress : 0x%.08X\n"
-               "   Alignment                : 0x%.08X\n"
-               "   ProtectionType           : 0x%.08X\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
+               "   LowestAcceptableAddress  : 0x%.8lX\n"
+               "   HighestAcceptableAddress : 0x%.8lX\n"
+               "   Alignment                : 0x%.8lX\n"
+               "   ProtectionType           : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), NumberOfBytes, LowestAcceptableAddress, HighestAcceptableAddress,
                Alignment, ProtectionType);
@@ -7214,8 +7226,8 @@ XBSYSAPI EXPORTNUM(167) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateSystemMemory(
     {
         printf("EmuKrnl (0x%X): MmAllocateContiguousMemoryEx\n"
                "(\n"
-               "   NumberOfBytes            : 0x%.08X\n"
-               "   Protect                  : 0x%.08X\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
+               "   Protect                  : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), NumberOfBytes, Protect);
     }
@@ -7324,7 +7336,7 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
     {
         printf("EmuKrnl (0x%X): MmFreeContiguousMemory\n"
                "(\n"
-               "   BaseAddress              : 0x%.08X\n"
+               "   BaseAddress              : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress);
     }
@@ -7423,8 +7435,8 @@ XBSYSAPI EXPORTNUM(172) NTSTATUS NTAPI xboxkrnl::MmFreeSystemMemory(
     {
         printf("EmuKrnl (0x%X): MmFreeSystemMemory\n"
                "(\n"
-               "   BaseAddress              : 0x%.08X\n"
-               "   NumberOfBytes            : 0x%.08X\n"
+               "   BaseAddress              : 0x%p\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress, NumberOfBytes);
     }
@@ -7647,8 +7659,8 @@ XBSYSAPI EXPORTNUM(178) VOID NTAPI xboxkrnl::MmPersistContiguousMemory(
     {
         printf("EmuKrnl (0x%X): MmPersistContiguousMemory\n"
                "(\n"
-               "   BaseAddress              : 0x%.08X\n"
-               "   NumberOfBytes            : 0x%.08X\n"
+               "   BaseAddress              : 0x%p\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
                "   Persist                  : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress, NumberOfBytes, Persist);
@@ -7711,7 +7723,7 @@ extern "C" NTSTATUS NTAPI EmuMmQueryStatistics(
 
     if(MemoryStatistics == NULL || MemoryStatistics->Length != sizeof(EmuMmStatistics))
     {
-        ret = 0xc000000du;
+        ret = EmuStatusInvalidParameter;
     }
     else
     {
@@ -7756,9 +7768,9 @@ XBSYSAPI EXPORTNUM(182) VOID NTAPI xboxkrnl::MmSetAddressProtect(
     {
         printf("EmuKrnl (0x%X): MmSetAddressProtect\n"
                "(\n"
-               "   BaseAddress              : 0x%.08X\n"
-               "   NumberOfBytes            : 0x%.08X\n"
-               "   Persist                  : 0x%.08X\n"
+               "   BaseAddress              : 0x%p\n"
+               "   NumberOfBytes            : 0x%.8lX\n"
+               "   Persist                  : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress, NumberOfBytes, NewProtect);
     }
@@ -7859,11 +7871,11 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     {
         printf("EmuKrnl (0x%X): NtAllocateVirtualMemory\n"
                "(\n"
-               "   BaseAddress         : 0x%.08X (0x%.08X)\n"
-               "   ZeroBits            : 0x%.08X\n"
-               "   AllocationSize      : 0x%.08X (0x%.08X)\n"
-               "   AllocationType      : 0x%.08X\n"
-               "   Protect             : 0x%.08X\n"
+               "   BaseAddress         : 0x%p (0x%p)\n"
+               "   ZeroBits            : 0x%.8lX\n"
+               "   AllocationSize      : 0x%p (0x%.8lX)\n"
+               "   AllocationType      : 0x%.8lX\n"
+               "   Protect             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress, *BaseAddress, ZeroBits, AllocationSize, *AllocationSize, AllocationType, Protect);
     }
@@ -7873,7 +7885,7 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
 
     // Only the system allocator may commit or decommit its reservation.
-    NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? 0xc000000du : cxbx::platform::AllocateVirtual(BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
+    NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? EmuStatusInvalidParameter : cxbx::platform::AllocateVirtual(BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
     // A null requested address means the host chooses a location. Only
     // fixed requests inside the converted image may use the reload path.
@@ -7884,7 +7896,7 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
         const NTSTATUS alias = cxbx::kernel::AliasImageAllocation(g_pXbeHeader->dwBaseAddr, Base, Size, AllocationType, Protect);
 
         printf("EmuKrnl (0x%X): NtAllocateVirtualMemory aliased XBE image range "
-               "0x%.08X+0x%X (type=0x%X, host status 0x%.08X) -> 0x%.08X.\n",
+               "0x%.08X+0x%X (type=0x%lX, host status 0x%.8lX) -> 0x%.8lX.\n",
                cxbx::trace::HostThreadId(), Base, Size, AllocationType, ret, alias);
         fflush(stdout);
 
@@ -7937,7 +7949,7 @@ XBSYSAPI EXPORTNUM(186) NTSTATUS NTAPI xboxkrnl::NtClearEvent(
     {
         printf("EmuKrnl (0x%X): NtClearEvent\n"
                "(\n"
-               "   EventHandle         : 0x%.08X\n"
+               "   EventHandle         : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), EventHandle);
     }
@@ -7976,7 +7988,7 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     {
         printf("EmuKrnl (0x%X): NtClose\n"
                "(\n"
-               "   Handle              : 0x%.08X\n"
+               "   Handle              : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), Handle);
     }
@@ -7984,7 +7996,7 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
 
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| close tid=0x%X handle=0x%X caller=0x%08lX\n",
+        printf("SYNC| close tid=0x%X handle=0x%lX caller=0x%08lX\n",
                cxbx::trace::HostThreadId(), (uint32)(uintptr_t)Handle,
                (ULONG)(uintptr_t)_ReturnAddress());
         fflush(stdout);
@@ -8009,7 +8021,7 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     if(EmuIsGuestObjectHandle(Handle))
     {
         trace.Operand(Handle, 0);
-        printf("EmuKrnl (0x%X): NtClose ignored a guest-object handle 0x%.08X.\n",
+        printf("EmuKrnl (0x%X): NtClose ignored a guest-object handle 0x%.8lX.\n",
                cxbx::trace::HostThreadId(), (uint32)Handle);
 
         ret = STATUS_SUCCESS;
@@ -8091,8 +8103,8 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
     {
         printf("EmuKrnl (0x%X): NtCreateEvent\n"
                "(\n"
-               "   EventHandle         : 0x%.08X\n"
-               "   ObjectAttributes    : 0x%.08X (\"%s\")\n"
+               "   EventHandle         : 0x%p\n"
+               "   ObjectAttributes    : 0x%p (\"%s\")\n"
                "   EventType           : 0x%.08X\n"
                "   InitialState        : 0x%.08X\n"
                ");\n",
@@ -8104,7 +8116,7 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
 
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| create-event tid=0x%X handle=0x%X type=%u initial=%u name=\"%s\" caller=0x%08lX status=0x%08lX\n",
+        printf("SYNC| create-event tid=0x%X handle=0x%lX type=%u initial=%u name=\"%s\" caller=0x%08lX status=0x%08lX\n",
                cxbx::trace::HostThreadId(), SUCCEEDED(ret) ? (uint32)(uintptr_t)*EventHandle : 0,
                (unsigned)EventType, (unsigned)InitialState,
                szObjectName, (ULONG)(uintptr_t)_ReturnAddress(), (ULONG)ret);
@@ -8128,8 +8140,8 @@ static int EmuFileIoTraceLevel()
 {
     static const int Level = []
     {
-        const char* v = getenv("CXBX_FILEIO_TRACE");
-        if(v == nullptr)
+        char v[32]{};
+        if(!cxbx::platform::ReadOption("CXBX_FILEIO_TRACE", v))
         {
             return 0;
         }
@@ -8367,15 +8379,15 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     {
         printf("EmuKrnl (0x%X): NtCreateFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   DesiredAccess       : 0x%.08X\n"
-               "   ObjectAttributes    : 0x%.08X (\"%s\")\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   AllocationSize      : 0x%.08X\n"
-               "   FileAttributes      : 0x%.08X\n"
-               "   ShareAccess         : 0x%.08X\n"
-               "   CreateDisposition   : 0x%.08X\n"
-               "   CreateOptions       : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   DesiredAccess       : 0x%.8lX\n"
+               "   ObjectAttributes    : 0x%p (\"%s\")\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   AllocationSize      : 0x%p\n"
+               "   FileAttributes      : 0x%.8lX\n"
+               "   ShareAccess         : 0x%.8lX\n"
+               "   CreateDisposition   : 0x%.8lX\n"
+               "   CreateOptions       : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, DesiredAccess, ObjectAttributes, szGuestPath,
                IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions);
@@ -8450,13 +8462,13 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     if(FAILED(ret))
     {
         EmuWarning("NtCreateFile Failed (0x%.08X)", ret);
-        printf("EmuKrnl (0x%X): NtCreateFile failed path=\"%s\" translated=\"%s\" status=0x%.08X\n",
+        printf("EmuKrnl (0x%X): NtCreateFile failed path=\"%s\" translated=\"%s\" status=0x%.8lX\n",
                cxbx::trace::HostThreadId(), szGuestPath, szBuffer, (uint32)ret);
     }
 
     if(EmuFileIoTraceEnabled())
     {
-        printf("FIO| open tid=0x%X path=\"%s\" access=0x%.08X disp=0x%X opts=0x%X status=0x%.08X handle=0x%X\n",
+        printf("FIO| open tid=0x%X path=\"%s\" access=0x%.8lX disp=0x%lX opts=0x%lX status=0x%.8lX handle=0x%lX\n",
                cxbx::trace::HostThreadId(), szGuestPath, (uint32)DesiredAccess,
                (uint32)CreateDisposition, (uint32)CreateOptions, (uint32)ret,
                (FAILED(ret) || FileHandle == NULL) ? 0 : (uint32)*FileHandle);
@@ -8488,8 +8500,8 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     {
         printf("EmuKrnl (0x%X): NtCreateMutant\n"
                "(\n"
-               "   MutantHandle        : 0x%.08X\n"
-               "   ObjectAttributes    : 0x%.08X\n"
+               "   MutantHandle        : 0x%p\n"
+               "   ObjectAttributes    : 0x%p\n"
                "   InitialOwner        : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), MutantHandle, ObjectAttributes, InitialOwner);
@@ -8501,7 +8513,7 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     trace.End(ret == EmuStatusAccessViolation || ret == EmuStatusInvalidParameter ? SyncStage::Validate : SyncStage::Publish, ret);
 
     if(FAILED(ret))
-        printf("EmuKrnl (0x%X): NtCreateMutant failed with status 0x%.08X.\n", cxbx::trace::HostThreadId(), (uint32)ret);
+        printf("EmuKrnl (0x%X): NtCreateMutant failed with status 0x%.8lX.\n", cxbx::trace::HostThreadId(), (uint32)ret);
 
     EmuSwapFS(); // Xbox FS
 
@@ -8527,7 +8539,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
 
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| create-semaphore tid=0x%X handle=0x%X initial=%ld max=%ld caller=0x%08lX\n",
+        printf("SYNC| create-semaphore tid=0x%X handle=0x%lX initial=%ld max=%ld caller=0x%08lX\n",
                cxbx::trace::HostThreadId(), SUCCEEDED(status) ? (uint32)(uintptr_t)*SemaphoreHandle : 0,
                (LONG)InitialCount, (LONG)MaximumCount, (ULONG)(uintptr_t)_ReturnAddress());
         fflush(stdout);
@@ -8543,14 +8555,14 @@ extern "C" NTSTATUS NTAPI EmuNtCreateTimer(
     IN ULONG TimerType)
 {
     if(TimerHandle == NULL)
-        return 0xC0000008;
+        return EmuStatusInvalidHandle;
 
     EmuSwapFS();
     *TimerHandle = cxbx::platform::NativeTimer::Create(TimerType == NotificationTimer).handle;
     EmuRecordGuestHandle(*TimerHandle);
 
     EmuSwapFS();
-    return (*TimerHandle != NULL) ? STATUS_SUCCESS : 0xC0000008;
+    return (*TimerHandle != NULL) ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtCancelTimer(
@@ -8565,7 +8577,7 @@ extern "C" NTSTATUS NTAPI EmuNtCancelTimer(
 
     EmuSwapFS(); // Xbox FS
 
-    return Canceled ? STATUS_SUCCESS : EmuStatusInvalidHandle;
+    return Canceled ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtCreateDirectoryObject(
@@ -8615,7 +8627,7 @@ extern "C" NTSTATUS NTAPI EmuNtDeviceIoControlFile(
     DWORD Returned = 0;
     BOOL Ok = DeviceIoControl(FileHandle, IoControlCode, InputBuffer, InputBufferLength,
                               OutputBuffer, OutputBufferLength, &Returned, NULL);
-    NTSTATUS Status = Ok ? STATUS_SUCCESS : EmuStatusInvalidDeviceRequest;
+    NTSTATUS Status = Ok ? NTSTATUS{ 0 } : EmuStatusInvalidDeviceRequest;
 
     EmuCompleteIoStatus(IoStatusBlock, Status, Returned);
     if(Event != NULL)
@@ -8635,7 +8647,7 @@ extern "C" NTSTATUS NTAPI EmuNtFlushBuffersFile(
     EmuSwapFS(); // Win2k/XP FS
 
     BOOL Ok = NativeFile{ FileHandle }.Flush();
-    NTSTATUS Status = Ok ? STATUS_SUCCESS : EmuStatusInvalidHandle;
+    NTSTATUS Status = Ok ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
     EmuCompleteIoStatus(IoStatusBlock, Status, 0);
 
     EmuSwapFS(); // Xbox FS
@@ -8700,7 +8712,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     }
 
     EmuSwapFS(); // Xbox FS
-    return queued ? NTSTATUS{ 0 } : static_cast<NTSTATUS>(0xc000000du);
+    return queued ? NTSTATUS{ 0 } : EmuStatusInvalidParameter;
 }
 
 extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(
@@ -8749,7 +8761,7 @@ extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(
 
     EmuSwapFS(); // Xbox FS
 
-    return Ok ? STATUS_SUCCESS : EmuStatusInvalidHandle;
+    return Ok ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 }
 
 // ******************************************************************
@@ -8769,9 +8781,9 @@ XBSYSAPI EXPORTNUM(197) NTSTATUS NTAPI xboxkrnl::NtDuplicateObject(
     {
         printf("EmuKrnl (0x%X): NtDuplicateObject\n"
                "(\n"
-               "   SourceHandle        : 0x%.08X\n"
-               "   TargetHandle        : 0x%.08X\n"
-               "   Options             : 0x%.08X\n"
+               "   SourceHandle        : 0x%p\n"
+               "   TargetHandle        : 0x%p\n"
+               "   Options             : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), SourceHandle, TargetHandle, Options);
     }
@@ -8789,8 +8801,8 @@ XBSYSAPI EXPORTNUM(197) NTSTATUS NTAPI xboxkrnl::NtDuplicateObject(
 
     if(EmuFileIoTraceEnabled())
     {
-        printf("FIO| dup tid=0x%X src=0x%X dst=0x%X status=0x%.08X\n",
-               cxbx::trace::HostThreadId(), SourceHandle,
+        printf("FIO| dup tid=0x%X src=0x%X dst=0x%lX status=0x%.8lX\n",
+               cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(SourceHandle),
                (TargetHandle != NULL) ? (uint32)*TargetHandle : 0, (uint32)ret);
     }
 
@@ -8816,15 +8828,15 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
     {
         printf("EmuKrnl (0x%X): NtFreeVirtualMemory\n"
                "(\n"
-               "   BaseAddress         : 0x%.08X\n"
-               "   FreeSize            : 0x%.08X\n"
-               "   FreeType            : 0x%.08X\n"
+               "   BaseAddress         : 0x%p\n"
+               "   FreeSize            : 0x%p\n"
+               "   FreeType            : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), BaseAddress, FreeSize, FreeType);
     }
 #endif
 
-    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? 0xc000000du : cxbx::platform::FreeVirtual(BaseAddress, FreeSize, FreeType);
+    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? EmuStatusInvalidParameter : cxbx::platform::FreeVirtual(BaseAddress, FreeSize, FreeType);
 
     // Module-backed XBE image pages cannot be released on the host; report a
     // logical free so self-relocating loaders proceed (see the XBE-image
@@ -8834,7 +8846,7 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
        g_pXbeHeader && cxbx::kernel::IsImageAlias(g_pXbeHeader->dwBaseAddr, (ULONG)*BaseAddress, *FreeSize))
     {
         printf("EmuKrnl (0x%X): NtFreeVirtualMemory aliased XBE image range "
-               "0x%.08X+0x%X (type=0x%X, host status 0x%.08X) -> success.\n",
+               "0x%.8lX+0x%lX (type=0x%lX, host status 0x%.8lX) -> success.\n",
                cxbx::trace::HostThreadId(), (ULONG)*BaseAddress, *FreeSize, FreeType, ret);
         fflush(stdout);
 
@@ -8865,12 +8877,12 @@ XBSYSAPI EXPORTNUM(202) NTSTATUS NTAPI xboxkrnl::NtOpenFile(
         EmuSwapFS(); // Win2k/XP FS
         printf("EmuKrnl (0x%X): NtOpenFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   DesiredAccess       : 0x%.08X\n"
-               "   ObjectAttributes    : 0x%.08X (\"%s\")\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   ShareAccess         : 0x%.08X\n"
-               "   CreateOptions       : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   DesiredAccess       : 0x%.8lX\n"
+               "   ObjectAttributes    : 0x%p (\"%s\")\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   ShareAccess         : 0x%.8lX\n"
+               "   CreateOptions       : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, DesiredAccess, ObjectAttributes, "<counted name>",
                IoStatusBlock, ShareAccess, OpenOptions);
@@ -8892,7 +8904,7 @@ extern "C" NTSTATUS NTAPI EmuNtProtectVirtualMemory(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = 0xc000000du;
+    NTSTATUS ret = EmuStatusInvalidParameter;
 
     if(BaseAddress && *BaseAddress && RegionSize && OldProtect)
     {
@@ -8958,15 +8970,15 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
     {
         printf("EmuKrnl (0x%X): NtQueryDirectoryFile\n"
                "(\n"
-               "   FileHandle           : 0x%.08X\n"
-               "   Event                : 0x%.08X\n"
-               "   ApcRoutine           : 0x%.08X\n"
-               "   ApcContext           : 0x%.08X\n"
-               "   IoStatusBlock        : 0x%.08X\n"
-               "   FileInformation      : 0x%.08X\n"
-               "   Length               : 0x%.08X\n"
+               "   FileHandle           : 0x%p\n"
+               "   Event                : 0x%p\n"
+               "   ApcRoutine           : 0x%p\n"
+               "   ApcContext           : 0x%p\n"
+               "   IoStatusBlock        : 0x%p\n"
+               "   FileInformation      : 0x%p\n"
+               "   Length               : 0x%.8lX\n"
                "   FileInformationClass : 0x%.08X\n"
-               "   FileMask             : 0x%.08X (%s)\n"
+               "   FileMask             : 0x%p (%s)\n"
                "   RestartScan          : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
@@ -8983,7 +8995,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
     if(FileInformation == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return 0xc000000du;
+        return EmuStatusInvalidParameter;
     }
 
     wchar_t wszObjectName[cxbx::kernel::GuestFilePathCapacity] = {};
@@ -9014,7 +9026,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
 
     if(EmuFileIoTraceEnabled())
     {
-        printf("FIO| querydir tid=0x%X handle=0x%X mask=\"%s\" class=%u restart=%u status=0x%.08X name=\"%s\"\n",
+        printf("FIO| querydir tid=0x%X handle=0x%lX mask=\"%s\" class=%lu restart=%lu status=0x%.8lX name=\"%s\"\n",
                cxbx::trace::HostThreadId(), (uint32)FileHandle,
                HasFileMask ? szFileMask : "", (uint32)FileInformationClass,
                (uint32)RestartScan, (uint32)ret, ret == STATUS_SUCCESS ? name : "");
@@ -9063,10 +9075,10 @@ XBSYSAPI EXPORTNUM(211) NTSTATUS NTAPI xboxkrnl::NtQueryInformationFile(
     {
         printf("EmuKrnl (0x%X): NtQueryInformationFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   FileInformation     : 0x%.08X\n"
-               "   Length              : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   FileInformation     : 0x%p\n"
+               "   Length              : 0x%.8lX\n"
                "   FileInformationClass: 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, IoStatusBlock, FileInformation,
@@ -9246,7 +9258,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueryVirtualMemory(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = 0xc000000du;
+    NTSTATUS ret = EmuStatusInvalidParameter;
 
     if(Buffer != NULL)
     {
@@ -9301,10 +9313,10 @@ XBSYSAPI EXPORTNUM(218) NTSTATUS NTAPI xboxkrnl::NtQueryVolumeInformationFile(
     {
         printf("EmuKrnl (0x%X): NtQueryVolumeInformationFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   FileInformation     : 0x%.08X\n"
-               "   Length              : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   FileInformation     : 0x%p\n"
+               "   Length              : 0x%.8lX\n"
                "   FileInformationClass: 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, IoStatusBlock, FileInformation,
@@ -9313,8 +9325,10 @@ XBSYSAPI EXPORTNUM(218) NTSTATUS NTAPI xboxkrnl::NtQueryVolumeInformationFile(
 #endif
 
     // Safety/Sanity Check
-    if(FileInformationClass != FileFsSizeInformation && FileInformationClass != FileDirectoryInformation)
+    if(FileInformationClass != FileFsSizeInformation && FileInformationClass != FileFsVolumeInformation)
+    {
         EmuCleanup("NtQueryVolumeInformationFile: Unsupported FileInformationClass");
+    }
 
     NTSTATUS ret = NativeFile{ FileHandle }.Query(IoStatusBlock, FileInformation, Length, FileInformationClass, true);
     /*
@@ -9339,7 +9353,7 @@ static bool PinFileEvent(HANDLE event, std::shared_ptr<void>& owner, HANDLE& nat
     const auto bits = reinterpret_cast<std::uintptr_t>(event);
     const HANDLE id = reinterpret_cast<HANDLE>(cxbx::kernel::FileEvent(bits));
     owner = EmuPinSyncHandle(id);
-    native = reinterpret_cast<HANDLE>(reinterpret_cast<std::uintptr_t>(owner.get()) | (bits & 1));
+    native = reinterpret_cast<HANDLE>(reinterpret_cast<std::uintptr_t>(owner.get()) | (bits & 1u));
     return !id || owner;
 }
 
@@ -9365,14 +9379,14 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     {
         printf("EmuKrnl (0x%X): NtReadFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   Event               : 0x%.08X\n"
-               "   ApcRoutine          : 0x%.08X\n"
-               "   ApcContext          : 0x%.08X\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   Buffer              : 0x%.08X\n"
-               "   Length              : 0x%.08X\n"
-               "   ByteOffset          : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   Event               : 0x%p\n"
+               "   ApcRoutine          : 0x%p\n"
+               "   ApcContext          : 0x%p\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   Buffer              : 0x%p\n"
+               "   Length              : 0x%.8lX\n"
+               "   ByteOffset          : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, Event, ApcRoutine,
                ApcContext, IoStatusBlock, Buffer, Length, ByteOffset);
@@ -9470,8 +9484,8 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
             DWORD start = cxbx::Milliseconds32();
             DWORD wr = NativeFile{ FileHandle }.Wait(2000);
 
-            printf("FIO| read-completion tid=0x%X handle=0x%X wait=0x%lX status=0x%.08X info=0x%X waited=%lums\n",
-                   cxbx::trace::HostThreadId(), FileHandle, wr, (uint32)iosb->u1.Status,
+            printf("FIO| read-completion tid=0x%X handle=0x%X wait=0x%lX status=0x%.8lX info=0x%lX waited=%lums\n",
+                   cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(FileHandle), wr, (uint32)iosb->u1.Status,
                    (uint32)iosb->Information, cxbx::Milliseconds32() - start);
         }
     }
@@ -9488,7 +9502,7 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = 0xC0000002;
+    NTSTATUS ret = EmuStatusNotImplemented;
 
     SyncTrace trace(SyncOp::ReleaseMutant, _ReturnAddress());
     std::uint32_t identity = 0;
@@ -9500,14 +9514,14 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
     }
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| release-mutant tid=0x%X handle=0x%X caller=0x%08lX\n",
+        printf("SYNC| release-mutant tid=0x%X handle=0x%lX caller=0x%08lX\n",
                cxbx::trace::HostThreadId(), (uint32)(uintptr_t)MutantHandle,
                (ULONG)(uintptr_t)_ReturnAddress());
         fflush(stdout);
     }
 
     if(ret != STATUS_SUCCESS)
-        printf("EmuKrnl (0x%X): NtReleaseMutant failed with status 0x%.08X.\n", cxbx::trace::HostThreadId(), (uint32)ret);
+        printf("EmuKrnl (0x%X): NtReleaseMutant failed with status 0x%.8lX.\n", cxbx::trace::HostThreadId(), (uint32)ret);
 
     EmuSwapFS(); // Xbox FS
 
@@ -9521,7 +9535,7 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = 0xC0000002;
+    NTSTATUS ret = EmuStatusNotImplemented;
 
     SyncTrace trace(SyncOp::ReleaseSemaphore, _ReturnAddress(), ReleaseCount);
     std::uint32_t identity = 0;
@@ -9533,14 +9547,14 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
     }
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| release-semaphore tid=0x%X handle=0x%X count=%ld caller=0x%08lX\n",
+        printf("SYNC| release-semaphore tid=0x%X handle=0x%lX count=%ld caller=0x%08lX\n",
                cxbx::trace::HostThreadId(), (uint32)(uintptr_t)SemaphoreHandle,
                (LONG)ReleaseCount, (ULONG)(uintptr_t)_ReturnAddress());
         fflush(stdout);
     }
 
     if(ret != STATUS_SUCCESS)
-        printf("EmuKrnl (0x%X): NtReleaseSemaphore failed with status 0x%.08X.\n", cxbx::trace::HostThreadId(), (uint32)ret);
+        printf("EmuKrnl (0x%X): NtReleaseSemaphore failed with status 0x%.8lX.\n", cxbx::trace::HostThreadId(), (uint32)ret);
 
     EmuSwapFS(); // Xbox FS
 
@@ -9556,7 +9570,7 @@ extern "C" NTSTATUS NTAPI EmuNtOpenSymbolicLinkObject(
     if(LinkHandle == NULL || ObjectAttributes == NULL || ObjectAttributes->ObjectName == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return 0xC000000D;
+        return EmuStatusInvalidParameter;
     }
 
     *LinkHandle = CreateEventA(NULL, TRUE, FALSE, NULL);
@@ -9564,7 +9578,7 @@ extern "C" NTSTATUS NTAPI EmuNtOpenSymbolicLinkObject(
     if(*LinkHandle == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return 0xC000009A;
+        return EmuStatusInsufficientResources;
     }
 
     EmuSwapFS(); // Xbox FS
@@ -9598,8 +9612,8 @@ XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
     {
         printf("EmuKrnl (0x%X): NtResumeThread\n"
                "(\n"
-               "   ThreadHandle         : 0x%.08X\n"
-               "   PreviousSuspendCount : 0x%.08X\n"
+               "   ThreadHandle         : 0x%p\n"
+               "   PreviousSuspendCount : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), ThreadHandle, PreviousSuspendCount);
     }
@@ -9608,7 +9622,7 @@ XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
     NTSTATUS ret = STATUS_SUCCESS;
     if(!EmuIsValidHostThread(ThreadHandle))
     {
-        ret = 0xC0000008;
+        ret = EmuStatusInvalidHandle;
     }
     else
     {
@@ -9620,7 +9634,7 @@ XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
 
         if(!EmuResumeThreadState(ThreadHandle, SuspendState))
         {
-            ret = 0xC0000008;
+            ret = EmuStatusInvalidHandle;
         }
         EmuTraceSuspendLocked("Nt-resume", cxbx::platform::NativeThread{ ThreadHandle }.Id(),
                               SuspendState);
@@ -9648,7 +9662,7 @@ extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
     NTSTATUS ret = STATUS_SUCCESS;
     if(!EmuIsValidHostThread(ThreadHandle))
     {
-        ret = 0xC0000008;
+        ret = EmuStatusInvalidHandle;
     }
     else
     {
@@ -9706,8 +9720,8 @@ XBSYSAPI EXPORTNUM(225) NTSTATUS NTAPI xboxkrnl::NtSetEvent(
     {
         printf("EmuKrnl (0x%X): NtSetEvent\n"
                "(\n"
-               "   EventHandle          : 0x%.08X\n"
-               "   PreviousState        : 0x%.08X\n"
+               "   EventHandle          : 0x%p\n"
+               "   PreviousState        : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), EventHandle, PreviousState);
     }
@@ -9728,7 +9742,7 @@ XBSYSAPI EXPORTNUM(225) NTSTATUS NTAPI xboxkrnl::NtSetEvent(
 
     if(EmuSyncTraceEnabled())
     {
-        printf("SYNC| set-event tid=0x%X handle=0x%X caller=0x%08lX\n",
+        printf("SYNC| set-event tid=0x%X handle=0x%lX caller=0x%08lX\n",
                cxbx::trace::HostThreadId(), (uint32)EventHandle,
                (ULONG)(uintptr_t)_ReturnAddress());
         fflush(stdout);
@@ -9758,11 +9772,11 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
     {
         printf("EmuKrnl (0x%X): NtSetInformationFile\n"
                "(\n"
-               "   FileHandle           : 0x%.08X\n"
-               "   IoStatusBlock        : 0x%.08X\n"
-               "   FileInformation      : 0x%.08X\n"
-               "   Length               : 0x%.08X\n"
-               "   FileInformationClass : 0x%.08X\n"
+               "   FileHandle           : 0x%p\n"
+               "   IoStatusBlock        : 0x%p\n"
+               "   FileInformation      : 0x%p\n"
+               "   Length               : 0x%.8lX\n"
+               "   FileInformationClass : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, IoStatusBlock, FileInformation,
                Length, FileInformationClass);
@@ -9778,14 +9792,14 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
         if(FileInformationClass == 14 && FileInformation != NULL && Length >= sizeof(LONGLONG))
         {
             PLARGE_INTEGER pos = (PLARGE_INTEGER)FileInformation;
-            printf("FIO| seek tid=0x%X handle=0x%X pos=0x%.08X%.08X status=0x%.08X\n",
-                   cxbx::trace::HostThreadId(), FileHandle, (uint32)pos->u.HighPart,
+            printf("FIO| seek tid=0x%X handle=0x%X pos=0x%.8lX%.8lX status=0x%.8lX\n",
+                   cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(FileHandle), (uint32)pos->u.HighPart,
                    (uint32)pos->u.LowPart, (uint32)ret);
         }
         else
         {
-            printf("FIO| setinfo tid=0x%X handle=0x%X class=%u status=0x%.08X\n",
-                   cxbx::trace::HostThreadId(), FileHandle, (uint32)FileInformationClass, (uint32)ret);
+            printf("FIO| setinfo tid=0x%X handle=0x%X class=%lu status=0x%.8lX\n",
+                   cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(FileHandle), (uint32)FileInformationClass, (uint32)ret);
         }
     }
 
@@ -9816,14 +9830,14 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
     {
         printf("EmuKrnl (0x%X): NtWriteFile\n"
                "(\n"
-               "   FileHandle          : 0x%.08X\n"
-               "   Event               : 0x%.08X\n"
-               "   ApcRoutine          : 0x%.08X\n"
-               "   ApcContext          : 0x%.08X\n"
-               "   IoStatusBlock       : 0x%.08X\n"
-               "   Buffer              : 0x%.08X\n"
-               "   Length              : 0x%.08X\n"
-               "   ByteOffset          : 0x%.08X\n"
+               "   FileHandle          : 0x%p\n"
+               "   Event               : 0x%p\n"
+               "   ApcRoutine          : 0x%p\n"
+               "   ApcContext          : 0x%p\n"
+               "   IoStatusBlock       : 0x%p\n"
+               "   Buffer              : 0x%p\n"
+               "   Length              : 0x%.8lX\n"
+               "   ByteOffset          : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), FileHandle, Event, ApcRoutine,
                ApcContext, IoStatusBlock, Buffer, Length, ByteOffset);
@@ -9907,7 +9921,7 @@ extern "C" NTSTATUS NTAPI EmuPsQueryStatistics(PULONG Statistics)
     if(Statistics == NULL || !EmuIsWritableMemoryRange(Statistics, sizeof(ULONG) * 3) || Statistics[0] != sizeof(ULONG) * 3)
     {
         EmuSwapFS(); // Xbox FS
-        return 0xc000000du;
+        return EmuStatusInvalidParameter;
     }
 
     {
@@ -9929,7 +9943,7 @@ extern "C" NTSTATUS NTAPI EmuPsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine)
     if(NotifyRoutine == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return 0xc000000du;
+        return EmuStatusInvalidParameter;
     }
 
     for(ULONG i = 0; i < sizeof(g_EmuPsThreadNotifyRoutines) / sizeof(g_EmuPsThreadNotifyRoutines[0]); i++)
@@ -9985,16 +9999,16 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
     {
         printf("EmuKrnl (0x%X): PsCreateSystemThreadEx\n"
                "(\n"
-               "   ThreadHandle        : 0x%.08X\n"
-               "   ThreadExtraSize     : 0x%.08X\n"
-               "   KernelStackSize     : 0x%.08X\n"
-               "   TlsDataSize         : 0x%.08X\n"
-               "   ThreadId            : 0x%.08X\n"
-               "   StartContext1       : 0x%.08X\n"
-               "   StartContext2       : 0x%.08X\n"
+               "   ThreadHandle        : 0x%p\n"
+               "   ThreadExtraSize     : 0x%.8lX\n"
+               "   KernelStackSize     : 0x%.8lX\n"
+               "   TlsDataSize         : 0x%.8lX\n"
+               "   ThreadId            : 0x%p\n"
+               "   StartContext1       : 0x%p\n"
+               "   StartContext2       : 0x%p\n"
                "   CreateSuspended     : 0x%.08X\n"
                "   DebugStack          : 0x%.08X\n"
-               "   StartRoutine        : 0x%.08X\n"
+               "   StartRoutine        : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), ThreadHandle, ThreadExtraSize, KernelStackSize, TlsDataSize, ThreadId,
                StartContext1, StartContext2, CreateSuspended, DebugStack, StartRoutine);
@@ -10056,7 +10070,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
 
         if(EmuSyncTraceEnabled())
         {
-            printf("SYNC| create-thread tid=0x%X handle=0x%X newtid=0x%lX start=0x%08lX\n",
+            printf("SYNC| create-thread tid=0x%X handle=0x%lX newtid=0x%lX start=0x%08lX\n",
                    cxbx::trace::HostThreadId(), (uint32)(uintptr_t)*ThreadHandle,
                    dwThreadId, (ULONG)(uintptr_t)StartRoutine);
             fflush(stdout);
@@ -10089,7 +10103,7 @@ XBSYSAPI EXPORTNUM(258) VOID NTAPI xboxkrnl::PsTerminateSystemThread(IN NTSTATUS
     {
         printf("EmuKrnl (0x%X): PsTerminateSystemThread\n"
                "(\n"
-               "   ExitStatus          : 0x%.08X\n"
+               "   ExitStatus          : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), ExitStatus);
     }
@@ -10106,7 +10120,7 @@ extern "C" NTSTATUS NTAPI EmuXeLoadSection(PVOID Section)
 
     EmuSwapFS(); // Xbox FS
 
-    return loaded ? STATUS_SUCCESS : 0xc000000du;
+    return loaded ? NTSTATUS{ 0 } : EmuStatusInvalidParameter;
 }
 
 extern "C" NTSTATUS NTAPI EmuXeUnloadSection(PVOID Section)
@@ -10117,7 +10131,7 @@ extern "C" NTSTATUS NTAPI EmuXeUnloadSection(PVOID Section)
 
     EmuSwapFS(); // Xbox FS
 
-    return unloaded ? STATUS_SUCCESS : 0xc000000du;
+    return unloaded ? NTSTATUS{ 0 } : EmuStatusInvalidParameter;
 }
 
 // Both conversions allocate through the same guest pool used by RtlFree*.
@@ -10175,8 +10189,8 @@ XBSYSAPI EXPORTNUM(260) NTSTATUS NTAPI xboxkrnl::RtlAnsiStringToUnicodeString(
     {
         printf("EmuKrnl (0x%X): RtlAnsiStringToUnicodeString\n"
                "(\n"
-               "   DestinationString         : 0x%.08X\n"
-               "   SourceString              : 0x%.08X\n"
+               "   DestinationString         : 0x%p\n"
+               "   SourceString              : 0x%p\n"
                "   AllocateDestinationString : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), DestinationString, SourceString, AllocateDestinationString);
@@ -10239,7 +10253,7 @@ XBSYSAPI EXPORTNUM(301) xboxkrnl::ULONG NTAPI xboxkrnl::RtlNtStatusToDosError(
     {
         printf("EmuKrnl (0x%X): RtlNtStatusToDosError\n"
                "(\n"
-               "   Status              : 0x%.08X\n"
+               "   Status              : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), Status);
     }
@@ -10269,8 +10283,8 @@ XBSYSAPI EXPORTNUM(308) xboxkrnl::NTSTATUS NTAPI xboxkrnl::RtlUnicodeStringToAns
     {
         printf("EmuKrnl (0x%X): RtlUnicodeStringToAnsiString\n"
                "(\n"
-               "   DestinationString         : 0x%.08X\n"
-               "   SourceString              : 0x%.08X\n"
+               "   DestinationString         : 0x%p\n"
+               "   SourceString              : 0x%p\n"
                "   AllocateDestinationString : 0x%.08X\n"
                ");\n",
                cxbx::trace::HostThreadId(), DestinationString, SourceString, AllocateDestinationString);
@@ -10286,7 +10300,7 @@ XBSYSAPI EXPORTNUM(308) xboxkrnl::NTSTATUS NTAPI xboxkrnl::RtlUnicodeStringToAns
 // ******************************************************************
 // Filled the way the retail kernel fills it at boot; hw/console_hardware_info.h
 // holds the rule and the evidence behind each flag.
-XBSYSAPI EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
+EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
     cxbx::hw::DefaultHardwareInfo().Flags,
     cxbx::hw::DefaultHardwareInfo().GpuRevision,
     cxbx::hw::DefaultHardwareInfo().McpRevision, 0, 0
@@ -10295,7 +10309,7 @@ XBSYSAPI EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
 // ******************************************************************
 // * XboxSignatureKey
 // ******************************************************************
-XBSYSAPI EXPORTNUM(325) xboxkrnl::BYTE xboxkrnl::XboxSignatureKey[16] = {
+EXPORTNUM(325) xboxkrnl::BYTE xboxkrnl::XboxSignatureKey[16] = {
     // cxbx default saved game key
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
     0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF
@@ -10349,7 +10363,7 @@ XBSYSAPI EXPORTNUM(335) VOID NTAPI xboxkrnl::XcSHAInit(UCHAR* pbSHAContext)
     {
         printf("EmuKrnl (0x%X): XcSHAInit\n"
                "(\n"
-               "   pbSHAContext        : 0x%.08X\n"
+               "   pbSHAContext        : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pbSHAContext);
     }
@@ -10374,9 +10388,9 @@ XBSYSAPI EXPORTNUM(336) VOID NTAPI xboxkrnl::XcSHAUpdate(UCHAR* pbSHAContext, UC
     {
         printf("EmuKrnl (0x%X): XcSHAUpdate\n"
                "(\n"
-               "   pbSHAContext        : 0x%.08X\n"
-               "   pbInput             : 0x%.08X\n"
-               "   dwInputLength       : 0x%.08X\n"
+               "   pbSHAContext        : 0x%p\n"
+               "   pbInput             : 0x%p\n"
+               "   dwInputLength       : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pbSHAContext, pbInput, dwInputLength);
     }
@@ -10401,8 +10415,8 @@ XBSYSAPI EXPORTNUM(337) VOID NTAPI xboxkrnl::XcSHAFinal(UCHAR* pbSHAContext, UCH
     {
         printf("EmuKrnl (0x%X): XcSHAFinal\n"
                "(\n"
-               "   pbSHAContext        : 0x%.08X\n"
-               "   pbDigest            : 0x%.08X\n"
+               "   pbSHAContext        : 0x%p\n"
+               "   pbDigest            : 0x%p\n"
                ");\n",
                cxbx::trace::HostThreadId(), pbSHAContext, pbDigest);
     }
@@ -10426,4 +10440,4 @@ XBSYSAPI EXPORTNUM(337) VOID NTAPI xboxkrnl::XcSHAFinal(UCHAR* pbSHAContext, UCH
 // 7 none). Keep it at 6 to match the encoder emulated above: 1 advertises an
 // HDTV pack and makes titles request progressive modes that the standard
 // encoder cannot supply.
-XBSYSAPI EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = cxbx::hw::ConsoleSmbus::StandardAvPack;
+EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = cxbx::hw::ConsoleSmbus::StandardAvPack;

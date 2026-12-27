@@ -23,7 +23,7 @@ void AppendPackedIndices(PgraphDrawState& state,
     for(const auto word : words)
     {
         AppendElementIndex(state, word & 0xFFFFu);
-        AppendElementIndex(state, word >> 16);
+        AppendElementIndex(state, word >> 16u);
     }
 }
 

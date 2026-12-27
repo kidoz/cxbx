@@ -1,4 +1,3 @@
-#include <string>
 #define _XBOXKRNL_LOCAL_
 namespace xboxkrnl
 {
@@ -14,7 +13,6 @@ namespace xboxkrnl
 #include "guest_completion.h"
 using cxbx::platform::NativeFile;
 
-#include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
 #include "file_io.h"
@@ -211,8 +209,8 @@ NTSTATUS EmuReadDirectoryEntry(HANDLE FileHandle, wchar_t* mask,
         }
         auto* filename = reinterpret_cast<wchar_t*>(entry + headerBytes);
         filename[nameLength / sizeof(wchar_t)] = L'\0';
-        const auto bytes = wcstombs(name, filename, sizeof(name));
-        if(bytes >= sizeof(name))
+        std::size_t converted = 0;
+        if(wcstombs_s(&converted, name, sizeof(name), filename, sizeof(name) - 1) != 0 || !converted)
         {
             ret = EmuStatusObjectNameInvalid;
             break;
@@ -221,6 +219,7 @@ NTSTATUS EmuReadDirectoryEntry(HANDLE FileHandle, wchar_t* mask,
         {
             continue;
         }
+        const auto bytes = converted - 1; // Exclude the terminator from FileNameLength.
         if(bytes > Length - headerBytes)
         {
             cursor->pending = std::move(storage);

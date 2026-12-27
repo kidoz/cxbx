@@ -38,7 +38,7 @@ static void EmuRedirectStdStream(DWORD StdHandle, int FileDescriptor, FILE* Stre
     if(_dup2(NewDescriptor, FileDescriptor) == 0)
     {
         SetStdHandle(StdHandle, (HANDLE)_get_osfhandle(FileDescriptor));
-        if(getenv("CXBX_LOG_UNBUFFERED") != NULL)
+        if(cxbx::platform::HasEnvironment("CXBX_LOG_UNBUFFERED"))
         {
             setvbuf(Stream, NULL, _IONBF, 0);
         }

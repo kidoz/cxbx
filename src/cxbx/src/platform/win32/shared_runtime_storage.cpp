@@ -31,7 +31,6 @@
 // *  All rights reserved
 // *
 // ******************************************************************
-#define _CXBXKRNL_INTERNAL
 #define _XBOXKRNL_LOCAL_
 
 #include "emulation_runtime.h"
@@ -42,7 +41,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
+#include <new> // IWYU pragma: keep
 
 // ******************************************************************
 // * exported globals
@@ -145,13 +144,12 @@ CXBXKRNL_API void EmuShared::Init()
         try
         {
             const auto file = cxbx::frontend::DevicePreferencesFile();
-            const auto* custom = std::getenv("CXBX_CONFIG_DIR");
             std::error_code error;
             if(std::filesystem::exists(file, error))
             {
                 cxbx::frontend::ReadDevicePreferences(file, settings);
             }
-            else if(!error && (!custom || !*custom))
+            else if(!error && GetEnvironmentVariableA("CXBX_CONFIG_DIR", nullptr, 0) <= 1)
             {
                 // Import existing Windows profiles until the first change.
                 XBController ctrl;

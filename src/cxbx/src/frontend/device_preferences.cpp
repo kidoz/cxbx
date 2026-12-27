@@ -2,7 +2,6 @@
 #include "device_preferences.h"
 #include "launcher_preferences.h"
 
-#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iomanip>

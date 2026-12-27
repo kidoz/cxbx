@@ -3,6 +3,7 @@
 #include "launch_files.h"
 
 #include <cstdlib>
+#include <memory>
 #include <fstream>
 #include <sstream>
 #include <iomanip>
@@ -28,16 +29,30 @@ bool Valid(const launcher_preferences& value)
 
 fs::path PreferencesFile()
 {
+#ifdef _WIN32
+    const auto directory = [](const char* name)
+    {
+        char* value = nullptr;
+        if(_dupenv_s(&value, nullptr, name) != 0 || !value)
+        {
+            return fs::path{};
+        }
+        const std::unique_ptr<char, decltype(&std::free)> owner(value, std::free);
+        return fs::path(owner.get());
+    };
+    if(auto custom = directory("CXBX_CONFIG_DIR"); !custom.empty())
+    {
+        return custom / "launcher.conf";
+    }
+    if(auto appData = directory("APPDATA"); !appData.empty())
+    {
+        return appData / "cxbx/launcher.conf";
+    }
+#else
     if(const auto* directory = std::getenv("CXBX_CONFIG_DIR"); directory && *directory)
     {
         return fs::path(directory) / "launcher.conf";
     }
-#ifdef _WIN32
-    if(const auto* appData = std::getenv("APPDATA"); appData && *appData)
-    {
-        return fs::path(appData) / "cxbx/launcher.conf";
-    }
-#else
     if(const auto* config = std::getenv("XDG_CONFIG_HOME"); config && fs::path(config).is_absolute())
     {
         return fs::path(config) / "cxbx/launcher.conf";
