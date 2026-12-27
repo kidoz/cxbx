@@ -170,6 +170,16 @@ static cxbx::XboxRamWindow& EmuXboxRamWindow()
     {
         std::uint32_t base = 0, bytes = 0;
         cxbx::platform::GetSharedContiguousWindow(base, bytes);
+        // Keep fixed guest virtual allocations inside the shared mapping,
+        // outside the span used for GPU buffers.
+        const auto start = cxbx::runtime::Current().profile.contiguousStart;
+        if(base < start)
+        {
+            if(start - base >= bytes)
+                return cxbx::XboxRamWindow(0, 0);
+            bytes -= start - base;
+            base = start;
+        }
         return cxbx::XboxRamWindow(base, bytes);
     }();
     return window;
