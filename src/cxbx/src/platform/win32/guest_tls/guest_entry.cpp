@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "win32/guest_entry.h"
 #include "emulation_runtime.h"
+#include "win32/exception_dispatch.h"
 #include "fs_emulation.h"
 #include "kernel_lifecycle.h"
 
@@ -16,7 +17,7 @@ void EnterGuestMain(void (*entry)())
         entry();
         EmuSwapFS();
     }
-    __except(EmuException(GetExceptionInformation()))
+    __except(FilterGuestException(GetExceptionInformation()))
     {
         EmuFsSwapEnsureRole(false);
         printf("Emu: WARNING!! Problem with ExceptionFilter\n");
@@ -57,7 +58,7 @@ void EnterGuestWorker(kernel::GuestThreadStart start)
             jmp near    esi
         }
     }
-    __except(EmuException(GetExceptionInformation()))
+    __except(FilterGuestException(GetExceptionInformation()))
     {
         printf("Emu: WARNING!! Problem with ExceptionFilter\n");
     }

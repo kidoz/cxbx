@@ -51,7 +51,7 @@ namespace xboxkrnl
 #include "guest_memory_range.h"
 #include "host_pages.h"
 #include "fs_content_swap_policy.h"
-#include "seh_chain_policy.h"
+#include "win32/exception_dispatch.h"
 #include "nv2a_logging.h"
 #include "core/apu_voice.h"
 #include "core/ac97.h"
@@ -179,28 +179,26 @@ static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe
 static uint32 EmuFindUniquePattern(Xbe::Header* pXbeHeader, const uint08* Bytes, uint32 Count);
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count);
 static bool EmuLooksLikeReturnAddress(ULONG Address);
-static const char* EmuHostAddressToModuleOffset(ULONG Address, char* Buffer, size_t BufferSize);
 static bool EmuIsReadableRange(ULONG Address, ULONG Bytes);
 // Optional D3D wrapper entry trace (d3d8_emulation.cpp); NULL when the trace is off.
 extern "C" const char* EmuGetLastD3DCall(void);
 static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader);
 static void EmuInstallFakeKernelImage();
 static void EmuXRefFailure();
-static int ExitException(LPEXCEPTION_POINTERS e);
-static bool EmuTryEmulateRdmsr(LPEXCEPTION_POINTERS e)
+static bool EmuTryEmulateRdmsr(cxbx::X86Fault& fault)
 {
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)
+    if(fault.record.code != cxbx::X86ExceptionRecord::PrivilegedInstruction)
         return false;
 
-    __try
+    const auto emulate = [&]
     {
-        BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+        BYTE* Instruction = (BYTE*)fault.registers.Eip;
 
-        if(Instruction[0] == 0x0F && Instruction[1] == 0x32 && e->ContextRecord->Ecx == 0x2A)
+        if(Instruction[0] == 0x0F && Instruction[1] == 0x32 && fault.registers.Ecx == 0x2A)
         {
-            e->ContextRecord->Eax = 0;
-            e->ContextRecord->Edx = 0;
-            e->ContextRecord->Eip += 2;
+            fault.registers.Eax = 0;
+            fault.registers.Edx = 0;
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated RDMSR 0x0000002A.\n", GetCurrentThreadId());
             fflush(stdout);
@@ -210,19 +208,16 @@ static bool EmuTryEmulateRdmsr(LPEXCEPTION_POINTERS e)
 
         if(Instruction[0] == 0x0F && Instruction[1] == 0x09)
         {
-            e->ContextRecord->Eip += 2;
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated WBINVD.\n", GetCurrentThreadId());
             fflush(stdout);
 
             return true;
         }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+        return false;
+    };
+    return cxbx::platform::NativeCallOr(false, emulate);
 }
 
 static const ULONG EmuNv2aMmioBase = NV2A_XBOX_MMIO_BASE;
@@ -2223,7 +2218,7 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
                 for(ULONG Slot = 0; Slot < StackWords && Shown < 8; Slot++)
                 {
                     ULONG SlotValue = StackCopy[Slot];
-                    if(EmuHostAddressToModuleOffset(SlotValue, Where, sizeof(Where)) != NULL)
+                    if(cxbx::platform::DescribeHostAddress(SlotValue, Where, sizeof(Where)) != NULL)
                     {
                         printf("WATCHDOG:   [%02lu] 0x%08lX = %s\n", Slot, SlotValue, Where);
                         Shown++;
@@ -9387,11 +9382,11 @@ enum class MemorySpace
     Mmio
 };
 
-static bool EmulateRegisterMemoryFlags(CONTEXT* context, const BYTE* instruction,
+static bool EmulateRegisterMemoryFlags(cxbx::X86ThreadContext* context, const BYTE* instruction,
                                        ULONG fault, MemorySpace space)
 {
-    ULONG address = 0;
-    ULONG length = 0;
+    std::uint32_t address = 0;
+    std::uint32_t length = 0;
     if(!EmuDecodeModRmAddress(context, instruction, &address, &length) || address != fault)
     {
         return false;
@@ -9425,7 +9420,7 @@ static bool EmulateRegisterMemoryFlags(CONTEXT* context, const BYTE* instruction
         if(EmuMmioTraceEnabled())
         {
             printf("Emu (0x%lX): Emulated %s test 0x%.08lX & 0x%.08lX.\n",
-                   GetCurrentThreadId(), space == MemorySpace::Physical ? "physical" : "MMIO", address, reg);
+                   GetCurrentThreadId(), space == MemorySpace::Physical ? "physical" : "MMIO", static_cast<ULONG>(address), reg);
             fflush(stdout);
         }
         return true;
@@ -9443,32 +9438,32 @@ static bool EmulateRegisterMemoryFlags(CONTEXT* context, const BYTE* instruction
     else if(memoryFirst)
     {
         printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-               GetCurrentThreadId(), address, reg);
+               GetCurrentThreadId(), static_cast<ULONG>(address), reg);
     }
     else
     {
         printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-               GetCurrentThreadId(), reg, address, memory, eip);
+               GetCurrentThreadId(), reg, static_cast<ULONG>(address), memory, eip);
     }
     fflush(stdout);
     return true;
 }
 
-static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
+static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 {
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-       e->ExceptionRecord->NumberParameters < 2)
+    if(fault.record.code != cxbx::X86ExceptionRecord::AccessViolation ||
+       fault.record.count < 2)
     {
         return false;
     }
 
-    ULONG AccessType = (ULONG)e->ExceptionRecord->ExceptionInformation[0];
-    ULONG FaultAddress = (ULONG)e->ExceptionRecord->ExceptionInformation[1];
+    ULONG AccessType = (ULONG)fault.record.information[0];
+    ULONG FaultAddress = (ULONG)fault.record.information[1];
     bool FaultIsPhysicalMap = EmuIsPhysicalMapAddress(FaultAddress);
     bool IsBulkStore = false;
-    __try
+    const auto read = [&]
     {
-        const BYTE* FaultInstruction = (const BYTE*)e->ContextRecord->Eip;
+        const BYTE* FaultInstruction = (const BYTE*)fault.registers.Eip;
         IsBulkStore = AccessType == 1 &&
                       ((FaultInstruction[0] == 0x0F &&
                         (FaultInstruction[1] == 0x2B || FaultInstruction[1] == 0x7F)) ||
@@ -9476,10 +9471,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                        (FaultInstruction[0] == 0xF3 &&
                         (FaultInstruction[1] == 0xAB || FaultInstruction[1] == 0xAA ||
                          FaultInstruction[1] == 0xA5 || FaultInstruction[1] == 0xA4)));
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    };
+    cxbx::platform::TryNativeCall(read);
     bool FaultIsBackedAlias = IsBulkStore && FaultAddress >= EmuPhysicalShadowBase &&
                               EmuPhysicalHostSpan(FaultAddress, 1) != NULL;
     bool MayBePhysicalStoreFault = AccessType == 0 && FaultAddress == 0xFFFFFFFF;
@@ -9496,9 +9489,9 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
     const bool LogAccess = s_FullPhysicalAccessTrace || AccessCount <= 64 ||
                            (AccessCount & (AccessCount - 1)) == 0;
 
-    __try
+    const auto emulate = [&]
     {
-        BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+        BYTE* Instruction = (BYTE*)fault.registers.Eip;
 
         // Reboot-decision trace (opt-in via CXBX_REBOOT_TRACE): log the guest EIP
         // that performed each kernel/physical read so the read sequence can be
@@ -9515,27 +9508,27 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0xF3 &&
            (Instruction[1] == 0xAB || Instruction[1] == 0xAA) &&
-           FaultAddress == e->ContextRecord->Edi)
+           FaultAddress == fault.registers.Edi)
         {
-            ULONG Count = e->ContextRecord->Ecx;
+            ULONG Count = fault.registers.Ecx;
             ULONG Size = Instruction[1] == 0xAB ? 4 : 1;
-            bool DirectionDown = (e->ContextRecord->EFlags & 0x400) != 0;
+            bool DirectionDown = (fault.registers.EFlags & 0x400) != 0;
 
-            if(!EmuWritePhysicalMapRepeated(FaultAddress, Count, Size, e->ContextRecord->Eax, DirectionDown))
+            if(!EmuWritePhysicalMapRepeated(FaultAddress, Count, Size, fault.registers.Eax, DirectionDown))
                 return false;
 
             ULONG TotalSize = Count * Size;
-            e->ContextRecord->Ecx = 0;
+            fault.registers.Ecx = 0;
             if(DirectionDown)
-                e->ContextRecord->Edi -= TotalSize;
+                fault.registers.Edi -= TotalSize;
             else
-                e->ContextRecord->Edi += TotalSize;
-            e->ContextRecord->Eip += 2;
+                fault.registers.Edi += TotalSize;
+            fault.registers.Eip += 2;
 
             if(LogAccess)
             {
                 printf("Emu (0x%lX): Emulated physical rep stos%c 0x%.08lX count 0x%.08lX value 0x%.08lX.\n",
-                       GetCurrentThreadId(), Size == 4 ? 'd' : 'b', FaultAddress, Count, e->ContextRecord->Eax);
+                       GetCurrentThreadId(), Size == 4 ? 'd' : 'b', FaultAddress, Count, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -9545,15 +9538,15 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         const bool repeat = Instruction[0] == 0xF3;
         const auto opcode = Instruction[repeat ? 1 : 0];
         if((opcode == 0xA5 || opcode == 0xA4) &&
-           ((AccessType == 1 && FaultAddress == e->ContextRecord->Edi) ||
-            (AccessType == 0 && FaultIsPhysicalMap && FaultAddress == e->ContextRecord->Esi)))
+           ((AccessType == 1 && FaultAddress == fault.registers.Edi) ||
+            (AccessType == 0 && FaultIsPhysicalMap && FaultAddress == fault.registers.Esi)))
         {
-            ULONG Count = repeat ? e->ContextRecord->Ecx : 1;
+            ULONG Count = repeat ? fault.registers.Ecx : 1;
             ULONG Size = opcode == 0xA5 ? 4 : 1;
-            ULONG SourceAddress = e->ContextRecord->Esi;
-            bool DirectionDown = (e->ContextRecord->EFlags & 0x400) != 0;
+            ULONG SourceAddress = fault.registers.Esi;
+            bool DirectionDown = (fault.registers.EFlags & 0x400) != 0;
 
-            const ULONG destination = e->ContextRecord->Edi;
+            const ULONG destination = fault.registers.Edi;
             if(!EmuCopyToPhysicalMapRepeated(destination, SourceAddress, Count, Size, DirectionDown))
             {
                 return false;
@@ -9562,19 +9555,19 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
             ULONG TotalSize = Count * Size;
             if(repeat)
             {
-                e->ContextRecord->Ecx = 0;
+                fault.registers.Ecx = 0;
             }
             if(DirectionDown)
             {
-                e->ContextRecord->Edi -= TotalSize;
-                e->ContextRecord->Esi -= TotalSize;
+                fault.registers.Edi -= TotalSize;
+                fault.registers.Esi -= TotalSize;
             }
             else
             {
-                e->ContextRecord->Edi += TotalSize;
-                e->ContextRecord->Esi += TotalSize;
+                fault.registers.Edi += TotalSize;
+                fault.registers.Esi += TotalSize;
             }
-            e->ContextRecord->Eip += repeat ? 2 : 1;
+            fault.registers.Eip += repeat ? 2 : 1;
 
             if(LogAccess)
             {
@@ -9591,26 +9584,26 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0xF3 &&
            Instruction[1] == 0x0F && Instruction[2] == 0x11)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
             BYTE Value[16];
-            if(!EmuDecodeModRmAddress(e->ContextRecord, Instruction + 2, &Address, &OperandLength) ||
+            if(!EmuDecodeModRmAddress(&fault.registers, Instruction + 2, &Address, &OperandLength) ||
                Address != FaultAddress || !(FaultIsPhysicalMap || FaultIsBackedAlias) ||
-               !EmuReadContextXmmRegister(e->ContextRecord, (Instruction[3] >> 3) & 7, Value) ||
+               !EmuReadContextXmmRegister(fault.floating, (Instruction[3] >> 3) & 7, Value) ||
                !EmuWritePhysicalMapBytes(Address, Value, sizeof(float)))
             {
                 return false;
             }
-            e->ContextRecord->Eip += 2 + OperandLength;
+            fault.registers.Eip += 2 + OperandLength;
             return true;
         }
 
         if((AccessType == 1 || MayBePhysicalStoreFault) && Instruction[0] == 0x0F && Instruction[1] == 0x2B)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                (((FaultIsPhysicalMap || FaultIsBackedAlias) && Address == FaultAddress) ||
                 (MayBePhysicalStoreFault &&
                  (EmuIsPhysicalMapAddress(Address) || EmuPhysicalHostSpan(Address, 16) != NULL))))
@@ -9618,28 +9611,28 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 BYTE Value[16];
                 ULONG RegisterIndex = (Instruction[2] >> 3) & 0x07;
 
-                if(!EmuReadContextXmmRegister(e->ContextRecord, RegisterIndex, Value))
+                if(!EmuReadContextXmmRegister(fault.floating, RegisterIndex, Value))
                 {
                     printf("Emu (0x%lX): physical movntps could not read xmm%lu context flags=0x%.08lX.\n",
-                           GetCurrentThreadId(), RegisterIndex, e->ContextRecord->ContextFlags);
+                           GetCurrentThreadId(), RegisterIndex, static_cast<ULONG>(fault.contextFlags));
                     fflush(stdout);
                     return false;
                 }
                 if(!EmuWritePhysicalMapBytes(Address, Value, sizeof(Value)))
                 {
                     printf("Emu (0x%lX): physical movntps write failed address=0x%.08lX edi=0x%.08lX eax=0x%.08lX.\n",
-                           GetCurrentThreadId(), Address,
-                           e->ContextRecord->Edi, e->ContextRecord->Eax);
+                           GetCurrentThreadId(), static_cast<ULONG>(Address),
+                           static_cast<ULONG>(fault.registers.Edi), static_cast<ULONG>(fault.registers.Eax));
                     fflush(stdout);
                     return false;
                 }
 
-                e->ContextRecord->Eip += 1 + OperandLength;
+                fault.registers.Eip += 1 + OperandLength;
 
                 if(g_EmuPhysicalMovntpsLogCount < 16)
                 {
                     printf("Emu (0x%lX): Emulated physical movntps 0x%.08lX <- xmm%lu.\n",
-                           GetCurrentThreadId(), Address, RegisterIndex);
+                           GetCurrentThreadId(), static_cast<ULONG>(Address), RegisterIndex);
                     fflush(stdout);
                 }
                 else if(g_EmuPhysicalMovntpsLogCount == 16)
@@ -9662,27 +9655,27 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         // low 8 bytes of FloatSave.RegisterArea slot N (10 bytes per slot).
         if((AccessType == 1 || MayBePhysicalStoreFault) && Instruction[0] == 0x0F && Instruction[1] == 0x7F)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                (((FaultIsPhysicalMap || FaultIsBackedAlias) && Address == FaultAddress) ||
                 (MayBePhysicalStoreFault &&
                  (EmuIsPhysicalMapAddress(Address) || EmuPhysicalHostSpan(Address, 8) != NULL))))
             {
                 ULONG RegisterIndex = (Instruction[2] >> 3) & 0x07;
-                const BYTE* Mm = (const BYTE*)&e->ContextRecord->FloatSave.RegisterArea[RegisterIndex * 10];
+                const BYTE* Mm = (const BYTE*)&fault.floating.registers[RegisterIndex * 10];
 
                 if(!EmuWritePhysicalMapBytes(Address, Mm, 8))
                     return false;
 
-                e->ContextRecord->Eip += 1 + OperandLength;
+                fault.registers.Eip += 1 + OperandLength;
 
                 static ULONG s_MovqLogCount = 0;
                 if(s_MovqLogCount < 8)
                 {
                     printf("Emu (0x%lX): Emulated physical movq store 0x%.08lX <- mm%lu.\n",
-                           GetCurrentThreadId(), Address, RegisterIndex);
+                           GetCurrentThreadId(), static_cast<ULONG>(Address), RegisterIndex);
                     fflush(stdout);
                     s_MovqLogCount++;
                 }
@@ -9697,8 +9690,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
             if(!EmuReadPhysicalMap(FaultAddress, 4, &Value))
                 return false;
 
-            e->ContextRecord->Eax = Value;
-            e->ContextRecord->Eip += 5;
+            fault.registers.Eax = Value;
+            fault.registers.Eip += 5;
 
             if(LogAccess)
             {
@@ -9712,18 +9705,18 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x8B)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Value))
                     return false;
 
-                EmuSetContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07, Value);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Value);
+                fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
                 {
@@ -9741,21 +9734,21 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 0 && Instruction[0] == 0xD9 &&
            (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction,
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction,
                                      &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, sizeof(Value), &Value) ||
-                   !EmuPushContextFloat32(e->ContextRecord, Value))
+                   !EmuPushContextFloat32(fault.floating, Value))
                 {
                     return false;
                 }
 
-                e->ContextRecord->Eip += OperandLength;
+                fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
                 {
@@ -9770,18 +9763,18 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x8A)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Value))
                     return false;
 
-                EmuSetContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
+                fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
                 {
@@ -9797,10 +9790,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 0 && Instruction[0] == 0x0F &&
            (Instruction[1] == 0xB6 || Instruction[1] == 0xB7))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Size = Instruction[1] == 0xB6 ? 1 : 2;
@@ -9808,8 +9801,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuReadPhysicalMap(FaultAddress, Size, &Value))
                     return false;
 
-                EmuSetContextRegister(e->ContextRecord, (Instruction[2] >> 3) & 0x07, Value);
-                e->ContextRecord->Eip += 1 + OperandLength;
+                EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, Value);
+                fault.registers.Eip += 1 + OperandLength;
 
                 if(LogAccess)
                 {
@@ -9824,10 +9817,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
@@ -9835,8 +9828,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Value))
                     return false;
 
-                EmuSetTestFlags(e->ContextRecord, Value & Immediate, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 4;
+                EmuSetTestFlags(&fault.registers, Value & Immediate, 0x80000000);
+                fault.registers.Eip += OperandLength + 4;
 
                 printf("Emu (0x%lX): Emulated physical test 0x%.08lX & 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress, Immediate);
@@ -9848,10 +9841,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
@@ -9859,8 +9852,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Value))
                     return false;
 
-                EmuSetTestFlags(e->ContextRecord, (Value & Immediate) & 0xFF, 0x80);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFF, 0x80);
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated physical byte test 0x%.08lX & 0x%.02lX.\n",
                        GetCurrentThreadId(), FaultAddress, Immediate);
@@ -9874,10 +9867,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
            ((Instruction[1] & 0x38) == 0x08 || (Instruction[1] & 0x38) == 0x20 ||
             (Instruction[1] & 0x38) == 0x30))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
@@ -9906,8 +9899,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuWritePhysicalMap(FaultAddress, 1, Value))
                     return false;
 
-                EmuSetTestFlags(e->ContextRecord, Value, 0x80);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetTestFlags(&fault.registers, Value, 0x80);
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated physical byte %s 0x%.08lX with 0x%.02lX = 0x%.02lX.\n",
                        GetCurrentThreadId(), OperationName, FaultAddress, Immediate, Value);
@@ -9921,10 +9914,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
            ((Instruction[1] & 0x38) == 0x08 || (Instruction[1] & 0x38) == 0x20 ||
             (Instruction[1] & 0x38) == 0x30))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = 0;
@@ -9965,8 +9958,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuWritePhysicalMap(FaultAddress, 4, Value))
                     return false;
 
-                EmuSetTestFlags(e->ContextRecord, Value, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + ImmediateLength;
+                EmuSetTestFlags(&fault.registers, Value, 0x80000000);
+                fault.registers.Eip += OperandLength + ImmediateLength;
 
                 printf("Emu (0x%lX): Emulated physical %s 0x%.08lX with 0x%.08lX = 0x%.08lX.\n",
                        GetCurrentThreadId(), OperationName, FaultAddress, Immediate, Value);
@@ -9978,10 +9971,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x80 && (Instruction[1] & 0x38) == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = 0;
@@ -9990,8 +9983,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                     return false;
 
                 Left &= 0xFF;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, (Left - Right) & 0xFF, 0x80);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
                        GetCurrentThreadId(), FaultAddress, Right);
@@ -10003,20 +9996,20 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = 0;
-                ULONG Right = EmuContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Right = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Left))
                     return false;
 
                 Left &= 0xFF;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, (Left - Right) & 0xFF, 0x80);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%lX): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
                        GetCurrentThreadId(), FaultAddress, Right);
@@ -10028,20 +10021,20 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x3A)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Left = EmuContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Left = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 ULONG Right = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 1, &Right))
                     return false;
 
                 Right &= 0xFF;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, (Left - Right) & 0xFF, 0x80);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
+                fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%lX): Emulated physical byte compare 0x%.02lX with 0x%.08lX.\n",
                        GetCurrentThreadId(), Left, FaultAddress);
@@ -10053,7 +10046,7 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && IsRegisterMemoryTestOrCompare(Instruction[0]))
         {
-            return EmulateRegisterMemoryFlags(e->ContextRecord, Instruction, FaultAddress, MemorySpace::Physical);
+            return EmulateRegisterMemoryFlags(&fault.registers, Instruction, FaultAddress, MemorySpace::Physical);
         }
 
         // 0x2B /r = sub r32, r/m32 : like the register compare above but the
@@ -10061,20 +10054,20 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         // kernel-export resolver).
         if(AccessType == 0 && Instruction[0] == 0x2B)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Left = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Left = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 ULONG Right = 0;
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Right))
                     return false;
 
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                EmuSetContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07, Left - Right);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
+                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Left - Right);
+                fault.registers.Eip += OperandLength;
 
                 printf("Emu (0x%lX): Emulated physical subtract 0x%.08lX - [0x%.08lX].\n",
                        GetCurrentThreadId(), Left, FaultAddress);
@@ -10086,10 +10079,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38) == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = 0;
@@ -10097,8 +10090,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuReadPhysicalMap(FaultAddress, 4, &Left))
                     return false;
 
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress, Right);
@@ -10113,10 +10106,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         // 'INIT'`) this way; without it the read faults unemulated.
         if(AccessType == 0 && Instruction[0] == 0x81 && (Instruction[1] & 0x38) == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = 0;
@@ -10126,8 +10119,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
                 EmuMaybeSatisfyNv2aNotifier(FaultAddress, Right, &Left);
 
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 4;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
+                fault.registers.Eip += OperandLength + 4;
 
                 printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress, Right);
@@ -10143,10 +10136,10 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 0 && Instruction[0] == 0x66 && Instruction[1] == 0x81 &&
            (Instruction[2] & 0x38) == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = 0;
@@ -10154,8 +10147,8 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 if(!EmuReadPhysicalMap(FaultAddress, 2, &Left))
                     return false;
 
-                EmuSetSubtractFlags(e->ContextRecord, Left & 0xFFFF, Right, (Left & 0xFFFF) - Right, 0x8000);
-                e->ContextRecord->Eip += 1 + OperandLength + 2;
+                EmuSetSubtractFlags(&fault.registers, Left & 0xFFFF, Right, (Left & 0xFFFF) - Right, 0x8000);
+                fault.registers.Eip += 1 + OperandLength + 2;
 
                 printf("Emu (0x%lX): Emulated physical word compare 0x%.08lX with 0x%.04lX.\n",
                        GetCurrentThreadId(), FaultAddress, Right);
@@ -10167,11 +10160,11 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0xA3 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
-            ULONG Value = e->ContextRecord->Eax;
+            ULONG Value = fault.registers.Eax;
             if(!EmuWritePhysicalMap(FaultAddress, 4, Value))
                 return false;
 
-            e->ContextRecord->Eip += 5;
+            fault.registers.Eip += 5;
 
             if(LogAccess)
             {
@@ -10185,17 +10178,17 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0x89)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 if(!EmuWritePhysicalMap(FaultAddress, 4, Value))
                     return false;
 
-                e->ContextRecord->Eip += OperandLength;
+                fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
                 {
@@ -10210,17 +10203,17 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0x88)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 if(!EmuWritePhysicalMap(FaultAddress, 1, Value))
                     return false;
 
-                e->ContextRecord->Eip += OperandLength;
+                fault.registers.Eip += OperandLength;
 
                 if(LogAccess)
                 {
@@ -10238,35 +10231,35 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         // whose high nibble overlaps a device aperture.
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0x89)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 const ULONG Value = EmuContextWordRegister(
-                    e->ContextRecord, (Instruction[2] >> 3) & 0x07);
+                    &fault.registers, (Instruction[2] >> 3) & 0x07);
                 if(!EmuWritePhysicalMap(FaultAddress, 2, Value))
                     return false;
 
-                e->ContextRecord->Eip += 1 + OperandLength;
+                fault.registers.Eip += 1 + OperandLength;
                 return true;
             }
         }
 
         if(AccessType == 1 && Instruction[0] == 0xC7 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = *(ULONG*)&Instruction[OperandLength];
                 if(!EmuWritePhysicalMap(FaultAddress, 4, Value))
                     return false;
 
-                e->ContextRecord->Eip += OperandLength + 4;
+                fault.registers.Eip += OperandLength + 4;
 
                 if(LogAccess)
                 {
@@ -10282,17 +10275,17 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xC7 &&
            (Instruction[2] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = *(USHORT*)&Instruction[1 + OperandLength];
                 if(!EmuWritePhysicalMap(FaultAddress, 2, Value))
                     return false;
 
-                e->ContextRecord->Eip += 1 + OperandLength + 2;
+                fault.registers.Eip += 1 + OperandLength + 2;
 
                 if(LogAccess)
                 {
@@ -10307,17 +10300,17 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0xC6 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = Instruction[OperandLength];
                 if(!EmuWritePhysicalMap(FaultAddress, 1, Value))
                     return false;
 
-                e->ContextRecord->Eip += OperandLength + 1;
+                fault.registers.Eip += OperandLength + 1;
 
                 if(LogAccess)
                 {
@@ -10329,30 +10322,27 @@ static bool EmuTryEmulatePhysicalMapAccess(LPEXCEPTION_POINTERS e)
                 return true;
             }
         }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+        return false;
+    };
+    return cxbx::platform::NativeCallOr(false, emulate);
 }
 
-static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
+static bool EmuTryEmulatePortIo(cxbx::X86Fault& fault)
 {
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)
+    if(fault.record.code != cxbx::X86ExceptionRecord::PrivilegedInstruction)
         return false;
 
-    __try
+    const auto emulate = [&]
     {
-        BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
-        ULONG Port = e->ContextRecord->Edx & 0xFFFF;
+        BYTE* Instruction = (BYTE*)fault.registers.Eip;
+        ULONG Port = fault.registers.Edx & 0xFFFF;
 
         switch(Instruction[0])
         {
             case 0xEC:
-                EmuSetContextByteRegister(e->ContextRecord, 0,
+                EmuSetContextByteRegister(&fault.registers, 0,
                                           Port == 0x80C0 ? g_EmuDisplayField.load(std::memory_order_relaxed) : 0);
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eip += 1;
                 if(EmuMmioTraceEnabled())
                 {
                     printf("Emu (0x%lX): Emulated IN AL, DX port=0x%.04lX.\n", GetCurrentThreadId(), Port);
@@ -10361,51 +10351,51 @@ static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
                 return true;
 
             case 0xED:
-                e->ContextRecord->Eax = 0;
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eax = 0;
+                fault.registers.Eip += 1;
                 printf("Emu (0x%lX): Emulated IN EAX, DX port=0x%.04lX.\n", GetCurrentThreadId(), Port);
                 fflush(stdout);
                 return true;
 
             case 0xEE:
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eip += 1;
                 printf("Emu (0x%lX): Emulated OUT DX, AL port=0x%.04lX value=0x%.02X.\n",
-                       GetCurrentThreadId(), Port, EmuContextByteRegister(e->ContextRecord, 0));
+                       GetCurrentThreadId(), Port, EmuContextByteRegister(&fault.registers, 0));
                 fflush(stdout);
                 return true;
 
             case 0xEF:
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eip += 1;
                 printf("Emu (0x%lX): Emulated OUT DX, EAX port=0x%.04lX value=0x%.08lX.\n",
-                       GetCurrentThreadId(), Port, e->ContextRecord->Eax);
+                       GetCurrentThreadId(), Port, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
                 return true;
 
             case 0xE4:
-                EmuSetContextByteRegister(e->ContextRecord, 0, 0);
-                e->ContextRecord->Eip += 2;
+                EmuSetContextByteRegister(&fault.registers, 0, 0);
+                fault.registers.Eip += 2;
                 printf("Emu (0x%lX): Emulated IN AL, 0x%.02X.\n", GetCurrentThreadId(), Instruction[1]);
                 fflush(stdout);
                 return true;
 
             case 0xE5:
-                e->ContextRecord->Eax = 0;
-                e->ContextRecord->Eip += 2;
+                fault.registers.Eax = 0;
+                fault.registers.Eip += 2;
                 printf("Emu (0x%lX): Emulated IN EAX, 0x%.02X.\n", GetCurrentThreadId(), Instruction[1]);
                 fflush(stdout);
                 return true;
 
             case 0xE6:
-                e->ContextRecord->Eip += 2;
+                fault.registers.Eip += 2;
                 printf("Emu (0x%lX): Emulated OUT 0x%.02X, AL value=0x%.02X.\n",
-                       GetCurrentThreadId(), Instruction[1], EmuContextByteRegister(e->ContextRecord, 0));
+                       GetCurrentThreadId(), Instruction[1], EmuContextByteRegister(&fault.registers, 0));
                 fflush(stdout);
                 return true;
 
             case 0xE7:
-                e->ContextRecord->Eip += 2;
+                fault.registers.Eip += 2;
                 printf("Emu (0x%lX): Emulated OUT 0x%.02X, EAX value=0x%.08lX.\n",
-                       GetCurrentThreadId(), Instruction[1], e->ContextRecord->Eax);
+                       GetCurrentThreadId(), Instruction[1], static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
                 return true;
 
@@ -10413,19 +10403,16 @@ static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
             // patches (e.g. the soft-mod launcher's atomic xchg into kernel code).
             // The HLE has no real interrupt flag, so treat both as no-ops.
             case 0xFA:
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eip += 1;
                 return true;
 
             case 0xFB:
-                e->ContextRecord->Eip += 1;
+                fault.registers.Eip += 1;
                 return true;
         }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+        return false;
+    };
+    return cxbx::platform::NativeCallOr(false, emulate);
 }
 
 // The soft-mod launcher acquires ring 0 by patching a GDT code-segment descriptor
@@ -10436,37 +10423,36 @@ static bool EmuTryEmulatePortIo(LPEXCEPTION_POINTERS e)
 // so the title proceeds: the `xchg` into the protected descriptor returns its
 // current value and drops the write; the far jump keeps the flat user CS and just
 // moves EIP to the target offset.
-static bool EmuTryEmulateGdtPatch(LPEXCEPTION_POINTERS e)
+static bool EmuTryEmulateGdtPatch(cxbx::X86Fault& fault)
 {
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-       e->ExceptionRecord->NumberParameters < 2 ||
-       e->ContextRecord->Eip >= 0x04000000)
+    if(fault.record.code != cxbx::X86ExceptionRecord::AccessViolation ||
+       fault.record.count < 2 ||
+       fault.registers.Eip >= 0x04000000)
         return false;
 
     // A fault on the instruction fetch itself (the guest called through a null
     // or dangling pointer) leaves nothing to decode. The first byte read below
-    // is hoisted out of the __try (the compiler raises the try level only
-    // after the first compares), so reading an unmapped Eip would fault again
+    // can itself trigger a nested fault. Reading an unmapped Eip would fault again
     // inside this filter and replace the real report with the nested fault.
-    if((ULONG)e->ExceptionRecord->ExceptionInformation[1] == e->ContextRecord->Eip)
+    if((ULONG)fault.record.information[1] == fault.registers.Eip)
         return false;
 
-    __try
+    const auto emulate = [&]
     {
-        BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+        BYTE* Instruction = (BYTE*)fault.registers.Eip;
 
         if(Instruction[0] == 0x87) // xchg r/m32, r32
         {
-            ULONG Address = 0, Length = 0;
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &Length))
+            std::uint32_t Address = 0, Length = 0;
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &Length))
             {
                 // The descriptor lives in the real (no-access) GDT, so neither read
                 // nor write it: hand back 0 as the "old" descriptor and step over.
                 ULONG Reg = (Instruction[1] >> 3) & 0x07;
-                EmuSetContextRegister(e->ContextRecord, Reg, 0);
-                e->ContextRecord->Eip += Length;
+                EmuSetContextRegister(&fault.registers, Reg, 0);
+                fault.registers.Eip += Length;
                 printf("Emu (0x%lX): Emulated GDT-patch xchg [0x%.08lX] (skipped).\n",
-                       GetCurrentThreadId(), Address);
+                       GetCurrentThreadId(), static_cast<ULONG>(Address));
                 fflush(stdout);
                 return true;
             }
@@ -10475,18 +10461,15 @@ static bool EmuTryEmulateGdtPatch(LPEXCEPTION_POINTERS e)
         if(Instruction[0] == 0xEA) // ljmp ptr16:32
         {
             ULONG Target = *(ULONG*)&Instruction[1];
-            e->ContextRecord->Eip = Target;
+            fault.registers.Eip = Target;
             printf("Emu (0x%lX): Emulated far jump to 0x%.08lX (flat CS).\n",
                    GetCurrentThreadId(), Target);
             fflush(stdout);
             return true;
         }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+        return false;
+    };
+    return cxbx::platform::NativeCallOr(false, emulate);
 }
 
 // DSOUND submits voice parameters in bursts of absolute MOV stores,
@@ -10494,7 +10477,7 @@ static bool EmuTryEmulateGdtPatch(LPEXCEPTION_POINTERS e)
 // order without taking a Windows access violation for every register.
 // Stay on the faulting code page and the current stack page. Other
 // instructions and single-stepping continue through the normal handler.
-static bool EmuTryApuVoiceBurst(CONTEXT* Context, ULONG FaultAddress)
+static bool EmuTryApuVoiceBurst(cxbx::X86ThreadContext* Context, ULONG FaultAddress)
 {
     constexpr ULONG VoicePage = EmuApuMmioBase + EmuApuVpBase;
     constexpr ULONG PageMask = 0xFFFFF000u;
@@ -10513,8 +10496,8 @@ static bool EmuTryApuVoiceBurst(CONTEXT* Context, ULONG FaultAddress)
             break;
         }
         const auto* Code = reinterpret_cast<const BYTE*>(Context->Eip);
-        ULONG Address = 0;
-        ULONG Length = 0;
+        std::uint32_t Address = 0;
+        std::uint32_t Length = 0;
         if(i && Code[0] == 0x8B)
         {
             const ULONG Register = (static_cast<ULONG>(Code[1]) >> 3u) & 7u;
@@ -10567,16 +10550,16 @@ static bool EmuTryApuVoiceBurst(CONTEXT* Context, ULONG FaultAddress)
     return Context->Eip != Start;
 }
 
-static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
+static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 {
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-       e->ExceptionRecord->NumberParameters < 2)
+    if(fault.record.code != cxbx::X86ExceptionRecord::AccessViolation ||
+       fault.record.count < 2)
     {
         return false;
     }
 
-    ULONG AccessType = (ULONG)e->ExceptionRecord->ExceptionInformation[0];
-    ULONG FaultAddress = (ULONG)e->ExceptionRecord->ExceptionInformation[1];
+    ULONG AccessType = (ULONG)fault.record.information[0];
+    ULONG FaultAddress = (ULONG)fault.record.information[1];
     if(!EmuIsMmioAddress(FaultAddress) && !EmuIsStubMmioAddress(FaultAddress))
         return false;
 
@@ -10585,11 +10568,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         InterlockedIncrement(&g_EmuPerfFaults);
     }
 
-    __try
+    const auto emulate = [&]
     {
-        BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+        BYTE* Instruction = (BYTE*)fault.registers.Eip;
 
-        if(cxbx::runtime::Current().profile.soulCalibur && AccessType == 1 && EmuTryApuVoiceBurst(e->ContextRecord, FaultAddress))
+        if(cxbx::runtime::Current().profile.soulCalibur && AccessType == 1 && EmuTryApuVoiceBurst(&fault.registers, FaultAddress))
         {
             return true;
         }
@@ -10599,41 +10582,41 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         // stack seeds the NIC at 0xFEF00000 with a 0x100-dword rep movsd).
         // Route each element through the MMIO dispatchers.
         if(Instruction[0] == 0xF3 && (Instruction[1] == 0xA5 || Instruction[1] == 0xA4) &&
-           (FaultAddress == e->ContextRecord->Edi || FaultAddress == e->ContextRecord->Esi))
+           (FaultAddress == fault.registers.Edi || FaultAddress == fault.registers.Esi))
         {
             ULONG Size = Instruction[1] == 0xA5 ? 4 : 1;
-            LONG Step = (e->ContextRecord->EFlags & 0x400) != 0 ? -(LONG)Size : (LONG)Size;
-            ULONG Count = e->ContextRecord->Ecx;
+            LONG Step = (fault.registers.EFlags & 0x400) != 0 ? -(LONG)Size : (LONG)Size;
+            ULONG Count = fault.registers.Ecx;
 
             for(ULONG i = 0; i < Count; i++)
             {
                 ULONG Value;
-                if(EmuIsMmioAddress(e->ContextRecord->Esi) ||
-                   EmuIsStubMmioAddress(e->ContextRecord->Esi))
-                    Value = EmuReadMmio(e->ContextRecord->Esi, Size);
+                if(EmuIsMmioAddress(fault.registers.Esi) ||
+                   EmuIsStubMmioAddress(fault.registers.Esi))
+                    Value = EmuReadMmio(fault.registers.Esi, Size);
                 else
-                    Value = Size == 4 ? *(ULONG*)e->ContextRecord->Esi
-                                      : *(BYTE*)e->ContextRecord->Esi;
+                    Value = Size == 4 ? *(ULONG*)fault.registers.Esi
+                                      : *(BYTE*)fault.registers.Esi;
 
-                if(EmuIsMmioAddress(e->ContextRecord->Edi) ||
-                   EmuIsStubMmioAddress(e->ContextRecord->Edi))
-                    EmuWriteMmio(e->ContextRecord->Edi, Size, Value);
+                if(EmuIsMmioAddress(fault.registers.Edi) ||
+                   EmuIsStubMmioAddress(fault.registers.Edi))
+                    EmuWriteMmio(fault.registers.Edi, Size, Value);
                 else if(Size == 4)
-                    *(ULONG*)e->ContextRecord->Edi = Value;
+                    *(ULONG*)fault.registers.Edi = Value;
                 else
-                    *(BYTE*)e->ContextRecord->Edi = (BYTE)Value;
+                    *(BYTE*)fault.registers.Edi = (BYTE)Value;
 
-                e->ContextRecord->Esi += Step;
-                e->ContextRecord->Edi += Step;
+                fault.registers.Esi += Step;
+                fault.registers.Edi += Step;
             }
 
-            e->ContextRecord->Ecx = 0;
-            e->ContextRecord->Eip += 2;
+            fault.registers.Ecx = 0;
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated MMIO rep movs%c dst=0x%.08lX src=0x%.08lX count 0x%lX.\n",
                    GetCurrentThreadId(), Size == 4 ? 'd' : 'b',
-                   e->ContextRecord->Edi - Count * Step,
-                   e->ContextRecord->Esi - Count * Step, Count);
+                   fault.registers.Edi - Count * Step,
+                   fault.registers.Esi - Count * Step, Count);
             fflush(stdout);
 
             return true;
@@ -10641,8 +10624,8 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0xA1 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
-            e->ContextRecord->Eax = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 5;
+            fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 5;
 
             if(EmuMmioTraceEnabled())
             {
@@ -10661,8 +10644,8 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 0 && Instruction[0] == 0xA0 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
             ULONG Value = EmuReadMmio(FaultAddress, 1);
-            e->ContextRecord->Eax = (e->ContextRecord->Eax & ~0xFFul) | (Value & 0xFF);
-            e->ContextRecord->Eip += 5;
+            fault.registers.Eax = (fault.registers.Eax & ~0xFFul) | (Value & 0xFF);
+            fault.registers.Eip += 5;
 
             printf("Emu (0x%lX): Emulated MMIO byte read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10677,8 +10660,8 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
            *(ULONG*)&Instruction[2] == FaultAddress)
         {
             ULONG Value = EmuReadMmio(FaultAddress, 2);
-            e->ContextRecord->Eax = (e->ContextRecord->Eax & ~0xFFFFul) | (Value & 0xFFFF);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Eax = (fault.registers.Eax & ~0xFFFFul) | (Value & 0xFFFF);
+            fault.registers.Eip += 6;
 
             printf("Emu (0x%lX): Emulated MMIO word read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10688,15 +10671,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x8B)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 4);
-                EmuSetContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07, Value);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Value);
+                fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -10710,15 +10693,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x66 && Instruction[1] == 0x8B)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 2);
-                EmuSetContextWordRegister(e->ContextRecord, (Instruction[2] >> 3) & 0x07, (WORD)Value);
-                e->ContextRecord->Eip += 1 + OperandLength;
+                EmuSetContextWordRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, (WORD)Value);
+                fault.registers.Eip += 1 + OperandLength;
 
                 printf("Emu (0x%lX): Emulated MMIO word read 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress);
@@ -10734,16 +10717,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 0 && Instruction[0] == 0x0F &&
            (Instruction[1] == 0xB6 || Instruction[1] == 0xB7))
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Size = Instruction[1] == 0xB6 ? 1 : 2;
                 ULONG Value = EmuReadMmio(FaultAddress, Size);
-                EmuSetContextRegister(e->ContextRecord, (Instruction[2] >> 3) & 0x07, Value);
-                e->ContextRecord->Eip += 1 + OperandLength;
+                EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, Value);
+                fault.registers.Eip += 1 + OperandLength;
 
                 printf("Emu (0x%lX): Emulated MMIO movzx %s read 0x%.08lX.\n",
                        GetCurrentThreadId(), Size == 1 ? "byte" : "word", FaultAddress);
@@ -10754,10 +10737,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x01 &&
-           e->ContextRecord->Ecx == FaultAddress)
+           fault.registers.Ecx == FaultAddress)
         {
-            e->ContextRecord->Eax = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 2;
+            fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10766,10 +10749,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x08 &&
-           e->ContextRecord->Eax == FaultAddress)
+           fault.registers.Eax == FaultAddress)
         {
-            e->ContextRecord->Ecx = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 2;
+            fault.registers.Ecx = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10778,10 +10761,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x00 &&
-           e->ContextRecord->Eax == FaultAddress)
+           fault.registers.Eax == FaultAddress)
         {
-            e->ContextRecord->Eax = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 2;
+            fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 2;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10791,15 +10774,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x8A)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = EmuReadMmio(FaultAddress, 1);
-                EmuSetContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
-                e->ContextRecord->Eip += OperandLength;
+                EmuSetContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, (BYTE)Value);
+                fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -10813,11 +10796,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0x0F && Instruction[1] == 0xB6 &&
            (Instruction[2] & 0xC7) == 0x40 &&
-           e->ContextRecord->Eax + (LONG)(CHAR)Instruction[3] == FaultAddress)
+           fault.registers.Eax + (LONG)(CHAR)Instruction[3] == FaultAddress)
         {
-            EmuSetContextRegister(e->ContextRecord, (Instruction[2] >> 3) & 0x07,
+            EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07,
                                   EmuReadMmio(FaultAddress, 1));
-            e->ContextRecord->Eip += 4;
+            fault.registers.Eip += 4;
 
             printf("Emu (0x%lX): Emulated MMIO byte read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10826,10 +10809,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x82 &&
-           e->ContextRecord->Edx + *(ULONG*)&Instruction[2] == FaultAddress)
+           fault.registers.Edx + *(ULONG*)&Instruction[2] == FaultAddress)
         {
-            e->ContextRecord->Eax = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 6;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10838,10 +10821,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x92 &&
-           e->ContextRecord->Edx + *(ULONG*)&Instruction[2] == FaultAddress)
+           fault.registers.Edx + *(ULONG*)&Instruction[2] == FaultAddress)
         {
-            e->ContextRecord->Edx = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Edx = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 6;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10850,10 +10833,10 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 0 && Instruction[0] == 0x8B && Instruction[1] == 0x87 &&
-           e->ContextRecord->Edi + *(ULONG*)&Instruction[2] == FaultAddress)
+           fault.registers.Edi + *(ULONG*)&Instruction[2] == FaultAddress)
         {
-            e->ContextRecord->Eax = EmuReadMmio(FaultAddress, 4);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
+            fault.registers.Eip += 6;
 
             printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
             fflush(stdout);
@@ -10863,16 +10846,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0xF7 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Immediate = *(ULONG*)&Instruction[OperandLength];
                 ULONG Value = EmuReadMmio(FaultAddress, 4);
-                EmuSetTestFlags(e->ContextRecord, Value & Immediate, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 4;
+                EmuSetTestFlags(&fault.registers, Value & Immediate, 0x80000000);
+                fault.registers.Eip += OperandLength + 4;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -10887,16 +10870,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && Instruction[0] == 0xF6 && (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Immediate = Instruction[OperandLength];
                 ULONG Value = EmuReadMmio(FaultAddress, 1);
-                EmuSetTestFlags(e->ContextRecord, (Value & Immediate) & 0xFF, 0x80);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFF, 0x80);
+                fault.registers.Eip += OperandLength + 1;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -10911,22 +10894,22 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 0 && IsRegisterMemoryTestOrCompare(Instruction[0]))
         {
-            return EmulateRegisterMemoryFlags(e->ContextRecord, Instruction, FaultAddress, MemorySpace::Mmio);
+            return EmulateRegisterMemoryFlags(&fault.registers, Instruction, FaultAddress, MemorySpace::Mmio);
         }
 
         if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38) == 0x38)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Left = EmuReadMmio(FaultAddress, 4);
                 ULONG Right = (ULONG)(LONG)(CHAR)Instruction[OperandLength];
-                const ULONG CompareEip = e->ContextRecord->Eip;
-                EmuSetSubtractFlags(e->ContextRecord, Left, Right, Left - Right, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 1;
+                const ULONG CompareEip = fault.registers.Eip;
+                EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
+                fault.registers.Eip += OperandLength + 1;
 
                 if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
                 {
@@ -10941,13 +10924,13 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0xA3 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
-            EmuWriteMmio(FaultAddress, 4, e->ContextRecord->Eax);
-            e->ContextRecord->Eip += 5;
+            EmuWriteMmio(FaultAddress, 4, fault.registers.Eax);
+            fault.registers.Eip += 5;
 
             if(EmuMmioTraceEnabled())
             {
                 printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, e->ContextRecord->Eax);
+                       GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -10958,11 +10941,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         // video-DAC / gamma-ramp writes, e.g. XVideoSetGammaRamp to PRMDIO).
         if(AccessType == 1 && Instruction[0] == 0xA2 && *(ULONG*)&Instruction[1] == FaultAddress)
         {
-            EmuWriteMmio(FaultAddress, 1, e->ContextRecord->Eax & 0xFF);
-            e->ContextRecord->Eip += 5;
+            EmuWriteMmio(FaultAddress, 1, fault.registers.Eax & 0xFF);
+            fault.registers.Eip += 5;
 
             printf("Emu (0x%lX): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
-                   GetCurrentThreadId(), FaultAddress, e->ContextRecord->Eax & 0xFF);
+                   GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax) & 0xFF);
             fflush(stdout);
 
             return true;
@@ -10974,9 +10957,9 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xA3 &&
            *(ULONG*)&Instruction[2] == FaultAddress)
         {
-            ULONG Value = e->ContextRecord->Eax & 0xFFFF;
+            ULONG Value = fault.registers.Eax & 0xFFFF;
             EmuWriteMmio(FaultAddress, 2, Value);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Eip += 6;
 
             printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
                    GetCurrentThreadId(), FaultAddress, Value);
@@ -10986,15 +10969,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 1 && Instruction[0] == 0x89 && Instruction[1] == 0x01 &&
-           e->ContextRecord->Ecx == FaultAddress)
+           fault.registers.Ecx == FaultAddress)
         {
-            EmuWriteMmio(FaultAddress, 4, e->ContextRecord->Eax);
-            e->ContextRecord->Eip += 2;
+            EmuWriteMmio(FaultAddress, 4, fault.registers.Eax);
+            fault.registers.Eip += 2;
 
             if(EmuMmioTraceEnabled())
             {
                 printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, e->ContextRecord->Eax);
+                       GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -11002,11 +10985,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 1 && Instruction[0] == 0xC7 && Instruction[1] == 0x01 &&
-           e->ContextRecord->Ecx == FaultAddress)
+           fault.registers.Ecx == FaultAddress)
         {
             ULONG Value = *(ULONG*)&Instruction[2];
             EmuWriteMmio(FaultAddress, 4, Value);
-            e->ContextRecord->Eip += 6;
+            fault.registers.Eip += 6;
 
             if(EmuMmioTraceEnabled())
             {
@@ -11020,15 +11003,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0x89)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 EmuWriteMmio(FaultAddress, 4, Value);
-                e->ContextRecord->Eip += OperandLength;
+                fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -11043,15 +11026,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0x89)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextWordRegister(e->ContextRecord, (Instruction[2] >> 3) & 0x07);
+                ULONG Value = EmuContextWordRegister(&fault.registers, (Instruction[2] >> 3) & 0x07);
                 EmuWriteMmio(FaultAddress, 2, Value);
-                e->ContextRecord->Eip += 1 + OperandLength;
+                fault.registers.Eip += 1 + OperandLength;
 
                 printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
                        GetCurrentThreadId(), FaultAddress, Value);
@@ -11063,15 +11046,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 
         if(AccessType == 1 && Instruction[0] == 0x88)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
-                ULONG Value = EmuContextByteRegister(e->ContextRecord, (Instruction[1] >> 3) & 0x07);
+                ULONG Value = EmuContextByteRegister(&fault.registers, (Instruction[1] >> 3) & 0x07);
                 EmuWriteMmio(FaultAddress, 1, Value);
-                e->ContextRecord->Eip += OperandLength;
+                fault.registers.Eip += OperandLength;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -11087,15 +11070,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0x66 && Instruction[1] == 0xC7 &&
            (Instruction[2] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction + 1, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction + 1, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = *(WORD*)&Instruction[1 + OperandLength];
                 EmuWriteMmio(FaultAddress, 2, Value);
-                e->ContextRecord->Eip += 1 + OperandLength + 2;
+                fault.registers.Eip += 1 + OperandLength + 2;
 
                 printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
                        GetCurrentThreadId(), FaultAddress, Value);
@@ -11108,15 +11091,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0xC7 &&
            (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = *(ULONG*)&Instruction[OperandLength];
                 EmuWriteMmio(FaultAddress, 4, Value);
-                e->ContextRecord->Eip += OperandLength + 4;
+                fault.registers.Eip += OperandLength + 4;
 
                 if(EmuMmioTraceEnabled())
                 {
@@ -11134,17 +11117,17 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0x81 &&
            (Instruction[1] & 0x38) == 0x08)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Immediate = *(ULONG*)&Instruction[OperandLength];
                 ULONG Value = EmuReadMmio(FaultAddress, 4) | Immediate;
                 EmuWriteMmio(FaultAddress, 4, Value);
-                EmuSetTestFlags(e->ContextRecord, Value, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 4;
+                EmuSetTestFlags(&fault.registers, Value, 0x80000000);
+                fault.registers.Eip += OperandLength + 4;
 
                 printf("Emu (0x%lX): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress, Immediate);
@@ -11158,17 +11141,17 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0x83 &&
            (Instruction[1] & 0x38) == 0x08)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Immediate = (ULONG)(LONG)(CHAR)Instruction[OperandLength];
                 ULONG Value = EmuReadMmio(FaultAddress, 4) | Immediate;
                 EmuWriteMmio(FaultAddress, 4, Value);
-                EmuSetTestFlags(e->ContextRecord, Value, 0x80000000);
-                e->ContextRecord->Eip += OperandLength + 1;
+                EmuSetTestFlags(&fault.registers, Value, 0x80000000);
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
                        GetCurrentThreadId(), FaultAddress, Immediate);
@@ -11181,15 +11164,15 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         if(AccessType == 1 && Instruction[0] == 0xC6 &&
            (Instruction[1] & 0x38) == 0)
         {
-            ULONG Address = 0;
-            ULONG OperandLength = 0;
+            std::uint32_t Address = 0;
+            std::uint32_t OperandLength = 0;
 
-            if(EmuDecodeModRmAddress(e->ContextRecord, Instruction, &Address, &OperandLength) &&
+            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
                Address == FaultAddress)
             {
                 ULONG Value = Instruction[OperandLength];
                 EmuWriteMmio(FaultAddress, 1, Value);
-                e->ContextRecord->Eip += OperandLength + 1;
+                fault.registers.Eip += OperandLength + 1;
 
                 printf("Emu (0x%lX): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
                        GetCurrentThreadId(), FaultAddress, Value);
@@ -11204,7 +11187,7 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         {
             ULONG Value = *(ULONG*)&Instruction[6];
             EmuWriteMmio(FaultAddress, 4, Value);
-            e->ContextRecord->Eip += 10;
+            fault.registers.Eip += 10;
 
             printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
                    GetCurrentThreadId(), FaultAddress, Value);
@@ -11214,11 +11197,11 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
         }
 
         if(AccessType == 1 && Instruction[0] == 0xC7 && Instruction[1] == 0x87 &&
-           e->ContextRecord->Edi + *(ULONG*)&Instruction[2] == FaultAddress)
+           fault.registers.Edi + *(ULONG*)&Instruction[2] == FaultAddress)
         {
             ULONG Value = *(ULONG*)&Instruction[6];
             EmuWriteMmio(FaultAddress, 4, Value);
-            e->ContextRecord->Eip += 10;
+            fault.registers.Eip += 10;
 
             printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
                    GetCurrentThreadId(), FaultAddress, Value);
@@ -11237,19 +11220,16 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
             {
                 printf("Emu (0x%lX): *UNEMULATED MMIO* eip=0x%.08lX addr=0x%.08lX %s "
                        "bytes=%.02X %.02X %.02X %.02X %.02X %.02X %.02X %.02X\n",
-                       GetCurrentThreadId(), (ULONG)e->ContextRecord->Eip, FaultAddress,
+                       GetCurrentThreadId(), (ULONG)fault.registers.Eip, FaultAddress,
                        AccessType == 1 ? "write" : "read",
                        Instruction[0], Instruction[1], Instruction[2], Instruction[3],
                        Instruction[4], Instruction[5], Instruction[6], Instruction[7]);
                 fflush(stdout);
             }
         }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+        return false;
+    };
+    return cxbx::platform::NativeCallOr(false, emulate);
 }
 
 // Heuristic: does Address look like a real return address, i.e. is it preceded
@@ -11671,20 +11651,20 @@ static void EmuWatchInit(void)
     fflush(stdout);
 }
 
-static bool EmuWatchTryHandleAccessViolation(LPEXCEPTION_POINTERS e)
+static bool EmuWatchTryHandleAccessViolation(cxbx::X86Fault& fault)
 {
     if(g_WatchWordCount == 0)
     {
         return false;
     }
     EmuWatchRetryArm();
-    if(e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-       e->ExceptionRecord->NumberParameters < 2)
+    if(fault.record.code != cxbx::X86ExceptionRecord::AccessViolation ||
+       fault.record.count < 2)
     {
         return false;
     }
-    const ULONG AccessType = (ULONG)e->ExceptionRecord->ExceptionInformation[0];
-    const ULONG FaultAddress = (ULONG)e->ExceptionRecord->ExceptionInformation[1];
+    const ULONG AccessType = (ULONG)fault.record.information[0];
+    const ULONG FaultAddress = (ULONG)fault.record.information[1];
     if(AccessType > 1)
     {
         return false; // DEP fault, not a protection trap of ours
@@ -11736,21 +11716,21 @@ static bool EmuWatchTryHandleAccessViolation(LPEXCEPTION_POINTERS e)
         return false;
     }
     Slot->PageIdx = PageIdx;
-    Slot->Eip = (ULONG)e->ContextRecord->Eip;
+    Slot->Eip = (ULONG)fault.registers.Eip;
     Slot->FaultAddr = FaultAddress;
     Slot->AccessType = AccessType;
     for(ULONG w = 0; w < g_WatchWordCount; w++)
     {
         Slot->PrevVals[w] = g_WatchWords[w].PageIdx == PageIdx ? *(volatile ULONG*)(uintptr_t)g_WatchWords[w].Addr : 0;
     }
-    e->ContextRecord->EFlags |= 0x100; // step the access, then re-protect
+    fault.registers.EFlags |= 0x100; // step the access, then re-protect
     return true;
 }
 
-static bool EmuWatchTryHandleSingleStep(LPEXCEPTION_POINTERS e)
+static bool EmuWatchTryHandleSingleStep(cxbx::X86Fault& fault)
 {
     if(g_WatchWordCount == 0 ||
-       e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP)
+       fault.record.code != cxbx::X86ExceptionRecord::SingleStep)
     {
         return false;
     }
@@ -12061,14 +12041,14 @@ static const uint32_t crc32_table[256] = {
 // [esp+8] is believed to be the length -- when it does not look like one,
 // fall back to the NUL terminator. Guarded because the string can cross into
 // an unmapped page even when the pointer itself passes the range check.
-static void EmuCrc32TraceLog(ULONG Esp, const CONTEXT* Ctx)
+static void EmuCrc32TraceLog(ULONG Esp, const cxbx::X86ThreadContext* Ctx)
 {
-    __try
+    const auto trace = [&]
     {
         if(Ctx != NULL)
         {
             printf("CRC32| regs eax=0x%08lX ecx=0x%08lX edx=0x%08lX ebx=0x%08lX esp=0x%08lX\n",
-                   Ctx->Eax, Ctx->Ecx, Ctx->Edx, Ctx->Ebx, Esp);
+                   static_cast<ULONG>(Ctx->Eax), static_cast<ULONG>(Ctx->Ecx), static_cast<ULONG>(Ctx->Edx), static_cast<ULONG>(Ctx->Ebx), Esp);
             fflush(stdout);
         }
 
@@ -12104,40 +12084,13 @@ static void EmuCrc32TraceLog(ULONG Esp, const CONTEXT* Ctx)
 
         printf("CRC32| input=\"%s\" len_arg=%u used=%u hash=0x%08X\n", buf, str_len, n, crc);
         fflush(stdout);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    };
+    if(!cxbx::platform::TryNativeCall(trace))
     {
         printf("CRC32| hit at 0x%.08lX but the arguments were unreadable.\n",
                (ULONG)g_Crc32BpAddr);
         fflush(stdout);
     }
-}
-
-// Resolve a host-side address to "module.dll+0xOFFSET" for the vectored dump.
-// Guest addresses (below Cxbx.dll's 0x10000000 base) and values that are not
-// inside a mapped PE image resolve to NULL so callers can skip them.
-// VirtualQuery's AllocationBase doubles as the module handle for any address
-// inside a loaded image.
-static const char* EmuHostAddressToModuleOffset(ULONG Address, char* Buffer, size_t BufferSize)
-{
-    MEMORY_BASIC_INFORMATION mbi;
-
-    if(Address < 0x10000000)
-        return NULL;
-    if(VirtualQuery((LPCVOID)Address, &mbi, sizeof(mbi)) != sizeof(mbi))
-        return NULL;
-    if(mbi.State != MEM_COMMIT || mbi.AllocationBase == NULL)
-        return NULL;
-
-    char Path[MAX_PATH];
-    if(GetModuleFileNameA((HMODULE)mbi.AllocationBase, Path, sizeof(Path)) == 0)
-        return NULL; // committed but not a PE image (heap, stack, file mapping)
-
-    const char* Name = strrchr(Path, '\\');
-    Name = (Name != NULL) ? Name + 1 : Path;
-    _snprintf(Buffer, BufferSize - 1, "%s+0x%X", Name, Address - (ULONG)mbi.AllocationBase);
-    Buffer[BufferSize - 1] = '\0';
-    return Buffer;
 }
 
 // Keep exception-chain reads inside one readable mapping. The query
@@ -12147,18 +12100,6 @@ static bool EmuIsReadableRange(ULONG Address, ULONG Bytes)
     return Address && Bytes && Bytes <= EmuReadableRegionSize(reinterpret_cast<const void*>(Address));
 }
 
-// seh_chain_policy.h's link reader for the handler's chain repair: a record
-// counts as readable only when its link is, so the walk never faults on a
-// crashed context's chain.
-static bool EmuSehReadNextLink(void* /*Context*/, std::uint32_t Record,
-                               std::uint32_t* Next)
-{
-    if(!EmuIsReadableRange((ULONG)Record, sizeof(std::uint32_t)))
-        return false;
-    *Next = *(const std::uint32_t*)Record;
-    return true;
-}
-
 enum class ReportResult
 {
     Suppressed,
@@ -12166,66 +12107,26 @@ enum class ReportResult
     Reported,
 };
 
-static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e);
+static bool EmuDumpVectoredException(cxbx::X86Fault& fault);
 
 // Keep the scope separate from the SEH probes in the dump. In particular,
 // recovery must release the recursion guard before returning to guest FS.
-static ReportResult EmuReportVectoredException(LPEXCEPTION_POINTERS e)
+static ReportResult EmuReportVectoredException(cxbx::X86Fault& fault)
 {
-    const cxbx::runtime::ExceptionReport report(e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+    const cxbx::runtime::ExceptionReport report(fault.record.code, fault.registers.Eip);
     if(!report.Suppressed())
-        return EmuDumpVectoredException(e) ? ReportResult::Recovered : ReportResult::Reported;
+        return EmuDumpVectoredException(fault) ? ReportResult::Recovered : ReportResult::Reported;
 
     if(report.Nested())
         printf("Emu (0x%lX): nested exception [0x%.08lX]@0x%.08lX during vectored dump -- suppressed.\n",
-               GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+               GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
     else
         printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX repeat x%u -- dump suppressed.\n",
-               GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip, report.Count());
+               GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip), report.Count());
     fflush(stdout);
     return ReportResult::Suppressed;
 }
 
-// A stack probe reaches the guard page immediately below StackLimit before
-// Windows updates the TIB. Our first-chance handler must resume that access
-// without entering the general guest-fault path: logging and FS-role swaps use
-// enough stack to turn ordinary growth into a fatal nested exception.
-static bool EmuTryContinueStackGuard(LPEXCEPTION_POINTERS e)
-{
-    static const DWORD StackGuardViolation = 0x80000001UL;
-
-    if(e == NULL || e->ExceptionRecord == NULL || e->ContextRecord == NULL ||
-       e->ExceptionRecord->ExceptionCode != StackGuardViolation ||
-       e->ExceptionRecord->NumberParameters < 2)
-    {
-        return false;
-    }
-
-    NT_TIB* Tib = (NT_TIB*)NtCurrentTeb();
-    const ULONG OldLimit = (ULONG)Tib->StackLimit;
-    const ULONG FaultAddress =
-        (ULONG)e->ExceptionRecord->ExceptionInformation[1];
-    const ULONG Esp = (ULONG)e->ContextRecord->Esp;
-    SYSTEM_INFO SystemInfo;
-    GetSystemInfo(&SystemInfo);
-    const ULONG PageSize = SystemInfo.dwPageSize;
-
-    if(PageSize == 0 || OldLimit < PageSize || Esp < OldLimit ||
-       FaultAddress < OldLimit - PageSize || FaultAddress >= OldLimit)
-    {
-        return false;
-    }
-
-    MEMORY_BASIC_INFORMATION mbi;
-    if(VirtualQuery((LPCVOID)FaultAddress, &mbi, sizeof(mbi)) != sizeof(mbi) ||
-       mbi.State != MEM_COMMIT || (ULONG)mbi.BaseAddress != OldLimit - PageSize)
-    {
-        return false;
-    }
-
-    Tib->StackLimit = mbi.BaseAddress;
-    return true;
-}
 
 extern "C" UCHAR NTAPI EmuKeGetCurrentIrql();
 
@@ -12298,36 +12199,13 @@ static void EmuSeparateInlineIrql(const Xbe::Header* Header, ULONG HeaderSize)
     printf("EmuFS: separated %lu inline IRQL reads from host thread IDs.\n", Expected);
 }
 
-static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
+static bool EmuOnWatchdogThread()
 {
-    // A native driver can raise the Visual C++ thread-name notification
-    // during startup. Leave it to the caller's SEH handler without walking
-    // the stack or taking stdio locks on a driver thread.
-    const auto& record = *e->ExceptionRecord;
-    if(record.ExceptionCode == 0x406D1388u && record.NumberParameters == 4 &&
-       record.ExceptionInformation[0] == 0x1000 && record.ExceptionInformation[3] == 0)
-    {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    return g_EmuWatchdogThreadId != 0 && (LONG)GetCurrentThreadId() == g_EmuWatchdogThreadId;
+}
 
-    if(EmuTryContinueStackGuard(e))
-    {
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    // The fence-dump watchdog probes arbitrary suspended-thread stack words with
-    // SEH-guarded reads (EmuLooksLikeReturnAddress) that may land on unmapped or
-    // guest-physical-range addresses. Those faults are expected and handled by
-    // the probe's own __except; routing them through the physical/MMIO emulator
-    // or the dump path below defeats that guard and produces an endless fault
-    // storm that burns a core and masquerades as a title hang. Defer any fault
-    // on the watchdog thread to frame SEH.
-    if(g_EmuWatchdogThreadId != 0 &&
-       (LONG)GetCurrentThreadId() == g_EmuWatchdogThreadId)
-    {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-
+static void EmuTraceFault(const cxbx::X86Fault& fault)
+{
     // Opt-in pre-dispatch trace. The normal mode omits expected aperture and
     // port-I/O traps so diagnostics do not materially change title timing;
     // CXBX_EXC_TRACE_ALL retains the original one-line-per-exception firehose.
@@ -12339,11 +12217,11 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
         if(s_ExcTraceAll < 0)
             s_ExcTraceAll = getenv("CXBX_EXC_TRACE_ALL") != NULL ? 1 : 0;
 
-        bool ExpectedTrap = e->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION;
-        if(e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-           e->ExceptionRecord->NumberParameters >= 2)
+        bool ExpectedTrap = fault.record.code == cxbx::X86ExceptionRecord::PrivilegedInstruction;
+        if(fault.record.code == cxbx::X86ExceptionRecord::AccessViolation &&
+           fault.record.count >= 2)
         {
-            const ULONG FaultAddress = (ULONG)e->ExceptionRecord->ExceptionInformation[1];
+            const ULONG FaultAddress = (ULONG)fault.record.information[1];
             ExpectedTrap = EmuIsMmioAddress(FaultAddress) ||
                            EmuIsStubMmioAddress(FaultAddress) ||
                            EmuIsPhysicalMapAddress(FaultAddress);
@@ -12351,185 +12229,71 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
 
         if(s_ExcTrace &&
            (s_ExcTraceAll || !ExpectedTrap) &&
-           e->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP &&
-           e->ExceptionRecord->ExceptionCode != EXCEPTION_BREAKPOINT)
+           fault.record.code != cxbx::X86ExceptionRecord::SingleStep &&
+           fault.record.code != cxbx::X86ExceptionRecord::Breakpoint)
         {
             printf("EXC| code=0x%08lX eip=0x%08lX addr=0x%08lX esp=0x%08lX\n",
-                   e->ExceptionRecord->ExceptionCode, (ULONG)e->ContextRecord->Eip,
-                   e->ExceptionRecord->NumberParameters >= 2 ? (ULONG)e->ExceptionRecord->ExceptionInformation[1] : 0,
-                   (ULONG)e->ContextRecord->Esp);
+                   static_cast<ULONG>(fault.record.code), (ULONG)fault.registers.Eip,
+                   fault.record.count >= 2 ? (ULONG)fault.record.information[1] : 0,
+                   (ULONG)fault.registers.Esp);
             fflush(stdout);
         }
     }
+}
 
-    // Under the LDT-less content-swap an SEH unwind (e.g. a guest __except
-    // catching a fault raised inside a host-side HLE call) skips the balancing
-    // EmuSwapFS calls, leaving the shared FS slots in the wrong role for the
-    // code that then runs. The faulting EIP says definitively which side was
-    // executing (guest image below Cxbx.dll's 0x10000000 base, host above), so
-    // re-anchor the role to it: the handler's own swaps below then start from
-    // truth, and the eventual resume returns the interrupted side its values.
-    EmuFsSwapEnsureRole((ULONG)e->ContextRecord->Eip < 0x10000000);
-
-    // SEH self-heal (host-side exceptions, content-swap mode only):
-    // RtlDispatchException walks the FS:[0] chain AFTER this handler returns
-    // and rejects it wholesale if a registration record lies outside the
-    // TIB's [StackLimit, StackBase], turning any recoverable host C++ throw
-    // -- e.g. d3d8's internal D3DERR_INVALIDCALL -- into process death. The
-    // chain itself is intact, so recompute the real stack extent from ESP and
-    // repair the bounds before dispatch continues.
-    //
-    // MUST stay gated on the content-swap: in legacy (non-swap) mode
-    // NtTib.StackBase permanently holds the guest TLS pointer (fs:[0x04], see
-    // EmuGenerateFS), and overwriting it here destroys the thread's XAPI TLS
-    // -- the guest's SetLastError then dereferences stack garbage and dies
-    // (seen on Turok Evolution and NestopiaX 1.3). Under the swap the slots
-    // are re-applied from per-role storage at every boundary, so a backstop
-    // repair of the live TIB is safe.
-    if(g_bEmuFSContentSwap && (ULONG)e->ContextRecord->Eip >= 0x10000000)
-    {
-        NT_TIB* Tib = (NT_TIB*)NtCurrentTeb();
-        ULONG Esp = e->ContextRecord->Esp;
-
-        if(Esp < (ULONG)Tib->StackLimit || Esp >= (ULONG)Tib->StackBase)
-        {
-            MEMORY_BASIC_INFORMATION mbi;
-            if(VirtualQuery((LPCVOID)Esp, &mbi, sizeof(mbi)) == sizeof(mbi) &&
-               mbi.State == MEM_COMMIT)
-            {
-                // Top of the stack reservation = end of the last region that
-                // shares ESP's AllocationBase.
-                ULONG AllocBase = (ULONG)mbi.AllocationBase;
-                ULONG Top = (ULONG)mbi.BaseAddress + mbi.RegionSize;
-                MEMORY_BASIC_INFORMATION next;
-                for(ULONG i = 0; i < 64; i++)
-                {
-                    if(VirtualQuery((LPCVOID)Top, &next, sizeof(next)) != sizeof(next) ||
-                       (ULONG)next.AllocationBase != AllocBase || next.State == MEM_FREE)
-                        break;
-                    Top = (ULONG)next.BaseAddress + next.RegionSize;
-                }
-
-                static volatile LONG RepairCount = 0;
-                if(InterlockedIncrement(&RepairCount) <= 5)
-                {
-                    printf("Emu (0x%lX): TIB stack bounds repaired for host dispatch: "
-                           "StackBase 0x%p->0x%.08lX StackLimit 0x%p->0x%.08lX (ESP 0x%.08lX)\n",
-                           GetCurrentThreadId(), Tib->StackBase, Top,
-                           Tib->StackLimit, AllocBase, Esp);
-                    fflush(stdout);
-                }
-
-                // StackLimit must be permissive: the committed-region base is
-                // too tight -- RtlUnwind runs deeper than the throw point via
-                // normal guard-page growth, and validating against a tight
-                // limit raises STATUS_BAD_STACK mid-unwind. The bottom of the
-                // reservation can never falsely reject a live frame.
-                Tib->StackLimit = (PVOID)AllocBase;
-                Tib->StackBase = (PVOID)Top;
-            }
-        }
-
-        // Prune stale SEH records: the content-swap can restore a chain
-        // head captured when the stack was deeper. Those functions have long
-        // returned, and unwinding through their dead records raises
-        // STATUS_BAD_STACK (0xC0000028) mid-unwind. The stack grows down, so
-        // every live registration of the faulting context sits above its
-        // ESP -- in the chain this handler inherited, records below it are
-        // the dead ones (seh_chain_policy.h).
-        //
-        // Rewire this handler's own frame past them; never overwrite
-        // TIB->ExceptionList. The frame is the chain head right now (the
-        // prologue registered it after the fault, below the faulting ESP
-        // like every frame since) and the epilogue restores FS:[0] from its
-        // link, so a repair written to the TIB alone is undone on return --
-        // and skipping the head unlinks the frame itself, leaving every
-        // __try further down this handler unguarded. A wild EIP then killed
-        // the process on the instruction-byte read (Arx Fatalis, ~30 s in).
-        {
-            char FrameFloor = 0;
-            struct SehRecord
-            {
-                SehRecord* Next;
-                void* Handler;
-            };
-            SehRecord* Own = (SehRecord*)Tib->ExceptionList;
-
-            if((ULONG)Own > (ULONG)&FrameFloor && (ULONG)Own < Esp &&
-               Esp >= (ULONG)Tib->StackLimit && Esp < (ULONG)Tib->StackBase &&
-               EmuIsReadableRange((ULONG)Own, sizeof(SehRecord)))
-            {
-                const EmuSehPrune Prune =
-                    EmuSehPruneStaleRecords((ULONG)Own->Next, Esp,
-                                            EmuSehReadNextLink, nullptr);
-                if(Prune.Rewire)
-                {
-                    static volatile LONG PruneCount = 0;
-                    if(InterlockedIncrement(&PruneCount) <= 5)
-                    {
-                        printf("Emu (0x%lX): SEH chain repaired for host dispatch: "
-                               "0x%.08lX -> 0x%.08lX (%lu stale records below ESP 0x%.08lX pruned)\n",
-                               GetCurrentThreadId(), (ULONG)Own->Next, Prune.Link,
-                               Prune.Pruned, Esp);
-                        fflush(stdout);
-                    }
-                    Own->Next = (SehRecord*)Prune.Link;
-                }
-            }
-        }
-    }
-
+static bool EmuInterceptFault(cxbx::X86Fault& fault)
+{
     // Guest-RAM watchpoints (CXBX_WATCH_ADDR): complete a pending step first
     // -- before the CRC32 single-step block below, so an active CRC trace
     // chain cannot consume a watch thread's step -- then claim new faults on
     // watched pages.
-    if(EmuWatchTryHandleSingleStep(e))
+    if(EmuWatchTryHandleSingleStep(fault))
     {
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return true;
     }
-    if(EmuWatchTryHandleAccessViolation(e))
+    if(EmuWatchTryHandleAccessViolation(fault))
     {
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return true;
     }
 
     // CRC32 trace resume, step 2 of 2: the trap-flag single-step armed below
     // has executed one original instruction past the hook address; put the
     // int3 back. TF was cleared by the exception delivery itself.
-    if(e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP &&
+    if(fault.record.code == cxbx::X86ExceptionRecord::SingleStep &&
        g_Crc32SingleStep > 0)
     {
         // Never step through host code: the trap either dies in a blocking
         // syscall (chain stalls, hook stays disarmed) or grinds each host
         // instruction through SEH repair until an unhandled single-step kills
         // the guest. A host call ends this hit's trace; re-arm for the next.
-        if(g_SsTraceBudget > 0 && e->ContextRecord->Eip >= 0x10000000)
+        if(g_SsTraceBudget > 0 && fault.registers.Eip >= 0x10000000)
         {
             g_SsTraceBudget = 0;
             InterlockedDecrement(&g_Crc32SingleStep);
             *(uint8_t*)g_Crc32BpAddr = 0xCC;
             printf("SS| (host call, trace hit ended)\n");
             fflush(stdout);
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return true;
         }
 
         if(g_SsTraceBudget > 0)
         {
             InterlockedDecrement(&g_SsTraceBudget);
             printf("SS| eip=0x%08lX esp=0x%08lX\n",
-                   e->ContextRecord->Eip, e->ContextRecord->Esp);
+                   static_cast<ULONG>(fault.registers.Eip), static_cast<ULONG>(fault.registers.Esp));
             cxbx::trace::RecordSingleStep(
-                static_cast<std::uint32_t>(e->ContextRecord->Eip),
-                static_cast<std::uint32_t>(e->ContextRecord->Esp));
+                static_cast<std::uint32_t>(fault.registers.Eip),
+                static_cast<std::uint32_t>(fault.registers.Esp));
             if((g_SsTraceBudget & 0x3F) == 0)
                 fflush(stdout);
-            e->ContextRecord->EFlags |= 0x100; // keep stepping
-            return EXCEPTION_CONTINUE_EXECUTION;
+            fault.registers.EFlags |= 0x100; // keep stepping
+            return true;
         }
 
         InterlockedDecrement(&g_Crc32SingleStep);
         *(uint8_t*)g_Crc32BpAddr = 0xCC;
         fflush(stdout);
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return true;
     }
 
     // Guest breakpoints: debug-build XDK titles trace through a print-then-int3
@@ -12537,132 +12301,85 @@ static LONG WINAPI EmuVectoredExceptionHandler(LPEXCEPTION_POINTERS e)
     // devkit's attached kernel debugger swallows and continues. Emulate the
     // debugger being present: step over the int3 and resume. Host-side
     // breakpoints (real debugger / CRT asserts) are left alone.
-    if(e->ExceptionRecord->ExceptionCode == EXCEPTION_BREAKPOINT &&
-       (ULONG)e->ContextRecord->Eip >= 0x00010000 &&
-       (ULONG)e->ContextRecord->Eip < 0x10000000)
+    if(fault.record.code == cxbx::X86ExceptionRecord::Breakpoint &&
+       (ULONG)fault.registers.Eip >= 0x00010000 &&
+       (ULONG)fault.registers.Eip < 0x10000000)
     {
         // CRC32 trace hook, step 1 of 2: our int3 sits on the hash function's
         // first instruction byte, and Windows reports EIP rewound to the int3
         // itself (the same convention the devkit skip below relies on). Log
         // the arguments, restore the original byte, and single-step so the
         // check above re-arms the breakpoint after one instruction.
-        if(g_Crc32BpAddr != 0 && (ULONG)e->ContextRecord->Eip == g_Crc32BpAddr)
+        if(g_Crc32BpAddr != 0 && (ULONG)fault.registers.Eip == g_Crc32BpAddr)
         {
-            EmuCrc32TraceLog(e->ContextRecord->Esp, e->ContextRecord);
+            EmuCrc32TraceLog(fault.registers.Esp, &fault.registers);
 
             if(EmuSsTraceLimit() > 0)
                 g_SsTraceBudget = EmuSsTraceLimit();
 
             *(uint8_t*)g_Crc32BpAddr = g_Crc32OrigByte;
-            e->ContextRecord->EFlags |= 0x100; // Trap Flag
+            fault.registers.EFlags |= 0x100; // Trap Flag
             InterlockedIncrement(&g_Crc32SingleStep);
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return true;
         }
 
         printf("Emu (0x%lX): guest breakpoint (int3) at 0x%.08lX skipped (devkit debugger emulation).\n",
-               GetCurrentThreadId(), e->ContextRecord->Eip);
+               GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eip));
         fflush(stdout);
-        e->ContextRecord->Eip += 1;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        fault.registers.Eip += 1;
+        return true;
     }
 
-    bool WasXboxFS = EmuIsXboxFS();
+    return false;
+}
 
-    if(WasXboxFS)
-        EmuSwapFS();
+static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault);
+static void EmuThreadFaultExit();
 
-    if(EmuTryEmulateRdmsr(e))
+static cxbx::FaultAction EmuDispatchFault(cxbx::X86Fault& fault, cxbx::FaultStage stage)
+{
+    using cxbx::FaultAction;
+    static constexpr cxbx::X86InstructionHandlers instructions{
+        EmuTryEmulateRdmsr, EmuTryEmulatePortIo, EmuTryEmulatePhysicalMapAccess,
+        EmuTryEmulateMmioAccess, EmuTryEmulateGdtPatch
+    };
+    if(instructions.TryEmulate(fault, stage, g_SsTraceBudget > 0 && g_Crc32SingleStep > 0))
     {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return FaultAction::Resume;
     }
-
-    if(EmuTryEmulatePortIo(e))
+    if(stage == cxbx::FaultStage::EntryFilter)
     {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return EmuHandleEntryFault(fault);
     }
 
-    if(EmuTryEmulatePhysicalMapAccess(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        // Keep an active single-step trace alive across the emulated
-        // instruction: the AV delivery dropped the trap flag.
-        if(g_SsTraceBudget > 0 && g_Crc32SingleStep > 0)
-            e->ContextRecord->EFlags |= 0x100;
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(EmuTryEmulateMmioAccess(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        if(g_SsTraceBudget > 0 && g_Crc32SingleStep > 0)
-            e->ContextRecord->EFlags |= 0x100;
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(EmuTryEmulateGdtPatch(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    const ReportResult report = EmuReportVectoredException(e);
+    const auto report = EmuReportVectoredException(fault);
     if(report != ReportResult::Reported)
     {
-        if(WasXboxFS)
-            EmuSwapFS();
-        return report == ReportResult::Recovered ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+        return report == ReportResult::Recovered ? FaultAction::Resume : FaultAction::Search;
     }
-
-    // Survive a worker thread's unrecoverable fault (opt-in): a fault in HLE
-    // code mid-guest-call does not reliably unwind to the PCSTProxy __except
-    // (the SEH chain / FS state at the fault is unreliable), so terminating in
-    // EmuException is not enough. Redirect the faulting thread's execution to a
-    // clean ExitThread instead -- an unrelated subsystem crash (e.g. a DSOUND
-    // mixer thread, or a partial-HLE resource helper) then loses only its own
-    // thread rather than tearing down a title reaching its render loop. The
-    // FS role was re-anchored to the faulting EIP at entry, so ExitThread runs
-    // in the correct role.
+    // A worker redirected to the exit routine must resume in the host role.
     if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
        getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
     {
-        extern void EmuThreadFaultExit();
         printf("Emu (0x%lX): worker thread fault survived -- exiting this thread only.\n",
                GetCurrentThreadId());
         fflush(stdout);
-        e->ContextRecord->Eip = (ULONG)(uintptr_t)&EmuThreadFaultExit;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        fault.registers.Eip = reinterpret_cast<std::uint32_t>(&EmuThreadFaultExit);
+        return FaultAction::ExitWorker;
     }
-
-    if(WasXboxFS)
-        EmuSwapFS();
-
-    return EXCEPTION_CONTINUE_SEARCH;
+    return FaultAction::Search;
 }
 
-static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
+static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
 {
     printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX\n",
-           GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+           GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
     printf("Emu (0x%lX): Vectored ESP=0x%.08lX EBP=0x%.08lX\n",
-           GetCurrentThreadId(), e->ContextRecord->Esp, e->ContextRecord->Ebp);
+           GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Esp), static_cast<ULONG>(fault.registers.Ebp));
     printf("Emu (0x%lX): Vectored EAX=0x%.08lX EBX=0x%.08lX ECX=0x%.08lX EDX=0x%.08lX ESI=0x%.08lX EDI=0x%.08lX\n",
-           GetCurrentThreadId(), e->ContextRecord->Eax, e->ContextRecord->Ebx,
-           e->ContextRecord->Ecx, e->ContextRecord->Edx,
-           e->ContextRecord->Esi, e->ContextRecord->Edi);
+           GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eax), static_cast<ULONG>(fault.registers.Ebx),
+           static_cast<ULONG>(fault.registers.Ecx), static_cast<ULONG>(fault.registers.Edx),
+           static_cast<ULONG>(fault.registers.Esi), static_cast<ULONG>(fault.registers.Edi));
     // On the log before anything below can go wrong: a wild EIP or ESP
     // leaves the rest of the dump reading unreadable memory.
     fflush(stdout);
@@ -12702,7 +12419,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
     }
 
     cxbx::trace::RecordFlight(cxbx::trace::Event::Exception,
-                              static_cast<std::uint32_t>(e->ExceptionRecord->ExceptionCode));
+                              static_cast<std::uint32_t>(fault.record.code));
     cxbx::trace::DumpFlightEmergency();
     {
         const char* last = EmuGetLastD3DCall();
@@ -12711,75 +12428,12 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
                    GetCurrentThreadId(), last);
     }
 
-    // TIB sanity: RtlDispatchException rejects the whole SEH chain (and the
-    // exception goes unhandled) when a registration record lies outside
-    // [StackLimit, StackBase]. Under the FS content-swap on guest-created
-    // threads those bounds may not describe the stack actually in use, so
-    // print the verdict and walk the chain with module attribution.
+    cxbx::platform::DumpHostStack(fault.registers);
+    if(fault.record.count >= 2)
     {
-        NT_TIB* Tib = (NT_TIB*)NtCurrentTeb();
-        ULONG Esp = e->ContextRecord->Esp;
-        bool EspInBounds = (Esp >= (ULONG)Tib->StackLimit && Esp < (ULONG)Tib->StackBase);
-
-        printf("Emu (0x%lX): Vectored TIB: StackBase=0x%p StackLimit=0x%p ExceptionList=0x%p (ESP %s bounds)\n",
-               GetCurrentThreadId(), Tib->StackBase, Tib->StackLimit, Tib->ExceptionList,
-               EspInBounds ? "inside" : "OUTSIDE");
-
-        // Follow saved EBP links only inside the current committed stack.
-        // Optimized guest code can reuse EBP. Keep the scan below separate.
-        const auto stackBase = reinterpret_cast<ULONG>(Tib->StackBase);
-        ULONG frame = e->ContextRecord->Ebp;
-        for(ULONG depth = 0; EspInBounds && depth < 24; ++depth)
-        {
-            ULONG pair[2]{};
-            if((frame & 3U) != 0 || frame < Esp || frame >= stackBase ||
-               stackBase - frame < sizeof(pair) || !EmuIsReadableRange(frame, sizeof(pair)) ||
-               !EmuReadMemory(reinterpret_cast<const void*>(frame), pair, sizeof(pair)) ||
-               pair[1] == 0)
-            {
-                break;
-            }
-            printf("Emu (0x%lX): Vectored chain[%lu] ebp=0x%08lX next=0x%08lX ret=0x%08lX\n",
-                   GetCurrentThreadId(), depth, frame, pair[0], pair[1]);
-            if(pair[0] <= frame)
-            {
-                break;
-            }
-            frame = pair[0];
-        }
-
-        struct SehRecord
-        {
-            SehRecord* Next;
-            void* Handler;
-        };
-        SehRecord* Rec = (SehRecord*)Tib->ExceptionList;
-        char Where[MAX_PATH + 16];
-        for(ULONG i = 0; i < 8 && Rec != (SehRecord*)0xFFFFFFFF; i++)
-        {
-            if(!EmuIsReadableRange((ULONG)Rec, sizeof(SehRecord)))
-            {
-                printf("Emu (0x%lX): Vectored SEH[%lu] 0x%p UNREADABLE -- chain broken.\n",
-                       GetCurrentThreadId(), i, Rec);
-                break;
-            }
-
-            bool RecInBounds = ((ULONG)Rec >= (ULONG)Tib->StackLimit &&
-                                (ULONG)Rec < (ULONG)Tib->StackBase);
-            const char* HandlerName =
-                EmuHostAddressToModuleOffset((ULONG)Rec->Handler, Where, sizeof(Where));
-            printf("Emu (0x%lX): Vectored SEH[%lu] rec=0x%p%s handler=0x%p%s%s\n",
-                   GetCurrentThreadId(), i, Rec, RecInBounds ? "" : " (OUTSIDE stack bounds)",
-                   Rec->Handler, HandlerName != NULL ? " = " : "",
-                   HandlerName != NULL ? HandlerName : "");
-            Rec = Rec->Next;
-        }
-    }
-    if(e->ExceptionRecord->NumberParameters >= 2)
-    {
-        printf("Emu (0x%lX): Vectored access type=%lu address=0x%.08lX\n",
-               GetCurrentThreadId(), e->ExceptionRecord->ExceptionInformation[0],
-               e->ExceptionRecord->ExceptionInformation[1]);
+        printf("Emu (0x%lX): Vectored access type=%u address=0x%.08X\n",
+               GetCurrentThreadId(), fault.record.information[0],
+               fault.record.information[1]);
     }
 
     // MSVC C++ throw (0xE06D7363): ExceptionInformation = {0x19930520 magic,
@@ -12791,11 +12445,11 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
     // payload is the object's first dword. Every pointer hop is probed with
     // VirtualQuery: this chain comes from a crashed context, and faulting on
     // it here would nest another exception inside the dump.
-    if(e->ExceptionRecord->ExceptionCode == 0xE06D7363 &&
-       e->ExceptionRecord->NumberParameters >= 3)
+    if(fault.record.code == 0xE06D7363 &&
+       fault.record.count >= 3)
     {
-        ULONG ThrowInfo = (ULONG)e->ExceptionRecord->ExceptionInformation[2];
-        ULONG Object = (ULONG)e->ExceptionRecord->ExceptionInformation[1];
+        ULONG ThrowInfo = (ULONG)fault.record.information[2];
+        ULONG Object = (ULONG)fault.record.information[1];
         const char* TypeName = "(unreadable)";
 
         if(EmuIsReadableRange(ThrowInfo + 12, 4))
@@ -12831,7 +12485,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
     // return address, resume there) so a stubbed callback doesn't kill the title.
     // This is what lets the synthesized display ISR survive callback slots the
     // native XDK left for a driver we don't fully model.
-    if(e->ContextRecord->Eip < 0x00010000)
+    if(fault.registers.Eip < 0x00010000)
     {
         // Scan the top of stack for the first genuine return address (validated
         // by a preceding CALL). A `call [null]` leaves it at [ESP]; a `jmp [null]`
@@ -12842,7 +12496,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
         ULONG ResumeEsp = 0;
         for(ULONG Slot = 0; Slot < 8; Slot++)
         {
-            ULONG SlotAddr = e->ContextRecord->Esp + Slot * 4;
+            ULONG SlotAddr = fault.registers.Esp + Slot * 4;
             ULONG Candidate = 0;
             if(!cxbx::platform::TryNativeCall([&]
                                               { Candidate = *(ULONG*)SlotAddr; }))
@@ -12861,33 +12515,33 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
         if(ResumeAddress != 0)
         {
             printf("Emu (0x%lX): near-null call recovered -- resuming at 0x%.08lX, ESP 0x%.08lX->0x%.08lX (stubbed callback).\n",
-                   GetCurrentThreadId(), ResumeAddress, e->ContextRecord->Esp, ResumeEsp);
+                   GetCurrentThreadId(), ResumeAddress, static_cast<ULONG>(fault.registers.Esp), ResumeEsp);
             fflush(stdout);
-            e->ContextRecord->Eip = ResumeAddress;
-            e->ContextRecord->Esp = ResumeEsp;
-            e->ContextRecord->Eax = 0; // callback "returned" 0/void
+            fault.registers.Eip = ResumeAddress;
+            fault.registers.Esp = ResumeEsp;
+            fault.registers.Eax = 0; // callback "returned" 0/void
             return true;
         }
 
         printf("Emu (0x%lX): Vectored EIP is near-null (0x%.08lX) -- guest called/jumped "
                "through a NULL or uninitialised function pointer.\n",
-               GetCurrentThreadId(), e->ContextRecord->Eip);
+               GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eip));
     }
-    else if(e->ContextRecord->Eip == 0x7FFFFFFF)
+    else if(fault.registers.Eip == 0x7FFFFFFF)
     {
         printf("Emu (0x%lX): Vectored bytes unavailable (unresolved XRef sentinel).\n",
                GetCurrentThreadId());
     }
-    else if(!EmuIsReadableRange((ULONG)e->ContextRecord->Eip, 8))
+    else if(!EmuIsReadableRange((ULONG)fault.registers.Eip, 8))
     {
         // Probed rather than faulted: a read here re-enters this handler,
         // and on a wild EIP it was the read that took the process down.
         printf("Emu (0x%lX): Vectored bytes unavailable (EIP 0x%.08lX unreadable).\n",
-               GetCurrentThreadId(), (ULONG)e->ContextRecord->Eip);
+               GetCurrentThreadId(), (ULONG)fault.registers.Eip);
     }
     else if(!cxbx::platform::TryNativeCall([&]
                                            {
-            BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
+            BYTE* Instruction = (BYTE*)fault.registers.Eip;
             printf("Emu (0x%lX): Vectored bytes: 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X\n",
                    GetCurrentThreadId(), Instruction[0], Instruction[1], Instruction[2], Instruction[3],
                    Instruction[4], Instruction[5], Instruction[6], Instruction[7]); }))
@@ -12895,14 +12549,14 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
         printf("Emu (0x%lX): Vectored bytes unavailable.\n", GetCurrentThreadId());
     }
 
-    if(!EmuIsReadableRange((ULONG)e->ContextRecord->Esp, 20 * sizeof(DWORD)))
+    if(!EmuIsReadableRange((ULONG)fault.registers.Esp, 20 * sizeof(DWORD)))
     {
         printf("Emu (0x%lX): Vectored stack unavailable (ESP 0x%.08lX unreadable).\n",
-               GetCurrentThreadId(), (ULONG)e->ContextRecord->Esp);
+               GetCurrentThreadId(), (ULONG)fault.registers.Esp);
     }
     else if(!cxbx::platform::TryNativeCall([&]
                                            {
-            DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
+            DWORD* Stack = (DWORD*)fault.registers.Esp;
 
             printf("Emu (0x%lX): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
                    GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
@@ -12921,15 +12575,15 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
                                   {
         char Where[MAX_PATH + 16];
 
-        if(EmuHostAddressToModuleOffset(e->ContextRecord->Eip, Where, sizeof(Where)) != NULL)
+        if(cxbx::platform::DescribeHostAddress(fault.registers.Eip, Where, sizeof(Where)) != NULL)
             printf("Emu (0x%lX): Vectored EIP = %s\n", GetCurrentThreadId(), Where);
 
-        DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
+        DWORD* Stack = (DWORD*)fault.registers.Esp;
         for(ULONG Slot = 0; Slot < 256; Slot++)
         {
             if(!EmuIsReadableRange((ULONG)&Stack[Slot], 4))
                 break;
-            if(EmuHostAddressToModuleOffset(Stack[Slot], Where, sizeof(Where)) != NULL)
+            if(cxbx::platform::DescribeHostAddress(Stack[Slot], Where, sizeof(Where)) != NULL)
                 printf("Emu (0x%lX): Vectored stack[%03lu] 0x%.08lX = %s\n",
                        GetCurrentThreadId(), Slot, Stack[Slot], Where);
             else if(Stack[Slot] >= 0x00011000 && Stack[Slot] < 0x00400000)
@@ -12948,7 +12602,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
     cxbx::platform::TryNativeCall([&]
                                   {
         char Where[MAX_PATH + 16];
-        DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
+        DWORD* Stack = (DWORD*)fault.registers.Esp;
         ULONG Frame = 0;
         for(ULONG Slot = 0; Slot < 256 && Frame < 24; Slot++)
         {
@@ -12956,7 +12610,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
                 break;
 
             const ULONG Ret = Stack[Slot];
-            if(EmuHostAddressToModuleOffset(Ret, Where, sizeof(Where)) == NULL)
+            if(cxbx::platform::DescribeHostAddress(Ret, Where, sizeof(Where)) == NULL)
                 continue;
             if(Ret < 6 || !EmuIsReadableRange(Ret - 6, 6))
                 continue;
@@ -12986,22 +12640,6 @@ void EmuThreadFaultExit()
     cxbx::platform::NativeThread::Exit(0);
 }
 
-static PVOID g_hEmuVectoredExceptionHandler = NULL;
-
-static LONG WINAPI EmuUnhandledExceptionFilter(LPEXCEPTION_POINTERS e)
-{
-    if(e != NULL && e->ExceptionRecord != NULL && e->ContextRecord != NULL)
-    {
-        printf("UNHANDLED| code=0x%08lX eip=0x%08lX addr=0x%08lX esp=0x%08lX\n",
-               e->ExceptionRecord->ExceptionCode, (ULONG)e->ContextRecord->Eip,
-               e->ExceptionRecord->NumberParameters >= 2 ? (ULONG)e->ExceptionRecord->ExceptionInformation[1] : 0,
-               (ULONG)e->ContextRecord->Esp);
-        fflush(stdout);
-    }
-
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
 // ******************************************************************
 // * func: DllMain
 // ******************************************************************
@@ -13013,7 +12651,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         _CrtSetReportMode(_CRT_ASSERT, 0);
 #endif
         EmuConfigureLogFile();
-        SetUnhandledExceptionFilter(EmuUnhandledExceptionFilter);
+        cxbx::platform::InstallUnhandledFilter();
         printf("--- cxbx runtime attach ---\n");
         cxbx::platform::InitializeSharedRuntime();
     }
@@ -13047,12 +12685,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
             printf("\n");
             fflush(stdout);
         }
-        if(g_hEmuVectoredExceptionHandler != NULL)
-        {
-            RemoveVectoredExceptionHandler(g_hEmuVectoredExceptionHandler);
-            g_hEmuVectoredExceptionHandler = NULL;
-        }
-
+        cxbx::platform::RemoveExceptionHandlers();
         cxbx::platform::ShutdownSharedRuntime();
     }
 
@@ -13195,7 +12828,7 @@ static const char* EmuThreadSampleSymbol(ULONG Address, char* Buffer, size_t Buf
         return Buffer;
     }
 
-    if(EmuHostAddressToModuleOffset(Address, Buffer, BufferSize) != NULL)
+    if(cxbx::platform::DescribeHostAddress(Address, Buffer, BufferSize) != NULL)
         return Buffer;
 
     snprintf(Buffer, BufferSize, "0x%.08lX", Address);
@@ -13261,19 +12894,19 @@ static void EmuThreadSampleRead(DWORD Tid, EmuThreadSample* Out, const cxbx::X86
     // executable guest sections AND be preceded by an E8 rel32 CALL
     // whose target is also guest code -- data dwords that merely fall in
     // the image range (packed RGB, sizes, ASCII) cannot fake a resolved
-    // call site. Pure memory reads inside the __try, so still lock-safe
+    // call site. Pure memory reads inside the guarded call, so still lock-safe
     // with the thread parked; the guard page (or the scan cap) ends the
     // walk. The LAST distinct hits are kept: scanning upward, the
     // highest addresses hold the oldest frames -- the guest-side code
     // this sampler exists to see, above the host wait stubs.
-    __try
+    const auto read = [&]
     {
         ULONG Found[48];
         ULONG FoundCount = 0;
         // Walk committed pages only: a guest stack's reservation extends
         // past its committed pages, and scanning into the uncommitted tail
         // faults. The fault would be survivable, but the emulator's
-        // vectored handler claims host faults before this frame's __except
+        // vectored handler claims host faults before the native call guard
         // and exits the sampler thread.
         ULONG Scan = Context.Esp & ~0xFFFu;
         const ULONG ScanEnd = Context.Esp + 0x2000; // 32 KB above ESP
@@ -13326,10 +12959,8 @@ static void EmuThreadSampleRead(DWORD Tid, EmuThreadSample* Out, const cxbx::X86
         const ULONG Keep = FoundCount > 16 ? FoundCount - 16 : 0;
         for(ULONG i = Keep; i < FoundCount; ++i)
             Out->GuestHits[Out->GuestHitCount++] = Found[i];
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    };
+    cxbx::platform::TryNativeCall(read);
 }
 
 static bool EmuThreadSampleCapture(DWORD tid, EmuThreadSample* out)
@@ -13792,8 +13423,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     printf("--- cxbx runtime start ---\n");
     cxbx::trace::Initialize(stdout);
 
-    if(g_hEmuVectoredExceptionHandler == NULL)
-        g_hEmuVectoredExceptionHandler = AddVectoredExceptionHandler(1, EmuVectoredExceptionHandler);
+    cxbx::platform::InstallExceptionHandlers(
+        { EmuOnWatchdogThread, EmuTraceFault, EmuInterceptFault, EmuDispatchFault });
 
     // Guest-RAM watchpoints (CXBX_WATCH_ADDR) arm as soon as the handler that
     // services their faults is registered; not-yet-committed pages defer and
@@ -16437,66 +16068,22 @@ void EmuXRefFailure()
     EmuCleanup("XRef-only function body reached. Fatal Error.");
 }
 
-// ******************************************************************
-// * func: EmuException
-// ******************************************************************
-int EmuException(LPEXCEPTION_POINTERS e)
+static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
 {
-    // Re-anchor the content-swap role to the faulting EIP (see
-    // EmuVectoredExceptionHandler) -- this filter can run after an unwind
-    // already skipped balancing EmuSwapFS calls.
-    EmuFsSwapEnsureRole((ULONG)e->ContextRecord->Eip < 0x10000000);
-
-    bool WasXboxFS = EmuIsXboxFS();
-
-    if(WasXboxFS)
-        EmuSwapFS();
-
-    if(EmuTryEmulateRdmsr(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(EmuTryEmulatePortIo(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(EmuTryEmulatePhysicalMapAccess(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
-
-    if(EmuTryEmulateMmioAccess(e))
-    {
-        if(WasXboxFS)
-            EmuSwapFS();
-
-        return EXCEPTION_CONTINUE_EXECUTION;
-    }
 
     // ******************************************************************
     // * Debugging Information
     // ******************************************************************
     {
         cxbx::trace::RecordFlight(cxbx::trace::Event::Exception,
-                                  static_cast<std::uint32_t>(e->ExceptionRecord->ExceptionCode));
+                                  static_cast<std::uint32_t>(fault.record.code));
         cxbx::trace::DumpFlightEmergency();
         printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
-        printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
-        printf("Emu (0x%X): ESP=0x%.08X EBP=0x%.08X\n", GetCurrentThreadId(), e->ContextRecord->Esp, e->ContextRecord->Ebp);
+        printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", GetCurrentThreadId(), fault.record.code, fault.registers.Eip);
+        printf("Emu (0x%X): ESP=0x%.08X EBP=0x%.08X\n", GetCurrentThreadId(), fault.registers.Esp, fault.registers.Ebp);
         if(!cxbx::platform::TryNativeCall([&]
                                           {
-            DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
+            DWORD* Stack = (DWORD*)fault.registers.Esp;
 
             printf("Emu (0x%X): Stack: 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X\n",
                    GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]); }))
@@ -16514,7 +16101,7 @@ int EmuException(LPEXCEPTION_POINTERS e)
     {
         char buffer[256];
 
-        sprintf(buffer, "Recieved Exception [0x%.08X]@0x%.08X\n\nPress 'OK' to terminate emulation.\nPress 'Cancel' to debug.", e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
+        sprintf(buffer, "Recieved Exception [0x%.08X]@0x%.08X\n\nPress 'OK' to terminate emulation.\nPress 'Cancel' to debug.", fault.record.code, fault.registers.Eip);
 
         char szLogFile[260];
 
@@ -16528,59 +16115,19 @@ int EmuException(LPEXCEPTION_POINTERS e)
             printf("Emu (0x%X): worker thread fault survived -- terminating this thread only.\n",
                    GetCurrentThreadId());
             fflush(stdout);
-            if(WasXboxFS)
-                EmuSwapFS();
-            return EXCEPTION_EXECUTE_HANDLER;
+            return cxbx::FaultAction::Handle;
         }
 
         if(EmuGetLogFile(szLogFile, sizeof(szLogFile)))
-            ExitProcess(e->ExceptionRecord->ExceptionCode);
+        {
+            ExitProcess(fault.record.code);
+        }
 
         if(MessageBox(XTL::g_hEmuWindow, buffer, "cxbx", MB_ICONSTOP | MB_OKCANCEL) == IDOK)
+        {
             ExitProcess(1);
+        }
     }
 
-    // Restore the role the faulting code held (the entry swap above moved to the
-    // host role); without this, declining the search in the Xbox role leaves the
-    // slots inverted for whatever handler runs next.
-    if(WasXboxFS)
-        EmuSwapFS();
-
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
-// ******************************************************************
-// * func: ExitException
-// ******************************************************************
-int ExitException(LPEXCEPTION_POINTERS e)
-{
-    if(EmuIsXboxFS())
-        EmuSwapFS();
-
-    static int count = 0;
-
-    // ******************************************************************
-    // * Debugging Information
-    // ******************************************************************
-    {
-        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
-        printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
-        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
-    }
-
-    fflush(stdout);
-
-    MessageBox(XTL::g_hEmuWindow, "Warning: Could not safely terminate process!", "cxbx", MB_OK);
-
-    count++;
-
-    if(count > 1)
-    {
-        MessageBox(XTL::g_hEmuWindow, "Warning: Multiple Problems!", "cxbx", MB_OK);
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-
-    ExitProcess(1);
-
-    return EXCEPTION_CONTINUE_SEARCH;
+    return cxbx::FaultAction::Search;
 }

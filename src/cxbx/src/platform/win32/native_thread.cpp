@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "win32/native_thread.h"
+#include "win32/x86_context.h"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -150,8 +151,7 @@ bool NativeThread::Context(NativeContext& context) const
 #ifdef _WIN64
     context = { native.Rip, native.Rsp, native.Rbp };
 #else
-    context = { native.Edi, native.Esi, native.Ebx, native.Edx, native.Ecx, native.Eax,
-                native.Ebp, native.Eip, native.SegCs, native.EFlags, native.Esp, native.SegSs };
+    context = ReadRegisters(native);
 #endif
     return true;
 }

@@ -79,11 +79,6 @@ extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMe
 extern "C" CXBXKRNL_API void NTAPI EmuPanic();
 
 // ******************************************************************
-// * func: EmuException
-// ******************************************************************
-extern int EmuException(LPEXCEPTION_POINTERS e);
-
-// ******************************************************************
 // * data: KernelThunkTable
 // ******************************************************************
 extern "C" CXBXKRNL_API uint32 KernelThunkTable[367];

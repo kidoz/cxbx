@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_threads.h"
-#include "core/x86_thread_context.h"
+#include "core/x86_exception.h"
 
 #include <array>
 
@@ -9,7 +9,7 @@ namespace cxbx::portable
 namespace
 {
 // Only integer and control fields are shared with the native adapter.
-constexpr Word ContextOffset = 0x50;
+constexpr Word ContextOffset = sizeof(X86ExceptionRecord);
 constexpr Word IntegerOffset = X86ThreadContext::Offset;
 constexpr Word RecordBytes = ContextOffset + 0x2cc;
 } // namespace
@@ -24,17 +24,14 @@ void GuestThreads::PushException(Word code, Word address, Word source)
     const Word record = (Reg(UC_X86_REG_ESP) - RecordBytes) & ~15u;
     const Word context = record + ContextOffset;
     Write(record, std::array<std::uint8_t, RecordBytes>{});
-    if(source)
+    auto exception = source ? Read<X86ExceptionRecord>(source) : X86ExceptionRecord{};
+    if(exception.count > exception.information.size())
     {
-        const auto data = Read<std::array<Word, 20>>(source);
-        if(data[4] > 15)
-        {
-            throw std::runtime_error("Invalid guest exception parameters");
-        }
-        Write(record, data);
+        throw std::runtime_error("Invalid guest exception parameters");
     }
-    Write(record, code);
-    Write(record + 12, address);
+    exception.code = code;
+    exception.address = address;
+    Write(record, exception);
     Write(context, Word{ 0x10007 });
     Write(context + 0x90, Reg(UC_X86_REG_FS));
     Write(context + 0x94, Reg(UC_X86_REG_ES));
@@ -77,8 +74,8 @@ void GuestThreads::Unwind(const Word* args)
     PushException(source ? Read<Word>(source) : 0xc0000027, Reg(UC_X86_REG_EIP), source);
     auto& handler = Current().handlers.back();
     handler.unwindTarget = target;
-    const auto flags = Read<Word>(handler.record + 4);
-    Write(handler.record + 4, flags | (args[0] ? 2u : 6u)); // UNWINDING and optional EXIT_UNWIND
+    const auto flags = Read<Word>(handler.record + offsetof(X86ExceptionRecord, flags));
+    Write(handler.record + offsetof(X86ExceptionRecord, flags), flags | (args[0] ? 2u : 6u)); // UNWINDING and optional EXIT_UNWIND
     Write(handler.record + ContextOffset + IntegerOffset + offsetof(X86ThreadContext, Eax), args[3]);
     Write(handler.record + ContextOffset + IntegerOffset + offsetof(X86ThreadContext, Eip), resume);
     InvokeHandler();
@@ -90,7 +87,7 @@ void GuestThreads::InvokeHandler()
     auto& handler = task.handlers.back();
     if(!handler.frame || handler.frame == UINT32_MAX || ++handler.depth > 64)
     {
-        throw std::runtime_error("Unhandled guest exception at EIP " + std::to_string(Read<Word>(handler.record + 12)));
+        throw std::runtime_error("Unhandled guest exception at EIP " + std::to_string(Read<Word>(handler.record + offsetof(X86ExceptionRecord, address))));
     }
     const Word esp = handler.record - 20;
     Write(esp, std::array{ HandlerReturn, handler.record, handler.frame, handler.record + ContextOffset, Word{ 0 } });
@@ -130,7 +127,7 @@ void GuestThreads::ReturnFromHandler()
         InvokeHandler();
         return;
     }
-    if(Read<Word>(handler.record + 4) & 1)
+    if(Read<Word>(handler.record + offsetof(X86ExceptionRecord, flags)) & 1)
     {
         throw std::runtime_error("Noncontinuable guest exception");
     }

@@ -591,6 +591,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/thread_state.cpp',
   'src/platform/win32/image_alias.cpp',
   'src/platform/win32/guest_tls/guest_entry.cpp',
+  'src/platform/win32/guest_tls/guest_exception.cpp',
   include_directories : [
     cxbx_win32_inc,
     cxbx_krnl_inc,
@@ -847,6 +848,7 @@ cxbx_hle_d3d8_dep = declare_dependency(
 cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
+  'src/platform/win32/exception_dispatch.cpp',
   'src/hle/runtime/nv2a_push_reader.cpp',
   'src/hle/runtime/mmio_dispatch.cpp',
   'src/hle/runtime/x86_memory_operand.cpp',

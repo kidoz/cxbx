@@ -1,8 +1,7 @@
-#define POINTER_64 __ptr64
 #include "x86_memory_operand.h"
 #include <cstring>
 
-ULONG EmuContextRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
+std::uint32_t EmuContextRegister(const cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex)
 {
     switch(RegisterIndex & 0x07)
     {
@@ -19,7 +18,7 @@ ULONG EmuContextRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
     return 0;
 }
 
-void EmuSetContextRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, ULONG Value)
+void EmuSetContextRegister(cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex, std::uint32_t Value)
 {
     switch(RegisterIndex & 0x07)
     {
@@ -34,35 +33,35 @@ void EmuSetContextRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, ULONG Va
     }
 }
 
-WORD EmuContextWordRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
+std::uint16_t EmuContextWordRegister(const cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex)
 {
-    return (WORD)EmuContextRegister(ContextRecord, RegisterIndex);
+    return (std::uint16_t)EmuContextRegister(ContextRecord, RegisterIndex);
 }
 
-void EmuSetContextWordRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, WORD Value)
+void EmuSetContextWordRegister(cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex, std::uint16_t Value)
 {
-    ULONG OldValue = EmuContextRegister(ContextRecord, RegisterIndex);
+    std::uint32_t OldValue = EmuContextRegister(ContextRecord, RegisterIndex);
     EmuSetContextRegister(ContextRecord, RegisterIndex, (OldValue & 0xFFFF0000) | Value);
 }
 
-BYTE EmuContextByteRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex)
+std::uint8_t EmuContextByteRegister(const cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex)
 {
     switch(RegisterIndex & 0x07)
     {
-        case 0: return (BYTE)ContextRecord->Eax;
-        case 1: return (BYTE)ContextRecord->Ecx;
-        case 2: return (BYTE)ContextRecord->Edx;
-        case 3: return (BYTE)ContextRecord->Ebx;
-        case 4: return (BYTE)(ContextRecord->Eax >> 8);
-        case 5: return (BYTE)(ContextRecord->Ecx >> 8);
-        case 6: return (BYTE)(ContextRecord->Edx >> 8);
-        case 7: return (BYTE)(ContextRecord->Ebx >> 8);
+        case 0: return (std::uint8_t)ContextRecord->Eax;
+        case 1: return (std::uint8_t)ContextRecord->Ecx;
+        case 2: return (std::uint8_t)ContextRecord->Edx;
+        case 3: return (std::uint8_t)ContextRecord->Ebx;
+        case 4: return (std::uint8_t)(ContextRecord->Eax >> 8);
+        case 5: return (std::uint8_t)(ContextRecord->Ecx >> 8);
+        case 6: return (std::uint8_t)(ContextRecord->Edx >> 8);
+        case 7: return (std::uint8_t)(ContextRecord->Ebx >> 8);
     }
 
     return 0;
 }
 
-void EmuSetContextByteRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value)
+void EmuSetContextByteRegister(cxbx::X86ThreadContext* ContextRecord, std::uint32_t RegisterIndex, std::uint8_t Value)
 {
     switch(RegisterIndex & 0x07)
     {
@@ -70,14 +69,14 @@ void EmuSetContextByteRegister(CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE
         case 1: ContextRecord->Ecx = (ContextRecord->Ecx & 0xFFFFFF00) | Value; break;
         case 2: ContextRecord->Edx = (ContextRecord->Edx & 0xFFFFFF00) | Value; break;
         case 3: ContextRecord->Ebx = (ContextRecord->Ebx & 0xFFFFFF00) | Value; break;
-        case 4: ContextRecord->Eax = (ContextRecord->Eax & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 5: ContextRecord->Ecx = (ContextRecord->Ecx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 6: ContextRecord->Edx = (ContextRecord->Edx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
-        case 7: ContextRecord->Ebx = (ContextRecord->Ebx & 0xFFFF00FF) | ((ULONG)Value << 8); break;
+        case 4: ContextRecord->Eax = (ContextRecord->Eax & 0xFFFF00FF) | ((std::uint32_t)Value << 8); break;
+        case 5: ContextRecord->Ecx = (ContextRecord->Ecx & 0xFFFF00FF) | ((std::uint32_t)Value << 8); break;
+        case 6: ContextRecord->Edx = (ContextRecord->Edx & 0xFFFF00FF) | ((std::uint32_t)Value << 8); break;
+        case 7: ContextRecord->Ebx = (ContextRecord->Ebx & 0xFFFF00FF) | ((std::uint32_t)Value << 8); break;
     }
 }
 
-static bool EmuHasEvenParity(BYTE Value)
+static bool EmuHasEvenParity(std::uint8_t Value)
 {
     bool Even = true;
 
@@ -90,16 +89,16 @@ static bool EmuHasEvenParity(BYTE Value)
     return Even;
 }
 
-void EmuSetTestFlags(CONTEXT* ContextRecord, ULONG Result, ULONG SignFlagMask)
+void EmuSetTestFlags(cxbx::X86ThreadContext* ContextRecord, std::uint32_t Result, std::uint32_t SignFlagMask)
 {
-    static const ULONG CarryFlag = 0x00000001;
-    static const ULONG ParityFlag = 0x00000004;
-    static const ULONG AdjustFlag = 0x00000010;
-    static const ULONG ZeroFlag = 0x00000040;
-    static const ULONG SignFlag = 0x00000080;
-    static const ULONG OverflowFlag = 0x00000800;
+    static const std::uint32_t CarryFlag = 0x00000001;
+    static const std::uint32_t ParityFlag = 0x00000004;
+    static const std::uint32_t AdjustFlag = 0x00000010;
+    static const std::uint32_t ZeroFlag = 0x00000040;
+    static const std::uint32_t SignFlag = 0x00000080;
+    static const std::uint32_t OverflowFlag = 0x00000800;
 
-    ULONG EFlags = ContextRecord->EFlags;
+    std::uint32_t EFlags = ContextRecord->EFlags;
     EFlags &= ~(CarryFlag | ParityFlag | AdjustFlag | ZeroFlag | SignFlag | OverflowFlag);
 
     if(Result == 0)
@@ -112,7 +111,7 @@ void EmuSetTestFlags(CONTEXT* ContextRecord, ULONG Result, ULONG SignFlagMask)
         EFlags |= SignFlag;
     }
 
-    if(EmuHasEvenParity((BYTE)Result))
+    if(EmuHasEvenParity((std::uint8_t)Result))
     {
         EFlags |= ParityFlag;
     }
@@ -120,20 +119,20 @@ void EmuSetTestFlags(CONTEXT* ContextRecord, ULONG Result, ULONG SignFlagMask)
     ContextRecord->EFlags = EFlags;
 }
 
-void EmuSetSubtractFlags(CONTEXT* ContextRecord, ULONG Left, ULONG Right, ULONG Result, ULONG SignFlagMask)
+void EmuSetSubtractFlags(cxbx::X86ThreadContext* ContextRecord, std::uint32_t Left, std::uint32_t Right, std::uint32_t Result, std::uint32_t SignFlagMask)
 {
-    static const ULONG CarryFlag = 0x00000001;
-    static const ULONG ParityFlag = 0x00000004;
-    static const ULONG AdjustFlag = 0x00000010;
-    static const ULONG ZeroFlag = 0x00000040;
-    static const ULONG SignFlag = 0x00000080;
-    static const ULONG OverflowFlag = 0x00000800;
-    ULONG Mask = SignFlagMask | (SignFlagMask - 1);
+    static const std::uint32_t CarryFlag = 0x00000001;
+    static const std::uint32_t ParityFlag = 0x00000004;
+    static const std::uint32_t AdjustFlag = 0x00000010;
+    static const std::uint32_t ZeroFlag = 0x00000040;
+    static const std::uint32_t SignFlag = 0x00000080;
+    static const std::uint32_t OverflowFlag = 0x00000800;
+    std::uint32_t Mask = SignFlagMask | (SignFlagMask - 1);
     Left &= Mask;
     Right &= Mask;
     Result &= Mask;
 
-    ULONG EFlags = ContextRecord->EFlags;
+    std::uint32_t EFlags = ContextRecord->EFlags;
     EFlags &= ~(CarryFlag | ParityFlag | AdjustFlag | ZeroFlag | SignFlag | OverflowFlag);
 
     if(Left < Right)
@@ -151,7 +150,7 @@ void EmuSetSubtractFlags(CONTEXT* ContextRecord, ULONG Left, ULONG Right, ULONG 
         EFlags |= SignFlag;
     }
 
-    if(EmuHasEvenParity((BYTE)Result))
+    if(EmuHasEvenParity((std::uint8_t)Result))
     {
         EFlags |= ParityFlag;
     }
@@ -169,13 +168,13 @@ void EmuSetSubtractFlags(CONTEXT* ContextRecord, ULONG Left, ULONG Right, ULONG 
     ContextRecord->EFlags = EFlags;
 }
 
-bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction, ULONG* Address, ULONG* Length)
+bool EmuDecodeModRmAddress(const cxbx::X86ThreadContext* ContextRecord, const std::uint8_t* Instruction, std::uint32_t* Address, std::uint32_t* Length)
 {
-    BYTE ModRm = Instruction[1];
-    ULONG Mod = (ModRm >> 6) & 0x03;
-    ULONG Rm = ModRm & 0x07;
-    ULONG Offset = 2;
-    ULONG Result = 0;
+    std::uint8_t ModRm = Instruction[1];
+    std::uint32_t Mod = (ModRm >> 6) & 0x03;
+    std::uint32_t Rm = ModRm & 0x07;
+    std::uint32_t Offset = 2;
+    std::uint32_t Result = 0;
 
     if(Mod == 3)
     {
@@ -184,10 +183,10 @@ bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction
 
     if(Rm == 4)
     {
-        BYTE Sib = Instruction[Offset++];
-        ULONG Scale = 1 << ((Sib >> 6) & 0x03);
-        ULONG Index = (Sib >> 3) & 0x07;
-        ULONG Base = Sib & 0x07;
+        std::uint8_t Sib = Instruction[Offset++];
+        std::uint32_t Scale = 1 << ((Sib >> 6) & 0x03);
+        std::uint32_t Index = (Sib >> 3) & 0x07;
+        std::uint32_t Base = Sib & 0x07;
 
         if(Mod == 0 && Base == 5)
         {
@@ -216,11 +215,11 @@ bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction
 
     if(Mod == 1)
     {
-        Result += (LONG)(CHAR)Instruction[Offset++];
+        Result += static_cast<std::int8_t>(Instruction[Offset++]);
     }
     else if(Mod == 2)
     {
-        ULONG displacement = 0;
+        std::uint32_t displacement = 0;
         std::memcpy(&displacement, Instruction + Offset, sizeof(displacement));
         Result += displacement;
         Offset += 4;
@@ -231,49 +230,37 @@ bool EmuDecodeModRmAddress(const CONTEXT* ContextRecord, const BYTE* Instruction
     return true;
 }
 
-void EmuApplyMemoryFlags(CONTEXT* context, BYTE opcode, ULONG memory, ULONG reg)
+void EmuApplyMemoryFlags(cxbx::X86ThreadContext* context, std::uint8_t opcode, std::uint32_t memory, std::uint32_t reg)
 {
     if(opcode == 0x85)
     {
         EmuSetTestFlags(context, memory & reg, 0x80000000);
         return;
     }
-    const ULONG left = opcode == 0x39 ? memory : reg;
-    const ULONG right = opcode == 0x39 ? reg : memory;
+    const std::uint32_t left = opcode == 0x39 ? memory : reg;
+    const std::uint32_t right = opcode == 0x39 ? reg : memory;
     EmuSetSubtractFlags(context, left, right, left - right, 0x80000000);
 }
 
-bool EmuReadContextXmmRegister(const CONTEXT* ContextRecord, ULONG RegisterIndex, BYTE Value[16])
+bool EmuReadContextXmmRegister(const cxbx::X86FloatingPoint& floating, std::uint32_t RegisterIndex, std::uint8_t Value[16])
 {
-#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
-    static const ULONG EmuFxSaveXmmBase = 160;
-    static const ULONG EmuFxSaveXmmRegisterSize = 16;
-
-    if(ContextRecord == NULL || Value == NULL || RegisterIndex >= 8 ||
-       EmuFxSaveXmmBase + ((RegisterIndex + 1) * EmuFxSaveXmmRegisterSize) > MAXIMUM_SUPPORTED_EXTENSION)
+    constexpr std::size_t XmmBase = 160;
+    constexpr std::size_t RegisterSize = 16;
+    if(!Value || RegisterIndex >= 8 || floating.fxSave.size() < XmmBase + (RegisterIndex + 1) * RegisterSize)
     {
         return false;
     }
-
-    CopyMemory(Value,
-               &ContextRecord->ExtendedRegisters[EmuFxSaveXmmBase + (RegisterIndex * EmuFxSaveXmmRegisterSize)],
-               EmuFxSaveXmmRegisterSize);
+    std::memcpy(Value, floating.fxSave.data() + XmmBase + RegisterIndex * RegisterSize, RegisterSize);
     return true;
-#else
-    (void)ContextRecord;
-    (void)RegisterIndex;
-    (void)Value;
-    return false;
-#endif
 }
 
-static void EmuFloat32ToExtended(ULONG Value, BYTE Extended[10], WORD* Tag)
+static void EmuFloat32ToExtended(std::uint32_t Value, std::uint8_t Extended[10], std::uint16_t* Tag)
 {
-    const ULONGLONG Sign = (ULONGLONG)(Value >> 31) << 15;
-    const ULONG Exponent = (Value >> 23) & 0xFF;
-    const ULONG Fraction = Value & 0x7FFFFF;
-    ULONGLONG Significand = 0;
-    WORD ExtendedExponent = 0;
+    const std::uint64_t Sign = (std::uint64_t)(Value >> 31) << 15;
+    const std::uint32_t Exponent = (Value >> 23) & 0xFF;
+    const std::uint32_t Fraction = Value & 0x7FFFFF;
+    std::uint64_t Significand = 0;
+    std::uint16_t ExtendedExponent = 0;
 
     if(Exponent == 0)
     {
@@ -283,74 +270,71 @@ static void EmuFloat32ToExtended(ULONG Value, BYTE Extended[10], WORD* Tag)
         }
         else
         {
-            ULONG HighestBit = 22;
+            std::uint32_t HighestBit = 22;
             while((Fraction & (1UL << HighestBit)) == 0)
             {
                 HighestBit--;
             }
 
-            ExtendedExponent = (WORD)(16383 - 149 + HighestBit);
-            Significand = (ULONGLONG)Fraction << (63 - HighestBit);
+            ExtendedExponent = (std::uint16_t)(16383 - 149 + HighestBit);
+            Significand = (std::uint64_t)Fraction << (63 - HighestBit);
             *Tag = 0; // valid
         }
     }
     else if(Exponent == 0xFF)
     {
         ExtendedExponent = 0x7FFF;
-        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
+        Significand = 0x8000000000000000ULL | ((std::uint64_t)Fraction << 40);
         if(Fraction != 0)
+        {
             Significand |= 0x4000000000000000ULL;
+        }
         *Tag = 2; // special
     }
     else
     {
-        ExtendedExponent = (WORD)(Exponent - 127 + 16383);
-        Significand = 0x8000000000000000ULL | ((ULONGLONG)Fraction << 40);
+        ExtendedExponent = (std::uint16_t)(Exponent - 127 + 16383);
+        Significand = 0x8000000000000000ULL | ((std::uint64_t)Fraction << 40);
         *Tag = 0; // valid
     }
 
-    CopyMemory(Extended, &Significand, sizeof(Significand));
-    const WORD SignAndExponent = (WORD)(Sign | ExtendedExponent);
-    CopyMemory(Extended + sizeof(Significand), &SignAndExponent, sizeof(SignAndExponent));
+    std::memcpy(Extended, &Significand, sizeof(Significand));
+    const std::uint16_t SignAndExponent = (std::uint16_t)(Sign | ExtendedExponent);
+    std::memcpy(Extended + sizeof(Significand), &SignAndExponent, sizeof(SignAndExponent));
 }
 
-bool EmuPushContextFloat32(CONTEXT* ContextRecord, ULONG Value)
+bool EmuPushContextFloat32(cxbx::X86FloatingPoint& floating, std::uint32_t Value)
 {
-    if(ContextRecord == NULL)
-        return false;
-
-    BYTE Extended[10];
-    WORD Tag = 0;
+    std::uint8_t Extended[10];
+    std::uint16_t Tag = 0;
     EmuFloat32ToExtended(Value, Extended, &Tag);
 
-    WORD StatusWord = (WORD)ContextRecord->FloatSave.StatusWord;
-    const WORD Top = (WORD)(((StatusWord >> 11) - 1) & 0x07);
-    StatusWord = (WORD)((StatusWord & ~(0x07 << 11)) | (Top << 11));
-    ContextRecord->FloatSave.StatusWord = StatusWord;
+    std::uint16_t StatusWord = (std::uint16_t)floating.status;
+    const std::uint16_t Top = (std::uint16_t)(((StatusWord >> 11) - 1) & 0x07);
+    StatusWord = (std::uint16_t)((StatusWord & ~(0x07 << 11)) | (Top << 11));
+    floating.status = StatusWord;
 
-    WORD TagWord = (WORD)ContextRecord->FloatSave.TagWord;
-    TagWord = (WORD)((TagWord & ~(0x03 << (Top * 2))) | (Tag << (Top * 2)));
-    ContextRecord->FloatSave.TagWord = TagWord;
-    MoveMemory(ContextRecord->FloatSave.RegisterArea + 10,
-               ContextRecord->FloatSave.RegisterArea, 70);
-    CopyMemory(ContextRecord->FloatSave.RegisterArea, Extended, sizeof(Extended));
+    std::uint16_t TagWord = (std::uint16_t)floating.tag;
+    TagWord = (std::uint16_t)((TagWord & ~(0x03 << (Top * 2))) | (Tag << (Top * 2)));
+    floating.tag = TagWord;
+    std::memmove(floating.registers.data() + 10,
+                 floating.registers.data(), 70);
+    std::memcpy(floating.registers.data(), Extended, sizeof(Extended));
 
-#if defined(_X86_) || defined(_M_IX86) || defined(__i386__)
-    if((ContextRecord->ContextFlags & CONTEXT_EXTENDED_REGISTERS) != 0)
+    if(floating.fxSave.size() >= 32 + 8 * 16)
     {
-        BYTE* FxSave = ContextRecord->ExtendedRegisters;
-        CopyMemory(FxSave + 2, &StatusWord, sizeof(StatusWord));
-        FxSave[4] |= (BYTE)(1 << Top);
-        MoveMemory(FxSave + 48, FxSave + 32, 7 * 16);
-        ZeroMemory(FxSave + 32, 16);
-        CopyMemory(FxSave + 32, Extended, sizeof(Extended));
+        auto* FxSave = floating.fxSave.data();
+        std::memcpy(FxSave + 2, &StatusWord, sizeof(StatusWord));
+        FxSave[4] |= (std::uint8_t)(1 << Top);
+        std::memmove(FxSave + 48, FxSave + 32, 7 * 16);
+        std::memset(FxSave + 32, 0, 16);
+        std::memcpy(FxSave + 32, Extended, sizeof(Extended));
     }
-#endif
 
     return true;
 }
 
-bool IsRegisterMemoryTestOrCompare(BYTE opcode)
+bool IsRegisterMemoryTestOrCompare(std::uint8_t opcode)
 {
     return opcode == 0x85 || opcode == 0x39 || opcode == 0x3B;
 }

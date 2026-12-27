@@ -367,52 +367,6 @@ static bool EmuCopyAnsiToWide(const char* Source, wchar_t* Destination, SIZE_T C
     return true;
 }
 
-typedef int(__cdecl* EmuGuestExceptionHandler)(PEXCEPTION_RECORD ExceptionRecord, void* EstablisherFrame, PCONTEXT ContextRecord, void* DispatcherContext);
-
-static bool EmuRaiseGuestExceptionRecord(PEXCEPTION_RECORD ExceptionRecord, ULONG GuestEip, ULONG GuestEsp, ULONG GuestEbp)
-{
-    void* Registration = EmuExceptionChain();
-
-    EXCEPTION_RECORD LocalExceptionRecord;
-    if(ExceptionRecord != NULL)
-        LocalExceptionRecord = *ExceptionRecord;
-    else
-        ZeroMemory(&LocalExceptionRecord, sizeof(LocalExceptionRecord));
-
-    LocalExceptionRecord.ExceptionAddress = (PVOID)GuestEip;
-
-    CONTEXT ContextRecord;
-    ZeroMemory(&ContextRecord, sizeof(ContextRecord));
-    ContextRecord.ContextFlags = CONTEXT_CONTROL;
-    ContextRecord.Eip = GuestEip;
-    ContextRecord.Esp = GuestEsp;
-    ContextRecord.Ebp = GuestEbp;
-
-    while(Registration != NULL && Registration != (void*)-1)
-    {
-        EmuGuestExceptionHandler Handler = *(EmuGuestExceptionHandler*)((uint08*)Registration + 4);
-        if(Handler != NULL)
-        {
-            int Disposition = Handler(&LocalExceptionRecord, Registration, &ContextRecord, NULL);
-            if(Disposition != ExceptionContinueSearch)
-                return true;
-        }
-
-        Registration = *(void**)Registration;
-    }
-
-    return false;
-}
-
-static bool EmuRaiseGuestException(NTSTATUS Status, ULONG GuestEip, ULONG GuestEsp, ULONG GuestEbp)
-{
-    EXCEPTION_RECORD ExceptionRecord;
-    ZeroMemory(&ExceptionRecord, sizeof(ExceptionRecord));
-    ExceptionRecord.ExceptionCode = Status;
-
-    return EmuRaiseGuestExceptionRecord(&ExceptionRecord, GuestEip, GuestEsp, GuestEbp);
-}
-
 bool EmuObjectStringToStdString(xboxkrnl::PSTRING ObjectName, std::string* Value)
 {
     if(ObjectName == NULL || Value == NULL ||
@@ -459,163 +413,6 @@ extern "C" BOOLEAN NTAPI EmuMmIsAddressValid(PVOID VirtualAddress)
     const bool valid = EmuSystemArena().Translate(address, 1, cxbx::kernel::MemoryAccess::Read) != nullptr;
     EmuSwapFS();
     return valid;
-}
-
-extern "C" __declspec(naked) VOID NTAPI EmuRtlCaptureContext(PVOID ContextRecord)
-{
-    __asm
-        {
-        pushfd
-        pushad
-
-        mov     esi, [esp+40]
-
-        mov     dword ptr [esi], 10007h
-
-        mov     eax, [esp]
-        mov     [esi+208h], eax
-        mov     eax, [esp+4]
-        mov     [esi+20Ch], eax
-        mov     eax, [esp+16]
-        mov     [esi+210h], eax
-        mov     eax, [esp+20]
-        mov     [esi+214h], eax
-        mov     eax, [esp+24]
-        mov     [esi+218h], eax
-        mov     eax, [esp+28]
-        mov     [esi+21Ch], eax
-        mov     eax, [esp+8]
-        mov     [esi+220h], eax
-        mov     eax, [esp+36]
-        mov     [esi+224h], eax
-
-        mov     ax, cs
-        movzx   eax, ax
-        mov     [esi+228h], eax
-        mov     ax, ss
-        movzx   eax, ax
-        mov     [esi+234h], eax
-
-        mov     eax, [esp+32]
-        mov     [esi+22Ch], eax
-        lea     eax, [esp+44]
-        mov     [esi+230h], eax
-
-        popad
-        popfd
-        ret     4
-        }
-}
-
-extern "C" __declspec(naked) USHORT NTAPI EmuRtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture, PVOID* BackTrace, PULONG BackTraceHash)
-{
-    __asm
-        {
-        push    ebx
-        push    esi
-        push    edi
-        push    0
-
-        mov     ebx, [esp+20h]
-        test    ebx, ebx
-        jz      capture_hash_init_done
-        mov     dword ptr [ebx], 0
-
-    capture_hash_init_done:
-        xor     eax, eax
-        xor     ecx, ecx
-        mov     esi, [esp+14h]
-        mov     edi, [esp+1Ch]
-        mov     ebx, [esp+10h]
-        mov     edx, ebp
-
-    capture_next:
-        cmp     ecx, 8
-        jae     capture_done
-        cmp     ecx, esi
-        jb      capture_advance_frame
-        cmp     eax, [esp+18h]
-        jae     capture_done
-        test    edi, edi
-        jz      capture_hash_frame
-        mov     [edi+eax*4], ebx
-
-    capture_hash_frame:
-        add     [esp], ebx
-        inc     eax
-
-    capture_advance_frame:
-        inc     ecx
-        test    edx, edx
-        jz      capture_done
-        mov     ebx, [edx+4]
-        test    ebx, ebx
-        jz      capture_done
-        mov     edx, [edx]
-        jmp     capture_next
-
-    capture_done:
-        mov     ebx, [esp+20h]
-        test    ebx, ebx
-        jz      capture_return
-        mov     ecx, [esp]
-        mov     [ebx], ecx
-
-    capture_return:
-        add     esp, 4
-        pop     edi
-        pop     esi
-        pop     ebx
-        ret     10h
-        }
-}
-
-extern "C" __declspec(naked) ULONG NTAPI EmuRtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags)
-{
-    __asm
-        {
-        push    ebx
-        push    esi
-        push    edi
-
-        xor     eax, eax
-        mov     edi, [esp+10h]
-        mov     esi, [esp+14h]
-        cmp     esi, 8
-        jbe     walk_count_ready
-        mov     esi, 8
-
-    walk_count_ready:
-        test    edi, edi
-        jz      walk_done
-        test    esi, esi
-        jz      walk_done
-
-        mov     ebx, [esp+0Ch]
-        mov     [edi], ebx
-        inc     eax
-
-        mov     edx, ebp
-
-    walk_next:
-        cmp     eax, esi
-        jae     walk_done
-        test    edx, edx
-        jz      walk_done
-        mov     ebx, [edx+4]
-        test    ebx, ebx
-        jz      walk_done
-        mov     [edi+eax*4], ebx
-        inc     eax
-        mov     edx, [edx]
-        jmp     walk_next
-
-    walk_done:
-        pop     edi
-        pop     esi
-        pop     ebx
-        ret     0Ch
-        }
 }
 
 extern "C" NTSTATUS NTAPI EmuRtlAppendStringToString(xboxkrnl::PSTRING Destination, xboxkrnl::PSTRING Source)
@@ -1284,67 +1081,6 @@ extern "C" NTSTATUS NTAPI EmuRtlUpcaseUnicodeToMultiByteN(CHAR* MultiByteString,
     }
 
     return STATUS_SUCCESS;
-}
-
-extern "C" VOID NTAPI EmuRtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
-{
-    EmuSwapFS(); // Win2k/XP FS
-    EmuSwapFS(); // Xbox FS
-}
-
-extern "C" VOID NTAPI EmuRtlRaiseException(PEXCEPTION_RECORD ExceptionRecord)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    ULONG GuestEip;
-    ULONG GuestEsp;
-    ULONG GuestEbp;
-
-    __asm
-        {
-        mov eax, [ebp+4]
-        mov GuestEip, eax
-        lea eax, [ebp+12]
-        mov GuestEsp, eax
-        mov eax, [ebp]
-        mov GuestEbp, eax
-        }
-
-    EXCEPTION_RECORD LocalExceptionRecord;
-    if(ExceptionRecord != NULL)
-    {
-        LocalExceptionRecord = *ExceptionRecord;
-    }
-    else
-    {
-        ZeroMemory(&LocalExceptionRecord, sizeof(LocalExceptionRecord));
-        LocalExceptionRecord.ExceptionCode = EmuStatusInvalidParameter;
-    }
-
-    EmuSwapFS(); // Xbox FS
-    EmuRaiseGuestExceptionRecord(&LocalExceptionRecord, GuestEip, GuestEsp, GuestEbp);
-}
-
-extern "C" VOID NTAPI EmuRtlRaiseStatus(NTSTATUS Status)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    ULONG GuestEip;
-    ULONG GuestEsp;
-    ULONG GuestEbp;
-
-    __asm
-        {
-        mov eax, [ebp+4]
-        mov GuestEip, eax
-        lea eax, [ebp+12]
-        mov GuestEsp, eax
-        mov eax, [ebp]
-        mov GuestEbp, eax
-        }
-
-    EmuSwapFS(); // Xbox FS
-    EmuRaiseGuestException(Status, GuestEip, GuestEsp, GuestEbp);
 }
 
 extern "C" VOID NTAPI EmuRtlUpperString(xboxkrnl::PSTRING DestinationString, const xboxkrnl::STRING* SourceString)
@@ -5433,29 +5169,9 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
     const ULONG PreviousCount = SuspendState.LogicalCount;
     if(PreviousCount >= 0x7F)
     {
-        ULONG GuestEip;
-        ULONG GuestEsp;
-        ULONG GuestEbp;
-
-#if defined(_MSC_VER) && defined(_M_IX86)
-        __asm
-            {
-            mov eax, [ebp+4]
-            mov GuestEip, eax
-            lea eax, [ebp+12]
-            mov GuestEsp, eax
-            mov eax, [ebp]
-            mov GuestEbp, eax
-            }
-#else
-        GuestEip = 0;
-        GuestEsp = 0;
-        GuestEbp = 0;
-#endif
-
         Lock.unlock();
         EmuSwapFS(); // Xbox FS
-        EmuRaiseGuestException(EmuStatusSuspendCountExceeded, GuestEip, GuestEsp, GuestEbp);
+        cxbx::platform::RaiseGuestStatus(EmuStatusSuspendCountExceeded, __builtin_frame_address(0));
         return PreviousCount;
     }
 
@@ -6381,16 +6097,6 @@ extern "C" NTSTATUS NTAPI EmuExSaveNonVolatileSetting(
     return ret;
 }
 
-extern "C" VOID NTAPI EmuExRaiseException(PEXCEPTION_RECORD ExceptionRecord)
-{
-    EmuRtlRaiseException(ExceptionRecord);
-}
-
-extern "C" VOID NTAPI EmuExRaiseStatus(NTSTATUS Status)
-{
-    EmuRtlRaiseStatus(Status);
-}
-
 extern "C" xboxkrnl::LONG NTAPI EmuFscGetCacheSize()
 {
     return (xboxkrnl::LONG)g_EmuFscCachePages;
@@ -6605,7 +6311,7 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
     }
     else if(!TargetStringValid)
     {
-        ret = EmuStatusInvalidParameter;
+        ret = 0xc000000du;
     }
     else
     {
@@ -6631,11 +6337,11 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         }
         else if(!cxbx::kernel::IsValidObjectName(TargetName))
         {
-            ret = EmuStatusInvalidParameter;
+            ret = 0xc000000du;
         }
         else if(_strnicmp(TargetName.c_str(), "\\Device\\", 8) != 0)
         {
-            ret = EmuStatusInvalidParameter;
+            ret = 0xc000000du;
         }
         else if(!mounted && !EmuObjectNameExists(TargetName))
         {
@@ -6643,7 +6349,7 @@ XBSYSAPI EXPORTNUM(67) NTSTATUS xboxkrnl::IoCreateSymbolicLink(
         }
         else if(!mounted && !cxbx::kernel::IsKnownDeviceObject(TargetName))
         {
-            ret = EmuStatusInvalidParameter;
+            ret = 0xc000000du;
         }
         else if(g_EmuSymbolicLinks.find(LinkName) != g_EmuSymbolicLinks.end())
         {
@@ -8016,7 +7722,7 @@ extern "C" NTSTATUS NTAPI EmuMmQueryStatistics(
 
     if(MemoryStatistics == NULL || MemoryStatistics->Length != sizeof(EmuMmStatistics))
     {
-        ret = EmuStatusInvalidParameter;
+        ret = 0xc000000du;
     }
     else
     {
@@ -8178,7 +7884,7 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
 
     // Only the system allocator may commit or decommit its reservation.
-    NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? EmuStatusInvalidParameter : NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
+    NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? 0xc000000du : NtDll::NtAllocateVirtualMemory(GetCurrentProcess(), BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
     // A null requested address means the host chooses a location. Only
     // fixed requests inside the converted image may use the reload path.
@@ -9109,7 +8815,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueueApcThread(
     }
 
     EmuSwapFS(); // Xbox FS
-    return queued ? NTSTATUS{ 0 } : static_cast<NTSTATUS>(EmuStatusInvalidParameter);
+    return queued ? NTSTATUS{ 0 } : static_cast<NTSTATUS>(0xc000000du);
 }
 
 extern "C" NTSTATUS NTAPI EmuNtSetSystemTime(
@@ -9234,7 +8940,7 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
     }
 #endif
 
-    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? EmuStatusInvalidParameter : NtDll::NtFreeVirtualMemory(GetCurrentProcess(), BaseAddress, FreeSize, FreeType);
+    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? 0xc000000du : NtDll::NtFreeVirtualMemory(GetCurrentProcess(), BaseAddress, FreeSize, FreeType);
 
     // Module-backed XBE image pages cannot be released on the host; report a
     // logical free so self-relocating loaders proceed (see the XBE-image
@@ -9302,7 +9008,7 @@ extern "C" NTSTATUS NTAPI EmuNtProtectVirtualMemory(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = EmuStatusInvalidParameter;
+    NTSTATUS ret = 0xc000000du;
 
     if(BaseAddress != NULL && *BaseAddress != NULL && RegionSize != NULL && *RegionSize != 0 && OldProtect != NULL)
         ret = EmuProtectVirtualMemory(*BaseAddress, *RegionSize, NewProtect, OldProtect);
@@ -9382,7 +9088,7 @@ XBSYSAPI EXPORTNUM(207) NTSTATUS NTAPI xboxkrnl::NtQueryDirectoryFile(
     if(FileInformation == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
+        return 0xc000000du;
     }
 
     NtDll::UNICODE_STRING NtFileMask;
@@ -9654,7 +9360,7 @@ extern "C" NTSTATUS NTAPI EmuNtQueryVirtualMemory(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    NTSTATUS ret = EmuStatusInvalidParameter;
+    NTSTATUS ret = 0xc000000du;
 
     if(Buffer != NULL)
     {
@@ -10308,7 +10014,7 @@ extern "C" NTSTATUS NTAPI EmuPsQueryStatistics(PULONG Statistics)
     if(Statistics == NULL || !EmuIsWritableMemoryRange(Statistics, sizeof(ULONG) * 3) || Statistics[0] != sizeof(ULONG) * 3)
     {
         EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
+        return 0xc000000du;
     }
 
     {
@@ -10330,7 +10036,7 @@ extern "C" NTSTATUS NTAPI EmuPsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine)
     if(NotifyRoutine == NULL)
     {
         EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
+        return 0xc000000du;
     }
 
     for(ULONG i = 0; i < sizeof(g_EmuPsThreadNotifyRoutines) / sizeof(g_EmuPsThreadNotifyRoutines[0]); i++)
@@ -10507,7 +10213,7 @@ extern "C" NTSTATUS NTAPI EmuXeLoadSection(PVOID Section)
 
     EmuSwapFS(); // Xbox FS
 
-    return loaded ? STATUS_SUCCESS : EmuStatusInvalidParameter;
+    return loaded ? STATUS_SUCCESS : 0xc000000du;
 }
 
 extern "C" NTSTATUS NTAPI EmuXeUnloadSection(PVOID Section)
@@ -10518,7 +10224,7 @@ extern "C" NTSTATUS NTAPI EmuXeUnloadSection(PVOID Section)
 
     EmuSwapFS(); // Xbox FS
 
-    return unloaded ? STATUS_SUCCESS : EmuStatusInvalidParameter;
+    return unloaded ? STATUS_SUCCESS : 0xc000000du;
 }
 
 // ******************************************************************
