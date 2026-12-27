@@ -67,9 +67,15 @@ struct PfifoInsertedCallback
 // missing or stale GET at the allocation start. PUT can already be back
 // at the head while the last methods and the jump are still at the tail.
 [[nodiscard]] constexpr std::uint32_t PfifoRingStart(
-    std::uint32_t get, std::uint32_t base, std::uint32_t bytes) noexcept
+    std::uint32_t get, std::uint32_t base, std::uint32_t bytes,
+    std::uint32_t initialPut = 0) noexcept
 {
-    return get >= base && get - base < bytes ? get : base;
+    if(get >= base && get - base < bytes)
+        return get;
+    // Conker places the ring inside a heap. Its first page-aligned PUT
+    // after device creation or reset identifies the empty ring.
+    const bool aligned = (initialPut & 0xFFFu) == 0;
+    return aligned && initialPut >= base && initialPut - base < bytes ? initialPut : base;
 }
 
 [[nodiscard]] bool IsPfifoDmaWordInRange(

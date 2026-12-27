@@ -106,6 +106,11 @@ int main() noexcept
         ring.get = cxbx::nv2a::PfifoRingStart(tail, base, bytes);
         if(!ExpectEqual(cxbx::nv2a::PfifoRingStart(0, base, bytes), base, "initial GET") ||
            !ExpectEqual(cxbx::nv2a::PfifoRingStart(base + bytes, base, bytes), base, "stale GET") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(0, base, bytes, base + 0x2000), base + 0x2000, "suballocated ring") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(base - 4, base, bytes, base + 0x2000), base + 0x2000, "new heap") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(tail, base, bytes, base + 0x2000), tail, "wrapped suballocated ring") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(0, base, bytes, base + 4), base, "unaligned kickoff") ||
+           !ExpectEqual(cxbx::nv2a::PfifoRingStart(0, base, bytes, base + bytes), base, "outside heap") ||
            !ExpectEqual(ring.get, tail, "pending ring tail") ||
            !ExpectKind(cxbx::nv2a::StepPfifoPusher(ring, 0x00041818u).kind,
                        PfifoPusherStepKind::Header, "tail header") ||

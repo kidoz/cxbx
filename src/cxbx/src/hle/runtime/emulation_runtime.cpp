@@ -8666,7 +8666,8 @@ static void EmuNv2aRunPusher()
 
     if(HostMode)
     {
-        Get = cxbx::nv2a::PfifoRingStart(Get, BlockBase, BlockSize);
+        const bool suballocated = cxbx::runtime::Current().profile.suballocatedRing;
+        Get = cxbx::nv2a::PfifoRingStart(Get, BlockBase, BlockSize, suballocated ? Put : 0);
     }
     else if(!EmuNv2aLoadDmaObject(&BaseAddress, &Limit))
     {
