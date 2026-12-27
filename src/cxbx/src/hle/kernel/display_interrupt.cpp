@@ -1,14 +1,11 @@
 #include "emulation_runtime.h"
-#include "win32/native_call.h"
-#include "fs_emulation.h"
+#include "interrupt_worker.h"
 #include "display_interrupt.h"
-#include "core/detached_thread.h"
 #include "core/display_clock.h"
 #include "../runtime/runtime_options.h"
 
-#include <cstdio>
 #include <cstdlib>
-#include <mutex>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // Vertical-blank interrupt delivery
@@ -25,8 +22,6 @@ extern "C" void EmuNv2aAckVblank();
 extern "C" void EmuNv2aEnableGpuInterrupts();
 extern "C" int EmuNv2aVblankEnabled();
 
-static bool g_EmuVblankThreadStarted = false;
-
 bool EmuNativeVblankEnabled()
 {
     const auto* value = std::getenv("CXBX_ENABLE_VBLANK");
@@ -35,13 +30,8 @@ bool EmuNativeVblankEnabled()
 
 extern "C" void EmuD3DVerticalBlankTick();
 
-static DWORD WINAPI EmuVblankThread(LPVOID)
+static void EmuVblankThread()
 {
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    printf("EmuKrnl (0x%lX): vblank thread started.\n", GetCurrentThreadId());
-    fflush(stdout);
-
     // Native display ISRs still require driver state that HLE may lack.
     // Registering a D3D callback alone must never opt into that path.
     const bool nativeInterrupts = EmuNativeVblankEnabled();
@@ -56,8 +46,7 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
             continue;
         }
 
-        EmuKInterrupt* Interrupt = EmuDisplayInterrupt();
-        if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
+        if(!EmuHasInterrupt(EmuDisplayInterruptLevel))
         {
             continue;
         }
@@ -74,12 +63,10 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
             continue;
         }
 
-        EmuNv2aRaiseVblank();
-
-        EmuSwapFS(); // Xbox FS
-        cxbx::platform::TryNativeCall([&]
-                                      { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
-        EmuSwapFS(); // Win2k/XP FS
+        if(!EmuDeliverInterrupt(EmuDisplayInterruptLevel, EmuNv2aRaiseVblank))
+        {
+            continue;
+        }
 
         // The ISR acknowledges vblank out-of-band (legacy port I/O), so clear the
         // pending bit here; otherwise PMC_INTR_0 stays PCRTC-pending forever and
@@ -91,23 +78,10 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
         // without this its vblank-wait loop stays masked and never advances.
         EmuNv2aEnableGpuInterrupts();
     }
-
-    return 0;
 }
 
 extern "C" void EmuStartVblankThread()
 {
-    static std::mutex startMutex;
-    const std::lock_guard lock(startMutex);
-    if(g_EmuVblankThreadStarted)
-    {
-        return;
-    }
-
-    if(!cxbx::platform::StartDetachedThread(EmuVblankThread))
-    {
-        EmuWarning("Could not start vertical blank delivery");
-        return;
-    }
-    g_EmuVblankThreadStarted = true;
+    static cxbx::kernel::InterruptWorker worker;
+    worker.Start("vblank", EmuVblankThread);
 }

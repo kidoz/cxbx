@@ -26,7 +26,8 @@ static_assert(offsetof(EmuKInterrupt, DispatchCode) == 0x18);
 static_assert(sizeof(EmuKInterrupt) == 0x70);
 
 inline constexpr ULONG EmuDisplayInterruptLevel = 3;
-EmuKInterrupt* EmuDisplayInterrupt();
+bool EmuHasInterrupt(ULONG level);
+bool EmuDeliverInterrupt(ULONG level, void (*signal)() = nullptr);
 bool EmuNativeVblankEnabled();
 extern "C" void EmuStartVblankThread();
 extern "C" int EmuNv2aRenderStarted();

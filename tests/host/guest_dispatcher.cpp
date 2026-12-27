@@ -25,11 +25,11 @@ bool TestDeadlines()
     constexpr std::int64_t epoch = 116444736000000000;
     const GuestClock clock(now);
     TimerQueue<int, int> timers;
-    if(!timers.Schedule(1, 5, -12, 100) || !timers.Schedule(2, 6, 105, 100) ||
-       !timers.Schedule(1, 7, -15, 100) || timers.Take(104).timer ||
-       timers.Take(105).callback != 6 || timers.Take(112).timer ||
-       timers.Take(115).callback != 7 || timers.Take(115).timer ||
-       !timers.Schedule(1, 8, INT64_MIN, 100) || timers.Take(INT64_MAX).timer)
+    if(timers.Arm(1, 5, now + 12ms, 0) || timers.Arm(2, 6, now + 5ms, 0) ||
+       !timers.Arm(1, 7, now + 15ms, 0) || timers.Take(now + 4ms).timer ||
+       timers.Take(now + 5ms).callback != 6 || timers.Take(now + 12ms).timer ||
+       timers.Take(now + 15ms).callback != 7 || timers.Take(now + 15ms).timer ||
+       timers.Arm(1, 8, WaitDeadline(INT64_MIN, now, wall), 0) || timers.Take(now).timer)
     {
         return false;
     }

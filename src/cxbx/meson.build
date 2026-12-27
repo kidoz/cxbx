@@ -590,6 +590,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/thread_suspend.cpp',
   'src/hle/kernel/thread_state.cpp',
   'src/platform/win32/image_alias.cpp',
+  'src/platform/win32/native_timer.cpp',
   'src/platform/win32/guest_tls/guest_entry.cpp',
   'src/platform/win32/guest_tls/guest_exception.cpp',
   include_directories : [

@@ -88,6 +88,9 @@ portable_tests = {
     dependencies : cxbx_virtual_memory_dep),
   # Avoid the substring "patch" in a 32-bit test executable name. Windows
   # installer detection can otherwise request elevation before main runs.
+  'host-guest-interrupt' : executable('host_guest_interrupt_test', 'guest_interrupt.cpp',
+    host_machine.system() == 'windows' ? ['../../src/cxbx/src/platform/win32/native_timer.cpp'] : [],
+    dependencies : thread_dep, include_directories : [kernel_inc, cxbx_public_inc]),
   'host-guest-dispatcher' : executable('host_guest_waits_test', 'guest_dispatcher.cpp',
     dependencies : thread_dep, include_directories : kernel_inc),
   'host-guest-handle-table' : executable('host_guest_handle_table_test', 'guest_handle_table.cpp',

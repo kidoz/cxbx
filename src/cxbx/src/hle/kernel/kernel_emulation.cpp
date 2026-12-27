@@ -44,6 +44,10 @@ namespace xboxkrnl
 
 #include "disc_image.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstdio>
 #include <clocale>
 #include <cstdint>
@@ -86,6 +90,9 @@ namespace NtDll
 #include "thread_suspend.h"
 #include "guest_dispatcher.h"
 #include "guest_clock.h"
+#include "guest_interrupt.h"
+#include "interrupt_worker.h"
+#include "win32/native_timer.h"
 #include "guest_sha.h"
 #include <thread>
 #include "kernel_lifecycle.h"
@@ -212,8 +219,8 @@ extern "C"
 
 static constexpr ULONG g_EmuHalTrayState = cxbx::hw::ConsoleSmbus::TrayState;
 static ULONG g_EmuHalTrayStateChangeCount = 0;
-static ULONG g_EmuHalDisabledInterruptMask = 0;
-static ULONG g_EmuHalSoftwareInterruptMask = 0;
+static std::atomic<ULONG> g_EmuHalDisabledInterruptMask{};
+static std::atomic<ULONG> g_EmuHalSoftwareInterruptMask{};
 static BOOLEAN g_EmuResetOrShutdownPending = FALSE;
 static BOOLEAN g_EmuShutdownInitiated = FALSE;
 static ULONG g_EmuPhyInitialized = 0;
@@ -3916,7 +3923,14 @@ extern "C" xboxkrnl::PLIST_ENTRY __fastcall EmuExfInterlockedRemoveHeadList(
 }
 
 static thread_local UCHAR g_EmuCurrentIrql = 0;
-static xboxkrnl::PKDPC g_EmuPendingDpc = NULL;
+static thread_local bool g_EmuExecutingDpc{};
+static thread_local unsigned g_EmuInterruptDepth{};
+static std::mutex g_DpcMutex;
+static cxbx::kernel::DpcQueue<xboxkrnl::PKDPC> g_PendingDpcs;
+
+static std::mutex g_TimerMutex;
+static std::condition_variable g_TimerChanged;
+static cxbx::kernel::TimerQueue<xboxkrnl::PKTIMER, xboxkrnl::PKDPC> g_Timers;
 extern "C"
 {
     ULONGLONG g_EmuKeInterruptTime = 0;
@@ -4047,10 +4061,9 @@ extern "C" BOOLEAN NTAPI EmuKeCancelTimer(xboxkrnl::PKTIMER Timer)
     BOOLEAN WasInserted = FALSE;
     if(Timer != NULL && EmuIsWritableMemoryRange(Timer, sizeof(*Timer)))
     {
-        WasInserted = Timer->Header.Inserted != 0;
+        const std::lock_guard lock(g_TimerMutex);
+        WasInserted = g_Timers.Cancel(Timer);
         Timer->Header.Inserted = 0;
-        g_Dispatcher.Reset(Timer->Header);
-        Timer->Dpc = NULL;
     }
 
     EmuSwapFS(); // Xbox FS
@@ -4210,42 +4223,78 @@ typedef VOID(NTAPI* EmuDeferredRoutine)(
     IN PVOID SystemArgument1,
     IN PVOID SystemArgument2);
 
-static ULONG EmuGetDpcRoutineActive()
-{
-    return *(ULONG*)((BYTE*)NtCurrentTeb() + 0x58);
-}
-
-static void EmuSetDpcRoutineActive(ULONG Value)
-{
-    *(ULONG*)((BYTE*)NtCurrentTeb() + 0x58) = Value;
-}
-
 static bool EmuDpcRoutineLooksValid(xboxkrnl::PKDPC Dpc);
 
+// Enter with host FS. A guest callback can queue another DPC, remove a
+// queued one, or release its own storage. Never retain the queue lock
+// across guest execution or touch the DPC after the call.
 static void EmuDispatchPendingDpc()
 {
-    if(g_EmuPendingDpc == NULL || EmuGetDpcRoutineActive() != 0)
-        return;
-
-    xboxkrnl::PKDPC Dpc = g_EmuPendingDpc;
-    g_EmuPendingDpc = NULL;
-
-    if(Dpc->Number == 0)
-        return;
-
-    if(!EmuDpcRoutineLooksValid(Dpc))
+    while(!g_EmuInterruptDepth)
     {
-        Dpc->Number = 0;
-        return;
+        xboxkrnl::PKDPC dpc;
+        EmuDeferredRoutine routine;
+        void* context;
+        void* first;
+        void* second;
+        {
+            const std::lock_guard lock(g_DpcMutex);
+            dpc = g_PendingDpcs.Take(g_EmuCurrentIrql, g_EmuExecutingDpc, std::this_thread::get_id());
+            if(!dpc)
+            {
+                return;
+            }
+            if(!EmuIsWritableMemoryRange(dpc, sizeof(*dpc)) || !dpc->Number)
+            {
+                continue;
+            }
+            dpc->Number = 0;
+            if(!EmuDpcRoutineLooksValid(dpc))
+            {
+                continue;
+            }
+            routine = reinterpret_cast<EmuDeferredRoutine>(dpc->DeferredRoutine);
+            context = dpc->DeferredContext;
+            first = dpc->SystemArgument1;
+            second = dpc->SystemArgument2;
+        }
+        const auto previous = g_EmuCurrentIrql;
+        g_EmuExecutingDpc = true;
+        g_EmuCurrentIrql = cxbx::kernel::DispatchLevel;
+        EmuSwapFS();
+        cxbx::platform::TryNativeCall([&]
+                                      { routine(dpc, context, first, second); });
+        EmuSwapFS();
+        g_EmuCurrentIrql = previous;
+        g_EmuExecutingDpc = false;
     }
+}
 
-    ULONG PreviousActive = EmuGetDpcRoutineActive();
-    EmuSetDpcRoutineActive(1);
-
-    ((EmuDeferredRoutine)Dpc->DeferredRoutine)(Dpc, Dpc->DeferredContext, Dpc->SystemArgument1, Dpc->SystemArgument2);
-    Dpc->Number = 0;
-
-    EmuSetDpcRoutineActive(PreviousActive);
+static bool EmuQueueDpc(xboxkrnl::PKDPC dpc, void* first, void* second)
+{
+    {
+        const std::lock_guard lock(g_DpcMutex);
+        if(!dpc || !EmuIsWritableMemoryRange(dpc, sizeof(*dpc)) || dpc->Number || !dpc->DeferredRoutine)
+        {
+            return false;
+        }
+        try
+        {
+            if(!g_PendingDpcs.Insert(dpc, std::this_thread::get_id()))
+            {
+                return false;
+            }
+        }
+        catch(const std::bad_alloc&)
+        {
+            return false;
+        }
+        dpc->SystemArgument1 = first;
+        dpc->SystemArgument2 = second;
+        dpc->Number = 1;
+    }
+    EmuDispatchPendingDpc();
+    return true;
 }
 
 extern "C" VOID __fastcall EmuHalRequestSoftwareInterrupt(UCHAR Request)
@@ -4268,7 +4317,7 @@ extern "C" VOID NTAPI EmuHalDisableSystemInterrupt(UCHAR BusInterruptLevel)
         g_EmuHalDisabledInterruptMask |= (1u << BusInterruptLevel);
 
     printf("EmuKrnl (0x%lX): HalDisableSystemInterrupt level=0x%.02X mask=0x%.08lX.\n",
-           GetCurrentThreadId(), BusInterruptLevel, g_EmuHalDisabledInterruptMask);
+           GetCurrentThreadId(), BusInterruptLevel, g_EmuHalDisabledInterruptMask.load());
 
     EmuSwapFS(); // Xbox FS
 }
@@ -4283,7 +4332,7 @@ extern "C" VOID NTAPI EmuHalEnableSystemInterrupt(UCHAR BusInterruptLevel, UCHAR
         g_EmuHalDisabledInterruptMask &= ~(1u << BusInterruptLevel);
 
     printf("EmuKrnl (0x%lX): HalEnableSystemInterrupt level=0x%.02X mode=0x%.02X mask=0x%.08lX.\n",
-           GetCurrentThreadId(), BusInterruptLevel, InterruptMode, g_EmuHalDisabledInterruptMask);
+           GetCurrentThreadId(), BusInterruptLevel, InterruptMode, g_EmuHalDisabledInterruptMask.load());
 
     EmuSwapFS(); // Xbox FS
 }
@@ -4409,43 +4458,81 @@ extern "C" VOID NTAPI EmuHalRegisterShutdownNotification(PVOID ShutdownRegistrat
     EmuSwapFS(); // Xbox FS
 }
 
-static PVOID g_EmuInterruptList[16] = {};
-
-EmuKInterrupt* EmuDeviceInterrupt(ULONG level)
+struct EmuInterruptLine
 {
-    if(level >= std::size(g_EmuInterruptList))
-        return nullptr;
-    return static_cast<EmuKInterrupt*>(InterlockedCompareExchangePointer(&g_EmuInterruptList[level], nullptr, nullptr));
+    std::recursive_mutex delivery;
+    cxbx::kernel::InterruptSlot<EmuKInterrupt*> slot;
+};
+
+static std::array<EmuInterruptLine, cxbx::kernel::InterruptSlots> g_InterruptLines;
+
+bool EmuHasInterrupt(ULONG level)
+{
+    if(level >= g_InterruptLines.size())
+    {
+        return false;
+    }
+    auto& line = g_InterruptLines[level];
+    const std::lock_guard lock(line.delivery);
+    return line.slot.object != nullptr;
 }
 
-EmuKInterrupt* EmuDisplayInterrupt()
+static void* EmuInterruptContext(ULONG level)
 {
-    return static_cast<EmuKInterrupt*>(g_EmuInterruptList[EmuDisplayInterruptLevel]);
+    auto& line = g_InterruptLines[level];
+    const std::lock_guard lock(line.delivery);
+    return line.slot.object ? line.slot.object->ServiceContext : nullptr;
 }
 
-static ULONG EmuInterruptVectorToIrq(ULONG Vector)
+template <class Routine>
+static void EmuRunInterruptRoutine(ULONG irql, Routine run)
 {
-    if(Vector >= 0x30)
-        return Vector - 0x30;
+    const auto previous = g_EmuCurrentIrql;
+    g_EmuCurrentIrql = (std::max)(previous, static_cast<UCHAR>(irql));
+    ++g_EmuInterruptDepth;
+    EmuSwapFS();
+    cxbx::platform::TryNativeCall(run);
+    EmuSwapFS();
+    --g_EmuInterruptDepth;
+    g_EmuCurrentIrql = previous;
+}
 
-    return Vector;
+// Serialize only this source with disconnect and KeSynchronizeExecution.
+// An ISR can disconnect itself. Its deferred work runs after unlocking.
+bool EmuDeliverInterrupt(ULONG level, void (*signal)())
+{
+    if(level >= g_InterruptLines.size())
+    {
+        return false;
+    }
+    auto& line = g_InterruptLines[level];
+    {
+        const std::lock_guard lock(line.delivery);
+        auto* interrupt = line.slot.object;
+        if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
+        {
+            return false;
+        }
+        if(signal)
+        {
+            signal();
+        }
+        ++interrupt->ServiceCount;
+        EmuRunInterruptRoutine(interrupt->Irql, [&]
+                               { interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext); });
+    }
+    EmuDispatchPendingDpc();
+    return true;
 }
 
 XBSYSAPI EXPORTNUM(44) ULONG NTAPI xboxkrnl::HalGetInterruptVector(ULONG BusInterruptLevel, PUCHAR Irql)
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    ULONG Vector = 0;
-    // Both 4627 and 5838 map vectors 30h through 4Ah. The number of
-    // interrupt sources currently connected does not limit this query.
-    constexpr ULONG HighestLevel = 0x1A;
-    if(BusInterruptLevel <= HighestLevel)
+    const ULONG Vector = cxbx::kernel::InterruptVector(BusInterruptLevel);
+    if(Vector && Irql && EmuIsWritableMemoryRange(Irql, sizeof(*Irql)))
     {
-        Vector = 0x30 + BusInterruptLevel;
-        if(Irql != NULL && EmuIsWritableMemoryRange(Irql, sizeof(*Irql)))
-        {
-            *Irql = static_cast<UCHAR>(HighestLevel - BusInterruptLevel);
-        }
+        *Irql = cxbx::kernel::InterruptIrql(BusInterruptLevel);
     }
 
     printf("EmuKrnl (0x%lX): HalGetInterruptVector level=0x%.08lX vector=0x%.08lX.\n",
@@ -4462,52 +4549,28 @@ XBSYSAPI EXPORTNUM(44) ULONG NTAPI xboxkrnl::HalGetInterruptVector(ULONG BusInte
 // it: once an audio-level interrupt is connected, fire its ServiceRoutine on a timer.
 static const ULONG EmuAudioInterruptLevels[2] = { 5, 6 };
 
-static void EmuStartKernelWorker(volatile LONG& started, LPTHREAD_START_ROUTINE routine, const char* name)
+static bool EmuInterruptOption(const char* name)
 {
-    if(InterlockedCompareExchange(&started, 1, 0) != 0)
-        return;
-
-    if(!cxbx::platform::StartDetachedThread(routine))
-    {
-        InterlockedExchange(&started, 0);
-        EmuWarning("Could not start %s thread", name);
-        return;
-    }
-    printf("EmuKrnl (0x%lX): started %s thread.\n", GetCurrentThreadId(), name);
-    fflush(stdout);
+    const auto* value = std::getenv(name);
+    return value && *value;
 }
 
 extern "C" void EmuAciSignalAudioInterrupt(); // emulation_runtime.cpp: raise GLOB_STA PCM-out status
 
-static DWORD WINAPI EmuAudioInterruptThread(LPVOID)
+static void EmuAudioInterruptThread()
 {
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
     printf("EmuKrnl (0x%lX): audio-interrupt thread started.\n", GetCurrentThreadId());
     fflush(stdout);
 
     for(;;)
     {
-        Sleep(8); // ~125 Hz, roughly an APU buffer cadence
+        std::this_thread::sleep_for(std::chrono::milliseconds(8)); // ~125 Hz, roughly an APU buffer cadence
 
-        for(int i = 0; i < 2; i++)
+        for(const auto level : EmuAudioInterruptLevels)
         {
-            EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuAudioInterruptLevels[i]];
-            if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-                continue;
-
-            // Raise a buffer-completion status so the ISR treats this as a real
-            // interrupt (it masks GLOB_STA & 0x51 and ignores spurious ones).
-            EmuAciSignalAudioInterrupt();
-
-            EmuSwapFS(); // Xbox FS
-            cxbx::platform::TryNativeCall([&]
-                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
-            EmuSwapFS(); // Win2k/XP FS
+            EmuDeliverInterrupt(level, EmuAciSignalAudioInterrupt);
         }
     }
-
-    return 0;
 }
 
 // AC97 bus-master DMA delivery: once a title sets a channel's run bit, tick the
@@ -4518,121 +4581,85 @@ static DWORD WINAPI EmuAudioInterruptThread(LPVOID)
 // edge-driven hardware behavior.
 extern "C" int EmuAciDmaAdvance();
 
-static DWORD WINAPI EmuAciDmaThread(LPVOID)
+static void EmuAciDmaThread()
 {
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
     printf("EmuKrnl (0x%lX): AC97 DMA thread started.\n", GetCurrentThreadId());
     fflush(stdout);
 
     for(;;)
     {
-        Sleep(5); // ~200 Hz buffer cadence
+        std::this_thread::sleep_for(std::chrono::milliseconds(5)); // ~200 Hz buffer cadence
 
         if(EmuAciDmaAdvance() == 0)
             continue;
 
-        for(int i = 0; i < 2; i++)
+        for(const auto level : EmuAudioInterruptLevels)
         {
-            EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuAudioInterruptLevels[i]];
-            if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-                continue;
-
-            EmuSwapFS(); // Xbox FS
-            cxbx::platform::TryNativeCall([&]
-                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
-            EmuSwapFS(); // Win2k/XP FS
+            EmuDeliverInterrupt(level);
         }
     }
-
-    return 0;
 }
 
 extern "C" void EmuAciStartDmaThread()
 {
-    char enabled[8] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_AC97_DMA", enabled, sizeof(enabled)) == 0)
+    if(!EmuInterruptOption("CXBX_AC97_DMA"))
     {
         return;
     }
 
-    static volatile LONG started = 0;
-    EmuStartKernelWorker(started, EmuAciDmaThread, "AC97 DMA");
+    static cxbx::kernel::InterruptWorker worker;
+    worker.Start("AC97 DMA", EmuAciDmaThread);
 }
 
-// KeSetTimer historically dispatched the timer DPC once, immediately, and
-// never again. Code that schedules work for a FUTURE time -- DSOUND's
-// deferred-command engine runs envelope stops through exactly this
-// (KeSetTimer -> DeferredCommandDpcRoutine -> ServiceDeferredCommands, which
-// no-ops when nothing is due yet) -- therefore never saw its work execute.
-// Track pending timers and re-fire each DPC once its due time arrives; the
-// immediate fire is kept for compatibility with titles tuned to it.
-extern "C" BOOLEAN NTAPI EmuKeInsertQueueDpc(xboxkrnl::PKDPC Dpc, PVOID SystemArgument1, PVOID SystemArgument2);
-extern "C" void EmuCrc32TraceRearm();          // emulation_runtime.cpp: single-step trace recovery
-extern "C" void EmuDsoundSingletonKeepAlive(); // emulation_runtime.cpp: DSOUND core keep-alive
+extern "C" void EmuCrc32TraceRearm();
+extern "C" void EmuDsoundSingletonKeepAlive();
 
-static cxbx::kernel::TimerQueue<xboxkrnl::PKTIMER, xboxkrnl::PKDPC> g_EmuPendingTimerDpcs;
-
-extern "C" void EmuScheduleTimerDpc(xboxkrnl::PKTIMER Timer, xboxkrnl::PKDPC Dpc,
-                                    LONGLONG DueTime)
+static void EmuTimerDpcThread()
 {
-    g_EmuPendingTimerDpcs.Schedule(Timer, Dpc, DueTime);
-}
-
-static DWORD WINAPI EmuTimerDpcThread(LPVOID)
-{
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    printf("EmuKrnl (0x%lX): timer DPC thread started.\n", GetCurrentThreadId());
-    fflush(stdout);
-
+    using namespace std::chrono_literals;
+    using cxbx::kernel::WaitClock;
+    auto maintenance = WaitClock::now() + 10ms;
     for(;;)
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
-        EmuCrc32TraceRearm();          // recover a stalled single-step trace hook
-        EmuDsoundSingletonKeepAlive(); // keep the guest DSOUND core a singleton
-
-        const auto pending = g_EmuPendingTimerDpcs.Take();
-        const auto FireTimer = pending.timer;
-        const auto FireDpc = pending.callback;
-        if(FireTimer == NULL)
-            continue;
-
-        if(!EmuIsWritableMemoryRange(FireTimer, sizeof(*FireTimer)) ||
-           FireTimer->Header.Inserted == 0)
-            continue; // cancelled or re-set since scheduling
-
-        g_Dispatcher.Set(FireTimer->Header);
-        FireTimer->Header.Inserted = 0;
-
-        // A periodic timer re-arms itself on every expiry (KeSetTimerEx
-        // stores Period in milliseconds). Without this a title's tick timer
-        // fires exactly once and its WaitAny(work, tick) pump never wakes
-        // again.
-        if(FireTimer->Period != 0)
+        if(WaitClock::now() >= maintenance)
         {
-            FireTimer->Header.Inserted = 1;
-            EmuScheduleTimerDpc(FireTimer, FireDpc,
-                                -((LONGLONG)FireTimer->Period * 10000));
+            EmuCrc32TraceRearm();
+            EmuDsoundSingletonKeepAlive();
+            maintenance = WaitClock::now() + 10ms;
         }
 
-        if(FireDpc != NULL)
+        xboxkrnl::PKDPC dpc;
         {
-            EmuSwapFS(); // Xbox FS: the DPC routine is guest code
-            cxbx::platform::TryNativeCall([&]
-                                          { EmuKeInsertQueueDpc(FireDpc, NULL, NULL); });
-            EmuSwapFS(); // Win2k/XP FS
+            std::unique_lock lock(g_TimerMutex);
+            const auto entry = g_Timers.Take(WaitClock::now());
+            auto* timer = entry.timer;
+            if(!timer)
+            {
+                g_TimerChanged.wait_until(lock, (std::min)(maintenance, g_Timers.Next()));
+                continue;
+            }
+            if(!EmuIsWritableMemoryRange(timer, sizeof(*timer)) || !timer->Header.Inserted)
+            {
+                g_Timers.Cancel(timer);
+                continue;
+            }
+            timer->Header.Inserted = entry.period != 0;
+            g_Dispatcher.Set(timer->Header);
+            dpc = entry.callback;
+        }
+        if(dpc)
+        {
+            const auto ticks = cxbx::kernel::SystemTicks();
+            EmuQueueDpc(dpc, reinterpret_cast<void*>(static_cast<ULONG>(ticks)),
+                        reinterpret_cast<void*>(static_cast<ULONG>(ticks >> 32)));
         }
     }
-
-    return 0;
 }
 
 extern "C" void EmuStartTimerDpcThread()
 {
-    static volatile LONG started = 0;
-    EmuStartKernelWorker(started, EmuTimerDpcThread, "timer DPC");
+    static cxbx::kernel::InterruptWorker worker;
+    worker.Start("timer DPC", EmuTimerDpcThread);
 }
 
 // Minimal APU voice-event model. Real hardware's voice processor takes voices
@@ -4651,10 +4678,8 @@ extern "C" ULONG EmuApuPendingVoices(ULONG Group);
 extern "C" ULONG EmuApuReadInterruptStatus();             // emulation_runtime.cpp (ISTS peek, diagnostics)
 extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice); // emulation_runtime.cpp (VP PIO capture)
 
-static DWORD WINAPI EmuApuVoiceThread(LPVOID)
+static void EmuApuVoiceThread()
 {
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
     printf("EmuKrnl (0x%lX): APU voice-event thread started.\n", GetCurrentThreadId());
     fflush(stdout);
 
@@ -4664,7 +4689,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
 
     for(;;)
     {
-        Sleep(20);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
         if(g_EmuDsoundApuContextTable == 0)
             continue;
@@ -4712,16 +4737,15 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
         // executes reused heap).
         static PVOID ApuContexts[8];
         {
-            EmuKInterrupt* Level6 = (EmuKInterrupt*)g_EmuInterruptList[6];
-            if(Level6 != NULL && Level6->Connected && Level6->ServiceContext != NULL)
+            if(void* context = EmuInterruptContext(6))
             {
                 for(int Slot = 0; Slot < 8; Slot++)
                 {
-                    if(ApuContexts[Slot] == Level6->ServiceContext)
+                    if(ApuContexts[Slot] == context)
                         break;
                     if(ApuContexts[Slot] == NULL)
                     {
-                        ApuContexts[Slot] = Level6->ServiceContext;
+                        ApuContexts[Slot] = context;
                         break;
                     }
                 }
@@ -4837,11 +4861,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
             // +0x490, +0x498; empty iff flink points back at the head).
             for(int i = 0; i < 2; i++)
             {
-                EmuKInterrupt* Interrupt =
-                    (EmuKInterrupt*)g_EmuInterruptList[EmuAudioInterruptLevels[i]];
-                if(Interrupt == NULL || !Interrupt->Connected)
-                    continue;
-                ULONG Ctx = (ULONG)Interrupt->ServiceContext;
+                const auto Ctx = reinterpret_cast<ULONG>(EmuInterruptContext(EmuAudioInterruptLevels[i]));
                 if(Ctx == 0 || !EmuIsReadableMemoryRange((void*)(Ctx + 0x488), 0x18))
                 {
                     printf("EmuKrnl: APUVOICE level %lu ctx=0x%.08lX (unreadable)\n",
@@ -4860,17 +4880,9 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
         EmuApuRaiseVoiceInterrupt();
 
         int Fired = 0;
-        for(int i = 0; i < 2; i++)
+        for(const auto level : EmuAudioInterruptLevels)
         {
-            EmuKInterrupt* Interrupt = (EmuKInterrupt*)g_EmuInterruptList[EmuAudioInterruptLevels[i]];
-            if(Interrupt == NULL || !Interrupt->Connected || Interrupt->ServiceRoutine == NULL)
-                continue;
-
-            Fired++;
-            EmuSwapFS(); // Xbox FS
-            cxbx::platform::TryNativeCall([&]
-                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
-            EmuSwapFS(); // Win2k/XP FS
+            Fired += EmuDeliverInterrupt(level);
         }
 
         if(s_VoiceTraceEnabled == 1)
@@ -4880,8 +4892,6 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
             fflush(stdout);
         }
     }
-
-    return 0;
 }
 
 extern "C" void EmuApuStartVoiceThread(bool EnableByDefault)
@@ -4890,15 +4900,14 @@ extern "C" void EmuApuStartVoiceThread(bool EnableByDefault)
     {
         return;
     }
-    char enabled[8] = { 0 };
     if(!EnableByDefault &&
-       GetEnvironmentVariableA("CXBX_APU_VOICE", enabled, sizeof(enabled)) == 0)
+       !EmuInterruptOption("CXBX_APU_VOICE"))
     {
         return;
     }
 
-    static volatile LONG started = 0;
-    EmuStartKernelWorker(started, EmuApuVoiceThread, "APU voice-event");
+    static cxbx::kernel::InterruptWorker worker;
+    worker.Start("APU voice-event", EmuApuVoiceThread);
 }
 
 static void EmuStartAudioInterruptThread()
@@ -4907,12 +4916,11 @@ static void EmuStartAudioInterruptThread()
     // can deadlock a title against a DSOUND critical section (see the FCEUltra
     // trace). Gate it on its own env var, decoupled from CXBX_AUTOBOOT_ROM, so a
     // title can auto-boot a ROM without the async ISR. Leaves the probes alone.
-    char enabled[8] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_APU_IRQ", enabled, sizeof(enabled)) == 0)
+    if(!EmuInterruptOption("CXBX_APU_IRQ"))
         return;
 
-    static volatile LONG started = 0;
-    EmuStartKernelWorker(started, EmuAudioInterruptThread, "audio-interrupt delivery");
+    static cxbx::kernel::InterruptWorker worker;
+    worker.Start("audio-interrupt delivery", EmuAudioInterruptThread);
 }
 
 extern "C" volatile LONG g_EmuPhysTraceArmed;
@@ -4926,19 +4934,13 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
 
     bool Writable = EmuIsWritableMemoryRange(Interrupt, sizeof(*Interrupt));
     ULONG Level = Writable ? Interrupt->BusInterruptLevel : 0xFFFFFFFF;
-    ULONG SlotCount = sizeof(g_EmuInterruptList) / sizeof(g_EmuInterruptList[0]);
-
-    if(Writable && Level < SlotCount)
+    if(Writable && Level < g_InterruptLines.size())
     {
-        // A slot occupied by the SAME interrupt object is re-connectable: a
-        // title's audio init may tear down and re-run (KeInitializeInterrupt
-        // rewrites the object, clearing its Connected flag) and then connect
-        // again -- z26x loops its whole audio setup on this succeeding.
-        if(!Interrupt->Connected &&
-           (g_EmuInterruptList[Level] == NULL || g_EmuInterruptList[Level] == Interrupt))
+        auto& line = g_InterruptLines[Level];
+        const std::lock_guard lock(line.delivery);
+        if(Interrupt->ServiceRoutine && !Interrupt->Connected && line.slot.Connect(Interrupt))
         {
             Interrupt->Connected = TRUE;
-            InterlockedExchangePointer(&g_EmuInterruptList[Level], Interrupt);
             Connected = TRUE;
         }
     }
@@ -4946,7 +4948,7 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
     printf("EmuKrnl (0x%lX): KeConnectInterrupt interrupt=0x%.08lX level=0x%lX connected=%lu.\n",
            GetCurrentThreadId(), (ULONG)InterruptObject, Level, (ULONG)Connected);
 
-    if(Connected && Interrupt->BusInterruptLevel == EmuDisplayInterruptLevel && EmuNativeVblankEnabled())
+    if(Connected && Level == EmuDisplayInterruptLevel && EmuNativeVblankEnabled())
     {
         EmuStartVblankThread();
     }
@@ -4963,7 +4965,7 @@ extern "C" BOOLEAN NTAPI EmuKeConnectInterrupt(PVOID InterruptObject)
         // the current KOF2002 wild-jump lands on the stack right after the
         // title enables OHCI interrupts, and the access trail names the last
         // guest function on the way in.
-        if(GetEnvironmentVariableA("CXBX_USB_PHYS_TRACE", NULL, 0) != 0)
+        if(EmuInterruptOption("CXBX_USB_PHYS_TRACE"))
             g_EmuPhysTraceArmed = 1;
     }
 
@@ -4988,12 +4990,13 @@ extern "C" BOOLEAN NTAPI EmuKeDisconnectInterrupt(PVOID InterruptObject)
     EmuKInterrupt* Interrupt = (EmuKInterrupt*)InterruptObject;
 
     if(EmuIsWritableMemoryRange(Interrupt, sizeof(*Interrupt)) &&
-       Interrupt->BusInterruptLevel < sizeof(g_EmuInterruptList) / sizeof(g_EmuInterruptList[0]))
+       Interrupt->BusInterruptLevel < g_InterruptLines.size())
     {
-        if(Interrupt->Connected)
+        auto& line = g_InterruptLines[Interrupt->BusInterruptLevel];
+        const std::lock_guard lock(line.delivery);
+        if(line.slot.Disconnect(Interrupt))
         {
             Interrupt->Connected = FALSE;
-            InterlockedCompareExchangePointer(&g_EmuInterruptList[Interrupt->BusInterruptLevel], nullptr, Interrupt);
             WasConnected = TRUE;
         }
     }
@@ -5014,9 +5017,18 @@ extern "C" VOID NTAPI EmuKeInitializeInterrupt(PVOID InterruptObject, PVOID Serv
     EmuKInterrupt* Interrupt = (EmuKInterrupt*)InterruptObject;
     if(EmuIsWritableMemoryRange(Interrupt, sizeof(*Interrupt)))
     {
+        // Some titles initialize an already connected object again during
+        // audio setup. Retire its old registration before reusing storage.
+        const auto oldLevel = Interrupt->BusInterruptLevel;
+        if(oldLevel < g_InterruptLines.size())
+        {
+            auto& line = g_InterruptLines[oldLevel];
+            const std::lock_guard lock(line.delivery);
+            line.slot.Disconnect(Interrupt);
+        }
         Interrupt->ServiceRoutine = (EmuInterruptServiceRoutine)ServiceRoutine;
         Interrupt->ServiceContext = ServiceContext;
-        Interrupt->BusInterruptLevel = EmuInterruptVectorToIrq(Vector);
+        Interrupt->BusInterruptLevel = cxbx::kernel::BusLevel(Vector);
         Interrupt->Irql = Irql;
         Interrupt->Connected = FALSE;
         Interrupt->ShareVector = ShareVector;
@@ -5048,46 +5060,17 @@ static bool EmuDpcRoutineLooksValid(xboxkrnl::PKDPC Dpc)
     return false;
 }
 
-extern "C" BOOLEAN NTAPI EmuKeInsertQueueDpc(xboxkrnl::PKDPC Dpc, PVOID SystemArgument1, PVOID SystemArgument2)
+extern "C" BOOLEAN NTAPI EmuKeInsertQueueDpc(xboxkrnl::PKDPC dpc, PVOID first, PVOID second)
 {
-    if(Dpc == NULL || Dpc->Number != 0)
-        return FALSE;
-
-    Dpc->SystemArgument1 = SystemArgument1;
-    Dpc->SystemArgument2 = SystemArgument2;
-    Dpc->Number = 1;
-
-    // Defer while a DPC is running OR while the caller holds a raised IRQL:
-    // NT/Xbox semantics run DPCs only when IRQL drops below DISPATCH_LEVEL.
-    // Dispatching synchronously from inside a KeRaiseIrqlToDpcLevel window
-    // reenters the guest's own critical section (KOF2002's USB device-arrival
-    // path queues its worker DPC exactly there).
-    if(EmuGetDpcRoutineActive() != 0 || g_EmuCurrentIrql >= 2)
-    {
-        g_EmuPendingDpc = Dpc;
-        return TRUE;
-    }
-
-    if(!EmuDpcRoutineLooksValid(Dpc))
-    {
-        Dpc->Number = 0;
-        return TRUE;
-    }
-
-    ULONG PreviousActive = EmuGetDpcRoutineActive();
-    EmuSetDpcRoutineActive(1);
-
-    ((EmuDeferredRoutine)Dpc->DeferredRoutine)(Dpc, Dpc->DeferredContext, SystemArgument1, SystemArgument2);
-    Dpc->Number = 0;
-
-    EmuSetDpcRoutineActive(PreviousActive);
-
-    return TRUE;
+    EmuSwapFS();
+    const bool inserted = EmuQueueDpc(dpc, first, second);
+    EmuSwapFS();
+    return inserted;
 }
 
 extern "C" BOOLEAN NTAPI EmuKeIsExecutingDpc()
 {
-    return EmuGetDpcRoutineActive() != 0;
+    return g_EmuExecutingDpc;
 }
 
 extern "C" UCHAR NTAPI EmuKeRaiseIrqlToDpcLevel()
@@ -5104,16 +5087,20 @@ extern "C" UCHAR NTAPI EmuKeRaiseIrqlToSynchLevel()
     return PreviousIrql;
 }
 
-extern "C" BOOLEAN NTAPI EmuKeRemoveQueueDpc(xboxkrnl::PKDPC Dpc)
+extern "C" BOOLEAN NTAPI EmuKeRemoveQueueDpc(xboxkrnl::PKDPC dpc)
 {
-    if(Dpc == NULL || Dpc->Number == 0)
-        return FALSE;
-
-    if(g_EmuPendingDpc == Dpc)
-        g_EmuPendingDpc = NULL;
-
-    Dpc->Number = 0;
-    return TRUE;
+    EmuSwapFS();
+    bool removed;
+    {
+        const std::lock_guard lock(g_DpcMutex);
+        removed = g_PendingDpcs.Remove(dpc);
+        if(removed)
+        {
+            dpc->Number = 0;
+        }
+    }
+    EmuSwapFS();
+    return removed;
 }
 
 extern "C" ULONG NTAPI EmuKeResumeThread(xboxkrnl::PKTHREAD Thread)
@@ -5434,15 +5421,9 @@ static void EmuServiceApuIdleTraps()
     {
         return;
     }
-    EmuKInterrupt* interrupt = (EmuKInterrupt*)g_EmuInterruptList[5];
-    if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
-    {
-        return;
-    }
-    // A guest ISR can itself lower IRQL. Serialize dispatch across CPUs
-    // without holding a lock while guest code runs.
-    static volatile LONG servicing = 0;
-    if(InterlockedCompareExchange(&servicing, 1, 0) != 0)
+    // A guest ISR can itself lower IRQL. Avoid recursive idle traps.
+    static std::atomic_flag servicing{};
+    if(!EmuHasInterrupt(5) || servicing.test_and_set())
     {
         return;
     }
@@ -5453,11 +5434,11 @@ static void EmuServiceApuIdleTraps()
         {
             if((pending & 1) && EmuApuConsumeOffPendingVoice(voice) && EmuApuRaiseIdleTrap(voice))
             {
-                interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext);
+                EmuDeliverInterrupt(5);
             }
         }
     }
-    InterlockedExchange(&servicing, 0);
+    servicing.clear();
 }
 
 extern "C" VOID __fastcall EmuKfLowerIrql(UCHAR NewIrql)
@@ -5467,8 +5448,10 @@ extern "C" VOID __fastcall EmuKfLowerIrql(UCHAR NewIrql)
 
     if(PreviousIrql >= 2 && NewIrql < 2)
     {
+        EmuSwapFS();
         EmuServiceApuIdleTraps();
         EmuDispatchPendingDpc();
+        EmuSwapFS();
     }
 }
 
@@ -6504,10 +6487,14 @@ XBSYSAPI EXPORTNUM(107) VOID NTAPI xboxkrnl::KeInitializeDpc(
     }
 #endif
 
-    Dpc->Number = 0;
-    Dpc->DeferredRoutine = DeferredRoutine;
-    Dpc->Type = DpcObject;
-    Dpc->DeferredContext = DeferredContext;
+    {
+        const std::lock_guard lock(g_DpcMutex);
+        g_PendingDpcs.Remove(Dpc);
+        Dpc->Number = 0;
+        Dpc->DeferredRoutine = DeferredRoutine;
+        Dpc->Type = DpcObject;
+        Dpc->DeferredContext = DeferredContext;
+    }
 
     EmuSwapFS(); // Xbox FS
 
@@ -6537,16 +6524,21 @@ XBSYSAPI EXPORTNUM(113) VOID NTAPI xboxkrnl::KeInitializeTimerEx(
     }
 #endif
 
-    Timer->Header.Type = Type + 8;
-    Timer->Header.Inserted = 0;
-    Timer->Header.Size = sizeof(*Timer) / sizeof(ULONG);
-    g_Dispatcher.Reset(Timer->Header);
-    Timer->TimerListEntry.Blink = NULL;
-    Timer->TimerListEntry.Flink = NULL;
-    Timer->Header.WaitListHead.Flink = &Timer->Header.WaitListHead;
-    Timer->Header.WaitListHead.Blink = &Timer->Header.WaitListHead;
-    Timer->DueTime.QuadPart = 0;
-    Timer->Period = 0;
+    {
+        const std::lock_guard lock(g_TimerMutex);
+        g_Timers.Cancel(Timer);
+        Timer->Dpc = nullptr;
+        Timer->Header.Type = Type + 8;
+        Timer->Header.Inserted = 0;
+        Timer->Header.Size = sizeof(*Timer) / sizeof(ULONG);
+        g_Dispatcher.Reset(Timer->Header);
+        Timer->TimerListEntry.Blink = NULL;
+        Timer->TimerListEntry.Flink = NULL;
+        Timer->Header.WaitListHead.Flink = &Timer->Header.WaitListHead;
+        Timer->Header.WaitListHead.Blink = &Timer->Header.WaitListHead;
+        Timer->DueTime.QuadPart = 0;
+        Timer->Period = 0;
+    }
 
     EmuSwapFS(); // Xbox FS
 
@@ -6584,6 +6576,33 @@ XBSYSAPI EXPORTNUM(128) VOID NTAPI xboxkrnl::KeQuerySystemTime(
     return;
 }
 
+// Publish the deadline, callback and period together. A DPC-less timer
+// still wakes waiters, and a one-shot rearm clears any previous period.
+static BOOLEAN EmuArmTimer(xboxkrnl::PKTIMER timer, xboxkrnl::LARGE_INTEGER due, LONG period, xboxkrnl::PKDPC dpc)
+{
+    if(!timer || period < 0 || !EmuIsWritableMemoryRange(timer, sizeof(*timer)))
+    {
+        return FALSE;
+    }
+    bool previous;
+    try
+    {
+        const std::lock_guard lock(g_TimerMutex);
+        previous = g_Timers.Arm(timer, dpc, cxbx::kernel::WaitDeadline(due.QuadPart), static_cast<ULONG>(period));
+        timer->DueTime.QuadPart = due.QuadPart;
+        timer->Dpc = dpc;
+        timer->Period = period;
+        g_Dispatcher.Reset(timer->Header);
+        timer->Header.Inserted = 1;
+    }
+    catch(const std::bad_alloc&)
+    {
+        return FALSE;
+    }
+    g_TimerChanged.notify_one();
+    return previous;
+}
+
 // ******************************************************************
 // * 0x0095 - KeSetTimer
 // ******************************************************************
@@ -6609,29 +6628,7 @@ XBSYSAPI EXPORTNUM(149) xboxkrnl::BOOLEAN NTAPI xboxkrnl::KeSetTimer(
     }
 #endif
 
-    BOOLEAN WasInserted = Timer->Header.Inserted != 0;
-
-    Timer->DueTime = *(ULARGE_INTEGER*)&DueTime;
-    Timer->Dpc = Dpc;
-    g_Dispatcher.Reset(Timer->Header);
-    Timer->Header.Inserted = 1;
-
-    // Fire the DPC when the due time actually arrives (see the timer DPC
-    // thread). Schedule even without a DPC: a dpc-less timer is a pure
-    // WAITABLE timer, and expiry must still raise SignalState or a
-    // WaitAny(work-event, tick-timer) pump never wakes (NFS Underground's
-    // loader parks exactly like that).
-    //
-    // Never run the DPC synchronously here: real hardware queues it for the
-    // due time, and the old unconditional immediate fire made every TIMEOUT
-    // timer expire at arm time. EvolutionX's USB stack arms a reset-timeout
-    // timer per port-reset attempt, and the synchronous fire ran the give-up
-    // path inside KeSetTimer itself -- the port was disabled and retried
-    // back-to-back, the reset-complete callback was cleared before the PRSC
-    // interrupt could deliver, and device enumeration never started. (The
-    // known past consumer of the immediate fire, DSOUND's deferred-command
-    // timer, explicitly no-ops an early fire and relies on the timed one.)
-    EmuScheduleTimerDpc(Timer, Dpc, DueTime.QuadPart);
+    const auto WasInserted = EmuArmTimer(Timer, DueTime, 0, Dpc);
 
     EmuSwapFS(); // Xbox FS
 
@@ -6694,11 +6691,7 @@ extern "C" LONG NTAPI EmuKeSetPriorityThread(xboxkrnl::PKTHREAD Thread, LONG Pri
     return Priority;
 }
 
-// 0x0099 - KeSynchronizeExecution: run SynchronizeRoutine mutually exclusive with
-// the interrupt's ISR. The routine is guest code and is entered with the Xbox FS
-// still active (the guest called us that way), so invoke it directly and return
-// its result. Full ISR exclusion would raise to the interrupt's SynchronizeIrql;
-// our synthesized ISR delivery already defers while a guest holds a raised IRQL.
+// KeSynchronizeExecution shares the source lock and IRQL with the ISR.
 typedef xboxkrnl::BOOLEAN(NTAPI* EmuSynchronizeRoutine)(PVOID SynchronizeContext);
 extern "C" xboxkrnl::BOOLEAN NTAPI EmuKeSynchronizeExecution(
     PVOID Interrupt,
@@ -6708,10 +6701,19 @@ extern "C" xboxkrnl::BOOLEAN NTAPI EmuKeSynchronizeExecution(
     if(SynchronizeRoutine == NULL)
         return FALSE;
 
+    EmuSwapFS();
     xboxkrnl::BOOLEAN Result = FALSE;
-    cxbx::platform::TryNativeCall([&]
-                                  { Result = ((EmuSynchronizeRoutine)SynchronizeRoutine)(SynchronizeContext); });
-
+    auto* interrupt = static_cast<EmuKInterrupt*>(Interrupt);
+    if(interrupt && EmuIsReadableMemoryRange(interrupt, sizeof(*interrupt)) &&
+       interrupt->BusInterruptLevel < g_InterruptLines.size())
+    {
+        auto& line = g_InterruptLines[interrupt->BusInterruptLevel];
+        const std::lock_guard lock(line.delivery);
+        EmuRunInterruptRoutine(interrupt->Irql, [&]
+                               { Result = reinterpret_cast<EmuSynchronizeRoutine>(SynchronizeRoutine)(SynchronizeContext); });
+    }
+    EmuDispatchPendingDpc();
+    EmuSwapFS();
     return Result;
 }
 
@@ -6721,10 +6723,9 @@ extern "C" xboxkrnl::BOOLEAN NTAPI EmuKeSetTimerEx(
     IN LONG Period,
     IN xboxkrnl::PKDPC Dpc OPTIONAL)
 {
-    BOOLEAN WasInserted = xboxkrnl::KeSetTimer(Timer, DueTime, Dpc);
-    if(Timer != NULL && EmuIsWritableMemoryRange(Timer, sizeof(*Timer)))
-        Timer->Period = Period;
-
+    EmuSwapFS();
+    const auto WasInserted = EmuArmTimer(Timer, DueTime, Period, Dpc);
+    EmuSwapFS();
     return WasInserted;
 }
 
@@ -8663,7 +8664,7 @@ extern "C" NTSTATUS NTAPI EmuNtCreateTimer(
         return 0xC0000008;
 
     EmuSwapFS();
-    *TimerHandle = CreateWaitableTimer(NULL, TimerType == NotificationTimer, NULL);
+    *TimerHandle = cxbx::platform::NativeTimer::Create(TimerType == NotificationTimer).handle;
     EmuRecordGuestHandle(*TimerHandle);
 
     EmuSwapFS();
@@ -8676,7 +8677,7 @@ extern "C" NTSTATUS NTAPI EmuNtCancelTimer(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    BOOL Canceled = CancelWaitableTimer(TimerHandle);
+    BOOL Canceled = cxbx::platform::NativeTimer{ TimerHandle }.Cancel();
     if(CurrentState != NULL)
         *CurrentState = FALSE;
 
@@ -8858,10 +8859,7 @@ extern "C" NTSTATUS NTAPI EmuNtSetTimerEx(
 
     EmuSwapFS(); // Win2k/XP FS
 
-    ::LARGE_INTEGER HostDueTime;
-    HostDueTime.QuadPart = (DueTime != NULL) ? DueTime->QuadPart : 0;
-
-    BOOL Ok = SetWaitableTimer(TimerHandle, &HostDueTime, Period, (PTIMERAPCROUTINE)TimerApcRoutine, TimerContext, FALSE);
+    const bool Ok = cxbx::platform::NativeTimer{ TimerHandle }.Set(DueTime ? DueTime->QuadPart : 0, Period, TimerApcRoutine, TimerContext);
     if(PreviousState != NULL)
         *PreviousState = FALSE;
 

@@ -10,7 +10,6 @@
 #include <limits>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <span>
 #include <stop_token>
 
@@ -31,34 +30,6 @@ class GuestCriticalSections
     std::mutex mutex;
     std::map<std::uint32_t, std::recursive_mutex> entries;
 };
-
-using WaitClock = std::chrono::steady_clock;
-using Deadline = WaitClock::time_point;
-
-// Relative intervals are negative. Absolute timestamps count 100 ns units
-// from 1601. Convert once so an APC or a spurious wake cannot restart a wait.
-inline Deadline WaitDeadline(std::optional<std::int64_t> timeout, Deadline now = WaitClock::now(),
-                             std::chrono::system_clock::time_point wall = std::chrono::system_clock::now())
-{
-    if(!timeout)
-        return (Deadline::max)();
-    auto ticks = *timeout;
-    if(ticks > 0)
-    {
-        const auto current = SystemTicks(wall);
-        if(ticks <= current)
-            return now;
-        ticks -= current;
-    }
-    else if(ticks == (std::numeric_limits<std::int64_t>::min)())
-        return (Deadline::max)();
-    else
-        ticks = -ticks;
-
-    if(ticks >= std::chrono::duration_cast<NtTicks>((Deadline::max)() - now).count())
-        return (Deadline::max)();
-    return now + std::chrono::ceil<WaitClock::duration>(NtTicks(ticks));
-}
 
 enum class WaitMode
 {

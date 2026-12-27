@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <array>
+#include <algorithm>
 #include <chrono>
-#include <mutex>
-#include <utility>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <thread>
+#include <vector>
 
 namespace cxbx::kernel
 {
@@ -57,8 +58,36 @@ class GuestClock
     Clock::time_point start;
 };
 
-// The native timer worker services one completion at a time. Take drops the
-// lock before the guest callback can rearm its own timer or trigger an SEH.
+using WaitClock = std::chrono::steady_clock;
+using Deadline = WaitClock::time_point;
+
+// Relative intervals are negative. Absolute timestamps count 100 ns units
+// from 1601. Convert once so an APC or a spurious wake cannot restart a wait.
+inline Deadline WaitDeadline(std::optional<std::int64_t> timeout, Deadline now = WaitClock::now(),
+                             std::chrono::system_clock::time_point wall = std::chrono::system_clock::now())
+{
+    if(!timeout)
+        return (Deadline::max)();
+    auto ticks = *timeout;
+    if(ticks > 0)
+    {
+        const auto current = SystemTicks(wall);
+        if(ticks <= current)
+            return now;
+        ticks -= current;
+    }
+    else if(ticks == (std::numeric_limits<std::int64_t>::min)())
+        return (Deadline::max)();
+    else
+        ticks = -ticks;
+
+    if(ticks >= std::chrono::duration_cast<NtTicks>((Deadline::max)() - now).count())
+        return (Deadline::max)();
+    return now + std::chrono::ceil<WaitClock::duration>(NtTicks(ticks));
+}
+
+// The owner serializes scheduling, cancellation and expiry together with
+// guest header updates. Take removes or rearms before returning the callback.
 template <class Timer, class Callback>
 class TimerQueue
 {
@@ -67,55 +96,54 @@ class TimerQueue
     {
         Timer timer{};
         Callback callback{};
-        std::uint64_t due{};
+        Deadline due{};
+        std::uint32_t period{};
     };
 
-    bool Schedule(Timer timer, Callback callback, std::int64_t due, std::int64_t now = SystemTicks())
+    bool Arm(Timer timer, Callback callback, Deadline due, std::uint32_t period)
     {
-        if(!timer)
+        const auto it = std::ranges::find(entries, timer, &Entry::timer);
+        if(it != entries.end())
         {
-            return false;
+            *it = { timer, callback, due, period };
+            return true;
         }
-        // Subtract in unsigned arithmetic so INT64_MIN stays representable.
-        const auto ticks = static_cast<std::uint64_t>(due);
-        const auto absolute = due < 0 ? static_cast<std::uint64_t>(now) - ticks : ticks;
-        const std::lock_guard lock(mutex);
-        Entry* slot = nullptr;
-        for(auto& entry : entries)
-        {
-            if(entry.timer == timer)
-            {
-                slot = &entry;
-                break;
-            }
-            if(!slot && !entry.timer)
-            {
-                slot = &entry;
-            }
-        }
-        if(!slot)
-        {
-            return false;
-        }
-        *slot = { timer, callback, absolute };
-        return true;
+        entries.push_back({ timer, callback, due, period });
+        return false;
     }
 
-    Entry Take(std::uint64_t now = SystemTicks())
+    bool Cancel(Timer timer)
     {
-        const std::lock_guard lock(mutex);
-        for(auto& entry : entries)
+        return std::erase_if(entries, [timer](const Entry& entry)
+                             { return entry.timer == timer; }) != 0;
+    }
+
+    Deadline Next() const
+    {
+        const auto it = std::ranges::min_element(entries, {}, &Entry::due);
+        return it == entries.end() ? (Deadline::max)() : it->due;
+    }
+
+    Entry Take(Deadline now)
+    {
+        const auto it = std::ranges::min_element(entries, {}, &Entry::due);
+        if(it == entries.end() || it->due > now)
         {
-            if(entry.timer && entry.due <= now)
-            {
-                return std::exchange(entry, Entry{});
-            }
+            return {};
         }
-        return {};
+        const Entry result = *it;
+        if(it->period)
+        {
+            it->due = now + std::chrono::milliseconds(it->period);
+        }
+        else
+        {
+            entries.erase(it);
+        }
+        return result;
     }
 
   private:
-    std::mutex mutex;
-    std::array<Entry, 64> entries{};
+    std::vector<Entry> entries;
 };
 } // namespace cxbx::kernel
