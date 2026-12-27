@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_session.h"
+#include "guest_imports.h"
 #include "guest_rtl.h"
 #include "guest_time.h"
 #include "guest_completion.h"
@@ -33,218 +34,6 @@ namespace cxbx::portable
 {
 namespace
 {
-// Xbox stdcall pops the arguments on return. DbgPrint is cdecl.
-unsigned ArgumentBytes(Word ordinal)
-{
-    switch(ordinal)
-    {
-        case 1: return 0;    // AvGetSavedDataAddress
-        case 2: return 16;   // AvSendTVEncoderOption
-        case 3: return 24;   // AvSetDisplayMode
-        case 4: return 4;    // AvSetSavedDataAddress
-        case 5: return 0;    // DbgBreakPoint
-        case 7: return 12;   // DbgLoadImageSymbols
-        case 8: return 0;    // DbgPrint
-        case 9: return 8;    // HalReadSMCTrayState
-        case 11: return 12;  // DbgUnLoadImageSymbols
-        case 15: return 8;   // ExAllocatePoolWithTag
-        case 17: return 4;   // ExFreePool
-        case 23: return 4;   // ExQueryPoolBlockSize
-        case 24: return 20;  // ExQueryNonVolatileSetting
-        case 29: return 16;  // ExSaveNonVolatileSetting
-        case 44: return 8;   // HalGetInterruptVector
-        case 45: return 16;  // HalReadSMBusValue
-        case 46: return 24;  // HalReadWritePCISpace
-        case 47: return 8;   // HalRegisterShutdownNotification
-        case 49: return 4;   // HalReturnToFirmware
-        case 50: return 16;  // HalWriteSMBusValue
-        case 51: return 4;   // InterlockedCompareExchange
-        case 52: return 0;   // InterlockedDecrement
-        case 53: return 0;   // InterlockedIncrement
-        case 54: return 0;   // InterlockedExchange
-        case 55: return 0;   // InterlockedExchangeAdd
-        case 67: return 8;   // IoCreateSymbolicLink
-        case 69: return 4;   // IoDeleteSymbolicLink
-        case 79: return 20;  // IoSetIoCompletion
-        case 95: return 4;   // KeBugCheck
-        case 97: return 4;   // KeCancelTimer
-        case 98: return 4;   // KeConnectInterrupt
-        case 99: return 12;  // KeDelayExecutionThread
-        case 100: return 4;  // KeDisconnectInterrupt
-        case 103: return 0;  // KeGetCurrentIrql
-        case 104: return 0;  // KeGetCurrentThread
-        case 107: return 12; // KeInitializeDpc
-        case 108: return 12; // KeInitializeEvent
-        case 109: return 28; // KeInitializeInterrupt
-        case 112: return 12; // KeInitializeSemaphore
-        case 113: return 8;  // KeInitializeTimerEx
-        case 119: return 12; // KeInsertQueueDpc
-        case 121: return 0;  // KeIsExecutingDpc
-        case 124: return 4;  // KeQueryBasePriorityThread
-        case 125: return 0;  // KeQueryInterruptTime
-        case 126: return 0;  // KeQueryPerformanceCounter
-        case 127: return 0;  // KeQueryPerformanceFrequency
-        case 128: return 4;  // KeQuerySystemTime
-        case 129: return 0;  // KeRaiseIrqlToDpcLevel
-        case 130: return 0;  // KeRaiseIrqlToSynchLevel
-        case 132: return 16; // KeReleaseSemaphore
-        case 137: return 4;  // KeRemoveQueueDpc
-        case 138: return 4;  // KeResetEvent
-        case 139: return 4;  // KeRestoreFloatingPointState
-        case 142: return 4;  // KeSaveFloatingPointState
-        case 143: return 8;  // KeSetBasePriorityThread
-        case 145: return 12; // KeSetEvent
-        case 149: return 16; // KeSetTimer
-        case 150: return 20; // KeSetTimerEx
-        case 151: return 4;  // KeStallExecutionProcessor
-        case 153: return 12; // KeSynchronizeExecution
-        case 158: return 32; // KeWaitForMultipleObjects
-        case 159: return 20; // KeWaitForSingleObject
-        case 160: return 0;  // KfRaiseIrql
-        case 161: return 0;  // KfLowerIrql
-        case 165: return 4;  // MmAllocateContiguousMemory
-        case 166: return 20; // MmAllocateContiguousMemoryEx
-        case 167: return 8;  // MmAllocateSystemMemory
-        case 168: return 8;  // MmClaimGpuInstanceMemory
-        case 169: return 8;  // MmCreateKernelStack
-        case 170: return 8;  // MmDeleteKernelStack
-        case 171: return 4;  // MmFreeContiguousMemory
-        case 172: return 8;  // MmFreeSystemMemory
-        case 173: return 4;  // MmGetPhysicalAddress
-        case 174: return 4;  // MmIsAddressValid
-        case 175: return 12; // MmLockUnlockBufferPages
-        case 176: return 8;  // MmLockUnlockPhysicalPage
-        case 178: return 12; // MmPersistContiguousMemory
-        case 179: return 4;  // MmQueryAddressProtect
-        case 180: return 4;  // MmQueryAllocationSize
-        case 181: return 4;  // MmQueryStatistics
-        case 182: return 12; // MmSetAddressProtect
-        case 184: return 20; // NtAllocateVirtualMemory
-        case 185: return 8;  // NtCancelTimer
-        case 186: return 4;  // NtClearEvent
-        case 187: return 4;  // NtClose
-        case 188: return 8;  // NtCreateDirectoryObject
-        case 189: return 16; // NtCreateEvent
-        case 190: return 36; // NtCreateFile
-        case 191: return 12; // NtCreateIoCompletion
-        case 192: return 12; // NtCreateMutant
-        case 193: return 16; // NtCreateSemaphore
-        case 194: return 12; // NtCreateTimer
-        case 195: return 4;  // NtDeleteFile
-        case 196: return 40; // NtDeviceIoControlFile
-        case 197: return 12; // NtDuplicateObject
-        case 198: return 8;  // NtFlushBuffersFile
-        case 199: return 12; // NtFreeVirtualMemory
-        case 200: return 40; // NtFsControlFile
-        case 201: return 8;  // NtOpenDirectoryObject
-        case 202: return 24; // NtOpenFile
-        case 203: return 8;  // NtOpenSymbolicLinkObject
-        case 204: return 16; // NtProtectVirtualMemory
-        case 205: return 8;  // NtPulseEvent
-        case 206: return 20; // NtQueueApcThread
-        case 207: return 40; // NtQueryDirectoryFile
-        case 208: return 24; // NtQueryDirectoryObject
-        case 210: return 8;  // NtQueryFullAttributesFile
-        case 211: return 20; // NtQueryInformationFile
-        case 212: return 20; // NtQueryIoCompletion
-        case 215: return 12; // NtQuerySymbolicLinkObject
-        case 216: return 20; // NtQueryTimer
-        case 217: return 8;  // NtQueryVirtualMemory
-        case 218: return 20; // NtQueryVolumeInformationFile
-        case 219: return 32; // NtReadFile
-        case 220: return 32; // NtReadFileScatter
-        case 221: return 8;  // NtReleaseMutant
-        case 222: return 12; // NtReleaseSemaphore
-        case 223: return 20; // NtRemoveIoCompletion
-        case 224: return 8;  // NtResumeThread
-        case 225: return 8;  // NtSetEvent
-        case 226: return 20; // NtSetInformationFile
-        case 227: return 20; // NtSetIoCompletion
-        case 229: return 28; // NtSetTimerEx
-        case 230: return 20; // NtSignalAndWaitForSingleObjectEx
-        case 231: return 8;  // NtSuspendThread
-        case 232: return 12; // NtUserIoApcDispatcher
-        case 233: return 12; // NtWaitForSingleObject
-        case 234: return 16; // NtWaitForSingleObjectEx
-        case 235: return 24; // NtWaitForMultipleObjectsEx
-        case 236: return 32; // NtWriteFile
-        case 237: return 32; // NtWriteFileGather
-        case 238: return 0;  // NtYieldExecution
-        case 244: return 12; // ObOpenObjectByPointer
-        case 246: return 12; // ObReferenceObjectByHandle
-        case 247: return 20; // ObReferenceObjectByName
-        case 250: return 0;  // ObfDereferenceObject
-        case 251: return 0;  // ObfReferenceObject
-        case 254: return 20; // PsCreateSystemThread
-        case 255: return 40; // PsCreateSystemThreadEx
-        case 256: return 4;  // PsQueryStatistics
-        case 258: return 4;  // PsTerminateSystemThread
-        case 260: return 12; // RtlAnsiStringToUnicodeString
-        case 264: return 16; // RtlAssert
-        case 268: return 12; // RtlCompareMemory
-        case 269: return 12; // RtlCompareMemoryUlong
-        case 277: return 4;  // RtlEnterCriticalSection
-        case 279: return 12; // RtlEqualString
-        case 285: return 12; // RtlFillMemoryUlong
-        case 286: return 4;  // RtlFreeAnsiString
-        case 287: return 4;  // RtlFreeUnicodeString
-        case 289: return 8;  // RtlInitAnsiString
-        case 290: return 8;  // RtlInitUnicodeString
-        case 291: return 4;  // RtlInitializeCriticalSection
-        case 294: return 4;  // RtlLeaveCriticalSection
-        case 301: return 4;  // RtlNtStatusToDosError
-        case 302: return 4;  // RtlRaiseException
-        case 304: return 8;  // RtlTimeFieldsToTime
-        case 305: return 8;  // RtlTimeToTimeFields
-        case 306: return 4;  // RtlTryEnterCriticalSection
-        case 308: return 12; // RtlUnicodeStringToAnsiString
-        case 312: return 16; // RtlUnwind
-        case 319: return 12; // RtlWalkFrameChain
-        case 327: return 4;  // XeLoadSection
-        case 328: return 4;  // XeUnloadSection
-        case 335: return 4;  // XcSHAInit
-        case 336: return 12; // XcSHAUpdate
-        case 337: return 8;  // XcSHAFinal
-        case 340: return 28; // XcHMAC
-        case 352: return 16; // RtlRip
-        case 358: return 0;  // HalIsResetOrShutdownPending
-        case 360: return 0;  // HalInitiateShutdown
-        case 365: return 0;  // HalEnableSecureTrayEject
-        case 366: return 4;  // HalWriteSMCScratchRegister
-        default: throw std::runtime_error("Unsupported Xbox kernel ordinal " + std::to_string(ordinal));
-    }
-}
-
-Word ImportAddress(Word ordinal)
-{
-    switch(ordinal)
-    {
-        case 88: return KernelData + 0x690; // KdDebuggerEnabled is false.
-        case 16: return EventType;
-        case 22: return MutantType;
-        case 30: return SemaphoreType;
-        case 31: return TimerType;
-        case 64: return CompletionType;
-        case 240: return DirectoryType;
-        case 40: return CachePartitions;
-        case 323: return HdKey;
-        case 356: return VideoMode;
-        case 357: return IdeChannel;
-        case 120: return InterruptTime;
-        case 154: return SystemTime;
-        case 156: return TickCount;
-        case 157: return TimeIncrement;
-        case 164: return LaunchDataPage;
-        case 259: return ThreadType;
-        case 322: return Hardware;
-        case 324: return Version;
-        case 326: return ImageFileName;
-        default:
-            ArgumentBytes(ordinal);
-            return Gateway + ordinal * 4;
-    }
-}
-
 struct Session : GuestCpu
 {
     GuestIo& io;
@@ -909,22 +698,22 @@ struct Session : GuestCpu
             throw std::runtime_error("Unaligned kernel call");
         }
         const Word ordinal = (address - Gateway) / 4;
-        const Word pop = ArgumentBytes(ordinal);
+        const auto& entry = LookupImport(ordinal, true);
         const Word stack = Reg(UC_X86_REG_ESP);
-        Word args[10]{};
-        if(pop || ordinal == 8)
+        KernelArguments args{};
+        if(entry.stackBytes)
         {
-            Check(uc_mem_read(cpu, std::uint64_t(stack) + 4, args, ordinal == 8 ? 4 : pop));
+            Check(uc_mem_read(cpu, std::uint64_t(stack) + 4, args.data(), entry.stackBytes));
         }
         // Complete the return before saving the context. A resumed wait must
         // continue at its caller, even if another thread closed the handle.
         Set(UC_X86_REG_EIP, Read<Word>(stack));
-        Set(UC_X86_REG_ESP, stack + 4 + pop);
+        Set(UC_X86_REG_ESP, stack + 4 + entry.PopBytes());
         if(std::getenv("CXBX_PORTABLE_TRACE"))
         {
             std::fprintf(stderr, "call %u %x %x %x %x %x %x %x\n", ordinal, args[0], args[1], args[2], args[3], args[4], args[5], args[6]);
         }
-        Set(UC_X86_REG_EAX, Dispatch(ordinal, args));
+        Set(UC_X86_REG_EAX, Dispatch(ordinal, args.data()));
     }
 
     static void Step(uc_engine* engine, std::uint64_t address, Word, void* context) noexcept
@@ -1026,7 +815,7 @@ void Boot(const Launch& launch, GuestMemory::Reboot& state, bool save)
     Check(uc_mem_write(engine, Gateway, traps.data(), traps.size()));
     for(std::size_t i = 0; i < image.imports.size(); ++i)
     {
-        const auto address = ImportAddress(image.imports[i]);
+        const auto address = LookupImport(image.imports[i]).address;
         std::memcpy(image.bytes.data() + (image.thunks - GuestImage::Base) + i * 4, &address, sizeof(address));
     }
     Check(uc_mem_write(engine, GuestImage::Base, image.bytes.data(), image.bytes.size()));
