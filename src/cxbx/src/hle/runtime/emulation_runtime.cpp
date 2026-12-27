@@ -7719,6 +7719,15 @@ static void EmuNv2aRasterizeDrawArrays(
     const char* DrawKind = g_EmuNv2aRasterizingImmediate ? "immediate"
                                                          : (!InlineData.empty() ? "inline"
                                                                                 : (Indices != nullptr ? "elements" : "draw_arrays"));
+    // Underground 2 composites its race scene through a dependent texture
+    // read in a full-screen triangle. Until that shader is supported, keep
+    // the lit scene already in the target. The HUD is drawn afterwards.
+    if(BeginOp == 5 && Count == 3 && !InlineData.empty() && !g_EmuNv2aRenderState.depthTest &&
+       !g_EmuNv2aRenderState.blendEnable && g_EmuNv2aTextureState.stages[0].format == 0x00011229 &&
+       g_EmuNv2aCombinerState.shaderStageProgram == 0x000041E1 &&
+       cxbx::runtime::Current().profile.preserveRaceSurface)
+        return;
+
     if(!EmuNv2aDrawGate(DrawKind, BeginOp, Count))
     {
         return;
