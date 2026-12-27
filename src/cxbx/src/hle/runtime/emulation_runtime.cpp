@@ -12620,8 +12620,23 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
         return;
     }
 
-    const uint08 MailboxAckPatch[] = { 0x90, 0x90 }; // nop ; nop (was jne -5)
-    EmuWriteBytes(SpinAddress + 5, MailboxAckPatch, sizeof(MailboxAckPatch));
+    // Retail DSOUND 4134 waits on the same mailbox before each deferred
+    // update. Complete both posts, otherwise the next update waits forever.
+    constexpr uint08 Wait[] = { 0x83, 0x78, 0x10, 0x00, 0x75, 0xFA };
+    constexpr uint08 PostUpdate[] = { 0xC7, 0x40, 0x10, 0x02, 0, 0, 0 };
+    if(EmuBytesMatch(SpinAddress + 0x65, Wait, sizeof(Wait), pXbeHeader) &&
+       EmuBytesMatch(SpinAddress + 0x85, PostUpdate, sizeof(PostUpdate), pXbeHeader))
+    {
+        constexpr uint08 ack[] = { 0x83, 0x23, 0x00, 0x90, 0x90 }; // and dword ptr [ebx], 0
+        constexpr uint08 completed = 0;
+        EmuWriteBytes(SpinAddress + 2, ack, sizeof(ack));
+        EmuWriteBytes(SpinAddress + 0x85 + 3, &completed, sizeof(completed));
+    }
+    else
+    {
+        constexpr uint08 MailboxAckPatch[] = { 0x90, 0x90 }; // nop ; nop (was jne -5)
+        EmuWriteBytes(SpinAddress + 5, MailboxAckPatch, sizeof(MailboxAckPatch));
+    }
 
     printf("Emu (0x%X): DSOUND DSP mailbox spin (0x%.08lX) acknowledged on the DSP's behalf.\n",
            cxbx::trace::HostThreadId(), SpinAddress + 5);
