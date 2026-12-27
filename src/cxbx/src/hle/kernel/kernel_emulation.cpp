@@ -7766,18 +7766,6 @@ extern "C" NTSTATUS NTAPI EmuNtCancelTimer(
     return Canceled ? NTSTATUS{ 0 } : EmuStatusInvalidHandle;
 }
 
-extern "C" NTSTATUS NTAPI EmuNtCreateDirectoryObject(
-    OUT PHANDLE DirectoryHandle,
-    IN xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes)
-{
-    PVOID Object = NULL;
-    NTSTATUS Status = EmuObCreateObject(&g_EmuObDirectoryObjectType, ObjectAttributes, sizeof(ULONG), &Object);
-    if(Status != STATUS_SUCCESS)
-        return Status;
-
-    return EmuObInsertObject(Object, ObjectAttributes, 0, DirectoryHandle);
-}
-
 extern "C" NTSTATUS NTAPI EmuNtDeleteFile(IN xboxkrnl::POBJECT_ATTRIBUTES ObjectAttributes)
 {
     EmuSwapFS(); // Win2k/XP FS
@@ -8279,32 +8267,6 @@ XBSYSAPI EXPORTNUM(211) NTSTATUS NTAPI xboxkrnl::NtQueryInformationFile(
     return ret;
 }
 
-extern "C" NTSTATUS NTAPI EmuNtQueryDirectoryObject(
-    IN HANDLE DirectoryHandle,
-    OUT PVOID Buffer,
-    IN ULONG Length,
-    IN BOOLEAN ReturnSingleEntry,
-    IN BOOLEAN RestartScan,
-    IN OUT PULONG Context,
-    OUT PULONG ReturnLength)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(ReturnLength != NULL)
-        *ReturnLength = 0;
-    if(Context != NULL)
-        *Context = 0;
-    if(Buffer != NULL && Length != 0)
-        ZeroMemory(Buffer, Length);
-
-    printf("EmuKrnl (0x%X): NtQueryDirectoryObject handle=%p length=0x%.08lX single=%lu restart=%lu.\n",
-           cxbx::trace::HostThreadId(), DirectoryHandle, Length, (ULONG)ReturnSingleEntry, (ULONG)RestartScan);
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
-}
-
 extern "C" NTSTATUS NTAPI EmuNtQueryEvent(
     IN HANDLE EventHandle,
     IN ULONG EventInformationClass,
@@ -8387,26 +8349,6 @@ extern "C" NTSTATUS NTAPI EmuNtQuerySemaphore(
 
     printf("EmuKrnl (0x%X): NtQuerySemaphore handle=%p class=0x%.08lX length=0x%.08lX.\n",
            cxbx::trace::HostThreadId(), SemaphoreHandle, SemaphoreInformationClass, SemaphoreInformationLength);
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtQuerySymbolicLinkObject(
-    IN HANDLE LinkHandle,
-    IN OUT xboxkrnl::PSTRING LinkTarget,
-    OUT PULONG ReturnedLength)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(ReturnedLength != NULL)
-        *ReturnedLength = 0;
-    if(LinkTarget != NULL && LinkTarget->Buffer != NULL && LinkTarget->MaximumLength != 0)
-        LinkTarget->Buffer[0] = '\0';
-
-    printf("EmuKrnl (0x%X): NtQuerySymbolicLinkObject handle=%p target=%p.\n",
-           cxbx::trace::HostThreadId(), LinkHandle, LinkTarget);
 
     EmuSwapFS(); // Xbox FS
 
@@ -8737,41 +8679,6 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
     EmuSwapFS(); // Xbox FS
 
     return ret;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtOpenSymbolicLinkObject(
-    OUT PHANDLE LinkHandle,
-    IN POBJECT_ATTRIBUTES ObjectAttributes)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(LinkHandle == NULL || ObjectAttributes == NULL || ObjectAttributes->ObjectName == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInvalidParameter;
-    }
-
-    *LinkHandle = CreateEventA(NULL, TRUE, FALSE, NULL);
-    EmuRecordGuestHandle(*LinkHandle);
-    if(*LinkHandle == NULL)
-    {
-        EmuSwapFS(); // Xbox FS
-        return EmuStatusInsufficientResources;
-    }
-
-    EmuSwapFS(); // Xbox FS
-
-    return STATUS_SUCCESS;
-}
-
-extern "C" NTSTATUS NTAPI EmuNtOpenDirectoryObject(
-    OUT PHANDLE DirectoryHandle,
-    IN POBJECT_ATTRIBUTES ObjectAttributes)
-{
-    if(DirectoryHandle != 0)
-        *DirectoryHandle = 0;
-
-    return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
 // ******************************************************************

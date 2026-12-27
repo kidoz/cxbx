@@ -619,6 +619,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/system_memory_reservation.cpp',
   'src/hle/kernel/kernel_emulation.cpp',
   'src/hle/kernel/rtl_buffers.cpp',
+  'src/hle/kernel/namespace_objects.cpp',
   'src/hle/kernel/contiguous_memory.cpp',
   'src/hle/kernel/memory_protection.cpp',
   'src/hle/kernel/object_manager.cpp',
