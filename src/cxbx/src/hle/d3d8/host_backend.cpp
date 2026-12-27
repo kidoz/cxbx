@@ -47,7 +47,7 @@ struct RecordedStateOp
     unsigned int a = 0;
     unsigned int b = 0;
     unsigned int c = 0;
-    float viewport[4] = {};
+    vulkan::RendererViewport viewport = {};
     void* key = nullptr;
     bool hasDef = false;
     std::uint32_t def60[60] = {};
@@ -150,8 +150,7 @@ void ReplayRecordedOps(const std::vector<RecordedStateOp>& ops)
                 vulkan::RendererSetFogColor(op.c);
                 break;
             case RecordedStateOp::Kind::Viewport:
-                vulkan::RendererSetViewport(op.viewport[0], op.viewport[1],
-                                            op.viewport[2], op.viewport[3]);
+                vulkan::RendererSetViewport(op.viewport);
                 break;
             case RecordedStateOp::Kind::Texture:
                 if(op.key != nullptr)
@@ -584,17 +583,15 @@ void HostBackendSetViewport(float x, float y, float width, float height)
 {
     if(HostBackendRenders())
     {
+        const vulkan::RendererViewport viewport{ .x = x, .y = y, .width = width, .height = height };
         if(g_StateRecording && g_RecordedOps.size() < kMaxRecordedOps)
         {
             RecordedStateOp op = {};
             op.kind = RecordedStateOp::Kind::Viewport;
-            op.viewport[0] = x;
-            op.viewport[1] = y;
-            op.viewport[2] = width;
-            op.viewport[3] = height;
+            op.viewport = viewport;
             g_RecordedOps.push_back(op);
         }
-        vulkan::RendererSetViewport(x, y, width, height);
+        vulkan::RendererSetViewport(viewport);
     }
 }
 

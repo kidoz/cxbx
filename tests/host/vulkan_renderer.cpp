@@ -211,7 +211,7 @@ bool Run(const char* scenario, HWND window)
             if(!Draw(8, 8, top) || !Draw(8, halfHeight + 8, bottom))
                 return false;
             vk::RendererSetRenderTarget(&key, 64, 64, nullptr, &key);
-            vk::RendererSetViewport(0, 0, 64, 64);
+            vk::RendererSetViewport({ .width = 64, .height = 64 });
             vk::RendererClear(1, Blue, 1, 0);
             if(!vk::RendererSetBackbufferTexture(0, false))
                 return false;
@@ -228,7 +228,7 @@ bool Run(const char* scenario, HWND window)
                     return false;
             }
             vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr);
-            vk::RendererSetViewport(0, 0, Width, Height);
+            vk::RendererSetViewport({ .width = Width, .height = Height });
             const float x = top == Red ? 40.0f : 72.0f;
             if(!vk::RendererSetStageRenderTargetTexture(0, &key) || !Draw(x, 8, 0xFFFFFFFFu))
                 return false;
@@ -260,7 +260,7 @@ bool Run(const char* scenario, HWND window)
         int key = 0;
         // Exercise the lower half of a vertically supersampled target.
         vk::RendererSetRenderTarget(&key, Width, Height * 2, nullptr, &key);
-        vk::RendererSetViewport(0, 0, Width, Height * 2);
+        vk::RendererSetViewport({ .width = Width, .height = Height * 2 });
         vk::RendererClear(1, Green, 1, 0);
         std::vector<std::uint32_t> read(Width * Height * 2);
         if(!Draw(8, Height + 8, Red) ||
@@ -272,7 +272,7 @@ bool Run(const char* scenario, HWND window)
         // Reuse the key for a 2x2 supersampled scene. Exercise both the
         // far quadrant and the last pixel of the readback staging buffer.
         vk::RendererSetRenderTarget(&key, Width * 2, Height * 2, nullptr, &key);
-        vk::RendererSetViewport(0, 0, Width * 2, Height * 2);
+        vk::RendererSetViewport({ .width = Width * 2, .height = Height * 2 });
         vk::RendererClear(1, Green, 1, 0);
         read.resize(Width * Height * 4);
         BindTintShader();
@@ -1641,7 +1641,7 @@ bool Run(const char* scenario, HWND window)
         vk::RendererSetTextureOp(0, 0, 2); // SELECTARG1 (texture)
         int targetKey = 0;
         vk::RendererSetRenderTarget(&targetKey, 64, 64, nullptr, nullptr);
-        vk::RendererSetViewport(0, 0, 64, 64);
+        vk::RendererSetViewport({ .width = 64, .height = 64 });
         vk::RendererClear(1, Red, 1, 0);
         vk::RendererSetRasterState(168, 0); // no guest color writes
         vk::RendererSetRasterState(15, 1);  // alpha test

@@ -47,9 +47,17 @@ void RendererShutdown();
 
 bool RendererValid();
 
+struct RendererViewport
+{
+    float x;
+    float y;
+    float width;
+    float height;
+};
+
 // Sets the emulated viewport in surface pixels (draws map pretransformed
 // coordinates through it). Defaults to the full target.
-void RendererSetViewport(float x, float y, float width, float height);
+void RendererSetViewport(RendererViewport viewport);
 
 // PC D3DCLEAR flag subset (bit 0 = target, bit 1 = z, bit 2 = stencil) with
 // an X_D3DCOLOR clear value and the Clear call's z/stencil values. Without

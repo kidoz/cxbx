@@ -305,7 +305,7 @@ struct Replay
             if(key != bound && !vk::RendererSetRenderTarget(Key(key), target.width, target.height, nullptr, Key(key)))
                 return false;
             bound = key;
-            vk::RendererSetViewport(0, 0, float(target.width), float(target.height));
+            vk::RendererSetViewport({ .width = float(target.width), .height = float(target.height) });
             if(op == Op::Clear)
             {
                 Clear clear{};

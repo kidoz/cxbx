@@ -1,13 +1,32 @@
 #pragma once
 
 #include <volk.h>
-#include <array>
+#include <compare>
 #include <map>
 #include <new>
 
 namespace cxbx::d3d8::vulkan
 {
-using PipelineKey = std::array<unsigned int, 15>;
+struct PipelineKey
+{
+    VkPrimitiveTopology topology;
+    unsigned int stride;
+    unsigned int diffuseOffset;
+    unsigned int texCoordOffset;
+    VkBool32 blendEnable;
+    unsigned int sourceBlend;
+    unsigned int destinationBlend;
+    unsigned int blendOp;
+    unsigned int colorWriteMask;
+    unsigned int cullMode;
+    unsigned int texCoordSets;
+    unsigned int fogOffset;
+    unsigned int specularOffset;
+    unsigned int spriteSizeOffset;
+    unsigned int combiner;
+
+    auto operator<=>(const PipelineKey&) const = default;
+};
 
 // Owned by one renderer device. Reserve a slot before creating the Vulkan
 // object so a failed allocation cannot orphan a live pipeline.

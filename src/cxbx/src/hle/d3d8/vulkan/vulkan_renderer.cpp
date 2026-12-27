@@ -8,12 +8,15 @@
 
 #include "shader_spirv.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <array>
 #include <map>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -117,6 +120,14 @@ struct StencilState
 
 constexpr VkImageAspectFlags kDepthStencil = VkImageAspectFlags{ VK_IMAGE_ASPECT_DEPTH_BIT } |
                                              VkImageAspectFlags{ VK_IMAGE_ASPECT_STENCIL_BIT };
+
+// The maps can allocate even when empty. Construct them during renderer
+// initialization so an allocation failure can be reported to the caller.
+struct RendererCaches
+{
+    GraphicsPipelines pipelines;
+    std::map<unsigned long long, VkSampler> samplers;
+};
 
 struct RendererState
 {
@@ -264,7 +275,7 @@ struct RendererState
     VkShaderModule vertexShader = VK_NULL_HANDLE;
     VkShaderModule fragmentShader = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-    GraphicsPipelines pipelines;
+    std::unique_ptr<RendererCaches> caches;
 
     // Texture mirror (P3): guest textures pulled at bind time.
     RendererTexture textures[kMaxTextures] = {};
@@ -299,7 +310,6 @@ struct RendererState
     // Bit i set: stage i samples its volume view (binding 3) with the
     // texcoord's xyz.
     unsigned int stageVolumeMask = 0;
-    std::map<unsigned long long, VkSampler> samplers;
     DrawDescriptors descriptors;
 
     // P4 register-combiner config, mirrored into a persistent UBO. The
@@ -317,7 +327,7 @@ struct RendererState
     std::uint32_t lastConfig[128] = {};
 };
 
-RendererState g_R;
+constinit RendererState g_R;
 
 using RTEntry = RendererState::RTEntry;
 
@@ -437,14 +447,12 @@ VkBlendFactor BlendFactor(unsigned int value)
     }
 }
 
-VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
-                          unsigned int stride, bool hasDiffuse,
-                          unsigned int diffuseOffset, unsigned int texCoordOffset,
-                          unsigned int texCoordSets, unsigned int fogOffset, unsigned int specularOffset, unsigned int spriteSizeOffset)
+VkPipeline CreatePipeline(const PipelineKey& key)
 {
+    const bool hasDiffuse = key.diffuseOffset != kNoDiffuse;
     VkVertexInputBindingDescription binding = {};
     binding.binding = 0;
-    binding.stride = stride;
+    binding.stride = key.stride;
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
     VkVertexInputAttributeDescription attributes[9] = {};
@@ -455,7 +463,7 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     attributes[1].location = 1;
     attributes[1].binding = 0;
     attributes[1].format = hasDiffuse ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
-    attributes[1].offset = hasDiffuse ? diffuseOffset : 0;
+    attributes[1].offset = hasDiffuse ? key.diffuseOffset : 0;
     unsigned int attributeCount = 2;
     // The vertex shader always reads the texcoord; draws without one bind
     // offset 0, whose values are only consumed when a stage enables a
@@ -465,14 +473,15 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     // q of one; the single-vec4 mode (5, shadow-map u/v/r/q) keeps r in z
     // and q in w; the unused components of legacy single-vec2 layouts
     // default to (0,0,0,1), which divides by a neutral q of one.
-    const bool fourSet = texCoordSets == 4;
-    const bool oneVec4 = texCoordSets == 5;
+    const bool fourSet = key.texCoordSets == 4;
+    const bool oneVec4 = key.texCoordSets == 5;
     const VkFormat texcoordFormat =
-        (fourSet || oneVec4) ? VK_FORMAT_R32G32B32A32_SFLOAT
-        : texCoordSets == 3 ? VK_FORMAT_R32G32B32_SFLOAT
-                            : VK_FORMAT_R32G32_SFLOAT;
+        (fourSet || oneVec4)    ? VK_FORMAT_R32G32B32A32_SFLOAT
+        : key.texCoordSets == 3 ? VK_FORMAT_R32G32B32_SFLOAT
+                                : VK_FORMAT_R32G32_SFLOAT;
     const unsigned int texcoordStride =
-        (fourSet || oneVec4) ? 16u : texCoordSets == 3 ? 12u : 8u;
+        (fourSet || oneVec4) ? 16u : key.texCoordSets == 3 ? 12u
+                                                           : 8u;
     const unsigned int texcoordCount = fourSet ? 4u : 1u;
     for(unsigned int set = 0; set < texcoordCount; ++set)
     {
@@ -480,7 +489,7 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
         attributes[attributeCount].binding = 0;
         attributes[attributeCount].format = texcoordFormat;
         attributes[attributeCount].offset =
-            (texCoordOffset != kNoTexCoord ? texCoordOffset : 0) +
+            (key.texCoordOffset != kNoTexCoord ? key.texCoordOffset : 0) +
             set * texcoordStride;
         ++attributeCount;
     }
@@ -494,7 +503,7 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
         attributes[attributeCount].location = 2 + set;
         attributes[attributeCount].binding = 0;
         attributes[attributeCount].format = VK_FORMAT_R8_UNORM;
-        attributes[attributeCount].offset = stride - 1;
+        attributes[attributeCount].offset = key.stride - 1;
         ++attributeCount;
     }
     // The CPU vertex execution's o[FOG] output rides a trailing float
@@ -503,10 +512,10 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     // through the attributeBits push constant.
     attributes[attributeCount].location = 6;
     attributes[attributeCount].binding = 0;
-    if(fogOffset != kNoFog)
+    if(key.fogOffset != kNoFog)
     {
         attributes[attributeCount].format = VK_FORMAT_R32_SFLOAT;
-        attributes[attributeCount].offset = fogOffset;
+        attributes[attributeCount].offset = key.fogOffset;
     }
     else
     {
@@ -518,14 +527,14 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     attributes[attributeCount].location = 7;
     attributes[attributeCount].binding = 0;
     attributes[attributeCount].format =
-        specularOffset != kNoSpecular ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
-    attributes[attributeCount].offset = specularOffset != kNoSpecular ? specularOffset : 0;
+        key.specularOffset != kNoSpecular ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8_UNORM;
+    attributes[attributeCount].offset = key.specularOffset != kNoSpecular ? key.specularOffset : 0;
     ++attributeCount;
 
     attributes[attributeCount].location = 8;
     attributes[attributeCount].binding = 0;
-    attributes[attributeCount].format = spriteSizeOffset != kNoSprite ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8_UNORM;
-    attributes[attributeCount].offset = spriteSizeOffset != kNoSprite ? spriteSizeOffset : 0;
+    attributes[attributeCount].format = key.spriteSizeOffset != kNoSprite ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8_UNORM;
+    attributes[attributeCount].offset = key.spriteSizeOffset != kNoSprite ? key.spriteSizeOffset : 0;
     ++attributeCount;
 
     VkPipelineVertexInputStateCreateInfo vertexInput = {};
@@ -539,7 +548,7 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
     inputAssembly.sType =
         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    inputAssembly.topology = topology;
+    inputAssembly.topology = key.topology;
 
     VkPipelineViewportStateCreateInfo viewportState = {};
     viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
@@ -549,16 +558,17 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     VkPipelineRasterizationStateCreateInfo raster = {};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = g_R.cullMode == 1 ? VK_CULL_MODE_NONE :
-                      g_R.cullMode == 4 ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_BACK_BIT;
+    raster.cullMode = key.cullMode == 1 ? VK_CULL_MODE_NONE : key.cullMode == 4 ? VK_CULL_MODE_FRONT_AND_BACK
+                                                                                : VK_CULL_MODE_BACK_BIT;
     // D3DCULL_CW rejects clockwise triangles in framebuffer coordinates.
-    raster.frontFace = g_R.cullMode == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE
+    raster.frontFace = key.cullMode == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE
                                          : VK_FRONT_FACE_CLOCKWISE;
     raster.lineWidth = 1.0f;
 
-    VkPipelineMultisampleStateCreateInfo multisample = {};
-    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    const VkPipelineMultisampleStateCreateInfo multisample{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
 
     // Depth state is fully dynamic (core 1.3); the static block only needs
     // to exist. Targets always carry a depth-stencil attachment so pipelines
@@ -571,10 +581,10 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineColorBlendAttachmentState blendAttachment = {};
-    blendAttachment.colorWriteMask = g_R.colorWriteMask & 15u;
-    blendAttachment.blendEnable = g_R.blendEnable;
-    unsigned int source = g_R.sourceBlend;
-    unsigned int destination = g_R.destinationBlend;
+    blendAttachment.colorWriteMask = key.colorWriteMask & 15u;
+    blendAttachment.blendEnable = key.blendEnable;
+    unsigned int source = key.sourceBlend;
+    unsigned int destination = key.destinationBlend;
     if(source == 12 || source == 13) // D3DBLEND_BOTHSRCALPHA / BOTHINVSRCALPHA
     {
         destination = source == 12 ? 6 : 5;
@@ -584,8 +594,8 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     blendAttachment.dstColorBlendFactor = BlendFactor(destination);
     blendAttachment.srcAlphaBlendFactor = BlendFactor(source);
     blendAttachment.dstAlphaBlendFactor = BlendFactor(destination);
-    const VkBlendOp operation = g_R.blendOp >= 1 && g_R.blendOp <= 5
-                                    ? static_cast<VkBlendOp>(g_R.blendOp - 1)
+    const VkBlendOp operation = key.blendOp >= 1 && key.blendOp <= 5
+                                    ? static_cast<VkBlendOp>(key.blendOp - 1)
                                     : VK_BLEND_OP_ADD;
     blendAttachment.colorBlendOp = operation;
     blendAttachment.alphaBlendOp = operation;
@@ -594,18 +604,23 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     blend.attachmentCount = 1;
     blend.pAttachments = &blendAttachment;
 
-    VkPipelineShaderStageCreateInfo stages[2] = {};
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = g_R.vertexShader;
-    stages[0].pName = "main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = g_R.fragmentShader;
-    stages[1].pName = "main";
-    const VkSpecializationMapEntry entry{0, 0, sizeof(key.back())};
-    const VkSpecializationInfo specialization{1, &entry, sizeof(key.back()), &key.back()};
-    stages[1].pSpecializationInfo = &specialization;
+    const VkSpecializationMapEntry entry{ 0, 0, sizeof(key.combiner) };
+    const VkSpecializationInfo specialization{ 1, &entry, sizeof(key.combiner), &key.combiner };
+    const VkPipelineShaderStageCreateInfo stages[] = {
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_VERTEX_BIT,
+            .module = g_R.vertexShader,
+            .pName = "main",
+        },
+        {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+            .module = g_R.fragmentShader,
+            .pName = "main",
+            .pSpecializationInfo = &specialization,
+        },
+    };
 
     VkDynamicState dynamicStates[] = {
         VK_DYNAMIC_STATE_VIEWPORT,
@@ -660,7 +675,7 @@ VkPipeline CreatePipeline(const PipelineKey& key, VkPrimitiveTopology topology,
     {
         printf("VULKAN| pipeline creation failed (topology=%u stride=%u "
                "result=%d)\n",
-               static_cast<unsigned>(topology), stride,
+               static_cast<unsigned>(key.topology), key.stride,
                static_cast<int>(created));
         return VK_NULL_HANDLE;
     }
@@ -798,16 +813,25 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
             topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
             break;
     }
-    const PipelineKey key = { static_cast<unsigned int>(topology), stride,
-                              diffuseOffset, texCoordOffset, g_R.blendEnable ? 1u : 0u,
-                              g_R.sourceBlend, g_R.destinationBlend, g_R.blendOp,
-                              g_R.colorWriteMask, g_R.cullMode, texCoordSets,
-                              fogOffset, specularOffset, spriteSizeOffset,
-                              spriteSizeOffset == kNoSprite ? ClassifyCombiner() : General };
-    return g_R.pipelines.Get(key, [&]
-                             { return CreatePipeline(key, topology, stride, diffuseOffset != kNoDiffuse,
-                                                     diffuseOffset, texCoordOffset, texCoordSets,
-                                                     fogOffset, specularOffset, spriteSizeOffset); });
+    const PipelineKey key{
+        .topology = topology,
+        .stride = stride,
+        .diffuseOffset = diffuseOffset,
+        .texCoordOffset = texCoordOffset,
+        .blendEnable = g_R.blendEnable ? VK_TRUE : VK_FALSE,
+        .sourceBlend = g_R.sourceBlend,
+        .destinationBlend = g_R.destinationBlend,
+        .blendOp = g_R.blendOp,
+        .colorWriteMask = g_R.colorWriteMask,
+        .cullMode = g_R.cullMode,
+        .texCoordSets = texCoordSets,
+        .fogOffset = fogOffset,
+        .specularOffset = specularOffset,
+        .spriteSizeOffset = spriteSizeOffset,
+        .combiner = spriteSizeOffset == kNoSprite ? ClassifyCombiner() : General,
+    };
+    return g_R.caches->pipelines.Get(key, [&key]
+                                     { return CreatePipeline(key); });
 }
 
 void CloseRendering()
@@ -1491,6 +1515,28 @@ unsigned int TextureFormatBytesPerPixel(unsigned int hostFormat,
     }
 }
 
+constexpr VkImageUsageFlags kTransferUsage = VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_SRC_BIT } |
+                                             VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_DST_BIT };
+constexpr VkImageUsageFlags kColorTargetUsage = kTransferUsage | VkImageUsageFlags{ VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };
+constexpr VkImageUsageFlags kDummyUsage = VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_DST_BIT } |
+                                          VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT };
+
+constexpr VkImageCreateInfo ImageCreateInfo(VkImageType type, VkFormat format, VkExtent3D extent, VkImageUsageFlags usage)
+{
+    return {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = type,
+        .format = format,
+        .extent = extent,
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = usage,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+}
+
 // Creates a GENERAL-layout BGRA color image (renderable + sampleable) and
 // transitions it in a one-shot submit. Used for render-to-texture targets.
 // Creates one depth-stencil attachment with a one-shot transition to
@@ -1501,19 +1547,9 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
                            VkImage* outImage, VkDeviceMemory* outMemory,
                            VkImageView* outView, VkImageView* sampledView)
 {
-    VkImageCreateInfo imageInfo = {};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = g_R.depthFormat;
-    imageInfo.extent = { width, height, 1 };
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                      VK_IMAGE_USAGE_SAMPLED_BIT;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkImageCreateInfo imageInfo = ImageCreateInfo(
+        VK_IMAGE_TYPE_2D, g_R.depthFormat, { width, height, 1 },
+        kTransferUsage | VkImageUsageFlags{ VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT } | VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT });
     if(vkCreateImage(g_R.device, &imageInfo, nullptr, outImage) != VK_SUCCESS)
     {
         return false;
@@ -1615,20 +1651,9 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
         return false;
     }
     RTEntry& entry = g_R.rtTargets[g_R.rtTargetCount];
-    VkImageCreateInfo imageInfo = {};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-    imageInfo.extent = { width, height, 1 };
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                      VK_IMAGE_USAGE_SAMPLED_BIT;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkImageCreateInfo imageInfo = ImageCreateInfo(
+        VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, { width, height, 1 },
+        kColorTargetUsage | VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT });
     if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry.image) !=
        VK_SUCCESS)
     {
@@ -1894,8 +1919,8 @@ VkSampler SamplerFor(unsigned int stage)
     const unsigned long long key =
         addressU | (addressV << 8u) | (magFilter << 16u) | (minFilter << 24u) |
         (static_cast<unsigned long long>(border) << 32u);
-    auto found = g_R.samplers.find(key);
-    if(found != g_R.samplers.end())
+    auto found = g_R.caches->samplers.find(key);
+    if(found != g_R.caches->samplers.end())
     {
         return found->second;
     }
@@ -1939,7 +1964,7 @@ VkSampler SamplerFor(unsigned int stage)
     {
         return VK_NULL_HANDLE;
     }
-    g_R.samplers[key] = sampler;
+    g_R.caches->samplers[key] = sampler;
     return sampler;
 }
 
@@ -2069,6 +2094,17 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         static_cast<VkPhysicalDevice>(physicalDeviceHandle);
     const VkQueue queue = static_cast<VkQueue>(queueHandle);
     RendererLockScope rendererLock;
+    if(!g_R.caches)
+    {
+        try
+        {
+            g_R.caches = std::make_unique<RendererCaches>();
+        }
+        catch(const std::bad_alloc&)
+        {
+            return false;
+        }
+    }
     g_R.device = device;
     g_R.physicalDevice = physicalDevice;
     VkFormatProperties properties = {};
@@ -2094,19 +2130,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     g_R.viewport[2] = static_cast<float>(g_R.width);
     g_R.viewport[3] = static_cast<float>(g_R.height);
 
-    VkImageCreateInfo imageInfo = {};
-    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-    imageInfo.extent = { g_R.width, g_R.height, 1 };
-    imageInfo.mipLevels = 1;
-    imageInfo.arrayLayers = 1;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const VkImageCreateInfo imageInfo = ImageCreateInfo(
+        VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, { g_R.width, g_R.height, 1 },
+        kColorTargetUsage);
     if(vkCreateImage(device, &imageInfo, nullptr, &g_R.target) != VK_SUCCESS)
     {
         printf("VULKAN| renderer target creation failed\n");
@@ -2403,18 +2429,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
 
     // White 1x1 dummy for unbound texture stages.
     {
-        VkImageCreateInfo imageInfo = {};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-        imageInfo.extent = { 1, 1, 1 };
-        imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = 1;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_SAMPLED_BIT;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImageCreateInfo imageInfo = ImageCreateInfo(
+            VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, { 1, 1, 1 },
+            kDummyUsage);
         VkImage dummyImage = VK_NULL_HANDLE;
         VkDeviceMemory dummyMemory = VK_NULL_HANDLE;
         if(vkCreateImage(device, &imageInfo, nullptr, &dummyImage) ==
@@ -2617,18 +2634,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
 
         // Volume dummy: identical white upload on a 1x1x1 3D image so
         // binding 3 always carries a 3D view.
-        VkImageCreateInfo volumeDummyInfo = {};
-        volumeDummyInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        volumeDummyInfo.imageType = VK_IMAGE_TYPE_3D;
-        volumeDummyInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-        volumeDummyInfo.extent = { 1, 1, 1 };
-        volumeDummyInfo.mipLevels = 1;
-        volumeDummyInfo.arrayLayers = 1;
-        volumeDummyInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        volumeDummyInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        volumeDummyInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                VK_IMAGE_USAGE_SAMPLED_BIT;
-        volumeDummyInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        const VkImageCreateInfo volumeDummyInfo = ImageCreateInfo(
+            VK_IMAGE_TYPE_3D, VK_FORMAT_B8G8R8A8_UNORM, { 1, 1, 1 },
+            kDummyUsage);
         VkImage volumeDummyImage = VK_NULL_HANDLE;
         VkDeviceMemory volumeDummyMemory = VK_NULL_HANDLE;
         if(vkCreateImage(device, &volumeDummyInfo, nullptr,
@@ -2758,11 +2766,11 @@ void RendererShutdown()
         vkDestroyQueryPool(g_R.device, profile.queries, nullptr);
     }
     profile = {};
-    for(auto& sampler : g_R.samplers)
+    for(auto& sampler : g_R.caches->samplers)
     {
         vkDestroySampler(g_R.device, sampler.second, nullptr);
     }
-    g_R.samplers.clear();
+    g_R.caches->samplers.clear();
     if(g_R.dummyView != VK_NULL_HANDLE)
     {
         vkDestroyImageView(g_R.device, g_R.dummyView, nullptr);
@@ -2868,7 +2876,7 @@ void RendererShutdown()
         vkFreeMemory(g_R.device, g_R.combinerMemory, nullptr);
         g_R.combinerMemory = VK_NULL_HANDLE;
     }
-    g_R.pipelines.Destroy(g_R.device);
+    g_R.caches->pipelines.Destroy(g_R.device);
     if(g_R.pipelineLayout != VK_NULL_HANDLE)
     {
         vkDestroyPipelineLayout(g_R.device, g_R.pipelineLayout, nullptr);
@@ -2967,13 +2975,13 @@ bool RendererValid()
     return g_R.valid;
 }
 
-void RendererSetViewport(float x, float y, float width, float height)
+void RendererSetViewport(RendererViewport viewport)
 {
     RendererLockScope rendererLock;
-    g_R.viewport[0] = x;
-    g_R.viewport[1] = y;
-    g_R.viewport[2] = width != 0.0f ? width : static_cast<float>(g_R.width);
-    g_R.viewport[3] = height != 0.0f ? height : static_cast<float>(g_R.height);
+    g_R.viewport[0] = viewport.x;
+    g_R.viewport[1] = viewport.y;
+    g_R.viewport[2] = viewport.width != 0.0f ? viewport.width : static_cast<float>(g_R.width);
+    g_R.viewport[3] = viewport.height != 0.0f ? viewport.height : static_cast<float>(g_R.height);
 }
 
 // A rectangular clear at its call position: any whole-target clear still
@@ -2981,8 +2989,8 @@ void RendererSetViewport(float x, float y, float width, float height)
 // rendering instance that keeps the current content. Rectangles are target
 // pixels with x2 and y2 exclusive, clipped to the live viewport rectangle
 // (the Clear contract) and to the target.
-static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
-                            unsigned int stencil, const int* rects,
+static bool ClearRectangles(unsigned int flags, unsigned int color,
+                            VkClearDepthStencilValue depthStencil, const int* rects,
                             unsigned int rectCount)
 {
     FlushPendingClears();
@@ -3022,8 +3030,7 @@ static bool ClearRectangles(unsigned int flags, unsigned int color, float z,
         attachments[attachmentCount].aspectMask =
             ((flags & 2u) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) |
             ((flags & 4u) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
-        attachments[attachmentCount].clearValue.depthStencil.depth = z;
-        attachments[attachmentCount].clearValue.depthStencil.stencil = stencil;
+        attachments[attachmentCount].clearValue.depthStencil = depthStencil;
         ++attachmentCount;
     }
 
@@ -3135,7 +3142,7 @@ bool RendererClear(unsigned int flags, unsigned int color, float z,
     }
     if(rectCount != 0 && rects != nullptr)
     {
-        return ClearRectangles(flags, color, z, stencil, rects, rectCount);
+        return ClearRectangles(flags, color, { .depth = z, .stencil = stencil }, rects, rectCount);
     }
 
     // PC D3DCLEAR flag subset: bit 0 = target, bit 1 = z, bit 2 = stencil.
@@ -3860,7 +3867,7 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
         // The blend constants packed 0xAARRGGBB, like a D3DCOLOR.
         const auto channel = [](float value)
         {
-            return static_cast<unsigned int>(value * 255.0f + 0.5f);
+            return static_cast<unsigned int>(std::lround(value * 255.0f));
         };
         const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24u) |
                                         (channel(g_R.blendColor[0]) << 16u) |
@@ -4042,74 +4049,92 @@ static bool TextureBytesEqual(const std::uint8_t* cached, const void* pixels, si
     return size == 0 || std::memcmp(cached, source, size) == 0;
 }
 
+// The slot has already been acquired and drained. Publish handles only after
+// the view succeeds. Failed Vulkan calls may leave their output undefined.
+static bool AllocateTextureStorage(RendererTexture& entry, VkFormat format)
+{
+    const VkImageCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .flags = entry.cube ? VkImageCreateFlags{ VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT } : 0u,
+        .imageType = entry.volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
+        .format = format,
+        .extent = { entry.width, entry.height, entry.depth },
+        .mipLevels = 1,
+        .arrayLayers = entry.layers,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_DST_BIT } | VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT },
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+
+    VkImage image{};
+    if(vkCreateImage(g_R.device, &info, nullptr, &image) != VK_SUCCESS)
+    {
+        return false;
+    }
+    VkMemoryRequirements requirements{};
+    vkGetImageMemoryRequirements(g_R.device, image, &requirements);
+    VkDeviceMemory memory{};
+    if(!AllocateDeviceMemory(&memory, requirements.size, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+    {
+        vkDestroyImage(g_R.device, image, nullptr);
+        return false;
+    }
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = image;
+    // The unused byte in X8R8G8B8 must sample as opaque.
+    viewInfo.components = TextureComponents(entry.hostFormat);
+    viewInfo.viewType = entry.cube ? VK_IMAGE_VIEW_TYPE_CUBE : entry.volume ? VK_IMAGE_VIEW_TYPE_3D
+                                                                            : VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = format;
+    viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.layerCount = entry.layers;
+    VkImageView view{};
+    if(vkBindImageMemory(g_R.device, image, memory, 0) != VK_SUCCESS ||
+       vkCreateImageView(g_R.device, &viewInfo, nullptr, &view) != VK_SUCCESS)
+    {
+        DestroyImageStorage(g_R.device, VK_NULL_HANDLE, image, memory);
+        return false;
+    }
+    entry.image = image;
+    entry.memory = memory;
+    entry.view = view;
+    return true;
+}
+
+static bool CreateTextureStorage(RendererTexture* entry, unsigned int stage, VkFormat format)
+{
+    if(!AllocateTextureStorage(*entry, format))
+    {
+        DestroyTextureEntry(entry);
+        g_R.stageTexture[stage] = nullptr;
+        return false;
+    }
+    char name[32];
+    snprintf(name, sizeof(name), "cxbx %s %p", entry->cube ? "cube" : entry->volume ? "vol"
+                                                                                    : "tex",
+             entry->key);
+    NameDebugObject(VK_OBJECT_TYPE_IMAGE, static_cast<std::uint64_t>(entry->image), name);
+    entry->lastUse = ++g_R.textureUseCounter;
+    return true;
+}
+
 static bool EnsureTextureImage(RendererTexture* entry, unsigned int stage, void* key,
-                               unsigned int paletteKey, unsigned int width, unsigned int height,
+                               unsigned int paletteKey, VkExtent2D extent,
                                unsigned int hostFormat, VkFormat format)
 {
     if(entry->image == VK_NULL_HANDLE)
     {
         entry->key = key;
         entry->paletteKey = paletteKey;
-        entry->width = width;
-        entry->height = height;
+        entry->width = extent.width;
+        entry->height = extent.height;
         entry->hostFormat = hostFormat;
 
-        const VkImageCreateInfo imageInfo{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .imageType = VK_IMAGE_TYPE_2D,
-            .format = format,
-            .extent = { width, height, 1 },
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = VK_SAMPLE_COUNT_1_BIT,
-            .tiling = VK_IMAGE_TILING_OPTIMAL,
-            .usage = VkImageUsageFlags{ VK_IMAGE_USAGE_TRANSFER_DST_BIT } |
-                     VkImageUsageFlags{ VK_IMAGE_USAGE_SAMPLED_BIT },
-            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        };
-        if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry->image) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkMemoryRequirements requirements = {};
-        vkGetImageMemoryRequirements(g_R.device, entry->image, &requirements);
-        if(!AllocateDeviceMemory(&entry->memory, requirements.size,
-                                 requirements.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-           vkBindImageMemory(g_R.device, entry->image, entry->memory, 0) !=
-               VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkImageViewCreateInfo viewInfo = {};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = entry->image;
-        // The unused byte in X8R8G8B8 must sample as opaque.
-        viewInfo.components = TextureComponents(hostFormat);
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = format;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.layerCount = 1;
-        if(vkCreateImageView(g_R.device, &viewInfo, nullptr, &entry->view) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        {
-            char name[32];
-            snprintf(name, sizeof(name), "cxbx tex %p", key);
-            NameDebugObject(VK_OBJECT_TYPE_IMAGE,
-                            static_cast<std::uint64_t>(entry->image), name);
-        }
-        entry->lastUse = ++g_R.textureUseCounter;
+        return CreateTextureStorage(entry, stage, format);
     }
 
     return true;
@@ -4136,7 +4161,7 @@ bool RendererSetBackbufferTexture(unsigned int stage, bool opaque)
     }
     if(!entry)
         entry = AcquireTextureSlot(stage, static_cast<VkDeviceSize>(g_R.width) * g_R.height * 4);
-    if(!entry || !EnsureTextureImage(entry, stage, key, 0, g_R.width, g_R.height, opaque ? 22u : 21u, VK_FORMAT_B8G8R8A8_UNORM) ||
+    if(!entry || !EnsureTextureImage(entry, stage, key, 0, { g_R.width, g_R.height }, opaque ? 22u : 21u, VK_FORMAT_B8G8R8A8_UNORM) ||
        !OpenFrame())
         return false;
 
@@ -4418,7 +4443,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
             return false;
         }
     }
-    if(!EnsureTextureImage(entry, stage, key, paletteKey, width, height, hostFormat, format))
+    if(!EnsureTextureImage(entry, stage, key, paletteKey, { width, height }, hostFormat, format))
         return false;
     if(!UploadTexture2D(entry, uploadPixels, uploadPitch, bytesPerPixel, linearIndexed ? palette : nullptr))
     {
@@ -4537,63 +4562,10 @@ bool RendererSetCubeTexture(unsigned int stage, void* key, const void* pixels,
         entry->layers = 6;
         entry->cube = true;
 
-        VkImageCreateInfo imageInfo = {};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-        imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.format = format;
-        imageInfo.extent = { size, size, 1 };
-        imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = 6;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_SAMPLED_BIT;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry->image) !=
-           VK_SUCCESS)
+        if(!CreateTextureStorage(entry, stage, format))
         {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
             return false;
         }
-        VkMemoryRequirements requirements = {};
-        vkGetImageMemoryRequirements(g_R.device, entry->image,
-                                     &requirements);
-        if(!AllocateDeviceMemory(&entry->memory, requirements.size,
-                                 requirements.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-           vkBindImageMemory(g_R.device, entry->image, entry->memory, 0) !=
-               VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkImageViewCreateInfo viewInfo = {};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = entry->image;
-        // The unused byte in X8R8G8B8 must sample as opaque.
-        viewInfo.components = TextureComponents(hostFormat);
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-        viewInfo.format = format;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.layerCount = 6;
-        if(vkCreateImageView(g_R.device, &viewInfo, nullptr, &entry->view) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        {
-            char name[32];
-            snprintf(name, sizeof(name), "cxbx cube %p", key);
-            NameDebugObject(VK_OBJECT_TYPE_IMAGE,
-                            static_cast<std::uint64_t>(entry->image), name);
-        }
-        entry->lastUse = ++g_R.textureUseCounter;
     }
 
     // Face-major upload through the texture staging ring: one layerCount=6
@@ -4695,61 +4667,10 @@ bool RendererSetVolumeTexture(unsigned int stage, void* key,
         entry->hostFormat = hostFormat;
         entry->volume = true;
 
-        VkImageCreateInfo imageInfo = {};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.imageType = VK_IMAGE_TYPE_3D;
-        imageInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-        imageInfo.extent = { width, height, depth };
-        imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = 1;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                          VK_IMAGE_USAGE_SAMPLED_BIT;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if(vkCreateImage(g_R.device, &imageInfo, nullptr, &entry->image) !=
-           VK_SUCCESS)
+        if(!CreateTextureStorage(entry, stage, VK_FORMAT_B8G8R8A8_UNORM))
         {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
             return false;
         }
-        VkMemoryRequirements requirements = {};
-        vkGetImageMemoryRequirements(g_R.device, entry->image, &requirements);
-        if(!AllocateDeviceMemory(&entry->memory, requirements.size,
-                                 requirements.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
-           vkBindImageMemory(g_R.device, entry->image, entry->memory, 0) !=
-               VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        VkImageViewCreateInfo viewInfo = {};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = entry->image;
-        // The unused byte in X8R8G8B8 must sample as opaque.
-        viewInfo.components = TextureComponents(hostFormat);
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_3D;
-        viewInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.layerCount = 1;
-        if(vkCreateImageView(g_R.device, &viewInfo, nullptr, &entry->view) !=
-           VK_SUCCESS)
-        {
-            DestroyTextureEntry(entry);
-            g_R.stageTexture[stage] = nullptr;
-            return false;
-        }
-        {
-            char name[32];
-            snprintf(name, sizeof(name), "cxbx vol %p", key);
-            NameDebugObject(VK_OBJECT_TYPE_IMAGE,
-                            static_cast<std::uint64_t>(entry->image), name);
-        }
-        entry->lastUse = ++g_R.textureUseCounter;
     }
 
     // Slice-major upload through the texture staging ring: one full-extent
@@ -5765,16 +5686,9 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
     }
     if(overlay.image == VK_NULL_HANDLE)
     {
-        VkImageCreateInfo info = {};
-        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        info.imageType = VK_IMAGE_TYPE_2D;
-        info.format = VK_FORMAT_B8G8R8A8_UNORM;
-        info.extent = { width, height, 1 };
-        info.mipLevels = 1;
-        info.arrayLayers = 1;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
-        info.tiling = VK_IMAGE_TILING_OPTIMAL;
-        info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        const VkImageCreateInfo info = ImageCreateInfo(
+            VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, { width, height, 1 },
+            kTransferUsage);
         if(vkCreateImage(g_R.device, &info, nullptr, &overlay.image) != VK_SUCCESS)
         {
             return false;
