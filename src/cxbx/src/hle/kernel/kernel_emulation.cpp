@@ -119,7 +119,8 @@ using cxbx::trace::SyncStage;
 #include "system_memory_reservation.h"
 #include "image_alias.h"
 #include "shared_runtime_state.h"
-#include "framebuffer_dump.h"
+#include "contiguous_memory.h"
+#include "memory_protection.h"
 
 extern "C" uint32 __cdecl EmuDbgPrint(const char* Format, ...)
 {
@@ -2305,22 +2306,6 @@ extern "C" VOID NTAPI EmuRtlInitUnicodeString(xboxkrnl::PUNICODE_STRING Destinat
 
 static PVOID g_pAvSavedDataAddress = NULL;
 
-struct EmuContiguousMemoryAllocation
-{
-    PVOID Address;
-    ULONG Size;
-    ULONG PhysicalAddress;
-};
-
-struct EmuIoSpaceMapping
-{
-    PVOID Address;
-    ULONG Size;
-    ULONG PhysicalAddress;
-    ULONG Protect;
-    bool OwnsAllocation;
-};
-
 struct EmuMmStatistics
 {
     ULONG Length;
@@ -2334,568 +2319,12 @@ struct EmuMmStatistics
     ULONG ImagePagesCommitted;
 };
 
-static EmuIoSpaceMapping g_EmuIoSpaceMappings[64] = {};
 static cxbx::kernel::KernelStacks g_KernelStacks;
-// Fake physical addresses for standalone fallback allocations. Keep
-// the arena ABOVE every identity-mapped guest address (XBE image, 16 MiB
-// guest low window) but below the 64 MiB Xbox RAM ceiling: a fake range that
-// overlaps real guest addresses makes the reverse map hijack them -- EvoX's
-// OHCI driver DMA-targeted its descriptor buffer at identity physical
-// 0x594F1C and the old 0x00100000-based arena redirected the device's write
-// into an unrelated allocation (and NFS Underground's GPU-idle poll of
-// "physical" 0x00100410 was the same collision from the other side).
-static ULONG g_EmuNextContiguousPhysicalAddress = 0x02000000;
-// Some native D3D clients reconstruct a CPU pointer from the low 28
-// bits of a resource. Back overflow allocations in the identity window
-// itself so bulk writes (including MMX video conversion) need no traps.
-static constexpr ULONG EmuPhysicalAliasBase = cxbx::runtime::alias::MapBase;
-static constexpr ULONG EmuAliasBegin = cxbx::runtime::alias::HostBegin;
-static constexpr ULONG EmuAliasEnd = cxbx::runtime::alias::HostEnd;
-static bool EmuIsContiguousAlias(ULONG Address)
-{
-    return cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsHost(Address);
-}
-
-// Leave the first MiB for page zero and the synthesized kernel image.
-static constexpr ULONG EmuDmaBegin = 0x00100000;
-static constexpr ULONG EmuDmaLimit = 0x01000000;
-static bool EmuIsDmaWindow(ULONG Address)
-{
-    return Address >= EmuPhysicalAliasBase + EmuDmaBegin && Address < EmuPhysicalAliasBase + EmuDmaLimit;
-}
-
-static std::mutex g_EmuContiguousAllocationMutex;
-static constexpr ULONG EmuPageSize = cxbx::kernel::page::Size;
-static const ULONG EmuXboxPhysicalMemoryBytes = 64 * 1024 * 1024;
-// Texture and palette allocations can occupy a single page each. Keep a
-// slot per possible page and index low host addresses directly for NV2A.
-static constexpr ULONG EmuContiguousPageCount = EmuXboxPhysicalMemoryBytes / EmuPageSize;
-static EmuContiguousMemoryAllocation g_EmuContiguousMemoryAllocations[EmuContiguousPageCount] = {};
-static EmuContiguousMemoryAllocation* g_EmuLowContiguousPages[EmuContiguousPageCount] = {};
-static EmuContiguousMemoryAllocation* g_EmuAliasPages[(EmuAliasEnd - EmuAliasBegin) / EmuPageSize] = {};
-static ULONG g_EmuContiguousHighWater = 0;
-static const ULONG EmuMmioPassthroughBase = 0xF0000000;
-
-static bool EmuIsValidSystemMemoryProtect(ULONG Protect)
-{
-    return cxbx::kernel::page::ValidProtection(Protect);
-}
-
-static ULONG EmuSystemMemoryPages(ULONG NumberOfBytes)
-{
-    if(NumberOfBytes == 0)
-        return 0;
-
-    return (NumberOfBytes + EmuPageSize - 1) / EmuPageSize;
-}
-
-static ULONG EmuRoundToPageSize(ULONG NumberOfBytes)
-{
-    return EmuSystemMemoryPages(NumberOfBytes) * EmuPageSize;
-}
-
-static bool EmuAddressRangeContains(PVOID BaseAddress, ULONG Size, PVOID Address)
-{
-    const ULONG_PTR Base = (ULONG_PTR)BaseAddress;
-    const ULONG_PTR End = Base + Size;
-    const ULONG_PTR Value = (ULONG_PTR)Address;
-
-    return Base != 0 && End >= Base && Value >= Base && Value < End;
-}
-
-static EmuIoSpaceMapping* EmuFindIoSpaceMapping(PVOID Address)
-{
-    for(ULONG i = 0; i < sizeof(g_EmuIoSpaceMappings) / sizeof(g_EmuIoSpaceMappings[0]); i++)
-    {
-        if(EmuAddressRangeContains(g_EmuIoSpaceMappings[i].Address, g_EmuIoSpaceMappings[i].Size, Address))
-            return &g_EmuIoSpaceMappings[i];
-    }
-
-    return NULL;
-}
-
-static bool EmuTrackIoSpaceMapping(PVOID Address, ULONG Size, ULONG PhysicalAddress, ULONG Protect, bool OwnsAllocation)
-{
-    if(Address == NULL || Size == 0)
-        return false;
-
-    for(ULONG i = 0; i < sizeof(g_EmuIoSpaceMappings) / sizeof(g_EmuIoSpaceMappings[0]); i++)
-    {
-        if(g_EmuIoSpaceMappings[i].Address != NULL)
-            continue;
-
-        g_EmuIoSpaceMappings[i].Address = Address;
-        g_EmuIoSpaceMappings[i].Size = EmuRoundToPageSize(Size);
-        g_EmuIoSpaceMappings[i].PhysicalAddress = PhysicalAddress;
-        g_EmuIoSpaceMappings[i].Protect = Protect;
-        g_EmuIoSpaceMappings[i].OwnsAllocation = OwnsAllocation;
-        return true;
-    }
-
-    printf("EmuKrnl (0x%X): MmMapIoSpace mapping table full for physical=0x%.08lX size=0x%.08lX.\n",
-           cxbx::trace::HostThreadId(), PhysicalAddress, Size);
-    return false;
-}
-
-static void EmuUntrackIoSpaceMapping(EmuIoSpaceMapping* Mapping)
-{
-    if(Mapping == NULL)
-        return;
-
-    Mapping->Address = NULL;
-    Mapping->Size = 0;
-    Mapping->PhysicalAddress = 0;
-    Mapping->Protect = 0;
-    Mapping->OwnsAllocation = false;
-}
-
-static NTSTATUS EmuProtectVirtualMemory(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect, PULONG OldProtect)
-{
-    if(BaseAddress == NULL || NumberOfBytes == 0 || !EmuIsValidSystemMemoryProtect(NewProtect))
-        return EmuStatusInvalidParameter;
-
-    EmuIoSpaceMapping* Mapping = EmuFindIoSpaceMapping(BaseAddress);
-    if(Mapping != NULL && (ULONG_PTR)Mapping->Address >= EmuMmioPassthroughBase)
-    {
-        if(OldProtect != NULL)
-            *OldProtect = Mapping->Protect;
-
-        Mapping->Protect = NewProtect;
-        return STATUS_SUCCESS;
-    }
-
-    const auto address = reinterpret_cast<ULONG>(BaseAddress);
-    if(EmuSystemArena().Owns(address))
-    {
-        std::uint32_t previous = 0;
-        if(!EmuSystemArena().Protect(address, NumberOfBytes, NewProtect, previous))
-            return STATUS_UNSUCCESSFUL;
-        if(OldProtect)
-            *OldProtect = previous;
-        return STATUS_SUCCESS;
-    }
-
-    std::uint32_t PreviousProtect{};
-    if(!cxbx::kernel::host::ProtectPages(BaseAddress, NumberOfBytes, NewProtect, &PreviousProtect))
-        return STATUS_UNSUCCESSFUL;
-
-    if(OldProtect != NULL)
-        *OldProtect = PreviousProtect;
-
-    if(Mapping != NULL)
-        Mapping->Protect = NewProtect;
-
-    return STATUS_SUCCESS;
-}
-
-static ULONG EmuQueryAddressProtect(PVOID VirtualAddress)
-{
-    EmuIoSpaceMapping* Mapping = EmuFindIoSpaceMapping(VirtualAddress);
-    if(Mapping != NULL)
-        return Mapping->Protect;
-
-    const auto address = reinterpret_cast<ULONG>(VirtualAddress);
-    if(EmuSystemArena().Owns(address))
-        return EmuSystemArena().Protection(address);
-
-    MEMORY_BASIC_INFORMATION MemoryInfo;
-    if(!cxbx::platform::QueryVirtual(VirtualAddress, MemoryInfo))
-        return 0;
-
-    return MemoryInfo.Protect;
-}
-
-static void EmuIndexContiguousPages(ULONG Base, ULONG Size, EmuContiguousMemoryAllocation* Entry)
-{
-    if(EmuIsContiguousAlias(Base) && Size <= EmuAliasEnd - Base)
-    {
-        for(ULONG Offset = 0; Offset < Size; Offset += EmuPageSize)
-        {
-            g_EmuAliasPages[(Base - EmuAliasBegin + Offset) / EmuPageSize] = Entry;
-        }
-    }
-    else if(Base < EmuXboxPhysicalMemoryBytes && Size <= EmuXboxPhysicalMemoryBytes - Base)
-    {
-        for(ULONG Offset = 0; Offset < Size; Offset += EmuPageSize)
-        {
-            g_EmuLowContiguousPages[(Base + Offset) / EmuPageSize] = Entry;
-        }
-    }
-}
-
-static void EmuTrackContiguousMemoryAllocation(PVOID Address, ULONG Size)
-{
-    if(Address == NULL)
-    {
-        return;
-    }
-
-    for(ULONG i = 0; i < EmuContiguousPageCount; ++i)
-    {
-        if(g_EmuContiguousMemoryAllocations[i].Address != NULL)
-        {
-            continue;
-        }
-
-        g_EmuContiguousMemoryAllocations[i].Address = Address;
-        g_EmuContiguousMemoryAllocations[i].Size = Size;
-        // Keep the existing fallback address sequence. For low pages, DMA
-        // and the direct alias must agree even after alignment gaps or reuse.
-        g_EmuContiguousMemoryAllocations[i].PhysicalAddress =
-            (ULONG)Address < EmuXboxPhysicalMemoryBytes ? (ULONG)Address : g_EmuNextContiguousPhysicalAddress;
-        const ULONG Host = reinterpret_cast<ULONG>(Address);
-        if(EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host))
-        {
-            g_EmuContiguousMemoryAllocations[i].PhysicalAddress = Host - EmuPhysicalAliasBase;
-        }
-        g_EmuNextContiguousPhysicalAddress += EmuRoundToPageSize(Size);
-        EmuIndexContiguousPages((ULONG)Address, Size, &g_EmuContiguousMemoryAllocations[i]);
-        if(i >= g_EmuContiguousHighWater)
-        {
-            g_EmuContiguousHighWater = i + 1;
-        }
-        if(Size >= 0x00040000)
-        {
-            printf("EmuKrnl (0x%X): large contiguous alloc size=0x%.08lX (%lu KiB) -> 0x%.08lX\n",
-                   cxbx::trace::HostThreadId(), Size, Size / 1024, Host);
-            fflush(stdout);
-            cxbx::kernel::TrackFramebuffer(Address, Size);
-        }
-        return;
-    }
-
-    printf("EmuKrnl (0x%X): contiguous allocation tracker exhausted for 0x%.08lX (%lu bytes).\n",
-           cxbx::trace::HostThreadId(), (ULONG)Address, Size);
-    fflush(stdout);
-}
-
-// Allocate contiguous "physical" memory from the low Xbox-RAM window the launcher
-// reserved in this process (below 0x04000000). Keeping these below 64 MiB makes
-// the host pointer equal the Xbox physical address in its low 28 bits -- the
-// invariant the NV2A DMA engine and nxdk pbkit assume when they program and
-// then poll pushbuffer/surface addresses. The window is not fixed at
-// 0x01000000: a title image can itself cover that address (Samurai Shodown V's
-// .data section spans past it), so the launcher reserves the largest free span
-// in the range and publishes it through shared state. Use fresh pages first,
-// then search the page index for holes before falling back to host memory.
-static cxbx::XboxRamWindow& EmuXboxRamWindow()
-{
-    static cxbx::XboxRamWindow window = []
-    {
-        std::uint32_t base = 0, bytes = 0;
-        cxbx::platform::GetSharedContiguousWindow(base, bytes);
-        return cxbx::XboxRamWindow(base, bytes);
-    }();
-    return window;
-}
-
 namespace hostPages = cxbx::kernel::host;
-
-static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
-{
-    auto& window = EmuXboxRamWindow();
-    const auto Base = window.Find(g_EmuLowContiguousPages, Size, Alignment);
-    if(!Base)
-    {
-        return nullptr;
-    }
-    void* p = reinterpret_cast<void*>(Base);
-    if(!hostPages::CommitPages(p, Size, cxbx::kernel::page::ReadWrite))
-    {
-        // Ran past the launcher's reservation (or it was never made); stop trying.
-        window.Exhaust();
-        return NULL;
-    }
-
-    if(window.Reused(Base))
-    {
-        // Free leaves pages committed for outstanding I/O. A new owner
-        // must see the same zeroed contents as a fresh commit.
-        memset(p, 0, Size);
-    }
-    window.Commit(Base, Size);
-    return p;
-}
-
-static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
-                                   ULONG Lowest = 0, ULONG Highest = 0xFFFFFFFFu)
-{
-    const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
-    // Visibility reports have only 24 offset bits. The normal Xbox RAM
-    // arena starts at 16 MiB, so use the launcher's reserved identity view.
-    if(Highest < EmuDmaLimit)
-    {
-        const ULONG Step = std::max<ULONG>(Alignment, EmuPageSize);
-        if(Size == 0 || Highest < Size - 1 || (Step & (Step - 1)) != 0)
-        {
-            return nullptr;
-        }
-        const ULONG First = std::max<ULONG>(Lowest, EmuDmaBegin);
-        const ULONG Last = (Highest - (Size - 1)) & ~(Step - 1);
-        for(ULONG Base = Last; Base >= First; Base -= Step)
-        {
-            void* Candidate = reinterpret_cast<void*>(EmuPhysicalAliasBase + Base);
-            MEMORY_BASIC_INFORMATION Memory{};
-            if(!cxbx::platform::QueryVirtual(Candidate, Memory) ||
-               Memory.State != MEM_RESERVE || Memory.RegionSize < Size ||
-               Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase))
-            {
-                continue;
-            }
-            if(hostPages::CommitPages(Candidate, Size, cxbx::kernel::page::ReadWrite))
-            {
-                EmuTrackContiguousMemoryAllocation(Candidate, Size);
-                return Candidate;
-            }
-        }
-        return nullptr;
-    }
-    void* Address = EmuAllocateContiguousLow(Size, Alignment);
-    if(Address == nullptr && cxbx::runtime::Current().profile.contiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
-       Alignment <= EmuAliasEnd - EmuAliasBegin)
-    {
-        const ULONG Step = std::max<ULONG>(Alignment, 0x10000);
-        for(ULONG Base = EmuAliasBegin; Base <= EmuAliasEnd - Size; Base += Step)
-        {
-            MEMORY_BASIC_INFORMATION Memory{};
-            void* Candidate = reinterpret_cast<void*>(Base);
-            // A shared RAM view splits the launcher's physical fence. Its
-            // trailing reservation begins immediately after the mapped view.
-            if(!cxbx::platform::QueryVirtual(Candidate, Memory) ||
-               Memory.State != MEM_RESERVE ||
-               (Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase) &&
-                Memory.AllocationBase != reinterpret_cast<void*>(EmuPhysicalAliasBase + EmuXboxRamWindow().Limit())) ||
-               Size > Memory.RegionSize - (Base - reinterpret_cast<ULONG>(Memory.BaseAddress)))
-            {
-                continue;
-            }
-            if(hostPages::CommitPages(Candidate, Size, cxbx::kernel::page::ReadWrite))
-            {
-                Address = Candidate;
-                break;
-            }
-        }
-    }
-    if(Address == NULL)
-    {
-        // Contiguous allocations remain page-aligned after the low Xbox-RAM
-        // arena is exhausted. Plain new[] only guarantees fundamental
-        // alignment on 32-bit Windows, which is insufficient for guest SSE
-        // data and the kernel's page-aligned contiguous-memory contract.
-        Address = hostPages::AllocatePages(Size, cxbx::kernel::page::ReadWrite);
-    }
-    EmuTrackContiguousMemoryAllocation(Address, Size);
-    return Address;
-}
-
-// True for blocks committed inside the shared low Xbox-RAM reservation. They
-// cannot be released individually; only fallback allocations are standalone
-// page reservations.
-static bool EmuIsLowXboxRam(PVOID Address)
-{
-    const ULONG Value = (ULONG)Address;
-    // The lower bound stays at the fixed 0x01000000 line: image memory can
-    // live between there and the reserved window (a title whose .data spans
-    // past 0x01000000), and such pointers must never reach VirtualFree.
-    return Value >= cxbx::XboxRamWindow::Begin && Value < EmuXboxRamWindow().Limit();
-}
-
-// Allocate and register contiguous memory while the caller is already in host
-// FS context. Bootstrap code uses this for kernel-owned data that the guest is
-// expected to release through MmFreeContiguousMemory.
-extern "C" PVOID EmuAllocateContiguousMemoryHost(ULONG NumberOfBytes, ULONG Alignment)
-{
-    const ULONG AllocationSize = EmuRoundToPageSize(NumberOfBytes);
-    if(AllocationSize == 0)
-    {
-        return NULL;
-    }
-
-    return EmuAllocateContiguous(AllocationSize, Alignment);
-}
-
-static PVOID EmuResolveContiguousMemoryAllocation(PVOID Address)
-{
-    const ULONG Value = (ULONG)Address;
-
-    for(ULONG i = 0; i < g_EmuContiguousHighWater;
-        i++)
-    {
-        if((ULONG)g_EmuContiguousMemoryAllocations[i].Address == Value)
-        {
-            return Address;
-        }
-    }
-
-    const ULONG AliasClass = Value & 0xF0000000;
-    if(AliasClass != 0x80000000 && AliasClass != 0xF0000000)
-    {
-        return NULL;
-    }
-
-    const ULONG AliasOffset = Value & 0x0FFFFFFFu;
-    for(ULONG i = 0; i < g_EmuContiguousHighWater;
-        i++)
-    {
-        EmuContiguousMemoryAllocation* Allocation =
-            &g_EmuContiguousMemoryAllocations[i];
-        if((ULONG)Allocation->Address == AliasOffset ||
-           (AliasClass == 0x80000000 &&
-            Allocation->PhysicalAddress == AliasOffset))
-        {
-            return Allocation->Address;
-        }
-    }
-
-    return NULL;
-}
-
-static void EmuUntrackContiguousMemoryAllocation(PVOID Address)
-{
-    if(Address == NULL)
-    {
-        return;
-    }
-
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        if(g_EmuContiguousMemoryAllocations[i].Address != Address)
-        {
-            continue;
-        }
-
-        if(g_EmuContiguousMemoryAllocations[i].Size == cxbx::kernel::FramebufferBytes)
-            cxbx::kernel::RetireFramebuffer(Address);
-        EmuIndexContiguousPages((ULONG)Address, g_EmuContiguousMemoryAllocations[i].Size, nullptr);
-        g_EmuContiguousMemoryAllocations[i].Address = NULL;
-        g_EmuContiguousMemoryAllocations[i].Size = 0;
-        g_EmuContiguousMemoryAllocations[i].PhysicalAddress = 0;
-        return;
-    }
-}
-
-static ULONG EmuQueryContiguousMemoryPhysicalAddress(PVOID Address)
-{
-    const ULONG Value = (ULONG)Address;
-
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
-        const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
-
-        if(Base != 0 && Value >= Base && Value < Base + Size)
-        {
-            return g_EmuContiguousMemoryAllocations[i].PhysicalAddress + (Value - Base);
-        }
-    }
-
-    return 0;
-}
-
-static ULONG EmuQueryContiguousMemoryAllocationSize(PVOID Address)
-{
-    const ULONG Value = (ULONG)Address;
-
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
-        const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
-
-        if(Base != 0 && Value >= Base && Value < Base + Size)
-        {
-            return Size - (Value - Base);
-        }
-    }
-
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
-// Bridges for the NV2A model (emulation_runtime.cpp). In this HLE emulator the guest programs
-// the NV2A with raw host pointers into MmAllocateContiguousMemory blocks (the
-// pushbuffer PUT, texture offsets), so the NV2A pusher/texture code reads guest
-// data straight from host memory. These let it find the enclosing block base
-// (a pushbuffer's start, given its end) and reverse a fake "physical" address
-// back to its host pointer, for titles that go through MmGetPhysicalAddress.
-// ---------------------------------------------------------------------------
-extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize)
-{
-    if(HostAddress < EmuXboxPhysicalMemoryBytes || EmuIsContiguousAlias(HostAddress))
-    {
-        const auto* Entry = HostAddress < EmuXboxPhysicalMemoryBytes
-                                ? g_EmuLowContiguousPages[HostAddress / EmuPageSize]
-                                : g_EmuAliasPages[(HostAddress - EmuAliasBegin) / EmuPageSize];
-        if(Entry == nullptr)
-        {
-            return 0;
-        }
-        if(BlockSize != nullptr)
-        {
-            *BlockSize = Entry->Size;
-        }
-        return (ULONG)Entry->Address;
-    }
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
-        const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
-
-        if(Base != 0 && HostAddress >= Base && HostAddress < Base + Size)
-        {
-            if(BlockSize != NULL)
-            {
-                *BlockSize = Size;
-            }
-            return Base;
-        }
-    }
-
-    return 0;
-}
-
-extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress)
-{
-    if(cxbx::runtime::Current().profile.contiguousAlias && cxbx::runtime::alias::ContainsPhysical(PhysicalAddress))
-    {
-        const ULONG Host = PhysicalAddress + EmuPhysicalAliasBase;
-        return EmuContiguousBlockBase(Host, nullptr) != 0 ? Host : 0;
-    }
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        const ULONG Base = (ULONG)g_EmuContiguousMemoryAllocations[i].Address;
-        const ULONG Phys = g_EmuContiguousMemoryAllocations[i].PhysicalAddress;
-        const ULONG Size = g_EmuContiguousMemoryAllocations[i].Size;
-
-        // Resource headers carry the NV2A's 64 MiB physical alias, while the
-        // allocation tracker is monotonic so it can describe allocations made
-        // after the first aperture. Compare in the Xbox physical address space
-        // rather than treating the alias as a host virtual address.
-        std::size_t Offset = 0;
-        if(Base != 0 && !EmuIsContiguousAlias(Base) &&
-           cxbx::XboxPhysicalSpanOffset(PhysicalAddress, Phys, Size, 1, Offset))
-        {
-            return Base + static_cast<ULONG>(Offset);
-        }
-    }
-
-    return 0;
-}
 
 extern "C" ULONG EmuSystemHostFromPhysical(ULONG PhysicalAddress, ULONG Size)
 {
     return EmuSystemArena().FromPhysical(PhysicalAddress, Size);
-}
-
-static ULONG EmuCommittedContiguousMemoryBytes()
-{
-    ULONG Total = 0;
-
-    for(ULONG i = 0; i < g_EmuContiguousHighWater; i++)
-    {
-        Total += g_EmuContiguousMemoryAllocations[i].Size;
-    }
-
-    return Total;
 }
 
 static void NTAPI EmuObjectTypeProcedure()
@@ -7105,7 +6534,7 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
         if(pRet && (ProtectionType & PAGE_NOCACHE) && cxbx::usb::HidEnabled())
         {
             const auto base = reinterpret_cast<ULONG>(pRet);
-            if(EmuXboxRamWindow().Shared(base))
+            if(EmuSharedXboxRam(base))
             {
                 pRet = reinterpret_cast<PVOID>(base | 0x80000000u);
             }
@@ -7249,18 +6678,7 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
     }
 #endif
 
-    PVOID AllocationAddress;
-    ULONG AllocationSize;
-    bool IsAlias;
-    {
-        const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
-        AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
-        const ULONG Host = reinterpret_cast<ULONG>(AllocationAddress);
-        IsAlias = EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host);
-        AllocationSize = AllocationAddress ? EmuQueryContiguousMemoryAllocationSize(AllocationAddress) : 0;
-        EmuUntrackContiguousMemoryAllocation(AllocationAddress);
-    }
-    if(AllocationAddress == NULL)
+    if(!EmuFreeContiguous(BaseAddress))
     {
         static ULONG UnknownFreeLogCount = 0;
         if(UnknownFreeLogCount < 8)
@@ -7279,46 +6697,6 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
         }
         EmuSwapFS(); // Xbox FS
         return;
-    }
-
-    if(AllocationAddress != BaseAddress)
-    {
-        printf("EmuKrnl (0x%X): MmFreeContiguousMemory resolved alias 0x%.08lX to 0x%.08lX.\n",
-               cxbx::trace::HostThreadId(), (ULONG)BaseAddress, (ULONG)AllocationAddress);
-        fflush(stdout);
-    }
-
-    if(IsAlias)
-    {
-        if(!hostPages::DecommitPages(AllocationAddress, AllocationSize))
-        {
-            printf("EmuKrnl: failed to decommit alias %p (error=%lu).\n", AllocationAddress, GetLastError());
-        }
-    }
-    else if(EmuIsLowXboxRam(AllocationAddress))
-    {
-        // Deliberately keep the pages committed. Two reasons:
-        // - VirtualFree(Base, 0, MEM_DECOMMIT) decommits from Base to the END
-        //   of the reservation (the whole low window is ONE reservation), so
-        //   it silently destroyed every live allocation above the freed one.
-        // - Titles free blocks that still have fire-and-forget async reads
-        //   outstanding (Turok Evolution's video teardown); the kernel's
-        //   canceled-IO completion then writes the IOSB into this memory, and
-        //   a decommitted page turns that into an access violation raised at
-        //   the title's next syscall.
-        // The window is a fixed 48 MiB arena; leaving freed pages committed
-        // costs at most that.
-    }
-    else
-    {
-        if(!hostPages::ReleasePages(AllocationAddress, AllocationSize))
-        {
-            printf("EmuKrnl (0x%X): MmFreeContiguousMemory failed to release "
-                   "fallback allocation 0x%.08lX (error=%lu).\n",
-                   cxbx::trace::HostThreadId(), (ULONG)AllocationAddress,
-                   GetLastError());
-            fflush(stdout);
-        }
     }
 
     EmuSwapFS(); // Xbox FS
@@ -7514,32 +6892,8 @@ extern "C" PVOID NTAPI EmuMmMapIoSpace(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    PVOID Result = NULL;
     bool OwnsAllocation = false;
-
-    if(NumberOfBytes != 0 && EmuIsValidSystemMemoryProtect(Protect))
-    {
-        ULONG HostAddress = EmuContiguousHostFromPhysical(PhysicalAddress);
-        if(HostAddress != 0)
-        {
-            Result = (PVOID)(::ULONG_PTR)HostAddress;
-        }
-        else if(PhysicalAddress >= EmuMmioPassthroughBase)
-        {
-            Result = (PVOID)(::ULONG_PTR)PhysicalAddress;
-        }
-        else
-        {
-            Result = hostPages::AllocatePages(EmuRoundToPageSize(NumberOfBytes), Protect);
-            OwnsAllocation = Result != NULL;
-        }
-
-        if(!EmuTrackIoSpaceMapping(Result, NumberOfBytes, PhysicalAddress, Protect, OwnsAllocation) && OwnsAllocation)
-        {
-            hostPages::ReleasePages(Result, EmuRoundToPageSize(NumberOfBytes));
-            Result = nullptr;
-        }
-    }
+    PVOID Result = EmuMapIoSpace(PhysicalAddress, NumberOfBytes, Protect, OwnsAllocation);
 
     printf("EmuKrnl (0x%X): MmMapIoSpace physical=0x%.08lX bytes=0x%.08lX protect=0x%.08lX result=%p owns=%lu.\n",
            cxbx::trace::HostThreadId(), (ULONG)PhysicalAddress, NumberOfBytes, Protect, Result, (ULONG)OwnsAllocation);
@@ -7705,16 +7059,7 @@ extern "C" VOID NTAPI EmuMmUnmapIoSpace(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    EmuIoSpaceMapping* Mapping = EmuFindIoSpaceMapping(BaseAddress);
-    bool Freed = false;
-
-    if(Mapping != NULL)
-    {
-        if(Mapping->OwnsAllocation && Mapping->Address != NULL)
-            Freed = hostPages::ReleasePages(Mapping->Address, Mapping->Size);
-
-        EmuUntrackIoSpaceMapping(Mapping);
-    }
+    const bool Freed = EmuUnmapIoSpace(BaseAddress);
 
     printf("EmuKrnl (0x%X): MmUnmapIoSpace base=%p bytes=0x%.08lX freed=%lu.\n",
            cxbx::trace::HostThreadId(), BaseAddress, NumberOfBytes, (ULONG)Freed);
@@ -9171,16 +8516,8 @@ extern "C" NTSTATUS NTAPI EmuNtQueryVirtualMemory(
     {
         ZeroMemory(Buffer, sizeof(*Buffer));
 
-        EmuIoSpaceMapping* Mapping = EmuFindIoSpaceMapping(BaseAddress);
-        if(Mapping != NULL)
+        if(EmuQueryIoSpace(BaseAddress, *Buffer))
         {
-            Buffer->BaseAddress = Mapping->Address;
-            Buffer->AllocationBase = Mapping->Address;
-            Buffer->AllocationProtect = Mapping->Protect;
-            Buffer->RegionSize = Mapping->Size;
-            Buffer->State = MEM_COMMIT;
-            Buffer->Protect = Mapping->Protect;
-            Buffer->Type = MEM_PRIVATE;
             ret = STATUS_SUCCESS;
         }
         else if(cxbx::platform::QueryVirtual(BaseAddress, *Buffer))
