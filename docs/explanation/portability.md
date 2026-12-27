@@ -5,8 +5,8 @@
 The current priority is to replace Windows-specific host services with
 standard C++20 and cross-platform libraries. Keep OS calls at the boundary
 where the host owns a device, process or native handle. Windows x86 provides
-the reference for guest-visible behavior. The optional Linux runner exercises
-a limited set of these services from translated x86 code.
+the reference for guest-visible behavior. The translated runner exercises a
+subset of these services on both 64-bit Windows and Linux.
 
 ## What builds today
 
@@ -27,10 +27,10 @@ ranges, page-backed buffers, pitched copies and reservation diagnostics.
 | [Dispatcher](../../src/cxbx/src/hle/kernel/guest_dispatcher.h) | Coordinate recursive locks, event and timer reset rules, semaphore counts, deadlines, cancellation and atomic wait sets. | Supply guest dispatcher headers, service I/O completion callbacks and pace native display waits. |
 | [Synchronization handles](../../src/cxbx/src/hle/kernel/guest_handle_table.h) | Allocate 32-bit guest IDs, share ownership across aliases, retain private references and transfer or close handles. | Pin native resources during waits. |
 | [Named objects](../../src/cxbx/src/hle/kernel/guest_sync.h) | Check semaphore limits and wait arguments. Resolve case-insensitive names, collisions and open-if aliases. | [Windows](../../src/cxbx/src/platform/win32/native_sync.cpp) uses unnamed kernel objects for guest events, semaphores and mutants. Native waits support atomic signal-and-wait, abandoned mutexes and alertable callbacks. |
-| [File transfers](../../src/cxbx/src/hle/kernel/guest_file_transfer.h) | Interpret trailing separators, synchronous options, completion event flags and 4 KiB scatter/gather segments. | [Windows](../../src/cxbx/src/platform/win32/native_file.cpp) submits native file requests and waits on private events for directory and segmented I/O. Linux uses host streams. |
-| [I/O completion](../../src/cxbx/src/hle/kernel/guest_completion.h) | Publish the status block, signal the event and queue the callback in order. Pass the transfer count for warnings and discard it for errors. | Windows retains native file submission and alertable APC delivery. Linux schedules guest callbacks on the issuing thread. |
-| [RTL strings and locks](../../src/cxbx/src/hle/kernel/guest_rtl.h) | Track counted byte lengths, widen single bytes, replace unrepresentable UTF-16 units with `?` and maintain recursive lock counts. | Each runtime allocates strings from its guest pool. Windows uses recursive mutexes. Linux schedules ownership between guest threads. |
-| [Guest virtual ranges](../../src/cxbx/src/hle/kernel/guest_virtual_range.h) | Compute page-aligned results for partial ranges within a 32-bit address space. | The [Windows adapter](../../src/cxbx/src/platform/win32/native_memory.cpp) preserves NT address selection, status codes and heap creation flags. Linux keeps allocations in the translated guest address space. |
+| [File transfers](../../src/cxbx/src/hle/kernel/guest_file_transfer.h) | Interpret trailing separators, synchronous options, completion event flags and 4 KiB scatter/gather segments. | [Windows](../../src/cxbx/src/platform/win32/native_file.cpp) submits native file requests and waits on private events for directory and segmented I/O. Translated guests use C++ streams on both hosts. |
+| [I/O completion](../../src/cxbx/src/hle/kernel/guest_completion.h) | Publish the status block, signal the event and queue the callback in order. Pass the transfer count for warnings and discard it for errors. | The native runtime retains Windows file submission and alertable APC delivery. The translated runner schedules callbacks on the issuing thread. |
+| [RTL strings and locks](../../src/cxbx/src/hle/kernel/guest_rtl.h) | Track counted byte lengths, widen single bytes, replace unrepresentable UTF-16 units with `?` and maintain recursive lock counts. | Each runtime allocates strings from its guest pool. The native runtime uses recursive mutexes. The translated runner schedules ownership between guest threads. |
+| [Guest virtual ranges](../../src/cxbx/src/hle/kernel/guest_virtual_range.h) | Compute page-aligned results for partial ranges within a 32-bit address space. | The [Windows adapter](../../src/cxbx/src/platform/win32/native_memory.cpp) preserves NT address selection, status codes and heap creation flags. The translated runner keeps allocations in the translated guest address space. |
 | [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Query native mappings with `VirtualQuery` on Windows and `/proc/self/maps` on Linux. Keep translated guest addresses in the guest page table. |
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
@@ -126,9 +126,9 @@ all operands before single, multiple or atomic signal-and-wait calls. It
 releases the table lock before invoking the native wait. File completion and
 audio notifications resolve the same IDs.
 
-Windows uses a separate publication table for files, threads and NT timers.
+Native Windows x86 uses a separate publication table for files, threads and NT timers.
 It supplies native duplicates, alertable waits, abandonment and completion
-delivery. The Linux runner uses guest IDs and a cooperative scheduler.
+delivery. The translated runner uses guest IDs and a cooperative scheduler.
 Single, multiple and atomic signal-and-wait calls can retain objects across
 handle closure. Names hold weak references, so closing the last handle and
 dropping the last object reference releases the name.
@@ -172,9 +172,10 @@ rejects unsupported cache and write-copy requests. The live
 concurrent allocation and teardown. The Windows `memory` guest probe also
 checks the launcher handoff, memory statistics and kernel exports.
 
-The translated Linux runner maps the XBE, virtual allocations, kernel stacks,
-contiguous RAM aliases and device registers inside Unicorn. These mappings
-belong to one boot and are independent of the native Windows address space.
+The [translated memory manager](../../src/cxbx/src/portable/guest_memory.cpp)
+maps the XBE, virtual allocations, kernel stacks, contiguous RAM aliases and
+device registers inside Unicorn. Each boot gets fresh mappings. Neither host
+has to reserve Xbox addresses at matching locations in its own address space.
 
 ## Executable images and native faults
 
@@ -219,7 +220,7 @@ segment selectors and debug registers.
 The first-chance handler checks watchpoints and breakpoints before normal
 instruction handling. Both it and the entry filter try privileged operations,
 port I/O, physical memory and MMIO in that order. Descriptor handling and
-single-step rearming apply only to first-chance faults. The Linux runner
+single-step rearming apply only to first-chance faults. The translated runner
 uses the same 80-byte guest exception record and handles traps through
 Unicorn.
 
@@ -256,10 +257,10 @@ The [gamepad interface](../../src/cxbx/src/platform/gamepad_backend.h)
 receives serialized requests for discovery, polling and rumble. The SDL3
 adapter keeps existing port assignments when another controller disconnects
 and leaves a configured keyboard port free. Both hosts test insertion, stick
-direction, triggers, rumble and removal with a virtual controller. Linux
+direction, triggers, rumble and removal with a virtual controller. Translated
 builds without SDL3 keep the report and keyboard paths.
 
-Windows keeps XInput as the default. To use the shared SDL3 gamepad backend,
+Native Windows x86 keeps XInput as the default. To use the shared SDL3 gamepad backend,
 install a **32-bit static SDL3 SDK** with its CMake package files. Use the
 installation prefix containing `include` and `lib`. For example, in PowerShell
 with SDL3 installed in `D:\sdk\SDL3-x86`, run
@@ -276,9 +277,9 @@ retains its legacy port-one fallback when host polling finds no pad.
 
 A [steady clock](../../include/cxbx/include/core/display_clock.h) supplies
 both vertical blank deadlines and field counts. Late callbacks skip elapsed
-fields. Windows still handles guest TLS transitions, the display ISR and the
-window message pump. The Linux presentation tests use a recording backend.
-For a guest-provided framebuffer the Linux runner can also present a streaming
+fields. The native runtime handles guest TLS transitions, the display ISR and the
+Windows message pump. The Linux presentation tests use a recording backend.
+For a guest-provided framebuffer the translated runner can also present a streaming
 texture through SDL3. The host can select SDL's Vulkan renderer.
 
 ## Runtime settings and clocks
@@ -293,7 +294,7 @@ The [profile clock](../../include/cxbx/include/core/profile_clock.h) supplies
 monotonic nanoseconds for host measurements, wrapping millisecond counters
 for input sequences and the 733,333,333 Hz XAPI performance counter.
 Diagnostic messages use the same host thread ID as the trace recorder.
-Windows keeps native thread IDs for ownership, suspension and APC delivery.
+The native runtime uses Windows thread IDs for ownership, suspension and APC delivery.
 
 [Kernel timing](../../src/cxbx/src/hle/kernel/guest_clock.h) uses a session
 steady clock for elapsed time, the 3,375,000 Hz counter and the millisecond
@@ -301,7 +302,7 @@ tick count. Absolute timestamps count 100 ns units since 1601. Both runners
 use the same queue for Xbox kernel timers. Arming a timer replaces its
 deadline, callback and period together. Expiry signals waiters even when
 there is no callback. A periodic timer rearms before its callback runs, so
-the callback can cancel the next tick. The Windows worker sleeps until the
+the callback can cancel the next tick. The native worker sleeps until the
 next deadline or maintenance tick and wakes on rearm. The translated runner
 checks timers between CPU slices. Windows NT timer handles still use the
 [native adapter](../../src/cxbx/src/platform/win32/native_timer.cpp) for
@@ -319,15 +320,21 @@ The timer and DPC queues also release their locks before calling guest code.
 The [socket adapter](../../src/cxbx/src/platform/host_sockets.cpp) maps IPv4
 socket creation, binding, listening, nonblocking mode and available-byte
 queries to Winsock or POSIX. The Windows XOnline hooks use it. Both hosts
-test TCP and UDP on loopback. Linux guest imports do not yet reach XOnline.
+test TCP and UDP on loopback. Translated guest imports do not yet reach XOnline.
 
-## Experimental Linux guest execution
+## Translated guest execution
 
-[Build the runner](../../README.md#experimental-linux-xbe-runner) with
-`-Dportable_guest=enabled`. The default Linux build has no Unicorn dependency.
+[Build the runner](../../README.md#translated-xbe-runner) with
+`-Dportable_guest=enabled`. The default builds have no Unicorn dependency.
+On Windows this option selects a separate x64 executable. It skips the
+native x86 runtime, PE launcher, DirectX SDK and Xbox SDK build steps.
+Use pkg-config or point `-Dunicorn_root` at a directory containing
+`include/unicorn` and `lib`. Relative paths start at the project root.
+The native Windows build remains the reference for title compatibility.
+
 The [image loader](../../src/cxbx/src/portable/guest_image.cpp) uses the
 same packed headers as the Windows converter. Xbox addresses and UTF-16
-code units keep their original widths on 64-bit Linux. The loader copies
+code units keep their original widths on both hosts. The loader copies
 the headers and sections, zero-fills virtual tails and resolves retail or
 debug entry and import addresses.
 
@@ -380,16 +387,16 @@ for instrumentation and 640 by 480 color clears. The 4627 subset covers
 MakeSpace only. Unmatched routines continue executing guest code.
 
 The [shared OHCI controller](../../src/cxbx/src/hle/runtime/usb_ohci.cpp)
-uses native pinned buffers on Windows and translated memory on Linux. It
-resets before a new Linux run. The [AC97 model](../../include/cxbx/include/core/ac97.h)
-advances descriptors every five milliseconds. The Linux output adapter
+uses pinned buffers in the native runtime and guest memory in the translated
+runner. It resets before each translated run. The [AC97 model](../../include/cxbx/include/core/ac97.h)
+advances descriptors every five milliseconds. The translated output adapter
 reads guest PCM descriptors and submits signed little-endian 16-bit stereo
 at 48 kHz to SDL3 or a raw capture file.
 
 An asynchronous file handle with an event or APC can return
-`STATUS_PENDING`. A C++ worker transfers host bytes. The emulation thread
+`STATUS_PENDING`. A [C++ worker](../../src/cxbx/src/portable/guest_io.cpp) transfers host bytes. The emulation thread
 copies the result to guest memory, updates the status block and signals the
-event. An alertable wait delivers the APC on the issuing thread. One host
+event. An alertable wait delivers the APC on the issuing guest thread. One host
 transfer may be outstanding per session. A later file call drains it before
 accessing the file table. Requests without an event or APC run synchronously.
 
@@ -423,8 +430,8 @@ the DbgPrint mirror and compares the normalized result with the Windows
 text golden. Use `--jobs 4` to run four isolated processes concurrently.
 The command reports a missing baseline separately. For a probe with one
 image golden it also captures the scanout and applies the same channel and
-pixel tolerances as the Windows runner. Multiple frame captures and audio
-goldens still require the Windows runner.
+pixel tolerances as the native Windows runner. Multiple frame captures and audio
+goldens still require the native Windows runner.
 
 The optional `--overlay` flag directs title-drive writes into the `D`
 subdirectory of `--data`. Reads prefer the copy. A deleted copy can expose
@@ -432,7 +439,7 @@ the original again. Use an empty, separate directory for each independent run.
 Set `CXBX_PORTABLE_TRACE=1` to log kernel calls and GPU activity on standard error.
 
 The XDK smoke probe reaches startup, file write, readback and shutdown on
-Linux. General game startup remains Windows-only. Remaining kernel work
+both hosts. General game startup requires native Windows x86. Remaining work
 includes file object references, I/O request packets, cancellation, collided
 exception unwinds, additional file controls and XOnline services.
 Other gaps include non-kernel imports, broader XDK library coverage, full APU voices
@@ -444,11 +451,11 @@ operations and the native Vulkan drawing path.
 
 | Work | Implementation and ownership | Completion check |
 | --- | --- | --- |
-| Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. Guest execution is opt-in on Linux. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
+| Shared libraries and tests (implemented) | Meson selects portable production targets before loading Windows dependencies. Translated execution is opt-in on Linux and Windows x64. | Build on Linux and Windows, exercise ID reuse and split mappings, then run Windows guest conformance. |
 | Synchronization and handles (shared core implemented) | Use the shared Ke dispatcher and guest synchronization IDs. Retain the Windows adapter for native objects and I/O delivery. | Run contention, timeout, cancellation and last-handle tests on both hosts. Compare the kernel threading, object concurrency and process statistics probes on Windows. |
 | Guest address space (system memory and kernel stacks implemented) | Use per-session reservations with explicit ownership. Extend the mapping model to NT allocations, the XBE image and hardware ranges as headless execution needs them. | Run live mapping tests on both hosts and the memory probe on Windows. |
-| Host services (in progress) | The shared code handles software audio, launch files, launcher preferences, guest drive layout, controller translation and presentation timing. Device settings use a portable file. Linux supports guest file transfers, completion callbacks and optional SDL3 display and audio output. Windows retains native NT and process adapters. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
-| Headless guest execution (probe support) | Expand device requests, exception unwinding and title startup beyond the XDK smoke probe. Keep Windows PE launch separate. | Compare the same XBE trace on both systems and repeat in one Linux process. Add a guest test for each new export. |
+| Host services (in progress) | The shared code handles software audio, launch files, launcher preferences, guest drive layout, controller translation and presentation timing. Device settings use a portable file. The translated runner supports guest file transfers, completion callbacks and optional SDL3 display and audio output. Windows x86 retains native NT and process adapters. | Run production host tests on both systems. Compare Windows guest results, including captured audio and repeated start and stop. |
+| Headless guest execution (probe support) | Expand device requests, exception unwinding and title startup beyond the XDK smoke probe. Keep Windows PE launch separate. | Compare the same XBE trace on both systems and repeat in one process on each host. Add a guest test for each new export. |
 | Title integration | Connect the portable host services to guest execution. Start with headless output and deterministic input. Keep launcher UI work independent. | Compare probe goldens, frame captures, audio levels and repeated start/stop behavior. Then measure sustained title runs and resource counts on each host. |
 
 ## Acceptance and rollback

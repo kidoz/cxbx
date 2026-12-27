@@ -156,8 +156,8 @@ lifetimes, device requests, exception reporting, guest storage, launcher
 preferences, controller input, USB reports, loopback sockets, AC97 DMA,
 PCI, NV2A state, shader translation and presentation. Use a host with
 4 KiB pages, C and C++20 compilers, Meson 1.11 or newer, and Ninja.
-The full emulator runs on Windows x86. Linux also has an experimental
-runner for small Xbox kernel probes.
+The full emulator runs on Windows x86. Linux and 64-bit Windows can also
+run small Xbox probes with the experimental translated runner.
 See the [cross-platform porting plan](docs/explanation/portability.md).
 
 ```sh
@@ -170,12 +170,35 @@ tries to build [SDL 3.4.22](subprojects/sdl3.wrap) from source using CMake.
 Pass `--force-fallback-for=sdl3` to use the wrap even with SDL3 installed.
 Use `-Dsdl_input=enabled` to require SDL3 and run the virtual gamepad tests,
 or `-Dsdl_input=disabled` to skip SDL3 and its download.
-The Windows emulator continues to use XInput.
+The native Windows emulator continues to use XInput.
 
-### Experimental Linux XBE runner
+### Translated XBE runner
 
-Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
-On x86-64 Linux, GNU binutils and Python 3 build and run the included
+Use a separate x86-64 build with Unicorn 2.1.4 or newer. This runner executes
+32-bit Xbox code on Windows and Linux without the native launcher or `Cxbx.dll`.
+It targets probes and does not yet support general game startup.
+
+**Windows x64** requires Clang, Meson 1.11 or newer, Ninja and Python 3.
+Put `clang` and `ld.lld` on PATH to assemble the fixtures. The Windows x64
+Unicorn wheel includes the C headers and library. From PowerShell in the
+repository root, use a 64-bit Python environment and run
+
+```powershell
+$env:CC = 'clang'
+$env:CXX = 'clang++'
+uv pip install --target build-guest-sdk --only-binary=:all: --no-deps unicorn==2.1.4
+meson setup build-win64-guest -Dportable_guest=enabled -Dunicorn_root=build-guest-sdk/unicorn
+meson compile -C build-win64-guest
+meson test -C build-win64-guest --print-errorlogs
+.\build-win64-guest\src\cxbx\cxbx-portable.exe .\build-win64-guest\tests\portable\storage.xbe --data build-win64-guest\title-data --capture build-win64-guest\frame.bmp --repeat
+```
+
+The Windows runner defaults to headless operation. To enable SDL3, add
+`-Dsdl_input=enabled -Dcmake_prefix_path=D:/sdk/SDL3-x64` to setup, using
+the installation prefix of a 64-bit static SDL3 SDK with CMake package files.
+
+**Linux x86-64** uses Unicorn from pkg-config by default. GNU binutils and
+Python 3 build and run the same
 [self-checking XBEs](tests/portable). They cover storage, NV2A drawing, scanout, thread
 startup, TLS, exceptions, clocks, memory mappings, device transfers,
 interrupt handlers, timers, asynchronous file completion, page protection
@@ -193,7 +216,7 @@ flag runs the guest twice in one process. With SDL3 available, `--window`
 displays the guest framebuffer and `--audio` plays AC97 PCM output. Set
 `SDL_RENDER_DRIVER=vulkan` to request Vulkan presentation. Headless frame
 and raw stereo capture work without SDL3. To exercise the controller and
-audio paths with known input, run
+audio paths with known input on Linux, run
 
 ```sh
 CXBX_USB_CONNECT=1 CXBX_INPUT_STATE=0x34,42 \
@@ -223,7 +246,7 @@ It uses `--overlay` to redirect guest drive D writes into a temporary
 directory and verifies that the trace matches the debug output.
 
 Use trusted probes and a dedicated data directory. The
-[runner limits](docs/explanation/portability.md#experimental-linux-guest-execution)
+[runner limits](docs/explanation/portability.md#translated-guest-execution)
 exclude general game startup.
 
 ## Conformance Suite
