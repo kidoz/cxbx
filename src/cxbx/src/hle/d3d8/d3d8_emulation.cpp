@@ -43,6 +43,7 @@ namespace xboxkrnl
 };
 
 #include "emulation_runtime.h"
+#include "win32/native_call.h"
 #include "../runtime/runtime_options.h"
 #include "core/vertex_shader_translator.h"
 #include "vsh_decoder.h"
@@ -56,6 +57,9 @@ namespace xboxkrnl
 #include "shared_video_config.h"
 #include "core/detached_thread.h"
 #include "core/display_clock.h"
+#include "core/framebuffer_bitmap.h"
+#include "guest_memory_range.h"
+#include "host_pages.h"
 #include "host_backend.h"
 #include "vertical_blank.h"
 #include "device_request.h"
@@ -68,6 +72,8 @@ namespace xboxkrnl
 #include "core/d3d_pixel_shader.h"
 #include "core/d3d_pixel_shader_translate.h"
 #include "core/d3d_present.h"
+#include "core/profile_clock.h"
+#include "core/d3d_diagnostics.h"
 #include "core/d3d_texture.h"
 #include "core/trace.h"
 #include "core/yuy2_converter.h"
@@ -93,7 +99,6 @@ namespace XTL
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
-#include "core/framebuffer_bitmap.h"
 #include <execution>
 #include <limits>
 #include <mutex>
@@ -175,27 +180,12 @@ static XTL::D3DCAPS8 g_D3DCaps;         // Direct3D8 Caps
 static HBRUSH g_hBgBrush = NULL;        // Background Brush
 static std::atomic_bool g_bRenderWindowActive{ false };
 static XBVideo g_XBVideo;
-static DWORD g_D3DDebugMarker = 0;
+static cxbx::d3d::PerformanceState g_D3DPerformance;
 static uint08* g_pD3DPerfStatistics = NULL;
 static volatile DWORD* g_pD3DSingleStepPusher = NULL;
 static bool g_bD3DDebugGlobalsScanned = false;
 
-struct EmuD3DPushBufferInfo
-{
-    DWORD PushBufferSize;
-    DWORD PushSegmentSize;
-    DWORD PushSegmentCount;
-    DWORD* pPushBase;
-    DWORD* pPushLimit;
-    ULONGLONG PushBufferBytesWritten;
-};
-
-static_assert(sizeof(EmuD3DPushBufferInfo) == 32,
-              "D3DPUSHBUFFERINFO must retain the Xbox ABI layout");
-
 static std::array<DWORD, 16> g_D3DPerfPushBuffer = {};
-static ULONGLONG g_D3DPerfPushBufferBytesWritten = 0;
-static INT g_D3DPerfEventDepth = 0;
 
 // Last D3D wrapper entered -- a lightweight (single store) entry trace so the
 // vectored-exception dump can name the HLE wrapper that was on the call path
@@ -276,11 +266,10 @@ static void EmuD3DTraceEntry(const char* Name)
 }
 
 // Frame profile (CXBX_FRAME_PROFILE=1): coarse per-frame host-cost split for
-// the push-buffer path, printed every 128 Swaps. POD-only timing helpers so
-// the call sites stay legal inside __try bodies.
+// the push-buffer path, printed every 128 Swaps.
 struct EmuDrawCosts
 {
-    LONGLONG draws, deferred, clip, range, stage, expand;
+    cxbx::ProfileTime draws, deferred, clip, range, stage, expand;
     unsigned byteBinds, paletteBinds;
     std::uint64_t texels;
     double submitNs;
@@ -299,7 +288,7 @@ enum class EmuReadKind : unsigned
 
 struct EmuReadCost
 {
-    LONGLONG ticks;
+    cxbx::ProfileTime ticks;
     std::uint64_t bytes;
     unsigned calls;
 };
@@ -319,7 +308,6 @@ struct EmuFrameProfile
 {
     bool enabled;
     bool checked;
-    LARGE_INTEGER freq;
     EmuDrawCosts costs;
     std::array<EmuReadCost, static_cast<unsigned>(EmuReadKind::Count)> reads;
     double frameNs;
@@ -335,7 +323,7 @@ struct EmuFrameProfile
     unsigned otherShaders;
     double applyNs;
     DWORD frames;
-    LARGE_INTEGER lastSwap;
+    cxbx::ProfileTime lastSwap;
 };
 static thread_local EmuFrameProfile g_FrameProfile = {};
 
@@ -343,14 +331,14 @@ static thread_local EmuFrameProfile g_FrameProfile = {};
 // FS before its local destructors run, which would invalidate a host clock call.
 struct EmuDrawTimer
 {
-    LONGLONG& ticks;
-    LARGE_INTEGER start{};
+    cxbx::ProfileTime& ticks;
+    cxbx::ProfileTime start{};
 
     EmuReadCost* read = nullptr;
 
     EmuDrawTimer(EmuReadKind kind, SIZE_T bytes) : EmuDrawTimer(g_FrameProfile.costs.range)
     {
-        if(start.QuadPart)
+        if(start)
         {
             ++g_FrameProfile.costs.checks;
             read = &g_FrameProfile.reads[static_cast<unsigned>(kind)];
@@ -359,87 +347,82 @@ struct EmuDrawTimer
         }
     }
 
-    explicit EmuDrawTimer(LONGLONG& total) : ticks(total)
+    explicit EmuDrawTimer(cxbx::ProfileTime& total) : ticks(total)
     {
         if(g_FrameProfile.enabled)
-            QueryPerformanceCounter(&start);
+        {
+            start = cxbx::ProfileNow();
+        }
     }
 
     ~EmuDrawTimer()
     {
-        if(start.QuadPart)
+        if(start)
         {
-            LARGE_INTEGER end;
-            QueryPerformanceCounter(&end);
-            ticks += end.QuadPart - start.QuadPart;
+            const auto elapsed = cxbx::ProfileNow() - start;
+            ticks += elapsed;
             if(read)
-                read->ticks += end.QuadPart - start.QuadPart;
+            {
+                read->ticks += elapsed;
+            }
         }
     }
 };
 
-static void EmuFrameProfileStart(LARGE_INTEGER& Start)
+static void EmuFrameProfileInitialize()
 {
     if(!g_FrameProfile.checked)
     {
         g_FrameProfile.checked = true;
         g_FrameProfile.enabled = EmuD3DEnvironmentEnabled("CXBX_FRAME_PROFILE");
-        QueryPerformanceFrequency(&g_FrameProfile.freq);
-        QueryPerformanceCounter(&g_FrameProfile.lastSwap);
+        if(g_FrameProfile.enabled)
+        {
+            g_FrameProfile.lastSwap = cxbx::ProfileNow();
+        }
     }
-    if(g_FrameProfile.enabled)
-        QueryPerformanceCounter(&Start);
-    else
-        Start = g_FrameProfile.lastSwap;
 }
 
-static void EmuFrameProfileAccumulate(double& Total, const LARGE_INTEGER& Start)
+static void EmuFrameProfileStart(cxbx::ProfileTime& start)
 {
-    if(!g_FrameProfile.enabled)
-        return;
-    LARGE_INTEGER end;
-    QueryPerformanceCounter(&end);
-    Total += static_cast<double>(end.QuadPart - Start.QuadPart) * 1000000000.0 /
-             static_cast<double>(g_FrameProfile.freq.QuadPart);
+    EmuFrameProfileInitialize();
+    start = g_FrameProfile.enabled ? cxbx::ProfileNow() : 0;
+}
+
+static void EmuFrameProfileAccumulate(double& total, cxbx::ProfileTime start)
+{
+    if(g_FrameProfile.enabled)
+    {
+        total += static_cast<double>(cxbx::ProfileNow() - start);
+    }
 }
 
 static void EmuFrameProfileFrame(void)
 {
-    if(!g_FrameProfile.checked)
-    {
-        g_FrameProfile.checked = true;
-        g_FrameProfile.enabled = EmuD3DEnvironmentEnabled("CXBX_FRAME_PROFILE");
-        QueryPerformanceFrequency(&g_FrameProfile.freq);
-        QueryPerformanceCounter(&g_FrameProfile.lastSwap);
-    }
+    EmuFrameProfileInitialize();
     if(!g_FrameProfile.enabled)
+    {
         return;
-
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    g_FrameProfile.frameNs += static_cast<double>(now.QuadPart - g_FrameProfile.lastSwap.QuadPart) *
-                              1000000000.0 / static_cast<double>(g_FrameProfile.freq.QuadPart);
+    }
+    const auto now = cxbx::ProfileNow();
+    g_FrameProfile.frameNs += static_cast<double>(now - g_FrameProfile.lastSwap);
     g_FrameProfile.lastSwap = now;
 
     static const bool detail = EmuD3DEnvironmentEnabled("CXBX_VK_PROFILE");
     if(detail)
     {
-        const auto us = [](LONGLONG ticks)
+        const auto us = [](cxbx::ProfileTime ns)
         {
-            return ticks * 1000000 / g_FrameProfile.freq.QuadPart;
+            return ns / 1000;
         };
-        auto& fs = g_EmuFsSwap;
+        const auto timing = EmuTakeGuestTiming();
         const auto& costs = g_FrameProfile.costs;
         printf("D3DCOST| v=1 guest=%lld returns=%u cpu_draw=%lld deferred=%lld clip=%lld "
                "range=%lld checks=%u stage=%lld submit=%lld\n",
-               fs.timeGuest ? us(fs.guestTicks) : -1LL, fs.guestReturns,
+               timing.enabled ? us(timing.elapsed) : -1LL, timing.returns,
                us(costs.draws), us(costs.deferred), us(costs.clip), us(costs.range),
                costs.checks, us(costs.stage), static_cast<long long>(costs.submitNs / 1000.0));
         printf("D3DTEX| v=1 byte_binds=%u palette_binds=%u texels=%llu expand=%lld\n",
                costs.byteBinds, costs.paletteBinds, costs.texels, us(costs.expand));
-        fs.timeGuest = g_bEmuFSContentSwap && fs.Active;
-        fs.guestTicks = 0;
-        fs.guestReturns = 0;
         g_FrameProfile.costs = {};
         printf("D3DSTAT| v=1 transform_us=%llu max_us=%llu shader=%08lX\n",
                static_cast<unsigned long long>(g_FrameProfile.swapTransformNs / 1000.0),
@@ -469,7 +452,7 @@ static void EmuFrameProfileFrame(void)
         if(!read.calls)
             continue;
         printf("D3DREAD| v=1 kind=%s calls=%u bytes=%llu us=%lld\n",
-               readNames[i], read.calls, read.bytes, read.ticks * 1000000 / g_FrameProfile.freq.QuadPart);
+               readNames[i], read.calls, read.bytes, read.ticks / 1000);
         read = {};
     }
     for(auto& cost : g_FrameProfile.shaders)
@@ -530,14 +513,8 @@ extern "C" const char* EmuGetLastD3DCall(void)
 
 static HRESULT EmuHostEndScene()
 {
-    __try
-    {
-        return g_pD3DDevice8->EndScene();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        { return g_pD3DDevice8->EndScene(); });
 }
 
 // The Vulkan backend presents windowed only: its swapchain owns the emulator
@@ -571,14 +548,8 @@ static HRESULT EmuHostPresent(const RECT*, const RECT*, HWND, const RGNDATA*,
 
 static HRESULT EmuHostBeginScene()
 {
-    __try
-    {
-        return g_pD3DDevice8->BeginScene();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        { return g_pD3DDevice8->BeginScene(); });
 }
 
 // Native-Vulkan migration P2: with the backend rendering, the guest-visible
@@ -683,16 +654,9 @@ static DWORD g_LastVBlankSwap = 0;
 
 static bool EmuCallVBlankCallback(EmuVBlankCallback callback, EmuVBlankData* data)
 {
-    bool succeeded = true;
     EmuSwapFS(); // Xbox FS
-    __try
-    {
-        callback(data);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        succeeded = false;
-    }
+    const bool succeeded = cxbx::platform::TryNativeCall([&]
+                                                         { callback(data); });
     EmuSwapFS(); // Win2k/XP FS
     return succeeded;
 }
@@ -759,8 +723,8 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
 
     if(FAILED(endSceneResult))
     {
-        static LONG warningCount = 0;
-        if(InterlockedIncrement(&warningCount) <= 4)
+        static std::atomic<long> warningCount{ 0 };
+        if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 4)
         {
             EmuWarning("D3D8 host EndScene failed before Present (hr=0x%.08lX)",
                        endSceneResult);
@@ -774,7 +738,7 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
     if(presentResult != s_LastPresentResult)
     {
         printf("EmuD3D8 (0x%X): host Present result changed 0x%.08lX -> 0x%.08lX\n",
-               GetCurrentThreadId(), static_cast<unsigned long>(s_LastPresentResult),
+               cxbx::trace::HostThreadId(), static_cast<unsigned long>(s_LastPresentResult),
                static_cast<unsigned long>(presentResult));
         fflush(stdout);
         s_LastPresentResult = presentResult;
@@ -787,38 +751,13 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
     return beginSceneResult;
 }
 
-// XDK 5849 D3DPERF_APICounters values used by the HLE debug bridge.
-enum EmuD3DPerfApiCounter
-{
-    EMU_API_D3DDEVICE_BLOCKUNTILIDLE = 18,
-    EMU_API_D3DDEVICE_CLEAR = 21,
-    EMU_D3DAPI_MAX = 255
-};
-
-enum EmuD3DPerfLayout
-{
-    EMU_D3DPERF_WAIT_COUNTER_OFFSET = 0x33A50,
-    EMU_D3DPERF_WAIT_COUNTER_DWORDS = 120,
-    EMU_D3DPERF_API_COUNTER_OFFSET = 0x33C30,
-    EMU_D3DPERF_RENDER_COUNTER_OFFSET = 0x3402C,
-    EMU_D3DPERF_RENDER_COUNTER_DWORDS = 166,
-    EMU_D3DPERF_TEXTURE_COUNTER_OFFSET = 0x342C4,
-    EMU_D3DPERF_TEXTURE_COUNTER_DWORDS = 32,
-    EMU_D3DPERF_REQUIRED_SIZE = 0x34344
-};
+using D3DDebugGlobals = cxbx::d3d::DebugGlobals;
 
 static DWORD* EmuD3DPerfApiCounters()
 {
-    return g_pD3DPerfStatistics == NULL ? NULL : (DWORD*)(g_pD3DPerfStatistics + EMU_D3DPERF_API_COUNTER_OFFSET);
+    return g_pD3DPerfStatistics == NULL ? NULL : (DWORD*)(g_pD3DPerfStatistics + D3DDebugGlobals::ApiCounters);
 }
 
-// Locate the two debug-runtime globals without depending on title link
-// addresses. D3DPERF_GetStatistics and D3DPERF_GetNames are consecutive,
-// 16-byte-aligned accessors (mov eax, <static>; ret). Requiring the pair
-// prevents unrelated accessors from being mistaken for the statistics block.
-// The single-step reference is identified by its surrounding pusher validation
-// sequence. Relocated operands are deliberately decoded rather than embedded
-// in OOVPAs.
 static void EmuLocateD3DDebugGlobals()
 {
     if(g_bD3DDebugGlobalsScanned || g_XbeHeader == NULL)
@@ -836,7 +775,7 @@ static void EmuLocateD3DDebugGlobals()
 
     Xbe::SectionHeader* pSections =
         (Xbe::SectionHeader*)((uint08*)g_XbeHeader + SectionOffset);
-    uint08* pDebugStatisticsCandidate = NULL;
+    D3DDebugGlobals globals;
 
     for(uint32 SectionIndex = 0; SectionIndex < g_XbeHeader->dwSections; SectionIndex++)
     {
@@ -847,68 +786,11 @@ static void EmuLocateD3DDebugGlobals()
            pSection->dwVirtualSize > ImageEnd - pSection->dwVirtualAddr)
             continue;
 
-        uint08* pCode = (uint08*)pSection->dwVirtualAddr;
-        const uint32 ScanSize = pSection->dwVirtualSize - 21;
-        for(uint32 Offset = 0; Offset < ScanSize; Offset++)
-        {
-            uint08* p = pCode + Offset;
-
-            if(g_pD3DPerfStatistics == NULL &&
-               p[0] == 0xB8 && p[5] == 0xC3 &&
-               p[6] == 0xCC && p[7] == 0xCC && p[8] == 0xCC &&
-               p[9] == 0xCC && p[10] == 0xCC && p[11] == 0xCC &&
-               p[12] == 0xCC && p[13] == 0xCC && p[14] == 0xCC &&
-               p[15] == 0xCC && p[16] == 0xB8 && p[21] == 0xC3)
-            {
-                const uint32 Statistics = *(uint32*)(p + 1);
-                if(Statistics >= ImageBase &&
-                   Statistics <= ImageEnd &&
-                   EMU_D3DPERF_REQUIRED_SIZE <= ImageEnd - Statistics)
-                {
-                    g_pD3DPerfStatistics = (uint08*)Statistics;
-                }
-            }
-
-            // The debug library places a regular function after the accessor
-            // rather than GetNames. Retain that candidate, but prefer the
-            // profile library's accessor pair if one appears later.
-            if(g_pD3DPerfStatistics == NULL &&
-               pDebugStatisticsCandidate == NULL &&
-               p[0] == 0xB8 && p[5] == 0xC3 &&
-               p[6] == 0xCC && p[7] == 0xCC && p[8] == 0xCC &&
-               p[9] == 0xCC && p[10] == 0xCC && p[11] == 0xCC &&
-               p[12] == 0xCC && p[13] == 0xCC && p[14] == 0xCC &&
-               p[15] == 0xCC && p[16] == 0x55 && p[17] == 0x8B &&
-               p[18] == 0xEC)
-            {
-                const uint32 Statistics = *(uint32*)(p + 1);
-                if(Statistics >= ImageBase &&
-                   Statistics <= ImageEnd &&
-                   EMU_D3DPERF_REQUIRED_SIZE <= ImageEnd - Statistics)
-                {
-                    pDebugStatisticsCandidate = (uint08*)Statistics;
-                }
-            }
-
-            if(g_pD3DSingleStepPusher == NULL &&
-               p[0] == 0xF6 && p[1] == 0x05 && p[6] == 0x01 && p[7] == 0x74 &&
-               p[9] == 0xF6 && p[10] == 0x86 && p[11] == 0xD8 &&
-               p[12] == 0x08 && p[13] == 0x00 && p[14] == 0x00 && p[15] == 0xC0)
-            {
-                const uint32 SingleStep = *(uint32*)(p + 2);
-                if(SingleStep >= ImageBase && SingleStep + sizeof(DWORD) <= ImageEnd)
-                    g_pD3DSingleStepPusher = (volatile DWORD*)SingleStep;
-            }
-
-            if(g_pD3DPerfStatistics != NULL && g_pD3DSingleStepPusher != NULL)
-                return;
-        }
+        const auto* code = reinterpret_cast<const std::uint8_t*>(pSection->dwVirtualAddr);
+        globals.Scan({ code, pSection->dwVirtualSize }, ImageBase, g_XbeHeader->dwSizeofImage);
     }
-
-    if(g_pD3DPerfStatistics == NULL)
-    {
-        g_pD3DPerfStatistics = pDebugStatisticsCandidate;
-    }
+    g_pD3DPerfStatistics = reinterpret_cast<uint08*>(globals.Statistics());
+    g_pD3DSingleStepPusher = reinterpret_cast<volatile DWORD*>(globals.singleStep);
 }
 
 #define EMU_D3DLOCK_TILED    0x40
@@ -1015,41 +897,24 @@ static EmuNativeSurface* EmuNativeSurfaceFind(
     return nullptr;
 }
 
-// POD-only __try helpers: functions that construct unwinding objects
-// (std::vector containers) cannot carry their own __try bodies.
+// Guard surface calls separately from the lock registry.
 static bool EmuTryHostSurfaceDesc(XTL::IDirect3DSurface8* pHostSurface,
                                   XTL::D3DSURFACE_DESC* pDescription)
 {
-    __try
-    {
-        return SUCCEEDED(pHostSurface->GetDesc(pDescription));
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        { return SUCCEEDED(pHostSurface->GetDesc(pDescription)); });
 }
 
 static void EmuSafeHostSurfaceUnlock(XTL::IDirect3DSurface8* pHostSurface)
 {
-    __try
-    {
-        pHostSurface->UnlockRect();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { pHostSurface->UnlockRect(); });
 }
 
 static void EmuSafeHostTextureLevelUnlock(XTL::IDirect3DTexture8* pTexture8)
 {
-    __try
-    {
-        pTexture8->UnlockRect(0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { pTexture8->UnlockRect(0); });
 }
 
 // Outstanding served locks: the guest holds a pointer into container memory
@@ -1198,8 +1063,7 @@ static void EmuNativeSurfaceForget(XTL::X_D3DResource* pGuestSurface)
 
 static int s_SurfaceCommitRefusalWarnings = 0;
 
-// Mutex-guarded container lookup for commit paths (separate helper: the
-// commit body itself carries __try and must stay POD-only).
+// Serialize lookup with container creation.
 static EmuNativeSurface* EmuCommitAcquireContainerSurface(
     XTL::IDirect3DSurface8* pSurface8)
 {
@@ -1207,8 +1071,7 @@ static EmuNativeSurface* EmuCommitAcquireContainerSurface(
     return pSurface8 != nullptr ? EmuNativeSurfaceFind(pSurface8) : nullptr;
 }
 
-// Mutex-carried slot claim for the commit body (separate helper: the commit
-// body itself carries __try and must stay free of unwinding objects).
+// Claim the slot under the registry lock.
 // Returns false when the slot is empty or another commit already owns it.
 // The Committing flag keeps a registry-full steal from retiring this claim
 // (and dropping the eviction protection its buffer relies on) until the
@@ -1246,11 +1109,8 @@ static void EmuCommitSurfaceContainerLock(EmuSurfaceContainerLock* pLock)
 
     XTL::D3DLOCKED_RECT locked = {};
     HRESULT hRet = D3DERR_INVALIDCALL;
-    __try
-    {
-        hRet = pSurface8->LockRect(&locked, NULL, 0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = pSurface8->LockRect(&locked, NULL, 0); }))
     {
         hRet = D3DERR_INVALIDCALL;
     }
@@ -1258,7 +1118,7 @@ static void EmuCommitSurfaceContainerLock(EmuSurfaceContainerLock* pLock)
     {
         if(EmuSurfaceContainerTraceEnabled())
             printf("SURF| commit tid=%X host=0x%.08lX %ux%u REFUSED\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pSurface8),
                    static_cast<unsigned>(pNative->Width),
                    static_cast<unsigned>(pNative->Height));
@@ -1312,17 +1172,12 @@ static void EmuCommitSurfaceContainerLock(EmuSurfaceContainerLock* pLock)
                    EMU_SURFACE_CONTAINER_SLOP);
         }
     }
-    __try
-    {
-        pSurface8->UnlockRect();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { pSurface8->UnlockRect(); });
 
     if(EmuSurfaceContainerTraceEnabled())
         printf("SURF| commit tid=%X host=0x%.08lX %ux%u pitch=%lu ok\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                reinterpret_cast<unsigned long>(pSurface8),
                static_cast<unsigned>(pNative->Width),
                static_cast<unsigned>(pNative->Height),
@@ -1369,70 +1224,13 @@ static void EmuCommitSurfaceContainerLocks()
     }
 }
 
-// True when [pBase, pBase+size) is committed and readable. VirtualQuery
-// walks without faulting: a faulting probe is NOT viable here because the
-// vectored guest-trap machinery repairs the SEH chain on the first pass and
-// a real fault then bypasses inner __except handlers entirely.
-static bool EmuSpanReadable(const void* pBase, std::size_t Size)
-{
-    if(pBase == nullptr || Size == 0)
-    {
-        return false;
-    }
-    const BYTE* pCursor = static_cast<const BYTE*>(pBase);
-    const BYTE* pEnd = pCursor + Size;
-    while(pCursor < pEnd)
-    {
-        MEMORY_BASIC_INFORMATION info = {};
-        if(VirtualQuery(pCursor, &info, sizeof(info)) != sizeof(info))
-        {
-            return false;
-        }
-        if(info.State != MEM_COMMIT)
-        {
-            return false;
-        }
-        if((info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0 ||
-           info.Protect == 0)
-        {
-            return false;
-        }
-        const BYTE* pRegionEnd =
-            static_cast<const BYTE*>(info.BaseAddress) + info.RegionSize;
-        if(pRegionEnd <= pCursor)
-        {
-            return false;
-        }
-        pCursor = pRegionEnd;
-    }
-    return true;
-}
-
-// Seed-copy helper: some granted locks hand out pBits that is not safely
-// readable for Pitch*Height (Turok's movie surfaces hit an unmapped page),
-// and a faulting seed turns a granted lock into a failed one -- which the
-// title's decoder then mishandles (it memcpy's into the zeroed pBits). The
-// __try keeps the fault inside the boundary; the caller falls back to the
-// host lock on failure. POD-only: FromLock carries the registry mutex.
+// Read only the active bytes of each row. Failed reads leave the original
+// host lock in place so the title can still use the granted surface.
 static bool EmuSeedSurfaceContainerSafe(BYTE* pDst, UINT dstPitch,
                                         const void* pSrc, UINT srcPitch,
                                         UINT rows, UINT rowBytes)
 {
-    __try
-    {
-        for(UINT y = 0; y < rows; ++y)
-        {
-            memcpy(pDst + static_cast<std::size_t>(y) * dstPitch,
-                   static_cast<const BYTE*>(pSrc) +
-                       static_cast<std::size_t>(y) * srcPitch,
-                   rowBytes);
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-    return true;
+    return EmuReadMemoryRows(pSrc, srcPitch, pDst, dstPitch, rows, rowBytes);
 }
 
 // Re-serves a host lock the surface just granted from the container: the
@@ -1452,7 +1250,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
     // free or stale-fill memory an earlier served pointer still references,
     // so discard the fresh host bits and hand back the live container.
     // A unique_lock (not a lock_guard): the claim below releases it manually
-    // so EmuSafeHostSurfaceUnlock can run its SEH outside the registry
+    // so EmuSafeHostSurfaceUnlock can run outside the registry
     // mutex -- the guard destructor must then be a no-op on return.
     std::unique_lock<std::mutex> lock(EmuSurfaceContainerMutex());
     EmuSurfaceContainerLock* pOpen = EmuFindSurfaceContainerLockLocked(pResource);
@@ -1464,7 +1262,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
             if(EmuSurfaceContainerTraceEnabled())
                 printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX FALLBACK "
                        "open-lock without container\n",
-                       GetCurrentThreadId(),
+                       cxbx::trace::HostThreadId(),
                        reinterpret_cast<unsigned long>(pResource),
                        reinterpret_cast<unsigned long>(pSurface8));
             return D3DERR_INVALIDCALL;
@@ -1476,7 +1274,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         if(EmuSurfaceContainerTraceEnabled())
             printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX RELOCK %ux%u "
                    "pitch=%lu bits=0x%.08lX\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pResource),
                    reinterpret_cast<unsigned long>(pSurface8),
                    static_cast<unsigned>(pServed->Width),
@@ -1493,7 +1291,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         if(EmuSurfaceContainerTraceEnabled())
             printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX FALLBACK "
                    "desc\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pResource),
                    reinterpret_cast<unsigned long>(pSurface8));
         return D3DERR_INVALIDCALL;
@@ -1580,7 +1378,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
             {
                 printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX FALLBACK "
                        "uma bits=0x%.08lX\n",
-                       GetCurrentThreadId(),
+                       cxbx::trace::HostThreadId(),
                        reinterpret_cast<unsigned long>(pResource),
                        reinterpret_cast<unsigned long>(pSurface8),
                        reinterpret_cast<unsigned long>(pLockedRect->pBits));
@@ -1594,12 +1392,12 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         }
     }
 
-    const bool bitsReadable = EmuSpanReadable(pLockedRect->pBits, grantedBytes);
+    const bool bitsReadable = EmuIsReadableMemoryRange(pLockedRect->pBits, grantedBytes);
     if(EmuSurfaceContainerTraceEnabled())
     {
         printf("SURF| probe tid=%X res=0x%.08lX host=0x%.08lX %ux%u "
                "bits=0x%.08lX readable=%d\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                reinterpret_cast<unsigned long>(pResource),
                reinterpret_cast<unsigned long>(pSurface8),
                static_cast<unsigned>(pNative->Width),
@@ -1614,7 +1412,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         {
             printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX FALLBACK "
                    "bits unreadable\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pResource),
                    reinterpret_cast<unsigned long>(pSurface8));
             fflush(stdout);
@@ -1633,7 +1431,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         {
             printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX FALLBACK "
                    "seed fault\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pResource),
                    reinterpret_cast<unsigned long>(pSurface8));
             fflush(stdout);
@@ -1665,7 +1463,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
     if(EmuSurfaceContainerTraceEnabled())
         printf("SURF| serve tid=%X res=0x%.08lX host=0x%.08lX %ux%u pitch=%lu "
                "fmt=%u bits=0x%.08lX (granted %lux%lu lockpitch=%ld)\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                reinterpret_cast<unsigned long>(pResource),
                reinterpret_cast<unsigned long>(pSurface8),
                static_cast<unsigned>(pNative->Width),
@@ -1774,7 +1572,7 @@ static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
            EmuD3DIsReadableRange(pResolved, DataSize))
         {
             printf("EmuD3D8 (0x%X): YUY2 register resolved frame buffer 0x%.08X -> 0x%.08X (+0x%X).\n",
-                   GetCurrentThreadId(), RawAddress,
+                   cxbx::trace::HostThreadId(), RawAddress,
                    (DWORD)(uintptr_t)pResolved, DataSize);
             fflush(stdout);
             pPixels = pResolved;
@@ -1787,14 +1585,8 @@ static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
         // back it on demand as a last resort so registration cannot fail
         // silently (an unregistered movie surface dies later on the unfilled
         // host-surface field).
-        void* pCommitted = VirtualAlloc(pPixels, DataSize, MEM_COMMIT, PAGE_READWRITE);
-        if(pCommitted == NULL)
-        {
-            pCommitted = VirtualAlloc(pPixels, DataSize, MEM_RESERVE | MEM_COMMIT,
-                                      PAGE_READWRITE);
-        }
-
-        if(pCommitted == NULL || !EmuD3DIsReadableRange(pPixels, DataSize))
+        if(!cxbx::kernel::host::BackGuestPages(pPixels, DataSize) ||
+           !EmuD3DIsReadableRange(pPixels, DataSize))
         {
             EmuWarning("YUY2 register: could not back frame buffer 0x%.08X (+0x%X)",
                        (DWORD)(uintptr_t)pPixels, DataSize);
@@ -1802,7 +1594,7 @@ static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
         }
 
         printf("EmuD3D8 (0x%X): YUY2 register backed frame buffer 0x%.08X (+0x%X) on demand.\n",
-               GetCurrentThreadId(), (DWORD)(uintptr_t)pPixels, DataSize);
+               cxbx::trace::HostThreadId(), (DWORD)(uintptr_t)pPixels, DataSize);
         fflush(stdout);
     }
 
@@ -1974,11 +1766,8 @@ constexpr std::size_t EMU_RECORDED_BYTE_LIMIT = 16 * 1024 * 1024;
 static DWORD EmuCaptureD3DStateBlock()
 {
     DWORD stateBlock = 0;
-    __try
-    {
-        g_pD3DDevice8->CreateStateBlock(XTL::D3DSBT_ALL, &stateBlock);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { g_pD3DDevice8->CreateStateBlock(XTL::D3DSBT_ALL, &stateBlock); }))
     {
         stateBlock = 0;
     }
@@ -1996,13 +1785,8 @@ static void EmuDeleteD3DStateBlock(DWORD stateBlock)
         return;
     }
     cxbx::d3d8::HostBackendStateBlockDelete(stateBlock);
-    __try
-    {
-        g_pD3DDevice8->DeleteStateBlock(stateBlock);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { g_pD3DDevice8->DeleteStateBlock(stateBlock); });
 }
 
 static EmuRecordedPushBuffer* EmuFindRecordedPushBuffer(XTL::X_D3DPushBuffer* pushBuffer)
@@ -2124,16 +1908,13 @@ static UINT EmuRecordedDrawVertexCount(XTL::D3DPRIMITIVETYPE primitiveType, UINT
     }
 }
 
-// Copy exactly the requested bytes while validating access. VirtualQuery
+// Copy exactly the requested bytes while validating access. A region query
 // can walk the entire remaining allocation even for a 12-byte header.
 // Never reinterpret an unreadable pointer as a physical address here.
 static bool EmuD3DReadGuest(const void* source, void* destination, SIZE_T bytes, EmuReadKind kind)
 {
     EmuDrawTimer timer(kind, bytes);
-    SIZE_T copied = 0;
-    return source && bytes &&
-           ReadProcessMemory(GetCurrentProcess(), source, destination, bytes, &copied) &&
-           copied == bytes;
+    return EmuReadMemory(source, destination, bytes);
 }
 
 static cxbx::d3d::RecordedTextureDescriptor EmuCaptureRecordedTextureDescriptor(
@@ -2227,8 +2008,8 @@ static void EmuRecordPushBufferDraw(XTL::D3DPRIMITIVETYPE primitiveType, UINT pr
 // after a draw the hardware accepted.
 static void EmuD3DReportNoRenderer(const char* what)
 {
-    static LONG s_Reported = 0;
-    if(InterlockedIncrement(&s_Reported) == 1)
+    static std::atomic<long> s_Reported{ 0 };
+    if(s_Reported.fetch_add(1, std::memory_order_relaxed) + 1 == 1)
     {
         EmuWarning("%s skipped: the Vulkan renderer is not available", what);
     }
@@ -2249,8 +2030,8 @@ static void EmuD3DReportRefusedDraw(const char* api, const char* reason,
                                     DWORD fvf, DWORD primitiveType,
                                     DWORD count)
 {
-    static volatile LONG s_Refused = 0;
-    const LONG total = InterlockedIncrement(&s_Refused);
+    static std::atomic<long> s_Refused{ 0 };
+    const long total = s_Refused.fetch_add(1, std::memory_order_relaxed) + 1;
     if(total <= 5 || total % 1024 == 0)
     {
         if(EmuD3DDrawTraceEnabled() && g_D3DDebugDrawIndex != 0)
@@ -2517,7 +2298,7 @@ static DWORD WINAPI EmuRenderWindow(LPVOID)
     if(!cxbx::platform::InitializeHostInput())
         EmuCleanup("Could not initialize DirectInput!");
 
-    printf("EmuD3D8 (0x%X): Message-Pump thread is running.\n", GetCurrentThreadId());
+    printf("EmuD3D8 (0x%X): Message-Pump thread is running.\n", cxbx::trace::HostThreadId());
 
     // ******************************************************************
     // * message processing loop
@@ -2631,7 +2412,7 @@ extern "C" ULONGLONG NTAPI EmuKeQueryInterruptTime();
 
 static DWORD WINAPI EmuUpdateTickCount(LPVOID)
 {
-    printf("EmuD3D8 (0x%X): Timing thread is running.\n", GetCurrentThreadId());
+    printf("EmuD3D8 (0x%X): Timing thread is running.\n", cxbx::trace::HostThreadId());
 
     timeBeginPeriod(1);
 
@@ -2720,7 +2501,7 @@ static HRESULT EmuCreateNativeDevice(const XTL::X_D3DPRESENT_PARAMETERS* present
 
 static void EmuCreateDeviceOnProxy(DeviceRequest& request)
 {
-    printf("EmuD3D8 (0x%X): CreateDevice proxy thread received request.\n", GetCurrentThreadId());
+    printf("EmuD3D8 (0x%X): CreateDevice proxy thread received request.\n", cxbx::trace::HostThreadId());
     auto* pPresentationParameters = request.parameters;
 
     // The native device is owned, not reference-counted: its
@@ -2728,7 +2509,7 @@ static void EmuCreateDeviceOnProxy(DeviceRequest& request)
     // resources that outlive it.
     if(g_pNativeDevice != NULL)
     {
-        printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", cxbx::trace::HostThreadId());
 
         cxbx::d3d8::native::DestroyDevice(g_pNativeDevice);
         g_pNativeDevice = NULL;
@@ -2783,7 +2564,7 @@ static void EmuCreateDeviceOnProxy(DeviceRequest& request)
     {
         printf("EmuD3D8 (0x%X): CreateDevice params: %ux%u fmt=%u count=%u swap=%u windowed=%u "
                "zenable=%u zfmt=%u flags=0x%X msaa=0x%X\n",
-               GetCurrentThreadId(), pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight,
+               cxbx::trace::HostThreadId(), pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight,
                (UINT)pPresentationParameters->BackBufferFormat, pPresentationParameters->BackBufferCount, (UINT)pPresentationParameters->SwapEffect,
                pPresentationParameters->Windowed, pPresentationParameters->EnableAutoDepthStencil, (UINT)pPresentationParameters->AutoDepthStencilFormat,
                pPresentationParameters->Flags, (UINT)pPresentationParameters->MultiSampleType);
@@ -2875,7 +2656,7 @@ static void EmuCreateDeviceOnProxy(DeviceRequest& request)
 
 static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
 {
-    printf("EmuD3D8 (0x%X): CreateDevice proxy thread is running.\n", GetCurrentThreadId());
+    printf("EmuD3D8 (0x%X): CreateDevice proxy thread is running.\n", cxbx::trace::HostThreadId());
 
     for(;;)
         g_deviceRequests.ProcessOne(EmuCreateDeviceOnProxy);
@@ -2886,57 +2667,13 @@ static DWORD WINAPI EmuCreateDeviceProxy(LPVOID)
 // ******************************************************************
 static DWORD EmuCheckAllocationSize(PVOID pBase)
 {
-    MEMORY_BASIC_INFORMATION MemoryBasicInfo;
-
-    DWORD dwRet = VirtualQuery(pBase, &MemoryBasicInfo, sizeof(MemoryBasicInfo));
-
-    if(dwRet == 0)
-        return 0;
-
-    if(MemoryBasicInfo.State != MEM_COMMIT)
-        return 0;
-
-    return MemoryBasicInfo.RegionSize - ((DWORD)pBase - (DWORD)MemoryBasicInfo.BaseAddress);
+    return static_cast<DWORD>(EmuReadableRegionSize(pBase));
 }
 
 static bool EmuD3DIsReadableRange(const void* base, DWORD bytes)
 {
     EmuDrawTimer timer(EmuReadKind::Range, bytes);
-    if(base == NULL || bytes == 0)
-    {
-        return false;
-    }
-
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(base);
-    const uintptr_t end = begin + bytes;
-    if(end < begin)
-    {
-        return false;
-    }
-
-    uintptr_t current = begin;
-    while(current < end)
-    {
-        MEMORY_BASIC_INFORMATION memory = {};
-        if(VirtualQuery(reinterpret_cast<const void*>(current),
-                        &memory,
-                        sizeof(memory)) != sizeof(memory) ||
-           memory.State != MEM_COMMIT ||
-           (memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        {
-            return false;
-        }
-
-        const uintptr_t regionEnd =
-            reinterpret_cast<uintptr_t>(memory.BaseAddress) + memory.RegionSize;
-        if(regionEnd <= current)
-        {
-            return false;
-        }
-        current = regionEnd;
-    }
-
-    return true;
+    return EmuIsReadableMemoryRange(base, bytes);
 }
 
 extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
@@ -2960,9 +2697,7 @@ static bool EmuD3DCopyReadableRange(const void* source, DWORD bytes,
         return false;
     }
 
-    SIZE_T bytesRead = 0;
-    if(ReadProcessMemory(GetCurrentProcess(), source, copy.data(), bytes, &bytesRead) &&
-       bytesRead == bytes)
+    if(EmuReadMemory(source, copy.data(), bytes))
     {
         return true;
     }
@@ -2979,11 +2714,7 @@ static bool EmuD3DCopyReadableRange(const void* source, DWORD bytes,
     {
         hostAddress = EmuSystemHostFromPhysical(physicalAddress, bytes);
     }
-    bytesRead = 0;
-    if(hostAddress == 0 ||
-       !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(hostAddress),
-                          copy.data(), bytes, &bytesRead) ||
-       bytesRead != bytes)
+    if(!EmuReadMemory(reinterpret_cast<const void*>(hostAddress), copy.data(), bytes))
     {
         copy.clear();
         return false;
@@ -3269,14 +3000,9 @@ static void EmuMirrorStagedDepth(const EmuTiledSurfaceLock* pLock, DWORD Value)
     Rect.x2 = (LONG)(pLock->RawStagingX + pLock->RawStagingWidth);
     Rect.y2 = (LONG)(pLock->RawStagingY + pLock->RawStagingHeight);
     const bool whole = pLock->RawStagingWhole;
-    __try
-    {
-        g_pD3DDevice8->Clear(whole ? 0 : 1, whole ? NULL : &Rect,
-                             D3DCLEAR_ZBUFFER, 0, depth, 0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { g_pD3DDevice8->Clear(whole ? 0 : 1, whole ? NULL : &Rect,
+                                                         D3DCLEAR_ZBUFFER, 0, depth, 0); });
 }
 
 // Bring the depth buffer in line with the lock: a uniform value is mirrored
@@ -3330,17 +3056,15 @@ static void EmuCommitTiledSurfaceLock(EmuTiledSurfaceLock* pLock)
         pLock->pStagingSurface8->UnlockRect();
         if(pLock->StagingWritable)
         {
-            __try
-            {
+            if(!cxbx::platform::TryNativeCall([&]
+                                              {
                 const HRESULT CopyResult = g_pD3DDevice8->CopyRects(
                     pLock->pStagingSurface8, NULL, 0, pLock->pSurface8, NULL);
                 if(FAILED(CopyResult))
                 {
                     printf("*Warning* staged surface commit failed (0x%.08X)\n",
                            static_cast<uint32>(CopyResult));
-                }
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+                } }))
             {
                 EmuWarning("staged surface commit caught a host fault");
             }
@@ -3438,11 +3162,8 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
         // through a system-memory image: the guest edits the image, and the
         // commit copies it back with CopyRects.
         XTL::D3DSURFACE_DESC Desc = {};
-        __try
-        {
-            hRet = pSurface8->GetDesc(&Desc);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { hRet = pSurface8->GetDesc(&Desc); }))
         {
             hRet = D3DERR_INVALIDCALL;
         }
@@ -3457,12 +3178,9 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
 
         XTL::IDirect3DSurface8* pStaging = NULL;
         HRESULT StagingResult = D3DERR_INVALIDCALL;
-        __try
-        {
-            StagingResult = g_pD3DDevice8->CreateImageSurface(
-                Desc.Width, Desc.Height, Desc.Format, &pStaging);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { StagingResult = g_pD3DDevice8->CreateImageSurface(
+                                                Desc.Width, Desc.Height, Desc.Format, &pStaging); }))
         {
             StagingResult = D3DERR_INVALIDCALL;
         }
@@ -3572,15 +3290,11 @@ static HRESULT EmuLockTiledSurface(XTL::X_D3DResource* pResource, XTL::D3DLOCKED
             return D3D_OK;
         }
 
-        __try
-        {
+        cxbx::platform::TryNativeCall([&]
+                                      {
             // Seed the staging copy so read-modify-write locks see the
             // current content; a refusal here only means stale image data.
-            g_pD3DDevice8->CopyRects(pSurface8, NULL, 0, pStaging, NULL);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+            g_pD3DDevice8->CopyRects(pSurface8, NULL, 0, pStaging, NULL); });
 
         StagingResult = pStaging->LockRect(pLockedRect, pRect, NewFlags);
         if(FAILED(StagingResult))
@@ -3633,7 +3347,7 @@ HRESULT WINAPI XTL::EmuIDirect3D8_CreateDevice(
                "   pPresentationParameters   : 0x%.08X\n"
                "   ppReturnedDeviceInterface : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Adapter, DeviceType, hFocusWindow,
+               cxbx::trace::HostThreadId(), Adapter, DeviceType, hFocusWindow,
                BehaviorFlags, pPresentationParameters, ppReturnedDeviceInterface);
     }
 #endif
@@ -3662,7 +3376,7 @@ UINT WINAPI XTL::EmuIDirect3D8_GetAdapterModeCount(
                "(\n"
                "   Adapter                   : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Adapter);
+               cxbx::trace::HostThreadId(), Adapter);
     }
 #endif
 
@@ -3701,7 +3415,7 @@ HRESULT WINAPI XTL::EmuIDirect3D8_GetAdapterDisplayMode(
                "   Adapter                   : 0x%.08X\n"
                "   pMode                     : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Adapter, pMode);
+               cxbx::trace::HostThreadId(), Adapter, pMode);
     }
 #endif
 
@@ -3757,7 +3471,7 @@ HRESULT WINAPI XTL::EmuIDirect3D8_EnumAdapterModes(
                "   Mode                      : 0x%.08X\n"
                "   pMode                     : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Adapter, Mode, pMode);
+               cxbx::trace::HostThreadId(), Adapter, Mode, pMode);
     }
 #endif
 
@@ -3819,7 +3533,7 @@ VOID WINAPI XTL::EmuIDirect3D8_KickOffAndWaitForIdle()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuD3D8 (0x%X): EmuIDirect3D8_KickOffAndWaitForIdle()\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): EmuIDirect3D8_KickOffAndWaitForIdle()\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -3843,7 +3557,7 @@ ULONG WINAPI XTL::EmuIDirect3DDevice8_AddRef()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_AddRef()\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_AddRef()\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -3867,7 +3581,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BeginStateBlock()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_BeginStateBlock()\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_BeginStateBlock()\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -3900,7 +3614,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CaptureStateBlock(DWORD Token)
                "(\n"
                "   Token               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Token);
+               cxbx::trace::HostThreadId(), Token);
     }
 #endif
 
@@ -3933,7 +3647,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_ApplyStateBlock(DWORD Token)
                "(\n"
                "   Token               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Token);
+               cxbx::trace::HostThreadId(), Token);
     }
 #endif
 
@@ -3966,7 +3680,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_EndStateBlock(DWORD* pToken)
                "(\n"
                "   pToken              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pToken);
+               cxbx::trace::HostThreadId(), pToken);
     }
 #endif
 
@@ -3982,32 +3696,20 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_EndStateBlock(DWORD* pToken)
     return ret;
 }
 
-// POD-only __try helper: locks the destination surface for a native copy.
+// Locks the destination surface for a native copy.
 static bool EmuLockSurfaceForWrite(XTL::IDirect3DSurface8* pHostSurface,
                                    XTL::D3DLOCKED_RECT* pLocked)
 {
-    __try
-    {
-        return SUCCEEDED(pHostSurface->LockRect(pLocked, NULL, 0));
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        { return SUCCEEDED(pHostSurface->LockRect(pLocked, NULL, 0)); });
 }
 
 static bool EmuLockSurfaceForRead(XTL::IDirect3DSurface8* pHostSurface,
                                   XTL::D3DLOCKED_RECT* pLocked)
 {
-    __try
-    {
-        return SUCCEEDED(pHostSurface->LockRect(pLocked, NULL,
-                                                D3DLOCK_READONLY));
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        { return SUCCEEDED(pHostSurface->LockRect(pLocked, NULL,
+                                                                                  D3DLOCK_READONLY)); });
 }
 
 // P8 C3: serves whole-surface and rect-list like-format CopyRects whose
@@ -4257,7 +3959,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
                "   pDestinationSurface : 0x%.08X\n"
                "   pDestPointsArray    : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pSourceSurface, pSourceRectsArray, cRects,
+               cxbx::trace::HostThreadId(), pSourceSurface, pSourceRectsArray, cRects,
                pDestinationSurface, pDestPointsArray);
     }
 #endif
@@ -4285,20 +3987,15 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
     // target registry -- the host surface holds stale bytes. For like-format
     // copies (whole surface or validated rect lists), read the registry
     // target back and write the destination directly; unlike formats keep
-    // the device copy (stale for RT sources -- a documented gap). The
-    // details live in a helper: this wrapper carries __try, which forbids
-    // unwinding locals in its frame.
+    // the device copy (stale for RT sources -- a documented gap).
     bool NativeCopied = false;
     if(pSourceSurface != NULL && pDestinationSurface != NULL &&
        pSourceSurface->EmuSurface8 != NULL)
     {
-        __try
-        {
-            NativeCopied = EmuCopyRectsFromTargetNative(
-                pSourceSurface, pDestinationSurface, pSourceRectsArray,
-                cRects, pDestPointsArray);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { NativeCopied = EmuCopyRectsFromTargetNative(
+                                                pSourceSurface, pDestinationSurface, pSourceRectsArray,
+                                                cRects, pDestPointsArray); }))
         {
             NativeCopied = false;
         }
@@ -4320,16 +4017,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CopyRects(
             EmuInvalidateTextureContainerForSurface(pDestinationSurface->EmuSurface8);
         }
 
-        __try
-        {
-            hRet = g_pD3DDevice8->CopyRects(
-                pSourceSurface->EmuSurface8,
-                pSourceRectsArray,
-                cRects,
-                pDestinationSurface->EmuSurface8,
-                pDestPointsArray);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { hRet = g_pD3DDevice8->CopyRects(
+                                                pSourceSurface->EmuSurface8,
+                                                pSourceRectsArray,
+                                                cRects,
+                                                pDestinationSurface->EmuSurface8,
+                                                pDestPointsArray); }))
         {
             hRet = D3DERR_INVALIDCALL;
         }
@@ -4376,7 +4070,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateImageSurface(
                "   Format              : 0x%.08X\n"
                "   ppBackBuffer        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Width, Height, Format, ppBackBuffer);
+               cxbx::trace::HostThreadId(), Width, Height, Format, ppBackBuffer);
     }
 #endif
 
@@ -4412,7 +4106,7 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetBackBuffer2(
                "(\n"
                "   BackBuffer          : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), BackBuffer);
+               cxbx::trace::HostThreadId(), BackBuffer);
     }
 #endif
 
@@ -4485,7 +4179,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetBackBuffer(
                "   Type                : 0x%.08X\n"
                "   ppBackBuffer        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), BackBuffer, Type, ppBackBuffer);
+               cxbx::trace::HostThreadId(), BackBuffer, Type, ppBackBuffer);
         EmuSwapFS(); // Xbox FS
     }
 #endif
@@ -4513,7 +4207,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetViewport(
                "(\n"
                "   pViewport           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pViewport);
+               cxbx::trace::HostThreadId(), pViewport);
     }
 #endif
 
@@ -4621,7 +4315,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetShaderConstantMode(
                "(\n"
                "   dwMode              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), dwMode);
+               cxbx::trace::HostThreadId(), dwMode);
     }
 #endif
 
@@ -4650,7 +4344,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetRenderTarget(
                "(\n"
                "   ppRenderTarget      : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ppRenderTarget);
+               cxbx::trace::HostThreadId(), ppRenderTarget);
     }
 #endif
 
@@ -4679,7 +4373,7 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetRenderTarget2()
 #ifdef _DEBUG_TRACE
     {
         printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_GetRenderTarget2()\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -4710,7 +4404,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetDepthStencilSurface(
                "(\n"
                "   ppZStencilSurface   : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ppZStencilSurface);
+               cxbx::trace::HostThreadId(), ppZStencilSurface);
     }
 #endif
 
@@ -4745,7 +4439,7 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetDepthStencilSurface2()
 #ifdef _DEBUG_TRACE
     {
         printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_GetDepthStencilSurface2()\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -4787,7 +4481,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetTile(
                "   Index               : 0x%.08X\n"
                "   pTile               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Index, pTile);
+               cxbx::trace::HostThreadId(), Index, pTile);
     }
 #endif
 
@@ -4819,7 +4513,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTileNoWait(
                "   Index               : 0x%.08X\n"
                "   pTile               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Index, pTile);
+               cxbx::trace::HostThreadId(), Index, pTile);
     }
 #endif
 
@@ -4907,7 +4601,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
                "   pHandle             : 0x%.08X\n"
                "   Usage               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pDeclaration, pFunction, pHandle, Usage);
+               cxbx::trace::HostThreadId(), pDeclaration, pFunction, pHandle, Usage);
     }
 #endif
 
@@ -5099,7 +4793,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVertexShader(
                 }
                 printf("EmuD3D8 (0x%X): compacted %u texture-coordinate output(s) to "
                        "oT0..oT%u.\n",
-                       GetCurrentThreadId(), texcoordRemapCount,
+                       cxbx::trace::HostThreadId(), texcoordRemapCount,
                        newReg - 1);
             }
         }
@@ -5264,7 +4958,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
                "   pConstantData       : 0x%.08X\n"
                "   ConstantCount       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Register, pConstantData, ConstantCount);
+               cxbx::trace::HostThreadId(), Register, pConstantData, ConstantCount);
     }
 #endif
 
@@ -5274,8 +4968,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
     // title's call succeeds on hardware and must succeed here too.
     if(pConstantData != nullptr && ConstantCount != 0)
     {
-        __try
-        {
+        if(!cxbx::platform::TryNativeCall([&]
+                                          {
             const float* source = static_cast<const float*>(pConstantData);
             for(DWORD constant = 0; constant < ConstantCount; ++constant)
             {
@@ -5285,9 +4979,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetVertexShaderConstant(
                     EmuSetTransformConstant(static_cast<DWORD>(hardwareIndex),
                                             std::span<const float, 4>{ &source[constant * 4], 4 });
                 }
-            }
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+            } }))
         {
             EmuWarning("SetVertexShaderConstant could not mirror guest constant data");
         }
@@ -5315,7 +5007,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetVertexShaderConstantNotInline(
                "   pConstantData       : 0x%.08X\n"
                "   ConstantCount       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Register, pConstantData, ConstantCount);
+               cxbx::trace::HostThreadId(), Register, pConstantData, ConstantCount);
         EmuSwapFS(); // XBox FS
     }
 #endif
@@ -5341,7 +5033,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetVertexShaderConstant1(
                "   Register            : 0x%.08X\n"
                "   pConstantData       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Register, pConstantData);
+               cxbx::trace::HostThreadId(), Register, pConstantData);
         EmuSwapFS(); // XBox FS
     }
 #endif
@@ -5369,7 +5061,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetVertexShaderConstant4(
                "   Register            : 0x%.08X\n"
                "   pConstantData       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Register, pConstantData);
+               cxbx::trace::HostThreadId(), Register, pConstantData);
         EmuSwapFS(); // XBox FS
     }
 #endif
@@ -5467,19 +5159,21 @@ static bool EmuD3DParseDrawRange(const char* value, DWORD& begin, DWORD& end)
     return end > begin;
 }
 
-// Build "%TEMP%\<subDirectory>\<fileName>" and make sure the directory exists.
-static void EmuD3DDebugDumpPath(char* buffer, std::size_t size,
-                                const char* subDirectory, const char* fileName)
+static std::filesystem::path EmuD3DDebugDumpPath(const char* subDirectory, const char* fileName)
 {
-    char tempPath[MAX_PATH] = { 0 };
-    const DWORD length = GetTempPathA(MAX_PATH, tempPath);
-    if(length == 0 || length >= MAX_PATH)
-        tempPath[0] = '\0';
-
-    char directory[MAX_PATH];
-    snprintf(directory, sizeof(directory), "%s%s", tempPath, subDirectory);
-    CreateDirectoryA(directory, NULL);
-    snprintf(buffer, size, "%s\\%s", directory, fileName);
+    std::error_code error;
+    auto directory = std::filesystem::temp_directory_path(error);
+    if(error)
+    {
+        return {};
+    }
+    directory /= subDirectory;
+    std::filesystem::create_directories(directory, error);
+    if(error)
+    {
+        return {};
+    }
+    return directory / fileName;
 }
 
 // DXT (BC1/BC2/BC3) decompression for the texture dumper -- most of what
@@ -5524,7 +5218,7 @@ static void EmuD3DDecodeDxt(const BYTE* bits, INT pitch, DWORD width,
 // Write one locked surface level as a 32-bit top-down BMP. Uncompressed
 // 32/16-bit host formats are expanded directly and DXT1-5 levels are
 // decompressed first; anything else is skipped by returning false.
-static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
+static bool EmuD3DWriteBmp(const std::filesystem::path& path, DWORD width, DWORD height,
                            INT pitch, const void* bits, XTL::D3DFORMAT format)
 {
     if(bits == NULL || width == 0 || height == 0)
@@ -5548,31 +5242,9 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
             format != XTL::D3DFMT_A8)
         return false;
 
-    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, NULL);
-    if(file == INVALID_HANDLE_VALUE)
-        return false;
-
-    const DWORD imageBytes = width * height * 4;
-    BITMAPFILEHEADER fileHeader = { 0 };
-    BITMAPINFOHEADER infoHeader = { 0 };
-    fileHeader.bfType = 0x4D42; // 'BM'
-    fileHeader.bfOffBits = sizeof(fileHeader) + sizeof(infoHeader);
-    fileHeader.bfSize = fileHeader.bfOffBits + imageBytes;
-    infoHeader.biSize = sizeof(infoHeader);
-    infoHeader.biWidth = static_cast<LONG>(width);
-    infoHeader.biHeight = -static_cast<LONG>(height); // top-down
-    infoHeader.biPlanes = 1;
-    infoHeader.biBitCount = 32;
-    infoHeader.biCompression = BI_RGB;
-    infoHeader.biSizeImage = imageBytes;
-
     std::vector<DWORD> row(width);
-    DWORD written = 0;
-    bool ok = WriteFile(file, &fileHeader, sizeof(fileHeader), &written, NULL) != 0 &&
-              WriteFile(file, &infoHeader, sizeof(infoHeader), &written, NULL) != 0;
-    for(DWORD y = 0; ok && y < height; ++y)
-    {
+    return cxbx::display::WriteBitmapRows(path, width, height, cxbx::display::RowOrder::TopDown, [&](std::uint32_t y)
+                                          {
         const BYTE* source = static_cast<const BYTE*>(bits) +
                              static_cast<std::size_t>(y) * pitch;
         if(format == XTL::D3DFMT_A8R8G8B8 || format == XTL::D3DFMT_X8R8G8B8)
@@ -5625,18 +5297,14 @@ static bool EmuD3DWriteBmp(const char* path, DWORD width, DWORD height,
                 row[x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
         }
-        ok = WriteFile(file, row.data(), width * 4, &written, NULL) != 0;
-    }
-
-    CloseHandle(file);
-    return ok;
+            return std::as_bytes(std::span(row)); }, true);
 }
 
 // The backbuffer and render targets are the backend's own (nothing else is
 // ever drawn into them), so the ground-truth dumps read them back directly:
 // mainTarget selects the present-source target, otherwise the target draws
 // currently land in.
-static bool EmuVulkanDumpTarget(const char* path, bool mainTarget)
+static bool EmuVulkanDumpTarget(const std::filesystem::path& path, bool mainTarget)
 {
     unsigned width = 0;
     unsigned height = 0;
@@ -5660,7 +5328,7 @@ static bool EmuVulkanDumpTarget(const char* path, bool mainTarget)
                           pixels.data(), XTL::D3DFMT_A8R8G8B8);
 }
 
-static bool EmuD3DDumpBackbuffer(const char* path)
+static bool EmuD3DDumpBackbuffer(const std::filesystem::path& path)
 {
     if(cxbx::d3d8::HostBackendRenders())
     {
@@ -5668,8 +5336,8 @@ static bool EmuD3DDumpBackbuffer(const char* path)
     }
     XTL::IDirect3DSurface8* backBuffer = nullptr;
     bool dumped = false;
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(g_pD3DDevice8 != 0 &&
            SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
                0, XTL::D3DBACKBUFFER_TYPE_MONO, &backBuffer)) &&
@@ -5689,9 +5357,7 @@ static bool EmuD3DDumpBackbuffer(const char* path)
             }
             backBuffer->Release();
             backBuffer = nullptr;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         if(backBuffer != nullptr)
         {
@@ -5707,7 +5373,7 @@ static bool EmuD3DDumpBackbuffer(const char* path)
 // actually landing in its 512x512 RT, or is the RT black? A D3DPOOL_DEFAULT
 // render target is not lockable, so copy it into a system-memory scratch
 // surface (CopyRects) before locking.
-static bool EmuD3DDumpCurrentRenderTarget(const char* path)
+static bool EmuD3DDumpCurrentRenderTarget(const std::filesystem::path& path)
 {
     if(cxbx::d3d8::HostBackendRenders())
     {
@@ -5716,8 +5382,8 @@ static bool EmuD3DDumpCurrentRenderTarget(const char* path)
     XTL::IDirect3DSurface8* renderTarget = nullptr;
     XTL::IDirect3DSurface8* scratch = nullptr;
     bool dumped = false;
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(g_pD3DDevice8 != 0 &&
            SUCCEEDED(g_pD3DDevice8->GetRenderTarget(&renderTarget)) &&
            renderTarget != nullptr)
@@ -5743,9 +5409,7 @@ static bool EmuD3DDumpCurrentRenderTarget(const char* path)
                     scratch->UnlockRect();
                 }
             }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         dumped = false;
     }
@@ -5981,12 +5645,11 @@ static void EmuD3DDrawPost(void)
     snprintf(fileName, sizeof(fileName), "f%05lu_d%04lu.bmp",
              static_cast<unsigned long>(g_D3DDebugFrame),
              static_cast<unsigned long>(index));
-    char path[MAX_PATH * 2];
-    EmuD3DDebugDumpPath(path, sizeof(path), "cxbx_draw", fileName);
+    const auto path = EmuD3DDebugDumpPath("cxbx_draw", fileName);
     if(EmuD3DDumpBackbuffer(path))
-        printf("DRAW| dumped %s\n", path);
+        printf("DRAW| dumped %s\n", path.string().c_str());
     else
-        printf("DRAW| backbuffer dump failed (%s)\n", path);
+        printf("DRAW| backbuffer dump failed (%s)\n", path.string().c_str());
 
     // Also dump the currently bound render target, so a render-to-texture pass
     // (Turok's 512x512 world RT) can be inspected directly instead of only the
@@ -5995,10 +5658,9 @@ static void EmuD3DDrawPost(void)
     snprintf(rtFile, sizeof(rtFile), "f%05lu_d%04lu_rt.bmp",
              static_cast<unsigned long>(g_D3DDebugFrame),
              static_cast<unsigned long>(index));
-    char rtPath[MAX_PATH * 2];
-    EmuD3DDebugDumpPath(rtPath, sizeof(rtPath), "cxbx_rt", rtFile);
+    const auto rtPath = EmuD3DDebugDumpPath("cxbx_rt", rtFile);
     if(EmuD3DDumpCurrentRenderTarget(rtPath))
-        printf("DRAW| dumped RT %s\n", rtPath);
+        printf("DRAW| dumped RT %s\n", rtPath.string().c_str());
 }
 
 // Combiner programs the ps.1.1 translator could express exactly, keyed by
@@ -6017,14 +5679,8 @@ static std::vector<EmuTranslatedPixelShader> g_EmuTranslatedPixelShaders;
 // the program itself stays in g_EmuTranslatedPixelShaders.
 static HRESULT EmuMintPixelShaderHandle(const DWORD* pTokens, DWORD* pHandle)
 {
-    __try
-    {
-        return g_pD3DDevice8->CreatePixelShader(pTokens, pHandle);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        { return g_pD3DDevice8->CreatePixelShader(pTokens, pHandle); });
 }
 
 static HRESULT EmuSetTranslatedPixelShaderConstants(DWORD Handle, DWORD Register,
@@ -6095,7 +5751,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePixelShader(
                "   pFunction           : 0x%.08X\n"
                "   pHandle             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pFunction, pHandle);
+               cxbx::trace::HostThreadId(), pFunction, pHandle);
     }
 #endif
 
@@ -6110,11 +5766,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePixelShader(
     static DWORD s_PixelShaderFallbackCounter = 0;
 
     cxbx::d3d::XboxPixelShaderDefinition definition{};
-    SIZE_T bytesRead = 0;
-    const bool definitionReadable =
-        ReadProcessMemory(GetCurrentProcess(), pFunction, definition.data(),
-                          sizeof(definition), &bytesRead) &&
-        bytesRead == sizeof(definition);
+    const bool definitionReadable = EmuReadMemory(pFunction, definition.data(), sizeof(definition));
 
     static int s_PshTranslateEnabled = -1;
     if(s_PshTranslateEnabled < 0)
@@ -6234,7 +5886,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShader(
                "(\n"
                "   Handle             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle);
+               cxbx::trace::HostThreadId(), Handle);
     }
 #endif
 
@@ -6302,7 +5954,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShaderConstant(
            "   pConstantData       : 0x%.08X\n"
            "   ConstantCount       : 0x%.08X\n"
            ");\n",
-           GetCurrentThreadId(), Register, pConstantData, ConstantCount);
+           cxbx::trace::HostThreadId(), Register, pConstantData, ConstantCount);
 #endif
 
     static int s_PshTraceEnabled = -1;
@@ -6311,11 +5963,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPixelShaderConstant(
     if(s_PshTraceEnabled == 1)
     {
         float first[4] = {};
-        SIZE_T bytesRead = 0;
-        const bool readable = ConstantCount != 0 && pConstantData != nullptr &&
-                              ReadProcessMemory(GetCurrentProcess(), pConstantData, first, sizeof(first),
-                                                &bytesRead) &&
-                              bytesRead == sizeof(first);
+        const bool readable = ConstantCount != 0 && EmuReadMemory(pConstantData, first, sizeof(first));
         printf("PSH| constant handle=0x%08lX xbox_c=%lu count=%lu",
                static_cast<unsigned long>(g_EmuCurrentPixelShaderHandle),
                static_cast<unsigned long>(Register),
@@ -6532,7 +6180,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DeletePixelShader(DWORD Handle)
     {
         printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_DeletePixelShader"
                "(Handle = 0x%.08X);\n",
-               GetCurrentThreadId(), Handle);
+               cxbx::trace::HostThreadId(), Handle);
     }
 #endif
 
@@ -6789,8 +6437,8 @@ static void EmuCopyLinearTexture(XTL::IDirect3DTexture8* pTexture,
                                  DWORD dwWidth, DWORD dwHeight, DWORD dwBPP)
 {
     XTL::D3DLOCKED_RECT lock;
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         if(FAILED(pTexture->LockRect(0, &lock, NULL, 0)))
             return;
 
@@ -6803,11 +6451,7 @@ static void EmuCopyLinearTexture(XTL::IDirect3DTexture8* pTexture,
             destination += lock.Pitch;
             source += dwPitch;
         }
-        pTexture->UnlockRect(0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        pTexture->UnlockRect(0); });
 }
 
 // P8 part 2 slice A: the native pixel container. Under the Vulkan backend
@@ -7007,7 +6651,7 @@ static EmuNativeTexture* EmuNativeTextureFindForBind(
             {
                 printf("VKBIND| pid=%u tid=%X guest scan miss #%u key=%p "
                        "entries=%u host=%p registry=%p guests=",
-                       GetCurrentProcessId(), GetCurrentThreadId(),
+                       cxbx::trace::HostProcessId(), cxbx::trace::HostThreadId(),
                        missLogged, pGuestResource,
                        static_cast<unsigned>(g_EmuNativeTextures.size()),
                        pHostTexture,
@@ -7173,8 +6817,7 @@ static void EmuNativeTextureForget(XTL::IDirect3DBaseTexture8* pHostTexture,
     }
 }
 
-// Mutex-carrying Ensure for call sites inside __try functions (the lock
-// must not live in a frame that carries SEH).
+// Release the registry lock before guarded host operations.
 static void EmuNativeTextureEnsureThreadsafe(
     XTL::IDirect3DBaseTexture8* pHostTexture)
 {
@@ -7232,7 +6875,8 @@ static EmuNativeTexture* EmuNativeTextureEnsureGuestContainer(
         if(traceDecisions)
         {
             printf("VKENSURE| pid=%u guest=%p host=%p CREATED "
-                   "size=%u cap=%u\n", GetCurrentProcessId(),
+                   "size=%u cap=%u\n",
+                   cxbx::trace::HostProcessId(),
                    pGuestResource, pHostTexture,
                    static_cast<unsigned>(g_EmuNativeTextures.size()),
                    static_cast<unsigned>(g_EmuNativeTextures.capacity()));
@@ -7411,7 +7055,7 @@ static EmuNativeTexture* EmuAcquireTextureContainer(
                                    : nullptr;
 }
 
-// Mutex-held row copy; separate helper because the commit body carries __try.
+// Copy rows under the registry lock.
 static void EmuCommitCopyTextureRows(XTL::IDirect3DBaseTexture8* pHostTexture,
                                      void* pDstBits, LONG dstPitch)
 {
@@ -7430,8 +7074,7 @@ static void EmuCommitCopyTextureRows(XTL::IDirect3DBaseTexture8* pHostTexture,
     }
 }
 
-// Mutex-carried slot claim for the commit body (separate helper: the commit
-// body itself carries __try and must stay free of unwinding objects).
+// Claim the slot under the registry lock.
 // Returns false when the slot is empty or another commit already owns it;
 // the claim is held (Committing) until the copy ends.
 static bool EmuClaimTextureContainerLockForCommit(
@@ -7469,11 +7112,8 @@ static void EmuCommitTextureContainerLock(EmuTextureContainerLock* pLock)
 
     XTL::D3DLOCKED_RECT locked = {};
     HRESULT hRet = D3DERR_INVALIDCALL;
-    __try
-    {
-        hRet = pTexture8->LockRect(0, &locked, NULL, 0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = pTexture8->LockRect(0, &locked, NULL, 0); }))
     {
         hRet = D3DERR_INVALIDCALL;
     }
@@ -7484,13 +7124,8 @@ static void EmuCommitTextureContainerLock(EmuTextureContainerLock* pLock)
     }
 
     EmuCommitCopyTextureRows(pHostTexture, locked.pBits, locked.Pitch);
-    __try
-    {
-        pTexture8->UnlockRect(0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { pTexture8->UnlockRect(0); });
     EmuReleaseTextureContainerLockSlot(pLock);
 }
 
@@ -7543,20 +7178,15 @@ static void EmuCommitTextureContainerLocks()
 // Callers bake before the write lands -- the level-surface lock bakes before
 // taking the lock, CopyRects bakes before the copy -- because baking after
 // the write would lay the stale snapshot over the new texels.
-// SEH-carrying half: lock host level 0 and copy the snapshotted rows.
-// Separate from the caller so a C++ try (vector snapshot) and SEH __try
-// never coexist in one function.
+// Lock host level 0 and copy the snapshotted rows.
 static void EmuBakeHostTextureRows(
     XTL::IDirect3DTexture8* pTexture8, const BYTE* pixels, UINT pitch,
     UINT rows)
 {
     XTL::D3DLOCKED_RECT locked = {};
     HRESULT hRet = D3DERR_INVALIDCALL;
-    __try
-    {
-        hRet = pTexture8->LockRect(0, &locked, NULL, 0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = pTexture8->LockRect(0, &locked, NULL, 0); }))
     {
         hRet = D3DERR_INVALIDCALL;
     }
@@ -7571,13 +7201,8 @@ static void EmuBakeHostTextureRows(
                    static_cast<std::size_t>(y) * locked.Pitch,
                pixels + static_cast<std::size_t>(y) * pitch, rowBytes);
     }
-    __try
-    {
-        pTexture8->UnlockRect(0);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { pTexture8->UnlockRect(0); });
 }
 
 static void EmuBakeHostTextureFromContainer(
@@ -7694,13 +7319,13 @@ static bool EmuServeTextureContainerFromLock(
     // the surface container for why faulting probes are not viable.
     const UINT rows = cxbx::d3d::HostTextureStorageRows(description.Format, description.Height);
     if(pLockedRect->Pitch <= 0 ||
-       !EmuSpanReadable(pLockedRect->pBits, static_cast<std::size_t>(pLockedRect->Pitch) * rows))
+       !EmuIsReadableMemoryRange(pLockedRect->pBits, static_cast<std::size_t>(pLockedRect->Pitch) * rows))
     {
         if(EmuSurfaceContainerTraceEnabled())
         {
             printf("SURF| tex-serve tid=%X tex=0x%.08lX FALLBACK bits "
                    "unreadable\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pTexture8));
             fflush(stdout);
         }
@@ -7747,7 +7372,7 @@ static bool EmuServeTextureContainerFromLock(
         {
             printf("SURF| tex-serve tid=%X tex=0x%.08lX FALLBACK seed "
                    "fault\n",
-                   GetCurrentThreadId(),
+                   cxbx::trace::HostThreadId(),
                    reinterpret_cast<unsigned long>(pTexture8));
             fflush(stdout);
         }
@@ -7773,7 +7398,7 @@ static bool EmuServeTextureContainerFromLock(
     {
         printf("SURF| tex-serve tid=%X tex=0x%.08lX %ux%u pitch=%lu "
                "bits=0x%.08lX\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                reinterpret_cast<unsigned long>(pTexture8),
                static_cast<unsigned>(pNative->Width),
                static_cast<unsigned>(pNative->Height),
@@ -7803,7 +7428,7 @@ static void EmuRefreshTextureContainerFromLock(
         (void)pOpen;
         return;
     }
-    if(!EmuSpanReadable(pBits, static_cast<std::size_t>(pitch) * height))
+    if(!EmuIsReadableMemoryRange(pBits, static_cast<std::size_t>(pitch) * height))
     {
         EmuNativeTextureForget(pHostTexture, "refresh span unreadable");
         return;
@@ -7994,8 +7619,7 @@ static void EmuNativeBufferForgetGuest(void* pGuestResource)
 // Serves a guest vertex-buffer lock from the container: base +
 // OffsetToLock, bounded by the locked range (SizeToLock 0 locks to the end
 // of the buffer). Returns false when no container backs the buffer or the
-// range leaves it, so the caller falls back to the host lock. The mutex
-// lives in this frame: the caller's body carries __try.
+// range leaves it, so the caller falls back to the host lock.
 static bool EmuServeNativeBufferLock(void* pHostBuffer, UINT OffsetToLock,
                                      UINT SizeToLock, BYTE** ppbData)
 {
@@ -8034,8 +7658,8 @@ static void EmuRefreshLinearTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
     {
         const auto& entry = *binding;
         if(entry.pGuestData != nullptr &&
-           !IsBadReadPtr(entry.pGuestData,
-                         (size_t)entry.dwPitch * entry.dwHeight))
+           EmuIsReadableMemoryRange(entry.pGuestData,
+                                    (size_t)entry.dwPitch * entry.dwHeight))
         {
             // With the renderer the refreshed rows land in the container, the
             // backend mirror's source; without it they are copied into the
@@ -8262,12 +7886,11 @@ static void EmuMirrorCopiedRectsToTrackedLinear(
         return;
     }
 
-    // Only POD locals below: nothing may unwind through the __try.
     XTL::D3DSURFACE_DESC source = {};
     XTL::D3DSURFACE_DESC destination = {};
     XTL::D3DLOCKED_RECT locked = {};
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         if(pLink->pHostTexture->GetType() != XTL::D3DRTYPE_TEXTURE ||
            FAILED(pHostSource->GetDesc(&source)) ||
            FAILED(pHostDestination->GetDesc(&destination)) ||
@@ -8318,11 +7941,7 @@ static void EmuMirrorCopiedRectsToTrackedLinear(
                        static_cast<std::size_t>(width) * entry->dwBPP);
             }
         }
-        EmuSafeHostSurfaceUnlock(pHostDestination);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        EmuSafeHostSurfaceUnlock(pHostDestination); });
 }
 
 // Unswizzle every dirty level in place, while the host lock that received the
@@ -8337,8 +7956,8 @@ static void EmuCommitGuestSwizzledData(EmuSwizzledTextureInfo* info)
 
     auto* texture = static_cast<XTL::IDirect3DTexture8*>(info->pHostTexture);
     XTL::D3DLOCKED_RECT lock;
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         if(FAILED(texture->LockRect(0, &lock, NULL, 0)))
             return;
 
@@ -8363,11 +7982,7 @@ static void EmuCommitGuestSwizzledData(EmuSwizzledTextureInfo* info)
                    static_cast<unsigned long>(info->dwHeight),
                    static_cast<unsigned long>(info->dwBPP),
                    reinterpret_cast<unsigned long>(info->pGuestData));
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        } });
 }
 
 static void EmuCommitSwizzledTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
@@ -8432,14 +8047,13 @@ static void EmuCommitSwizzledTexture(XTL::IDirect3DBaseTexture8* pBaseTexture)
                    static_cast<long>(lock.Pitch), static_cast<unsigned long>(rowBytes),
                    static_cast<unsigned long>(info->dwBPP));
 
-            char tempDir[MAX_PATH];
-            char path[MAX_PATH];
-            if(info->dwBPP == 4 && GetTempPathA(MAX_PATH, tempDir) != 0)
+            if(info->dwBPP == 4)
             {
-                CreateDirectoryA((std::string(tempDir) + "cxbx_tex").c_str(), NULL);
-                sprintf(path, "%scxbx_tex\\swz_%08lX_L%lu.bmp", tempDir,
-                        reinterpret_cast<unsigned long>(info->pHostTexture),
-                        static_cast<unsigned long>(level));
+                char fileName[64];
+                std::snprintf(fileName, sizeof(fileName), "swz_%08lX_L%lu.bmp",
+                              reinterpret_cast<unsigned long>(info->pHostTexture),
+                              static_cast<unsigned long>(level));
+                const auto path = EmuD3DDebugDumpPath("cxbx_tex", fileName);
                 EmuD3DWriteBmp(path, width, height, lock.Pitch, lock.pBits,
                                XTL::D3DFMT_A8R8G8B8);
             }
@@ -8562,7 +8176,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
                "   Pool                : 0x%.08X\n"
                "   ppTexture           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Width, Height, Levels, Usage, Format, Pool, ppTexture);
+               cxbx::trace::HostThreadId(), Width, Height, Levels, Usage, Format, Pool, ppTexture);
     }
 #endif
 
@@ -8631,14 +8245,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         // ******************************************************************
         // * apply to the native device
         // ******************************************************************
-        __try
-        {
-            hRet = g_pD3DDevice8->CreateTexture(
-                Width, Height, Levels,
-                HostUsage,
-                PCFormat, HostPool, &native);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { hRet = g_pD3DDevice8->CreateTexture(
+                                                Width, Height, Levels,
+                                                HostUsage,
+                                                PCFormat, HostPool, &native); }))
         {
             hRet = D3DERR_INVALIDCALL;
         }
@@ -8657,14 +8268,11 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
 
             const D3DFORMAT FallbackFormat = bWantDepthStencil ? D3DFMT_X8R8G8B8 : PCFormat;
             native = nullptr;
-            __try
-            {
-                hRet = g_pD3DDevice8->CreateTexture(
-                    Width, Height, Levels,
-                    0,
-                    FallbackFormat, D3DPOOL_MANAGED, &native);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+            if(!cxbx::platform::TryNativeCall([&]
+                                              { hRet = g_pD3DDevice8->CreateTexture(
+                                                    Width, Height, Levels,
+                                                    0,
+                                                    FallbackFormat, D3DPOOL_MANAGED, &native); }))
             {
                 hRet = D3DERR_INVALIDCALL;
             }
@@ -8809,7 +8417,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
                "   Pool                : 0x%.08X\n"
                "   ppVolumeTexture     : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture);
+               cxbx::trace::HostThreadId(), Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture);
     }
 #endif
 
@@ -8906,7 +8514,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
                "   Pool                : 0x%.08X\n"
                "   ppCubeTexture       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), EdgeLength, Levels, Usage, Format, Pool, ppCubeTexture);
+               cxbx::trace::HostThreadId(), EdgeLength, Levels, Usage, Format, Pool, ppCubeTexture);
     }
 #endif
 
@@ -8979,7 +8587,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateIndexBuffer(
                "   Pool                : 0x%.08X\n"
                "   ppIndexBuffer       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Length, Usage, Format, Pool, ppIndexBuffer);
+               cxbx::trace::HostThreadId(), Length, Usage, Format, Pool, ppIndexBuffer);
     }
 #endif
 
@@ -9067,7 +8675,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetIndices(
                "   pIndexData          : 0x%.08X\n"
                "   BaseVertexIndex     : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pIndexData, BaseVertexIndex);
+               cxbx::trace::HostThreadId(), pIndexData, BaseVertexIndex);
     }
 #endif
 
@@ -9102,11 +8710,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetIndices(
     XTL::VshCpuDeviceState::SetIndexBuffer({ pIndexData, BaseVertexIndex });
 
     HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->SetIndices(pIndexBuffer, BaseVertexIndex);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = g_pD3DDevice8->SetIndices(pIndexBuffer, BaseVertexIndex); }))
     {
         hRet = D3D_OK;
     }
@@ -9127,8 +8732,8 @@ static void EmuFlushHostTextureLocks(XTL::IDirect3DBaseTexture8* baseTexture)
     EmuCommitSwizzledTexture(baseTexture);
 
     constexpr DWORD maximumMipLevels = 32;
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         switch(baseTexture->GetType())
         {
             case XTL::D3DRTYPE_TEXTURE:
@@ -9166,11 +8771,7 @@ static void EmuFlushHostTextureLocks(XTL::IDirect3DBaseTexture8* baseTexture)
             }
             default:
                 break;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        } });
 }
 
 static XTL::IDirect3DBaseTexture8* g_EmuBoundHostTextures[EmuXboxTextureStageCount] = {};
@@ -9224,8 +8825,8 @@ static bool EmuHostTextureHasData(XTL::IDirect3DBaseTexture8* baseTexture)
     XTL::D3DLOCKED_RECT locked = {};
     bool lockedTexture = false;
     bool hasData = false;
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(SUCCEEDED(texture->GetLevelDesc(0, &description)) && description.Height != 0 &&
            SUCCEEDED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)) &&
            locked.pBits != nullptr && locked.Pitch != 0)
@@ -9255,9 +8856,7 @@ static bool EmuHostTextureHasData(XTL::IDirect3DBaseTexture8* baseTexture)
         if(lockedTexture)
         {
             texture->UnlockRect(0);
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         if(lockedTexture)
         {
@@ -9270,7 +8869,7 @@ static bool EmuHostTextureHasData(XTL::IDirect3DBaseTexture8* baseTexture)
 
 // A registered texture may only have a metadata shell on the device.
 // Prefer the bytes used by the renderer when a container supplied the bind.
-static bool EmuDumpBoundContainer(XTL::IDirect3DBaseTexture8* texture, const char* path)
+static bool EmuDumpBoundContainer(XTL::IDirect3DBaseTexture8* texture, const std::filesystem::path& path)
 {
     const std::lock_guard lock(EmuSurfaceContainerMutex());
     const auto* entry = EmuNativeTextureFindForBind(
@@ -9280,6 +8879,82 @@ static bool EmuDumpBoundContainer(XTL::IDirect3DBaseTexture8* texture, const cha
         return false;
     return EmuD3DWriteBmp(path, entry->Width, entry->Height, static_cast<INT>(entry->Pitch),
                           entry->Pixels.data(), static_cast<XTL::D3DFORMAT>(entry->HostFormat));
+}
+
+static void EmuDumpCpuRenderTarget()
+{
+    // Diagnostic (CXBX_D3D_DUMP_DRAWS): dump the render target this
+    // CPU-fallback draw landed in. Render-to-texture world passes go
+    // through this path, so the currently bound target here is the
+    // title's 512x512 RT (not the swap back buffer the standard
+    // EmuD3DDrawPost hook sees) -- this tells a black RT (world never
+    // rendered) from a black sample (RT has the world but the later
+    // sampling pass reads the wrong/stale host texture).
+    static int s_CpuRtDumpEnabled = -1;
+    if(s_CpuRtDumpEnabled < 0)
+    {
+        char value[8] = {};
+        s_CpuRtDumpEnabled =
+            EmuD3DReadEnvironment("CXBX_D3D_DUMP_DRAWS", value, sizeof(value)) ? 1 : 0;
+    }
+    static LONG s_CpuRtDumpIndex = 0;
+    if(s_CpuRtDumpEnabled == 1 && s_CpuRtDumpIndex < 128)
+    {
+        char file[64];
+        snprintf(file, sizeof(file), "cpu_f%05lu_%04ld_rt.bmp",
+                 static_cast<unsigned long>(g_D3DDebugFrame),
+                 static_cast<long>(s_CpuRtDumpIndex));
+        const auto rtPath = EmuD3DDebugDumpPath("cxbx_rt", file);
+        if(EmuD3DDumpCurrentRenderTarget(rtPath))
+        {
+            printf("VSH| cpu_rt_dump %s\n", rtPath.string().c_str());
+            fflush(stdout);
+        }
+        s_CpuRtDumpIndex++;
+    }
+}
+
+// Keep objects with destructors outside the native fault handler.
+static void EmuDumpLockedTexture(XTL::IDirect3DBaseTexture8* baseTexture, DWORD targetFrame,
+                                 const std::filesystem::path& path, const char* logPath)
+{
+    auto* texture = static_cast<XTL::IDirect3DTexture8*>(baseTexture);
+    XTL::D3DSURFACE_DESC description = {};
+    XTL::D3DLOCKED_RECT locked = {};
+    bool lockedTexture = false;
+    bool dumped = false;
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
+        if(SUCCEEDED(texture->GetLevelDesc(0, &description)) &&
+           SUCCEEDED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)))
+        {
+            lockedTexture = true;
+            dumped = EmuD3DWriteBmp(
+                path, description.Width, description.Height, locked.Pitch,
+                locked.pBits, description.Format);
+            printf("TEX| bound texture %s frame=%lu draw=%lu host=0x%.08lX "
+                   "%lux%lu format=0x%08lX path=%s\n",
+                   dumped ? "dumped" : "dump failed",
+                   static_cast<unsigned long>(targetFrame),
+                   static_cast<unsigned long>(g_D3DDebugDrawIndex),
+                   reinterpret_cast<unsigned long>(baseTexture),
+                   static_cast<unsigned long>(description.Width),
+                   static_cast<unsigned long>(description.Height),
+                   static_cast<unsigned long>(description.Format), logPath);
+        }
+        if(lockedTexture)
+        {
+            texture->UnlockRect(0);
+        } }))
+    {
+        if(lockedTexture)
+        {
+            texture->UnlockRect(0);
+        }
+        printf("TEX| bound texture dump fault frame=%lu draw=%lu\n",
+               static_cast<unsigned long>(targetFrame),
+               static_cast<unsigned long>(g_D3DDebugDrawIndex));
+    }
 }
 
 static void EmuDumpBoundTextureAtDraw()
@@ -9348,57 +9023,18 @@ static void EmuDumpBoundTextureAtDraw()
         attempted = true;
     }
 
-    auto* texture = static_cast<XTL::IDirect3DTexture8*>(baseTexture);
-    XTL::D3DSURFACE_DESC description = {};
-    XTL::D3DLOCKED_RECT locked = {};
-    bool lockedTexture = false;
-    bool dumped = false;
     char fileName[64];
     snprintf(fileName, sizeof(fileName), "f%05lu_d%04lu.bmp",
              static_cast<unsigned long>(targetFrame),
              static_cast<unsigned long>(g_D3DDebugDrawIndex));
-    char path[MAX_PATH * 2];
-    EmuD3DDebugDumpPath(path, sizeof(path), "cxbx_bound_tex", fileName);
+    const auto path = EmuD3DDebugDumpPath("cxbx_bound_tex", fileName);
     if(EmuDumpBoundContainer(baseTexture, path))
     {
         printf("TEX| bound texture dumped frame=%lu draw=%lu source=container path=%s\n",
-               targetFrame, g_D3DDebugDrawIndex, path);
+               targetFrame, g_D3DDebugDrawIndex, path.string().c_str());
         return;
     }
-    __try
-    {
-        if(SUCCEEDED(texture->GetLevelDesc(0, &description)) &&
-           SUCCEEDED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)))
-        {
-            lockedTexture = true;
-            dumped = EmuD3DWriteBmp(
-                path, description.Width, description.Height, locked.Pitch,
-                locked.pBits, description.Format);
-            printf("TEX| bound texture %s frame=%lu draw=%lu host=0x%.08lX "
-                   "%lux%lu format=0x%08lX path=%s\n",
-                   dumped ? "dumped" : "dump failed",
-                   static_cast<unsigned long>(targetFrame),
-                   static_cast<unsigned long>(g_D3DDebugDrawIndex),
-                   reinterpret_cast<unsigned long>(baseTexture),
-                   static_cast<unsigned long>(description.Width),
-                   static_cast<unsigned long>(description.Height),
-                   static_cast<unsigned long>(description.Format), path);
-        }
-        if(lockedTexture)
-        {
-            texture->UnlockRect(0);
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        if(lockedTexture)
-        {
-            texture->UnlockRect(0);
-        }
-        printf("TEX| bound texture dump fault frame=%lu draw=%lu\n",
-               static_cast<unsigned long>(targetFrame),
-               static_cast<unsigned long>(g_D3DDebugDrawIndex));
-    }
+    EmuDumpLockedTexture(baseTexture, targetFrame, path, path.string().c_str());
 }
 
 static void EmuTraceBoundTextureAtDraw()
@@ -10124,7 +9760,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
                "   Stage               : 0x%.08X\n"
                "   pTexture            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Stage, pTexture);
+               cxbx::trace::HostThreadId(), Stage, pTexture);
     }
 #endif
 
@@ -10225,7 +9861,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SwitchTexture(
                "   Data                : 0x%.08X\n"
                "   Format              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Method, Data, Format);
+               cxbx::trace::HostThreadId(), Method, Data, Format);
     }
 #endif
 
@@ -10267,7 +9903,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetDisplayMode(
                "(\n"
                "   pMode               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pMode);
+               cxbx::trace::HostThreadId(), pMode);
     }
 #endif
 
@@ -10311,7 +9947,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetDisplayFieldStatus(
                "(\n"
                "   pFieldStatus        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pFieldStatus);
+               cxbx::trace::HostThreadId(), pFieldStatus);
     }
 #endif
 
@@ -10340,7 +9976,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetDisplayFieldStatus(
                        static_cast<unsigned long>(sequence),
                        static_cast<unsigned long>(pFieldStatus->Field),
                        static_cast<unsigned long>(pFieldStatus->VBlankCount),
-                       static_cast<unsigned long>(GetTickCount()));
+                       static_cast<unsigned long>(cxbx::ProfileNow() / 1000000));
             }
         }
     }
@@ -10363,15 +9999,15 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
     EmuSwapFS(); // Win2k/XP FS
     const std::uint32_t traceSequence = cxbx::trace::RecordD3dCall(
         cxbx::trace::D3dApi::Clear, static_cast<std::uint32_t>(Flags),
-        static_cast<std::uint32_t>(g_D3DDebugMarker));
+        static_cast<std::uint32_t>(g_D3DPerformance.marker));
 
     EmuLocateD3DDebugGlobals();
     DWORD* pApiCounters = EmuD3DPerfApiCounters();
     if(pApiCounters != NULL)
     {
-        pApiCounters[EMU_API_D3DDEVICE_CLEAR]++;
+        pApiCounters[D3DDebugGlobals::Clear]++;
     }
-    g_D3DPerfPushBufferBytesWritten += sizeof(DWORD);
+    g_D3DPerformance.pushBytes += sizeof(DWORD);
 
     EmuFlushTiledSurfaceLocks();
     EmuCommitSurfaceContainerLocks();
@@ -10391,7 +10027,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
                "   Z                   : %f\n"
                "   Stencil             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Count, pRects, Flags,
+               cxbx::trace::HostThreadId(), Count, pRects, Flags,
                Color, Z, Stencil);
     }
 #endif
@@ -10480,8 +10116,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
 
     if(FAILED(ret))
     {
-        static LONG WarnCount = 0;
-        if(InterlockedIncrement(&WarnCount) <= 5)
+        static std::atomic<long> WarnCount{ 0 };
+        if(WarnCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
             EmuWarning("Clear failed (0x%.08X) host flags=0x%.08X", ret, Flags);
     }
 
@@ -10501,7 +10137,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Clear(
         }
 
         if(pApiCounters != NULL)
-            pApiCounters[EMU_API_D3DDEVICE_BLOCKUNTILIDLE]++;
+            pApiCounters[D3DDebugGlobals::BlockUntilIdle]++;
 
         cxbx::trace::RecordD3dWait(cxbx::trace::D3dWaitReason::SingleStep,
                                    traceSequence, 0, false);
@@ -10518,8 +10154,7 @@ DWORD WINAPI XTL::EmuIDirect3DDevice8_SetDebugMarker(DWORD Marker)
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("SetDebugMarker");
-    DWORD PreviousMarker = g_D3DDebugMarker;
-    g_D3DDebugMarker = Marker;
+    const DWORD PreviousMarker = g_D3DPerformance.SetMarker(Marker);
     EmuSwapFS(); // XBox FS
     return PreviousMarker;
 }
@@ -10528,7 +10163,7 @@ DWORD WINAPI XTL::EmuIDirect3DDevice8_GetDebugMarker()
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("GetDebugMarker");
-    DWORD Marker = g_D3DDebugMarker;
+    DWORD Marker = g_D3DPerformance.marker;
     EmuSwapFS(); // XBox FS
     return Marker;
 }
@@ -10540,17 +10175,10 @@ VOID WINAPI XTL::EmuD3DPERF_Reset()
     EmuLocateD3DDebugGlobals();
     if(g_pD3DPerfStatistics != NULL)
     {
-        memset(g_pD3DPerfStatistics + EMU_D3DPERF_WAIT_COUNTER_OFFSET, 0,
-               EMU_D3DPERF_WAIT_COUNTER_DWORDS * sizeof(DWORD));
-        memset(g_pD3DPerfStatistics + EMU_D3DPERF_API_COUNTER_OFFSET, 0,
-               EMU_D3DAPI_MAX * sizeof(DWORD));
-        memset(g_pD3DPerfStatistics + EMU_D3DPERF_RENDER_COUNTER_OFFSET, 0,
-               EMU_D3DPERF_RENDER_COUNTER_DWORDS * sizeof(DWORD));
-        memset(g_pD3DPerfStatistics + EMU_D3DPERF_TEXTURE_COUNTER_OFFSET, 0,
-               EMU_D3DPERF_TEXTURE_COUNTER_DWORDS * sizeof(DWORD));
+        std::memset(g_pD3DPerfStatistics + D3DDebugGlobals::CounterStart, 0,
+                    D3DDebugGlobals::StatisticsSize - D3DDebugGlobals::CounterStart);
     }
-    g_D3DPerfPushBufferBytesWritten = 0;
-    g_D3DPerfEventDepth = 0;
+    g_D3DPerformance.Reset();
     EmuSwapFS(); // XBox FS
 }
 
@@ -10559,20 +10187,13 @@ VOID WINAPI XTL::EmuD3DPERF_GetPushBufferInfo(PVOID pInfo)
     D3D_TRACE("D3DPERF_GetPushBufferInfo");
     EmuSwapFS(); // Win2k/XP FS
 
-    EmuD3DPushBufferInfo* pPushBufferInfo =
-        static_cast<EmuD3DPushBufferInfo*>(pInfo);
-    if(pPushBufferInfo != NULL)
+    if(pInfo)
     {
-        pPushBufferInfo->PushBufferSize = sizeof(g_D3DPerfPushBuffer);
-        pPushBufferInfo->PushSegmentSize = sizeof(g_D3DPerfPushBuffer);
-        pPushBufferInfo->PushSegmentCount = 1;
-        pPushBufferInfo->pPushBase = g_D3DPerfPushBuffer.data();
-        pPushBufferInfo->pPushLimit =
-            g_D3DPerfPushBuffer.data() + g_D3DPerfPushBuffer.size();
-        pPushBufferInfo->PushBufferBytesWritten =
-            g_D3DPerfPushBufferBytesWritten;
+        const auto info = cxbx::d3d::DescribePushBuffer(
+            reinterpret_cast<std::uint32_t>(g_D3DPerfPushBuffer.data()),
+            sizeof(g_D3DPerfPushBuffer), g_D3DPerformance.pushBytes);
+        std::memcpy(pInfo, &info, sizeof(info));
     }
-
     EmuSwapFS(); // XBox FS
 }
 
@@ -10591,7 +10212,7 @@ INT __cdecl XTL::EmuD3DPERF_BeginEvent(DWORD Color, const char* Name, ...)
     (void)Name;
     D3D_TRACE("D3DPERF_BeginEvent");
     EmuSwapFS(); // Win2k/XP FS
-    const INT EventLevel = g_D3DPerfEventDepth++;
+    const INT EventLevel = g_D3DPerformance.BeginEvent();
     EmuSwapFS(); // XBox FS
     return EventLevel;
 }
@@ -10600,11 +10221,7 @@ INT WINAPI XTL::EmuD3DPERF_EndEvent()
 {
     D3D_TRACE("D3DPERF_EndEvent");
     EmuSwapFS(); // Win2k/XP FS
-    if(g_D3DPerfEventDepth > 0)
-    {
-        --g_D3DPerfEventDepth;
-    }
-    const INT EventLevel = g_D3DPerfEventDepth;
+    const INT EventLevel = g_D3DPerformance.EndEvent();
     EmuSwapFS(); // XBox FS
     return EventLevel;
 }
@@ -10633,7 +10250,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Present(
                "   pDummy1             : 0x%.08X\n"
                "   pDummy2             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pSourceRect, pDestRect, pDummy1, pDummy2);
+               cxbx::trace::HostThreadId(), pSourceRect, pDestRect, pDummy1, pDummy2);
     }
 #endif
 
@@ -10645,7 +10262,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Present(
         pSourceRect, pDestRect, static_cast<HWND>(pDummy1),
         static_cast<const RGNDATA*>(pDummy2));
 
-    g_D3DDebugMarker = 0;
+    g_D3DPerformance.marker = 0;
 
     EmuSwapFS(); // XBox FS
 
@@ -10717,7 +10334,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Swap(
                "(\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Flags);
+               cxbx::trace::HostThreadId(), Flags);
     }
 #endif
 
@@ -10752,7 +10369,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_Swap(
     }
 
     // The debug runtime scopes markers to one presented frame.
-    g_D3DDebugMarker = 0;
+    g_D3DPerformance.marker = 0;
 
     // Draw bisection/tracing counts draws per presented frame.
     g_D3DDebugFrame++;
@@ -10811,7 +10428,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_Begin(
     D3D_TRACE("Begin");
 
 #ifdef _DEBUG_TRACE
-    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_Begin(%d)\n", GetCurrentThreadId(), PrimitiveType);
+    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_Begin(%d)\n", cxbx::trace::HostThreadId(), PrimitiveType);
 #endif
 
     g_EmuImPrim = (DWORD)PrimitiveType;
@@ -10924,7 +10541,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
     D3D_TRACE("End");
 
 #ifdef _DEBUG_TRACE
-    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_End() verts=%d\n", GetCurrentThreadId(), g_EmuImCount);
+    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_End() verts=%d\n", cxbx::trace::HostThreadId(), g_EmuImCount);
 #endif
 
     if(g_EmuImActive && g_EmuImCount >= 3 && g_pD3DDevice8 != 0)
@@ -10949,16 +10566,11 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
             }
             if(EmuD3DDrawGate("End", D3DPT_TRIANGLELIST, n / 3))
             {
-                __try
-                {
-                    cxbx::d3d8::HostBackendDrawUP(
-                        D3DPT_TRIANGLELIST, n / 3, Tris,
-                        sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
-                        20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu);
-                }
-                __except(EXCEPTION_EXECUTE_HANDLER)
-                {
-                }
+                cxbx::platform::TryNativeCall([&]
+                                              { cxbx::d3d8::HostBackendDrawUP(
+                                                    D3DPT_TRIANGLELIST, n / 3, Tris,
+                                                    sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
+                                                    20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu); });
                 EmuD3DDrawPost();
             }
         }
@@ -10968,19 +10580,15 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_End()
             UINT PrimCount = EmuD3DVertex2PrimitiveCount((X_D3DPRIMITIVETYPE)g_EmuImPrim, g_EmuImCount);
             if(EmuD3DDrawGate("End", PCPrim, PrimCount))
             {
-                __try
-                {
+                cxbx::platform::TryNativeCall([&]
+                                              {
                     if(cxbx::d3d8::HostBackendRenders())
                     {
                         cxbx::d3d8::HostBackendDrawUP(
                             PCPrim, PrimCount, g_EmuImVerts,
                             sizeof(EmuImVertex), 16 /*D3DCOLOR after rhw*/,
                             20 /*u,v after diffuse*/, 0, 0xFFFFFFFFu);
-                    }
-                }
-                __except(EXCEPTION_EXECUTE_HANDLER)
-                {
-                }
+                    } });
                 EmuD3DDrawPost();
             }
         }
@@ -11005,7 +10613,7 @@ DWORD* WINAPI XTL::EmuIDirect3DDevice8_MakeSpace()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_MakeSpace();\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_MakeSpace();\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -11116,35 +10724,25 @@ static DWORD EmuRegisteredCubemapSurfaceFace(
     return 0;
 }
 
-// SEH body helper (C2712: EmuRegisterCubeTexture holds std::vector staging,
-// and a function containing __try may declare no destructor-bearing object).
 static HRESULT EmuCreateCubeTextureGuarded(
     XTL::X_D3DResource* pResource, DWORD EdgeLength, DWORD hostMipLevels,
     XTL::D3DFORMAT Format)
 {
     HRESULT result = D3DERR_INVALIDCALL;
-    __try
-    {
-        result = g_pD3DDevice8->CreateCubeTexture(
-            EdgeLength, hostMipLevels, 0, Format, XTL::D3DPOOL_MANAGED,
-            &pResource->EmuCubeTexture8);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { result = g_pD3DDevice8->CreateCubeTexture(
+                                            EdgeLength, hostMipLevels, 0, Format, XTL::D3DPOOL_MANAGED,
+                                            &pResource->EmuCubeTexture8); }))
     {
         result = D3DERR_INVALIDCALL;
     }
     return result;
 }
 
-// SEH body helper (C2712: the registration body holds std::vector staging,
-// and a function containing __try may declare no destructor-bearing object).
 static bool EmuMemcpyGuarded(void* destination, const void* source, DWORD size)
 {
-    __try
-    {
-        memcpy(destination, source, size);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { memcpy(destination, source, size); }))
     {
         return false;
     }
@@ -11343,20 +10941,15 @@ static HRESULT EmuRegisterCubeTexture(
     return D3D_OK;
 }
 
-// SEH body helper (C2712: EmuRegisterVolumeTexture holds std::vector staging,
-// and a function containing __try may declare no destructor-bearing object).
 static HRESULT EmuCreateVolumeTextureGuarded(
     XTL::X_D3DResource* pResource, DWORD Width, DWORD Height, DWORD Depth,
     XTL::D3DFORMAT Format)
 {
     HRESULT result = D3DERR_INVALIDCALL;
-    __try
-    {
-        result = g_pD3DDevice8->CreateVolumeTexture(
-            Width, Height, Depth, 1, 0, Format, XTL::D3DPOOL_MANAGED,
-            &pResource->EmuVolumeTexture8);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { result = g_pD3DDevice8->CreateVolumeTexture(
+                                            Width, Height, Depth, 1, 0, Format, XTL::D3DPOOL_MANAGED,
+                                            &pResource->EmuVolumeTexture8); }))
     {
         result = D3DERR_INVALIDCALL;
     }
@@ -11497,10 +11090,7 @@ static HRESULT EmuRegisterVolumeTexture(
     return D3D_OK;
 }
 
-// The registration body. Guarded by the __try in
-// EmuIDirect3DResource8_Register; kept in its own function because C2712
-// bans destructor-bearing objects (the std::vector staging below) in any
-// function containing __try.
+// The registration entry point guards the host calls in this body.
 namespace XTL
 {
 
@@ -11521,7 +11111,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                    "   pThis               : 0x%.08X\n"
                    "   pBase               : 0x%.08X\n"
                    ");\n",
-                   GetCurrentThreadId(), pThis, pBase);
+                   cxbx::trace::HostThreadId(), pThis, pBase);
         }
 #endif
 
@@ -11590,7 +11180,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
             case X_D3DCOMMON_TYPE_VERTEXBUFFER:
             {
 #ifdef _DEBUG_TRACE
-                printf("EmuIDirect3DResource8_Register (0x%X) : Creating VertexBuffer...\n", GetCurrentThreadId());
+                printf("EmuIDirect3DResource8_Register (0x%X) : Creating VertexBuffer...\n", cxbx::trace::HostThreadId());
 #endif
 
                 X_D3DVertexBuffer* pVertexBuffer = (X_D3DVertexBuffer*)pResource;
@@ -11684,7 +11274,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 }
 
 #ifdef _DEBUG_TRACE
-                printf("EmuIDirect3DResource8_Register (0x%X) : Successfully Created VertexBuffer\n", GetCurrentThreadId());
+                printf("EmuIDirect3DResource8_Register (0x%X) : Successfully Created VertexBuffer\n", cxbx::trace::HostThreadId());
 #endif
             }
             break;
@@ -12452,15 +12042,14 @@ static HRESULT EmuResourceRegisterGuardedBody(
                                  static_cast<unsigned long>(X_Format),
                                  static_cast<unsigned long>(dwWidth),
                                  static_cast<unsigned long>(dwHeight));
-                        char path[MAX_PATH * 2];
-                        EmuD3DDebugDumpPath(path, sizeof(path), "cxbx_tex", fileName);
+                        const auto path = EmuD3DDebugDumpPath("cxbx_tex", fileName);
                         if(EmuD3DWriteBmp(path, dwWidth, dwHeight, LockedRect.Pitch,
                                           LockedRect.pBits, Format))
                         {
                             // The cap only counts written files, so a DXT-heavy
                             // title can't exhaust it with skipped dumps.
                             s_TextureDumpsRemaining--;
-                            printf("TEX| dumped %s\n", path);
+                            printf("TEX| dumped %s\n", path.string().c_str());
                         }
                         else
                         {
@@ -12546,14 +12135,10 @@ HRESULT WINAPI XTL::EmuIDirect3DResource8_Register(
     // Lock) contain garbage from uninitialized guest memory, causing an
     // access violation somewhere in the host resource creation/copy below.
     // Guard the entire body so a bad resource is left unbacked instead of
-    // crashing the process. The body lives in its own function so its C++
-    // objects (std::vector staging) stay legal alongside the SEH scope.
+    // crashing the process.
     HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = EmuResourceRegisterGuardedBody(pThis, pBase);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = EmuResourceRegisterGuardedBody(pThis, pBase); }))
     {
         EmuWarning("EmuIDirect3DResource8_Register: access violation (resource at 0x%.08X) -- left unbacked", (DWORD)pThis);
         hRet = D3D_OK;
@@ -12599,7 +12184,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_AddRef(
                "(\n"
                "   pThis               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis);
+               cxbx::trace::HostThreadId(), pThis);
     }
 #endif
 
@@ -12658,7 +12243,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
                "(\n"
                "   pThis               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis);
+               cxbx::trace::HostThreadId(), pThis);
     }
 #endif
 
@@ -12691,7 +12276,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
                 if(dwOverrun != 0)
                 {
                     printf("EmuD3D8 (0x%X): YUY2 texture %ux%u was overwritten 0x%X bytes past its %u-byte buffer.\n",
-                           GetCurrentThreadId(), pYuy2->Width, pYuy2->Height,
+                           cxbx::trace::HostThreadId(), pYuy2->Width, pYuy2->Height,
                            dwOverrun, pYuy2->DataSize);
                 }
 
@@ -12778,7 +12363,7 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
                     mapping = {};
             }
 #ifdef _DEBUG_TRACE
-            printf("EmuIDirect3DResource8_Release (0x%X): Cleaned up a Resource!\n", GetCurrentThreadId());
+            printf("EmuIDirect3DResource8_Release (0x%X): Cleaned up a Resource!\n", cxbx::trace::HostThreadId());
 #endif
             if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_VERTEXBUFFER)
             {
@@ -12876,7 +12461,7 @@ BOOL WINAPI XTL::EmuIDirect3DResource8_IsBusy(
                "(\n"
                "   pThis               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis);
+               cxbx::trace::HostThreadId(), pThis);
     }
 #endif
 
@@ -12927,7 +12512,7 @@ VOID WINAPI XTL::EmuGet2DSurfaceDesc(
                "   dwLevel             : 0x%.08X\n"
                "   pDesc               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pPixelContainer, dwLevel, pDesc);
+               cxbx::trace::HostThreadId(), pPixelContainer, dwLevel, pDesc);
     }
 #endif
 
@@ -12999,7 +12584,7 @@ VOID WINAPI XTL::EmuGet2DSurfaceDescD(
                "   pPixelContainer     : 0x%.08X\n"
                "   pDesc               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pPixelContainer, pDesc);
+               cxbx::trace::HostThreadId(), pPixelContainer, pDesc);
         EmuSwapFS(); // Xbox FS
     }
 #endif
@@ -13017,16 +12602,6 @@ extern "C" BYTE* EmuResolvePhysicalHostSpan(ULONG Address, ULONG Size); // emula
 // such reads trap-emulated; host wrapper code does not, so translate to the
 // host-visible span before the first field access. Returns NULL when the
 // alias resolves to nothing readable.
-static bool EmuIsReadableResourceHeader(const void* Pointer)
-{
-    MEMORY_BASIC_INFORMATION Memory = {};
-    return VirtualQuery(Pointer, &Memory, sizeof(Memory)) == sizeof(Memory) &&
-           Memory.State == MEM_COMMIT &&
-           (Memory.Protect & (PAGE_READONLY | PAGE_READWRITE |
-                              PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                              PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY)) != 0;
-}
-
 static XTL::X_D3DResource* EmuResolveAliasedResource(XTL::X_D3DResource* pThis)
 {
     // A registered YUY2 handle IS an aliased value by design (the fake movie
@@ -13057,7 +12632,7 @@ static XTL::X_D3DResource* EmuResolveAliasedResource(XTL::X_D3DResource* pThis)
     // buffer whose guest address is not always host-committed (the value
     // shifts with module layout, so some builds crash and others do not);
     // refusing the pointer drops one call instead of killing the title.
-    if(!EmuIsReadableResourceHeader(pThis))
+    if(!EmuIsReadableMemoryRange(pThis, sizeof(*pThis)))
     {
         EmuWarning("Resource header 0x%.08X is not readable host memory",
                    (DWORD)(uintptr_t)pThis);
@@ -13087,7 +12662,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_GetDesc(
                "   pThis               : 0x%.08X\n"
                "   pDesc               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, pDesc);
+               cxbx::trace::HostThreadId(), pThis, pDesc);
     }
 #endif
 
@@ -13208,7 +12783,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                "   pRect               : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, pLockedRect, pRect, Flags);
+               cxbx::trace::HostThreadId(), pThis, pLockedRect, pRect, Flags);
     }
 #endif
 
@@ -13272,8 +12847,8 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
     {
         IDirect3DSurface8* pHostBackBuffer = NULL;
         bool isBackBuffer = false;
-        __try
-        {
+        if(!cxbx::platform::TryNativeCall([&]
+                                          {
             if(g_pD3DDevice8 != NULL &&
                SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
                    0, XTL::D3DBACKBUFFER_TYPE_MONO, &pHostBackBuffer)) &&
@@ -13281,9 +12856,7 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
             {
                 isBackBuffer = (pHostBackBuffer == pThis->EmuSurface8);
                 pHostBackBuffer->Release();
-            }
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+            } }))
         {
             isBackBuffer = false;
         }
@@ -13348,17 +12921,15 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
             const XTL::D3DCUBEMAP_FACES face =
                 static_cast<XTL::D3DCUBEMAP_FACES>(
                     EmuRegisteredCubemapSurfaceFace(pThis));
-            __try
-            {
+            if(!cxbx::platform::TryNativeCall([&]
+                                              {
                 // A surface-tagged cubemap header exposes the first contiguous
                 // face through the surface LockRect ABI. Release a previous
                 // host lock just like the ordinary surface path, then map that
                 // view to the host cube's positive-X face.
                 pThis->EmuCubeTexture8->UnlockRect(face, 0);
                 hRet = pThis->EmuCubeTexture8->LockRect(
-                    face, 0, pLockedRect, pRect, newFlags);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+                    face, 0, pLockedRect, pRect, newFlags); }))
             {
                 ZeroMemory(pLockedRect, sizeof(*pLockedRect));
                 hRet = D3DERR_INVALIDCALL;
@@ -13442,8 +13013,8 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
             // us a stale surface interface during streaming. Keep that host
             // failure inside the HLE boundary so the guest can observe an
             // ordinary failed lock instead of losing the entire process.
-            __try
-            {
+            if(!cxbx::platform::TryNativeCall([&]
+                                              {
                 EmuFlushTiledSurfaceLock(pThis);
                 EmuCommitSurfaceContainerLock(pThis);
 
@@ -13569,16 +13140,14 @@ HRESULT WINAPI XTL::EmuIDirect3DSurface8_LockRect(
                     {
                         printf("SURF| gate tid=%X res=0x%.08lX host=0x%.08lX "
                                "serving\n",
-                               GetCurrentThreadId(),
+                               cxbx::trace::HostThreadId(),
                                reinterpret_cast<unsigned long>(pThis),
                                reinterpret_cast<unsigned long>(pThis->EmuSurface8));
                         fflush(stdout);
                     }
                     EmuServeSurfaceContainerFromLock(pThis, pSurface8,
                                                      pLockedRect, true);
-                }
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+                } }))
             {
                 ZeroMemory(pLockedRect, sizeof(*pLockedRect));
                 hRet = D3DERR_INVALIDCALL;
@@ -13616,7 +13185,7 @@ DWORD WINAPI XTL::EmuIDirect3DBaseTexture8_GetLevelCount(
                "(\n"
                "   pThis               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis);
+               cxbx::trace::HostThreadId(), pThis);
     }
 #endif
 
@@ -13698,7 +13267,7 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_LockRect(
                "   pRect               : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, Level, pLockedRect, pRect, Flags);
+               cxbx::trace::HostThreadId(), pThis, Level, pLockedRect, pRect, Flags);
     }
 #endif
 
@@ -13816,7 +13385,7 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel(
                "   Level               : 0x%.08X\n"
                "   ppSurfaceLevel      : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, Level, ppSurfaceLevel);
+               cxbx::trace::HostThreadId(), pThis, Level, ppSurfaceLevel);
     }
 #endif
 
@@ -13919,7 +13488,7 @@ HRESULT WINAPI XTL::EmuIDirect3DVolumeTexture8_LockBox(
                "   pBox                : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, Level, pLockedVolume, pBox, Flags);
+               cxbx::trace::HostThreadId(), pThis, Level, pLockedVolume, pBox, Flags);
     }
 #endif
 
@@ -13962,7 +13531,7 @@ HRESULT WINAPI XTL::EmuIDirect3DCubeTexture8_LockRect(
                "   pRect               : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, FaceType, Level, pLockedBox, pRect, Flags);
+               cxbx::trace::HostThreadId(), pThis, FaceType, Level, pLockedBox, pRect, Flags);
     }
 #endif
 
@@ -13998,7 +13567,7 @@ ULONG WINAPI XTL::EmuIDirect3DDevice8_Release()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_Release();\n", GetCurrentThreadId());
+        printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_Release();\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -14044,7 +13613,7 @@ XTL::X_D3DVertexBuffer* WINAPI XTL::EmuIDirect3DDevice8_CreateVertexBuffer2(
                "(\n"
                "   Length              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Length);
+               cxbx::trace::HostThreadId(), Length);
     }
 #endif
 
@@ -14081,7 +13650,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EnableOverlay(
                "(\n"
                "   Enable              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Enable);
+               cxbx::trace::HostThreadId(), Enable);
     }
 #endif
 
@@ -14129,7 +13698,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
                "   EnableColorKey      : 0x%.08X\n"
                "   ColorKey            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pSurface, SrcRect, DstRect, EnableColorKey, ColorKey);
+               cxbx::trace::HostThreadId(), pSurface, SrcRect, DstRect, EnableColorKey, ColorKey);
     }
 #endif
 
@@ -14200,7 +13769,7 @@ BOOL WINAPI XTL::EmuIDirect3DDevice8_GetOverlayUpdateStatus()
 #ifdef _DEBUG_TRACE
     {
         printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_GetOverlayUpdateStatus();\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -14224,7 +13793,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_BlockUntilVerticalBlank()
 #ifdef _DEBUG_TRACE
     {
         printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_BlockUntilVerticalBlank();\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -14252,7 +13821,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVerticalBlankCallback(PVOID pCallback)
                "(\n"
                "   pCallback           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pCallback);
+               cxbx::trace::HostThreadId(), pCallback);
     }
 #endif
 
@@ -14283,7 +13852,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTextureState_TexCoordIndex(
                "   Stage               : 0x%.08X\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Stage, Value);
+               cxbx::trace::HostThreadId(), Stage, Value);
     }
 #endif
 
@@ -14316,7 +13885,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_NormalizeNormals(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14345,7 +13914,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_TextureFactor(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14374,7 +13943,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_ZBias(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14403,7 +13972,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_EdgeAntiAlias(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14435,7 +14004,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_FillMode(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14464,7 +14033,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_FogColor(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14493,7 +14062,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_Dxt1NoiseEnable(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14540,7 +14109,7 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
                "   Method              : 0x%.08X\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Method, Value);
+               cxbx::trace::HostThreadId(), Method, Value);
     }
 #endif
 
@@ -14565,8 +14134,8 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
         // correct emulation, just without a host-D3D translation.
         if(!Nv2aTracked)
         {
-            static volatile LONG WarningCount = 0;
-            const LONG Count = InterlockedIncrement(&WarningCount);
+            static std::atomic<long> WarningCount{ 0 };
+            const long Count = WarningCount.fetch_add(1, std::memory_order_relaxed) + 1;
             if(Count <= 16)
             {
                 printf("*Warning* RenderState_Simple(0x%.08X, 0x%.08X) is unsupported\n", Method, Value);
@@ -14667,7 +14236,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_VertexBlend(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14701,7 +14270,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_CullMode(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14762,7 +14331,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_ZEnable(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14791,7 +14360,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_StencilEnable(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14817,7 +14386,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_StencilFail(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14844,7 +14413,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleAntiAlias(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14873,7 +14442,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_ShadowFunc(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14907,7 +14476,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_YuvEnable(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14966,7 +14535,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_FrontFace(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -14990,7 +14559,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_LineWidth(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15014,7 +14583,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_LogicOp(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15038,7 +14607,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_BackFillMode(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15062,7 +14631,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_TwoSidedLighting(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15096,7 +14665,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMode(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15120,7 +14689,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15146,7 +14715,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMask(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15172,7 +14741,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_SampleAlpha(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15196,7 +14765,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_PSTextureModes(
                "(\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Value);
+               cxbx::trace::HostThreadId(), Value);
     }
 #endif
 
@@ -15239,7 +14808,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderStateNotInline(
                "   State               : 0x%.08X\n"
                "   Value               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), State, Value);
+               cxbx::trace::HostThreadId(), State, Value);
     }
 #endif
 
@@ -15268,7 +14837,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTransform(
                "   State               : 0x%.08X\n"
                "   pMatrix             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), State, pMatrix);
+               cxbx::trace::HostThreadId(), State, pMatrix);
     }
 #endif
 
@@ -15304,7 +14873,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetGammaRamp(
                "   Flags               : 0x%.08X\n"
                "   pRamp               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Flags, pRamp);
+               cxbx::trace::HostThreadId(), Flags, pRamp);
     }
 #endif
 
@@ -15336,7 +14905,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetTransform(
                "   State               : 0x%.08X\n"
                "   pMatrix             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), State, pMatrix);
+               cxbx::trace::HostThreadId(), State, pMatrix);
     }
 #endif
 
@@ -15406,7 +14975,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
                "   ppbData             : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ppVertexBuffer, OffsetToLock, SizeToLock, ppbData, Flags);
+               cxbx::trace::HostThreadId(), ppVertexBuffer, OffsetToLock, SizeToLock, ppbData, Flags);
     }
 #endif
 
@@ -15449,8 +15018,8 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
         }
         if(pVertexBuffer8 != nullptr)
         {
-            __try
-            {
+            cxbx::platform::TryNativeCall([&]
+                                          {
                 XTL::D3DVERTEXBUFFER_DESC description = {
                     XTL::D3DFMT_UNKNOWN, XTL::D3DRTYPE_VERTEXBUFFER, 0,
                     XTL::D3DPOOL_DEFAULT, 0, 0
@@ -15465,11 +15034,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
                                              description.Size);
                         pVertexBuffer8->Unlock();
                     }
-                }
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+                } });
             if(EmuServeNativeBufferLock(pVertexBuffer8, OffsetToLock,
                                         SizeToLock, &containerBits))
             {
@@ -15515,7 +15080,7 @@ BYTE* WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock2(
                "   ppVertexBuffer      : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ppVertexBuffer, Flags);
+               cxbx::trace::HostThreadId(), ppVertexBuffer, Flags);
     }
 #endif
 
@@ -15588,7 +15153,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetStreamSource(
                "   pStreamData         : 0x%.08X\n"
                "   Stride              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), StreamNumber, pStreamData, Stride);
+               cxbx::trace::HostThreadId(), StreamNumber, pStreamData, Stride);
     }
 #endif
 
@@ -15698,7 +15263,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetVertexShader(
                "(\n"
                "   Handle              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle);
+               cxbx::trace::HostThreadId(), Handle);
     }
 #endif
 
@@ -15766,7 +15331,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_LoadVertexShader(
                "   Handle              : 0x%.08X\n"
                "   Address             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle, Address);
+               cxbx::trace::HostThreadId(), Handle, Address);
     }
 #endif
 
@@ -15840,7 +15405,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
                "   Handle              : 0x%.08X\n"
                "   Address             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle, Address);
+               cxbx::trace::HostThreadId(), Handle, Address);
     }
 #endif
 
@@ -15855,7 +15420,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SelectVertexShader(
     if(metadata == nullptr && Handle >= 0x00010000 && (Handle & 1u) != 0)
     {
         const auto* records = reinterpret_cast<const uint08*>(Handle - 1) + 0x14;
-        if(!IsBadReadPtr(records, 16 * 16))
+        if(EmuIsReadableMemoryRange(records, 16 * 16))
         {
             vafMetadata = {};
             uint32 currentStream = UINT32_MAX;
@@ -15977,7 +15542,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DeleteVertexShader(
                "(\n"
                "   Handle              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle);
+               cxbx::trace::HostThreadId(), Handle);
     }
 #endif
 
@@ -15997,7 +15562,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DeleteVertexShader(
         // title, or a handle we never created. Deleting it would corrupt the
         // host heap.
         printf("EmuD3D8 (0x%X): DeleteVertexShader skipped a non-live handle 0x%.08X.\n",
-               GetCurrentThreadId(), Handle);
+               cxbx::trace::HostThreadId(), Handle);
     }
 
     EmuSwapFS(); // XBox FS
@@ -16023,7 +15588,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetVertexShaderSize(
                "   Handle              : 0x%.08X\n"
                "   pSize               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Handle, pSize);
+               cxbx::trace::HostThreadId(), Handle, pSize);
     }
 #endif
 
@@ -16194,7 +15759,7 @@ XTL::X_D3DPushBuffer* WINAPI XTL::EmuIDirect3DDevice8_CreatePushBuffer2(
                "   Size                : 0x%.08X\n"
                "   RunUsingCpuCopy     : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Size, RunUsingCpuCopy);
+               cxbx::trace::HostThreadId(), Size, RunUsingCpuCopy);
     }
 #endif
 
@@ -16243,7 +15808,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BeginPushBuffer(
                "(\n"
                "   pPushBuffer         : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pPushBuffer);
+               cxbx::trace::HostThreadId(), pPushBuffer);
     }
 #endif
 
@@ -16251,7 +15816,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BeginPushBuffer(
     if(!bLogged)
     {
         printf("EmuD3D8 (0x%X): BeginPushBuffer: recording runs against the host device immediately.\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
         bLogged = true;
     }
 
@@ -16277,7 +15842,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_EndPushBuffer(VOID)
     D3D_TRACE("EndPushBuffer");
 
 #ifdef _DEBUG_TRACE
-    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_EndPushBuffer();\n", GetCurrentThreadId());
+    printf("EmuD3D8 (0x%X): EmuIDirect3DDevice8_EndPushBuffer();\n", cxbx::trace::HostThreadId());
 #endif
 
     if(g_pRecordingPushBuffer != NULL)
@@ -16530,7 +16095,7 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
         return size == 0;
     }
 
-    LARGE_INTEGER fpStart;
+    cxbx::ProfileTime fpStart;
     EmuFrameProfileStart(fpStart);
 
     std::vector<std::uint32_t> indices;
@@ -16628,7 +16193,7 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                         const DWORD stateBlock = recording->draws[drawIndex].stateBlock;
                         if(stateBlock != 0)
                         {
-                            LARGE_INTEGER fpApplyStart;
+                            cxbx::ProfileTime fpApplyStart;
                             EmuFrameProfileStart(fpApplyStart);
                             const HRESULT fpApplied =
                                 g_pD3DDevice8->ApplyStateBlock(stateBlock);
@@ -16789,8 +16354,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_RunPushBuffer(
 
     HRESULT Result = D3D_OK;
 
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(pPushBuffer == NULL)
         {
             Result = D3DERR_INVALIDCALL;
@@ -16843,8 +16408,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_RunPushBuffer(
             else if(replay == cxbx::d3d::PushBufferReplay::GuestDecode &&
                     !EmuNv2aExecuteGuestPushBuffer(pPushBuffer->Data, pPushBuffer->Size))
             {
-                static LONG warningCount = 0;
-                if(InterlockedIncrement(&warningCount) <= 4)
+                static std::atomic<long> warningCount{ 0 };
+                if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 4)
                 {
                     printf("*Warning* RunPushBuffer could not map an in-place GPU command stream\n");
                 }
@@ -16856,9 +16421,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_RunPushBuffer(
                 printf("*Warning* RunPushBuffer failed to replay recorded host draws\n");
                 Result = D3DERR_INVALIDCALL;
             }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         Result = D3DERR_INVALIDCALL;
     }
@@ -17181,8 +16744,8 @@ static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource, BYTE** d
             return D3D_OK;
         }
     }
-    __try
-    {
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        {
         XTL::D3DVERTEXBUFFER_DESC description = {
             XTL::D3DFMT_UNKNOWN, XTL::D3DRTYPE_VERTEXBUFFER, 0, XTL::D3DPOOL_DEFAULT, 0, 0
         };
@@ -17200,12 +16763,7 @@ static HRESULT EmuVshLockVertexBuffer(XTL::X_D3DVertexBuffer* resource, BYTE** d
                 *locked = resource->EmuVertexBuffer8;
             }
         }
-        return result;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+        return result; });
 }
 
 static void EmuVshUnlockVertexBuffer(XTL::IDirect3DVertexBuffer8* buffer)
@@ -17214,13 +16772,8 @@ static void EmuVshUnlockVertexBuffer(XTL::IDirect3DVertexBuffer8* buffer)
     {
         return;
     }
-    __try
-    {
-        buffer->Unlock();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { buffer->Unlock(); });
 }
 
 // A registered guest span or CPU container is borrowed. Only a successful
@@ -17302,8 +16855,8 @@ static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** dat
             return D3D_OK;
         }
     }
-    __try
-    {
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        {
         XTL::D3DINDEXBUFFER_DESC description = {
             XTL::D3DFMT_UNKNOWN, XTL::D3DRTYPE_INDEXBUFFER, 0, XTL::D3DPOOL_DEFAULT, 0
         };
@@ -17321,12 +16874,7 @@ static HRESULT EmuVshLockIndexBuffer(XTL::X_D3DIndexBuffer* resource, BYTE** dat
                 *locked = resource->EmuIndexBuffer8;
             }
         }
-        return result;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+        return result; });
 }
 
 static void EmuVshUnlockIndexBuffer(XTL::IDirect3DIndexBuffer8* buffer)
@@ -17335,13 +16883,8 @@ static void EmuVshUnlockIndexBuffer(XTL::IDirect3DIndexBuffer8* buffer)
     {
         return;
     }
-    __try
-    {
-        buffer->Unlock();
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { buffer->Unlock(); });
 }
 
 // The index bytes one draw reads. A registered index buffer keeps its
@@ -17434,20 +16977,14 @@ static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport)
         viewport->MaxZ = recorded[5];
         return D3D_OK;
     }
-    __try
-    {
-        return g_pD3DDevice8->GetViewport(viewport);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return D3DERR_INVALIDCALL;
-    }
+    return cxbx::platform::NativeCallOr(D3DERR_INVALIDCALL, [&]
+                                        { return g_pD3DDevice8->GetViewport(viewport); });
 }
 
 static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
                                      EmuVshCpuVertex* vertices)
 {
-    LARGE_INTEGER fpStart;
+    cxbx::ProfileTime fpStart;
     EmuFrameProfileStart(fpStart);
     XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
         XTL::VshShaderRegistry::Current();
@@ -17505,8 +17042,8 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             UINT renderTargetWidth = 0;
             UINT renderTargetHeight = 0;
             bool drawsToBackBuffer = false;
-            __try
-            {
+            cxbx::platform::TryNativeCall([&]
+                                          {
                 // Backend mirror first; the device's state store is the
                 // fallback for a state nothing has recorded yet.
                 if(!cxbx::d3d8::HostBackendGetRenderState(XTL::D3DRS_ZENABLE, &zEnable))
@@ -17548,11 +17085,7 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                 if(renderTarget != nullptr)
                 {
                     renderTarget->Release();
-                }
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+                } });
             printf("VSH| cpu_raster_state hash=%08X z=%lu zfunc=%lu cull=%lu blend=%lu "
                    "alpha_test=%lu color_write=%08lX rt=%ux%u backbuffer=%u\n",
                    static_cast<unsigned int>(metadata->hash), zEnable,
@@ -17565,8 +17098,8 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
     }
 
     HRESULT result = D3DERR_INVALIDCALL;
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(metadata != nullptr && !metadata->materialLogged)
         {
             // The bindings live in the HLE (the device object is never told);
@@ -17721,39 +17254,8 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             EmuRecordPushBufferDraw(primitiveType, primitiveCount, vertices,
                                     sizeof(EmuVshCpuVertex));
 
-            // Diagnostic (CXBX_D3D_DUMP_DRAWS): dump the render target this
-            // CPU-fallback draw landed in. Render-to-texture world passes go
-            // through this path, so the currently bound target here is the
-            // title's 512x512 RT (not the swap back buffer the standard
-            // EmuD3DDrawPost hook sees) -- this tells a black RT (world never
-            // rendered) from a black sample (RT has the world but the later
-            // sampling pass reads the wrong/stale host texture).
-            static int s_CpuRtDumpEnabled = -1;
-            if(s_CpuRtDumpEnabled < 0)
-            {
-                char value[8] = {};
-                s_CpuRtDumpEnabled =
-                    EmuD3DReadEnvironment("CXBX_D3D_DUMP_DRAWS", value, sizeof(value)) ? 1 : 0;
-            }
-            static LONG s_CpuRtDumpIndex = 0;
-            if(s_CpuRtDumpEnabled == 1 && s_CpuRtDumpIndex < 128)
-            {
-                char file[64];
-                snprintf(file, sizeof(file), "cpu_f%05lu_%04ld_rt.bmp",
-                         static_cast<unsigned long>(g_D3DDebugFrame),
-                         static_cast<long>(s_CpuRtDumpIndex));
-                char rtPath[MAX_PATH * 2];
-                EmuD3DDebugDumpPath(rtPath, sizeof(rtPath), "cxbx_rt", file);
-                if(EmuD3DDumpCurrentRenderTarget(rtPath))
-                {
-                    printf("VSH| cpu_rt_dump %s\n", rtPath);
-                    fflush(stdout);
-                }
-                s_CpuRtDumpIndex++;
-            }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+            EmuDumpCpuRenderTarget();
+        } }))
     {
         result = D3DERR_INVALIDCALL;
     }
@@ -17768,11 +17270,8 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
 static float EmuVshGetDefaultPointSize()
 {
     DWORD encodedPointSize = 0;
-    __try
-    {
-        g_pD3DDevice8->GetRenderState(XTL::D3DRS_POINTSIZE, &encodedPointSize);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { g_pD3DDevice8->GetRenderState(XTL::D3DRS_POINTSIZE, &encodedPointSize); }))
     {
         encodedPointSize = 0;
     }
@@ -17811,7 +17310,7 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
                                        UINT indexBase, UINT vertexCount,
                                        std::vector<EmuVshCpuVertex>& output)
 {
-    LARGE_INTEGER transformStart;
+    cxbx::ProfileTime transformStart;
     EmuFrameProfileStart(transformStart);
     XTL::VshShaderRegistry::CpuFallbackMetadata* metadata =
         XTL::VshShaderRegistry::Current();
@@ -17971,10 +17470,10 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
             }
         };
         const auto end = batch.cbegin() + static_cast<std::ptrdiff_t>((pending + width - 1) / width);
-        LARGE_INTEGER start;
+        cxbx::ProfileTime start{};
         if(g_FrameProfile.enabled)
         {
-            QueryPerformanceCounter(&start);
+            start = cxbx::ProfileNow();
             executed += pending;
         }
         const bool ok = pending < parallelThreshold
@@ -18460,8 +17959,8 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     }
     if(lighting != 0)
     {
-        static LONG litWarned = 0;
-        if(InterlockedIncrement(&litWarned) <= 5)
+        static std::atomic<long> litWarned{ 0 };
+        if(litWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("%s: fixed-function lighting is not modeled (fvf=0x%.08lX); "
                        "draw dropped",
@@ -18471,8 +17970,8 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     }
     if(vertexCount > EMU_IM_MAXVERTS)
     {
-        static LONG countWarned = 0;
-        if(InterlockedIncrement(&countWarned) <= 5)
+        static std::atomic<long> countWarned{ 0 };
+        if(countWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("%s: fixed-function transform rejected (count=%lu > %d)",
                        apiPath, static_cast<unsigned long>(vertexCount),
@@ -18482,8 +17981,8 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     }
     if(stride < source.Stride)
     {
-        static LONG strideWarned = 0;
-        if(InterlockedIncrement(&strideWarned) <= 5)
+        static std::atomic<long> strideWarned{ 0 };
+        if(strideWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("%s: fixed-function vertex stride %lu is below the "
                        "FVF's %lu bytes; draw dropped",
@@ -18497,8 +17996,8 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     if(sourceBytes > (std::numeric_limits<DWORD>::max)() ||
        !EmuD3DIsReadableRange(vertices, static_cast<DWORD>(sourceBytes)))
     {
-        static LONG rangeWarned = 0;
-        if(InterlockedIncrement(&rangeWarned) <= 5)
+        static std::atomic<long> rangeWarned{ 0 };
+        if(rangeWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("%s: fixed-function vertex range at 0x%.08lX is not "
                        "readable; draw dropped",
@@ -18596,8 +18095,8 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
     }
     if(result.Unusable != 0)
     {
-        static LONG unusableWarned = 0;
-        if(InterlockedIncrement(&unusableWarned) <= 5)
+        static std::atomic<long> unusableWarned{ 0 };
+        if(unusableWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("%s: fixed-function transform parked %lu of %lu "
                        "vertices off screen (non-finite clip w)",
@@ -18641,8 +18140,8 @@ static void SubmitDrawVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL::D3DPR
         XTL::VshCpuDeviceState::Stream(0);
     if(streamBinding.resource == nullptr || streamBinding.stride == 0)
     {
-        static LONG bindWarned = 0;
-        if(InterlockedIncrement(&bindWarned) <= 5)
+        static std::atomic<long> bindWarned{ 0 };
+        if(bindWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("DrawVertices under the Vulkan render path "
                        "requires a bound stream-0 vertex buffer");
@@ -18734,8 +18233,8 @@ static void SubmitDrawVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL::D3DPR
     }
     else
     {
-        static LONG dropWarned = 0;
-        if(InterlockedIncrement(&dropWarned) <= 5)
+        static std::atomic<long> dropWarned{ 0 };
+        if(dropWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("DrawVertices dropped under the Vulkan render "
                        "path (unreadable vertex range)");
@@ -18762,7 +18261,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
                "   StartVertex         : 0x%.08X\n"
                "   VertexCount         : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), PrimitiveType, StartVertex, VertexCount);
+               cxbx::trace::HostThreadId(), PrimitiveType, StartVertex, VertexCount);
     }
 #endif
 
@@ -18804,8 +18303,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVertices(
                              quadList && VertexCount % 4 != 0
                                  ? "incomplete_quad_list"
                                  : "execution_failed");
-            static LONG warningCount = 0;
-            if(InterlockedIncrement(&warningCount) <= 5)
+            static std::atomic<long> warningCount{ 0 };
+            if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
             {
                 EmuWarning("VSH CPU fallback could not render DrawVertices");
             }
@@ -18856,7 +18355,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
                "   pVertexStreamZeroData    : 0x%.08X\n"
                "   VertexStreamZeroStride   : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), PrimitiveType, VertexCount, pVertexStreamZeroData,
+               cxbx::trace::HostThreadId(), PrimitiveType, VertexCount, pVertexStreamZeroData,
                VertexStreamZeroStride);
     }
 #endif
@@ -18901,8 +18400,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
                              quadList && VertexCount % 4 != 0
                                  ? "incomplete_quad_list"
                                  : "execution_failed");
-            static LONG warningCount = 0;
-            if(InterlockedIncrement(&warningCount) <= 5)
+            static std::atomic<long> warningCount{ 0 };
+            if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
             {
                 EmuWarning("VSH CPU fallback could not render DrawVerticesUP");
             }
@@ -19027,7 +18526,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
                "   pVertexStreamZeroData    : 0x%.08X\n"
                "   VertexStreamZeroStride   : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), PrimitiveType, VertexCount, pIndexData,
+               cxbx::trace::HostThreadId(), PrimitiveType, VertexCount, pIndexData,
                pVertexStreamZeroData, VertexStreamZeroStride);
     }
 #endif
@@ -19065,8 +18564,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
                          rendered ? "none" : "execution_failed");
         if(!rendered)
         {
-            static LONG warningCount = 0;
-            if(InterlockedIncrement(&warningCount) <= 5)
+            static std::atomic<long> warningCount{ 0 };
+            if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
             {
                 EmuWarning("VSH CPU fallback could not render DrawIndexedVerticesUP");
             }
@@ -19120,8 +18619,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVerticesUP(
 
     if(!ready)
     {
-        static LONG dropWarned = 0;
-        if(InterlockedIncrement(&dropWarned) <= 5)
+        static std::atomic<long> dropWarned{ 0 };
+        if(dropWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("DrawIndexedVerticesUP dropped (unreadable index or "
                        "vertex range, or an oversized quad list)");
@@ -19195,8 +18694,8 @@ static void SubmitDrawIndexedVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL
         XTL::VshCpuDeviceState::IndexBuffer();
     if(streamBinding.resource == nullptr || streamBinding.stride == 0)
     {
-        static LONG bindWarned = 0;
-        if(InterlockedIncrement(&bindWarned) <= 5)
+        static std::atomic<long> bindWarned{ 0 };
+        if(bindWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("DrawIndexedVertices under the Vulkan render path "
                        "requires a bound stream-0 vertex buffer");
@@ -19262,8 +18761,8 @@ static void SubmitDrawIndexedVertices(XTL::X_D3DPRIMITIVETYPE PrimitiveType, XTL
     }
     else
     {
-        static LONG dropWarned = 0;
-        if(InterlockedIncrement(&dropWarned) <= 5)
+        static std::atomic<long> dropWarned{ 0 };
+        if(dropWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
         {
             EmuWarning("DrawIndexedVertices dropped under the Vulkan "
                        "render path (unreadable index or vertex range)");
@@ -19290,7 +18789,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
                "   VertexCount         : 0x%.08X\n"
                "   pIndexData          : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), PrimitiveType, VertexCount, pIndexData);
+               cxbx::trace::HostThreadId(), PrimitiveType, VertexCount, pIndexData);
     }
 #endif
 
@@ -19333,8 +18832,8 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawIndexedVertices(
                              quadList && VertexCount % 4 != 0
                                  ? "incomplete_quad_list"
                                  : "execution_failed");
-            static LONG warningCount = 0;
-            if(InterlockedIncrement(&warningCount) <= 5)
+            static std::atomic<long> warningCount{ 0 };
+            if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
             {
                 EmuWarning("VSH CPU fallback could not render DrawIndexedVertices");
             }
@@ -19381,16 +18880,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetLight(
                "   Index               : 0x%.08X\n"
                "   pLight              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Index, pLight);
+               cxbx::trace::HostThreadId(), Index, pLight);
     }
 #endif
 
     HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->SetLight(Index, pLight);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = g_pD3DDevice8->SetLight(Index, pLight); }))
     {
         hRet = D3D_OK;
     }
@@ -19418,16 +18914,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetMaterial(
                "(\n"
                "   pMaterial           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pMaterial);
+               cxbx::trace::HostThreadId(), pMaterial);
     }
 #endif
 
     HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->SetMaterial(pMaterial);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = g_pD3DDevice8->SetMaterial(pMaterial); }))
     {
         hRet = D3D_OK;
     }
@@ -19457,16 +18950,13 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_LightEnable(
                "   Index               : 0x%.08X\n"
                "   bEnable             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Index, bEnable);
+               cxbx::trace::HostThreadId(), Index, bEnable);
     }
 #endif
 
     HRESULT hRet = D3D_OK;
-    __try
-    {
-        hRet = g_pD3DDevice8->LightEnable(Index, bEnable);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { hRet = g_pD3DDevice8->LightEnable(Index, bEnable); }))
     {
         hRet = D3D_OK;
     }
@@ -19496,7 +18986,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
                "   pRenderTarget       : 0x%.08X\n"
                "   pNewZStencil        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pRenderTarget, pNewZStencil);
+               cxbx::trace::HostThreadId(), pRenderTarget, pNewZStencil);
     }
 #endif
 
@@ -19544,8 +19034,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
     {
         IDirect3DSurface8* pHostBackBuffer = NULL;
         bool isBackBuffer = false;
-        __try
-        {
+        if(!cxbx::platform::TryNativeCall([&]
+                                          {
             if(pRenderTarget != 0 && g_pD3DDevice8 != NULL &&
                SUCCEEDED(g_pD3DDevice8->GetBackBuffer(
                    0, XTL::D3DBACKBUFFER_TYPE_MONO, &pHostBackBuffer)) &&
@@ -19554,9 +19044,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
                 isBackBuffer =
                     (pHostBackBuffer == pRenderTarget->EmuSurface8);
                 pHostBackBuffer->Release();
-            }
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+            } }))
         {
             isBackBuffer = false;
         }
@@ -19652,7 +19140,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreatePalette(
                "   Size                : 0x%.08X\n"
                "   ppPalette           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Size, ppPalette);
+               cxbx::trace::HostThreadId(), Size, ppPalette);
     }
 #endif
 
@@ -19693,7 +19181,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPalette(
                "   Stage               : 0x%.08X\n"
                "   pPalette            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Stage, pPalette);
+               cxbx::trace::HostThreadId(), Stage, pPalette);
     }
 #endif
 
@@ -19760,7 +19248,7 @@ void WINAPI XTL::EmuIDirect3DDevice8_SetFlickerFilter(
                "(\n"
                "   Filter              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Filter);
+               cxbx::trace::HostThreadId(), Filter);
     }
 #endif
 
@@ -19789,7 +19277,7 @@ void WINAPI XTL::EmuIDirect3DDevice8_SetSoftDisplayFilter(
                "(\n"
                "   Enable              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Enable);
+               cxbx::trace::HostThreadId(), Enable);
     }
 #endif
 
@@ -19822,7 +19310,7 @@ HRESULT WINAPI XTL::EmuIDirect3DPalette8_Lock(
                "   ppColors            : 0x%.08X\n"
                "   Flags               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pThis, ppColors, Flags);
+               cxbx::trace::HostThreadId(), pThis, ppColors, Flags);
     }
 #endif
 
