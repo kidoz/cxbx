@@ -33,7 +33,23 @@ divide:
 continuation:
     cmpl $42, %eax
     jne failed
-    cmpl $4, searched
+    cmpl $5, searched
+    jne failed
+    # Unwind the first registration, leaving the target installed.
+    leal 8(%esp), %ecx
+    pushl $73
+    pushl $0
+    pushl $resumed
+    pushl %ecx
+    call *unwind
+    jmp failed
+resumed:
+    cmpl $73, %eax
+    jne failed
+    cmpl $1, unwound
+    jne failed
+    leal 8(%esp), %ecx
+    cmpl %ecx, %fs:0
     jne failed
     movl 8(%esp), %eax
     movl %eax, %fs:0
@@ -48,7 +64,25 @@ continuation:
 failed:
     ud2
 search:
+    movl 4(%esp), %eax
+    testl $2, 4(%eax)
+    je normal
+    cmpl $0xc0000027, (%eax)
+    jne failed
+    incl unwound
+    jmp next_frame
+normal:
     incl searched
+    cmpl $1, searched
+    jne next_frame
+    # The outer search resumes here after handling a nested breakpoint.
+    movl $nested, address
+nested:
+    int3
+    cmpl $42, %eax
+    jne failed
+    movl $breakpoint, address
+next_frame:
     movl $1, %eax
     ret
 handle:
@@ -80,9 +114,11 @@ code: .long 0x80000003
 address: .long breakpoint
 skip: .long 1
 searched: .long 0
+unwound: .long 0
 message: .asciz "PASS portable exceptions\n"
 .org 0x1f00
 raise_exception: .long 0x8000012e
+unwind: .long 0x80000138
 debug: .long 0x80000008
 exit: .long 0x80000031
 .long 0

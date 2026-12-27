@@ -6,6 +6,8 @@
 #include "guest_memory.h"
 #include "guest_sha.h"
 #include "hw/console_settings.h"
+#include "hw/console_smbus.h"
+#include <map>
 #include "guest_window.h"
 #include "guest_threads.h"
 #include "pci_config_transfer.h"
@@ -35,12 +37,22 @@ unsigned ArgumentBytes(Word ordinal)
         case 2: return 16;   // AvSendTVEncoderOption
         case 3: return 24;   // AvSetDisplayMode
         case 4: return 4;    // AvSetSavedDataAddress
+        case 5: return 0;    // DbgBreakPoint
+        case 7: return 12;   // DbgLoadImageSymbols
         case 8: return 0;    // DbgPrint
+        case 9: return 8;    // HalReadSMCTrayState
+        case 11: return 12;  // DbgUnLoadImageSymbols
+        case 15: return 8;   // ExAllocatePoolWithTag
+        case 17: return 4;   // ExFreePool
+        case 23: return 4;   // ExQueryPoolBlockSize
         case 24: return 20;  // ExQueryNonVolatileSetting
         case 29: return 16;  // ExSaveNonVolatileSetting
         case 44: return 8;   // HalGetInterruptVector
+        case 45: return 16;  // HalReadSMBusValue
         case 46: return 24;  // HalReadWritePCISpace
+        case 47: return 8;   // HalRegisterShutdownNotification
         case 49: return 4;   // HalReturnToFirmware
+        case 50: return 16;  // HalWriteSMBusValue
         case 51: return 4;   // InterlockedCompareExchange
         case 52: return 0;   // InterlockedDecrement
         case 53: return 0;   // InterlockedIncrement
@@ -48,7 +60,9 @@ unsigned ArgumentBytes(Word ordinal)
         case 55: return 0;   // InterlockedExchangeAdd
         case 67: return 8;   // IoCreateSymbolicLink
         case 69: return 4;   // IoDeleteSymbolicLink
+        case 79: return 20;  // IoSetIoCompletion
         case 95: return 4;   // KeBugCheck
+        case 97: return 4;   // KeCancelTimer
         case 98: return 4;   // KeConnectInterrupt
         case 99: return 12;  // KeDelayExecutionThread
         case 100: return 4;  // KeDisconnectInterrupt
@@ -58,78 +72,133 @@ unsigned ArgumentBytes(Word ordinal)
         case 108: return 12; // KeInitializeEvent
         case 109: return 28; // KeInitializeInterrupt
         case 112: return 12; // KeInitializeSemaphore
+        case 113: return 8;  // KeInitializeTimerEx
         case 119: return 12; // KeInsertQueueDpc
         case 124: return 4;  // KeQueryBasePriorityThread
         case 125: return 0;  // KeQueryInterruptTime
         case 126: return 0;  // KeQueryPerformanceCounter
         case 127: return 0;  // KeQueryPerformanceFrequency
         case 128: return 4;  // KeQuerySystemTime
+        case 129: return 0;  // KeRaiseIrqlToDpcLevel
         case 132: return 16; // KeReleaseSemaphore
         case 137: return 4;  // KeRemoveQueueDpc
         case 138: return 4;  // KeResetEvent
+        case 139: return 4;  // KeRestoreFloatingPointState
+        case 142: return 4;  // KeSaveFloatingPointState
         case 143: return 8;  // KeSetBasePriorityThread
         case 145: return 12; // KeSetEvent
+        case 149: return 16; // KeSetTimer
+        case 150: return 20; // KeSetTimerEx
         case 151: return 4;  // KeStallExecutionProcessor
+        case 153: return 12; // KeSynchronizeExecution
         case 158: return 32; // KeWaitForMultipleObjects
         case 159: return 20; // KeWaitForSingleObject
+        case 160: return 0;  // KfRaiseIrql
+        case 161: return 0;  // KfLowerIrql
         case 165: return 4;  // MmAllocateContiguousMemory
         case 166: return 20; // MmAllocateContiguousMemoryEx
+        case 167: return 8;  // MmAllocateSystemMemory
+        case 168: return 8;  // MmClaimGpuInstanceMemory
+        case 169: return 8;  // MmCreateKernelStack
+        case 170: return 8;  // MmDeleteKernelStack
         case 171: return 4;  // MmFreeContiguousMemory
+        case 172: return 8;  // MmFreeSystemMemory
         case 173: return 4;  // MmGetPhysicalAddress
         case 174: return 4;  // MmIsAddressValid
+        case 175: return 12; // MmLockUnlockBufferPages
+        case 176: return 8;  // MmLockUnlockPhysicalPage
         case 178: return 12; // MmPersistContiguousMemory
         case 179: return 4;  // MmQueryAddressProtect
         case 180: return 4;  // MmQueryAllocationSize
+        case 181: return 4;  // MmQueryStatistics
+        case 182: return 12; // MmSetAddressProtect
         case 184: return 20; // NtAllocateVirtualMemory
+        case 185: return 8;  // NtCancelTimer
         case 186: return 4;  // NtClearEvent
         case 187: return 4;  // NtClose
+        case 188: return 8;  // NtCreateDirectoryObject
         case 189: return 16; // NtCreateEvent
         case 190: return 36; // NtCreateFile
+        case 191: return 12; // NtCreateIoCompletion
         case 192: return 12; // NtCreateMutant
         case 193: return 16; // NtCreateSemaphore
+        case 194: return 12; // NtCreateTimer
+        case 195: return 4;  // NtDeleteFile
+        case 196: return 40; // NtDeviceIoControlFile
         case 197: return 12; // NtDuplicateObject
+        case 198: return 8;  // NtFlushBuffersFile
         case 199: return 12; // NtFreeVirtualMemory
+        case 200: return 40; // NtFsControlFile
         case 201: return 8;  // NtOpenDirectoryObject
         case 202: return 24; // NtOpenFile
         case 203: return 8;  // NtOpenSymbolicLinkObject
+        case 204: return 16; // NtProtectVirtualMemory
         case 205: return 8;  // NtPulseEvent
         case 206: return 20; // NtQueueApcThread
         case 207: return 40; // NtQueryDirectoryFile
         case 208: return 24; // NtQueryDirectoryObject
         case 210: return 8;  // NtQueryFullAttributesFile
         case 211: return 20; // NtQueryInformationFile
+        case 212: return 20; // NtQueryIoCompletion
+        case 215: return 12; // NtQuerySymbolicLinkObject
+        case 216: return 20; // NtQueryTimer
         case 217: return 8;  // NtQueryVirtualMemory
         case 218: return 20; // NtQueryVolumeInformationFile
         case 219: return 32; // NtReadFile
+        case 220: return 32; // NtReadFileScatter
         case 221: return 8;  // NtReleaseMutant
         case 222: return 12; // NtReleaseSemaphore
+        case 223: return 20; // NtRemoveIoCompletion
         case 224: return 8;  // NtResumeThread
         case 225: return 8;  // NtSetEvent
         case 226: return 20; // NtSetInformationFile
+        case 227: return 20; // NtSetIoCompletion
+        case 229: return 28; // NtSetTimerEx
         case 230: return 20; // NtSignalAndWaitForSingleObjectEx
         case 231: return 8;  // NtSuspendThread
+        case 232: return 12; // NtUserIoApcDispatcher
         case 233: return 12; // NtWaitForSingleObject
         case 234: return 16; // NtWaitForSingleObjectEx
         case 235: return 24; // NtWaitForMultipleObjectsEx
         case 236: return 32; // NtWriteFile
+        case 237: return 32; // NtWriteFileGather
         case 238: return 0;  // NtYieldExecution
+        case 244: return 12; // ObOpenObjectByPointer
         case 246: return 12; // ObReferenceObjectByHandle
+        case 247: return 20; // ObReferenceObjectByName
         case 250: return 0;  // ObfDereferenceObject
+        case 251: return 0;  // ObfReferenceObject
         case 254: return 20; // PsCreateSystemThread
         case 255: return 40; // PsCreateSystemThreadEx
+        case 256: return 4;  // PsQueryStatistics
         case 258: return 4;  // PsTerminateSystemThread
+        case 264: return 16; // RtlAssert
+        case 268: return 12; // RtlCompareMemory
+        case 269: return 12; // RtlCompareMemoryUlong
         case 277: return 4;  // RtlEnterCriticalSection
+        case 279: return 12; // RtlEqualString
+        case 285: return 12; // RtlFillMemoryUlong
         case 289: return 8;  // RtlInitAnsiString
         case 291: return 4;  // RtlInitializeCriticalSection
         case 294: return 4;  // RtlLeaveCriticalSection
         case 301: return 4;  // RtlNtStatusToDosError
         case 302: return 4;  // RtlRaiseException
+        case 304: return 8;  // RtlTimeFieldsToTime
+        case 305: return 8;  // RtlTimeToTimeFields
         case 306: return 4;  // RtlTryEnterCriticalSection
+        case 312: return 16; // RtlUnwind
+        case 319: return 12; // RtlWalkFrameChain
         case 327: return 4;  // XeLoadSection
         case 328: return 4;  // XeUnloadSection
         case 335: return 4;  // XcSHAInit
         case 336: return 12; // XcSHAUpdate
         case 337: return 8;  // XcSHAFinal
+        case 340: return 28; // XcHMAC
+        case 352: return 16; // RtlRip
+        case 358: return 0;  // HalIsResetOrShutdownPending
+        case 360: return 0;  // HalInitiateShutdown
+        case 365: return 0;  // HalEnableSecureTrayEject
+        case 366: return 4;  // HalWriteSMCScratchRegister
         default: throw std::runtime_error("Unsupported Xbox kernel ordinal " + std::to_string(ordinal));
     }
 }
@@ -138,6 +207,17 @@ Word ImportAddress(Word ordinal)
 {
     switch(ordinal)
     {
+        case 88: return KernelData + 0x690; // KdDebuggerEnabled is false.
+        case 16: return EventType;
+        case 22: return MutantType;
+        case 30: return SemaphoreType;
+        case 31: return TimerType;
+        case 64: return CompletionType;
+        case 240: return DirectoryType;
+        case 40: return CachePartitions;
+        case 323: return HdKey;
+        case 356: return VideoMode;
+        case 357: return IdeChannel;
         case 120: return InterruptTime;
         case 154: return SystemTime;
         case 156: return TickCount;
@@ -167,6 +247,116 @@ struct Session : GuestCpu
     Word instructions{};
     Word quantum{};
     Word interrupt{};
+    hw::ConsoleSmbus smbus{ settings::ConsoleStore() };
+    std::map<Word, std::int32_t> shutdown{};
+    std::map<Word, Word> symbols{};
+    bool shutdownPending{};
+
+    void Shutdown()
+    {
+        if(!shutdownPending && !image.tlsCallbacks.empty())
+        {
+            shutdownPending = true;
+            threads.StartTlsCallbacks(0, ShutdownReturn);
+            return;
+        }
+        shutdownPending = true;
+        if(shutdown.empty())
+        {
+            exited = true;
+            return;
+        }
+        const auto next = std::max_element(shutdown.begin(), shutdown.end(), [](const auto& a, const auto& b)
+                                           { return a.second < b.second; });
+        const auto registration = next->first;
+        shutdown.erase(next);
+        const Word stack = Reg(UC_X86_REG_ESP) - 8;
+        Write(stack, std::array{ ShutdownReturn, registration });
+        Set(UC_X86_REG_ESP, stack);
+        Set(UC_X86_REG_EIP, Read<Word>(registration));
+    }
+
+    Word TimeFields(const Word* args, bool toTime)
+    {
+        using namespace std::chrono;
+        using Fields = std::array<std::int16_t, 8>;
+        constexpr auto epoch = sys_days{ year{ 1601 } / 1 / 1 };
+        if(toTime)
+        {
+            const auto v = Read<Fields>(args[0]);
+            const auto date = year{ v[0] } / v[1] / v[2];
+            if(!date.ok() || v[0] < 1601 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 ||
+               v[3] < 0 || v[3] > 23 || v[4] < 0 || v[4] > 59 || v[5] < 0 || v[5] > 59 || v[6] < 0 || v[6] > 999)
+            {
+                return 0;
+            }
+            const auto elapsed = duration_cast<milliseconds>(sys_days(date) - epoch + hours(v[3]) + minutes(v[4]) + seconds(v[5])).count() + v[6];
+            if(elapsed > INT64_MAX / 10000)
+            {
+                return 0;
+            }
+            Write(args[1], elapsed * 10000);
+            return 1;
+        }
+        const auto instant = epoch + milliseconds(Read<std::int64_t>(args[0]) / 10000);
+        const auto day = floor<days>(instant);
+        const year_month_day date{ day };
+        const hh_mm_ss time{ instant - day };
+        Write(args[1], Fields{ static_cast<std::int16_t>(int(date.year())), static_cast<std::int16_t>(unsigned(date.month())),
+                               static_cast<std::int16_t>(unsigned(date.day())), static_cast<std::int16_t>(time.hours().count()),
+                               static_cast<std::int16_t>(time.minutes().count()), static_cast<std::int16_t>(time.seconds().count()),
+                               static_cast<std::int16_t>(time.subseconds().count()), static_cast<std::int16_t>(weekday(day).c_encoding()) });
+        return 0;
+    }
+
+    void HashBytes(kernel::sha::EmuSha1Context& state, Word address, Word length)
+    {
+        std::array<std::uint8_t, 4096> bytes{};
+        for(std::uint64_t offset = 0; offset < length;)
+        {
+            const auto size = std::min<std::uint64_t>(length - offset, bytes.size());
+            Check(uc_mem_read(cpu, address + offset, bytes.data(), size));
+            kernel::sha::Update(&state, bytes.data(), static_cast<Word>(size));
+            offset += size;
+        }
+    }
+
+    Word Hmac(const Word* args)
+    {
+        using namespace kernel::sha;
+        EmuSha1Context state{};
+        std::array<std::uint8_t, 64> key{};
+        std::array<std::uint8_t, 20> digest{};
+        if(args[1] > key.size())
+        {
+            Initialize(&state);
+            HashBytes(state, args[0], args[1]);
+            Final(&state, key.data());
+        }
+        else if(args[1])
+        {
+            Check(uc_mem_read(cpu, args[0], key.data(), args[1]));
+        }
+        for(auto& byte : key)
+        {
+            byte ^= 0x36;
+        }
+        Initialize(&state);
+        Update(&state, key.data(), key.size());
+        HashBytes(state, args[2], args[3]);
+        HashBytes(state, args[4], args[5]);
+        Final(&state, digest.data());
+        for(auto& byte : key)
+        {
+            byte ^= 0x36 ^ 0x5c;
+        }
+        Initialize(&state);
+        Update(&state, key.data(), key.size());
+        Update(&state, digest.data(), digest.size());
+        Final(&state, digest.data());
+        Write(args[6], digest);
+        return 0;
+    }
 
     // The guest is cdecl with 32-bit arguments regardless of host ABI.
     Word DebugPrint(Word format)
@@ -291,6 +481,27 @@ struct Session : GuestCpu
                 window.Present(pixels, launch.capture);
                 return 0;
             }
+            case 5:
+            case 264:
+            case 352:
+                threads.Raise(0x80000003, Reg(UC_X86_REG_EIP));
+                return 0;
+            case 285:
+            {
+                if(args[1] > 64 * 1024 * 1024)
+                {
+                    return InvalidParameter;
+                }
+                std::array<Word, 1024> page;
+                page.fill(args[2]);
+                for(Word offset = 0; offset < (args[1] & ~3u);)
+                {
+                    const Word bytes = std::min<Word>(sizeof(page), (args[1] & ~3u) - offset);
+                    Check(uc_mem_write(cpu, std::uint64_t(args[0]) + offset, page.data(), bytes));
+                    offset += bytes;
+                }
+                return 0;
+            }
             case 8: return DebugPrint(args[0]);
             case 24:
             case 29:
@@ -333,6 +544,43 @@ struct Session : GuestCpu
                 }
                 return 0;
             }
+            case 7: symbols[args[1]] = args[0]; return 0;
+            case 11: symbols.erase(args[1]); return 0;
+            case 9:
+                if(args[0])
+                {
+                    Write(args[0], Word{ hw::ConsoleSmbus::TrayState });
+                }
+                if(args[1])
+                {
+                    Write(args[1], Word{ 0 });
+                }
+                return 0;
+            case 45:
+            {
+                const auto value = smbus.Read(static_cast<std::uint8_t>(args[0]), static_cast<std::uint8_t>(args[1]), (args[2] & 0xff) != 0);
+                if(!value)
+                {
+                    return 0xc0000185;
+                }
+                Write(args[3], Word{ *value });
+                return 0;
+            }
+            case 47:
+                if(args[1] & 0xff)
+                {
+                    shutdown[args[0]] = Read<std::int32_t>(args[0] + 4);
+                }
+                else
+                {
+                    shutdown.erase(args[0]);
+                }
+                return 0;
+            case 50: return smbus.Write(static_cast<std::uint8_t>(args[0]), static_cast<std::uint8_t>(args[1]), (args[2] & 0xff) != 0, static_cast<std::uint16_t>(args[3])) ? 0 : 0xc0000185;
+            case 358: return shutdownPending;
+            case 360: Shutdown(); return 0;
+            case 365: smbus.EnableSecureTrayEject(); return 0;
+            case 366: return smbus.Write(hw::ConsoleSmbus::Smc, 0x1b, false, static_cast<std::uint8_t>(args[0])) ? 0 : 0xc0000185;
             case 44:
                 if(args[0] > 0x1a)
                 {
@@ -371,7 +619,7 @@ struct Session : GuestCpu
                 {
                     throw std::runtime_error("Unsupported firmware action");
                 }
-                exited = true;
+                Shutdown();
                 return 0;
             case 95: throw std::runtime_error("Guest bug check " + std::to_string(args[0]));
             case 51:
@@ -397,22 +645,45 @@ struct Session : GuestCpu
                 }
                 return old;
             }
+            case 15:
+            case 17:
+            case 23:
             case 165:
             case 166:
+            case 167:
+            case 168:
+            case 169:
+            case 170:
             case 171:
+            case 172:
             case 173:
             case 174:
+            case 175:
+            case 176:
             case 178:
             case 179:
             case 180:
+            case 181:
+            case 182:
             case 184:
             case 199:
+            case 204:
             case 217: return memory.Call(ordinal, args);
             case 67:
             case 69:
             case 187:
+            case 188:
+            case 189:
             case 190:
+            case 191:
+            case 192:
+            case 193:
+            case 194:
+            case 195:
+            case 196:
             case 197:
+            case 198:
+            case 200:
             case 201:
             case 202:
             case 203:
@@ -420,10 +691,64 @@ struct Session : GuestCpu
             case 208:
             case 210:
             case 211:
+            case 215:
             case 218:
             case 219:
+            case 220:
             case 226:
-            case 236: return io.Call(ordinal, args);
+            case 232:
+            case 236:
+            case 237:
+            case 247:
+            case 256: return io.Call(ordinal, args);
+            case 268:
+            case 269:
+            {
+                const Word size = ordinal == 268 ? args[2] : args[1] & ~3u;
+                Word matched = 0;
+                while(matched < size)
+                {
+                    if(ordinal == 268)
+                    {
+                        if(Read<char>(args[0] + matched) != Read<char>(args[1] + matched))
+                        {
+                            break;
+                        }
+                        ++matched;
+                    }
+                    else
+                    {
+                        if(Read<Word>(args[0] + matched) != args[2])
+                        {
+                            break;
+                        }
+                        matched += 4;
+                    }
+                }
+                return matched;
+            }
+            case 279:
+            {
+                const auto length = Read<std::uint16_t>(args[0]);
+                if(length != Read<std::uint16_t>(args[1]))
+                {
+                    return 0;
+                }
+                auto first = Read<Word>(args[0] + 4), second = Read<Word>(args[1] + 4);
+                const auto fold = [&](char c)
+                { return (args[2] & 0xff) && c >= 'a' && c <= 'z' ? c - 32 : c; };
+                for(Word i = 0; i < length; ++i)
+                {
+                    if(fold(Read<char>(first + i)) != fold(Read<char>(second + i)))
+                    {
+                        return 0;
+                    }
+                }
+                return 1;
+            }
+            case 304:
+            case 305: return TimeFields(args, ordinal == 304);
+            case 340: return Hmac(args);
             case 289:
             {
                 Word length = 0;
@@ -438,26 +763,7 @@ struct Session : GuestCpu
                 Write(args[0], std::array{ length | (capacity << 16), args[1] });
                 return 0;
             }
-            case 301:
-                switch(args[0])
-                {
-                    case 0: return 0;
-                    case 0x102: return 1460;
-                    case 0x8000001a: return 18;
-                    case 0xc0000008: return 6;
-                    case 0xc000000d: return 87;
-                    case 0xc0000011: return 38;
-                    case 0xc0000017: return 8;
-                    case 0xc0000022: return 5;
-                    case 0xc0000023: return 122;
-                    case 0xc0000034: return 2;
-                    case 0xc0000035: return 183;
-                    case 0xc000003a: return 3;
-                    case 0xc0000043: return 32;
-                    case 0xc00000bb: return 50;
-                    case 0xc0000185: return 1117;
-                    default: return 317;
-                }
+            case 301: return GuestIo::DosError(args[0]);
             case 302:
                 threads.Raise(Read<Word>(args[0]), Reg(UC_X86_REG_EIP), args[0]);
                 return 0;
@@ -475,14 +781,7 @@ struct Session : GuestCpu
                 }
                 else if(ordinal == 336)
                 {
-                    std::array<std::uint8_t, 4096> bytes{};
-                    for(std::uint64_t i = 0; i < args[2];)
-                    {
-                        const auto size = std::min<std::uint64_t>(args[2] - i, bytes.size());
-                        Check(uc_mem_read(cpu, args[1] + i, bytes.data(), size));
-                        Update(&state, bytes.data(), static_cast<Word>(size));
-                        i += size;
-                    }
+                    HashBytes(state, args[1], args[2]);
                 }
                 else
                 {
@@ -499,8 +798,22 @@ struct Session : GuestCpu
 
     void KernelCall(Word address)
     {
-        if(address == ApcReturn)
+        if(address == SynchronizeReturn)
         {
+            threads.ReturnFromSynchronization();
+            return;
+        }
+        if(address == ShutdownReturn)
+        {
+            Shutdown();
+            return;
+        }
+        if(address == ApcReturn || address == IoReturn)
+        {
+            if(address == IoReturn)
+            {
+                threads.FinishIo();
+            }
             const auto stack = Reg(UC_X86_REG_ESP);
             Set(UC_X86_REG_EIP, Read<Word>(stack));
             Set(UC_X86_REG_ESP, stack + 4);
@@ -573,6 +886,7 @@ struct Session : GuestCpu
             instructions += quantum + 1;
             if(instructions > 50000000)
             {
+                std::fprintf(stderr, "Guest EIP 0x%08x\n", Reg(UC_X86_REG_EIP));
                 throw std::runtime_error("Guest instruction limit reached");
             }
             const auto eip = Reg(UC_X86_REG_EIP);
@@ -610,7 +924,7 @@ struct Session : GuestCpu
             }
             if(!exited)
             {
-                threads.Schedule(limit, memory);
+                threads.Schedule(limit, memory, io);
             }
         }
     }
@@ -636,6 +950,11 @@ void Boot(const Launch& launch, GuestMemory::Reboot& state, bool save)
     Check(uc_mem_write(engine, GuestImage::Base, image.bytes.data(), image.bytes.size()));
     Check(uc_mem_map(engine, KernelData, 4096, UC_PROT_READ | UC_PROT_WRITE));
     static_assert(sizeof(hw::HardwareInfo) == 8);
+    GuestCpu{ engine }.Write(CachePartitions, 2u);
+    GuestCpu{ engine }.Write(VideoMode, hw::ConsoleSmbus::StandardAvPack);
+    GuestCpu{ engine }.Write(IdeChannel + 0x24, std::array{ 0x000c0014u, IdeChannel + 0x28, IdeChannel + 0x28 });
+    constexpr char virtualKey[] = "CxbxHDKeyVirt001";
+    Check(uc_mem_write(engine, HdKey, virtualKey, 16));
     GuestCpu{ engine }.Write(Hardware, hw::DefaultHardwareInfo());
     GuestCpu{ engine }.Write(Version, std::array<std::uint16_t, 4>{ 1, 0, 5838, 1 });
     const auto path = std::string("\\Device\\CdRom0\\") + launch.xbe.filename().string();

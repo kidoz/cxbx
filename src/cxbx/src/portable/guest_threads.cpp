@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "guest_threads.h"
 #include "guest_memory.h"
+#include "guest_io.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <utility>
 #include <thread>
@@ -29,6 +31,7 @@ std::uint64_t DataSegment(Word base)
 
 GuestThreads::GuestThreads(uc_engine* engine, const GuestImage& loaded) : GuestCpu{ engine }, image(loaded)
 {
+    Check(uc_mem_map(cpu, nextObject, 1024 * 1024, UC_PROT_READ | UC_PROT_WRITE));
     Check(uc_mem_map(cpu, Gdt, 4096, UC_PROT_READ));
     Write(Gdt + 8, DataSegment(0));
     const uc_x86_mmr gdtr{ 0, Gdt, 4095, 0 };
@@ -97,7 +100,7 @@ GuestThreads::Task& GuestThreads::Create(Word entry, Word first, Word second, Wo
     }
     Set(UC_X86_REG_FS, selector);
     Set(UC_X86_REG_ESP, esp);
-    Set(UC_X86_REG_EIP, entry);
+    StartTlsCallbacks(slot ? 2 : 1, entry);
     Check(uc_context_save(cpu, saved));
     if(slot)
     {
@@ -129,8 +132,29 @@ Word GuestThreads::CreateThread(const Word* args, bool extended)
     return 0;
 }
 
+// Chain guest stdcall returns on the guest stack, in directory order.
+// A suspended thread only invokes its callbacks after it has been resumed.
+void GuestThreads::StartTlsCallbacks(Word reason, Word continuation)
+{
+    auto stack = Reg(UC_X86_REG_ESP);
+    for(auto it = image.tlsCallbacks.rbegin(); it != image.tlsCallbacks.rend(); ++it)
+    {
+        stack -= 16;
+        Write(stack, std::array{ continuation, GuestImage::Base, reason, 0u });
+        continuation = *it;
+    }
+    Set(UC_X86_REG_ESP, stack);
+    Set(UC_X86_REG_EIP, continuation);
+}
+
 void GuestThreads::Terminate()
 {
+    if(!Current().detaching && !image.tlsCallbacks.empty())
+    {
+        Current().detaching = true;
+        StartTlsCallbacks(3, ThreadReturn);
+        return;
+    }
     Current().completion->count = 1;
     Current().waiting.clear();
     for(auto& weak : mutants)
@@ -146,6 +170,20 @@ void GuestThreads::Terminate()
     Notify();
 }
 
+Word GuestThreads::LiveCount() const
+{
+    return static_cast<Word>(std::count_if(tasks.begin(), tasks.end(), [](const auto& task)
+                                           { return !task->completion->count; }));
+}
+
+void GuestThreads::QueueIo(std::size_t owner, Word routine, Word context, Word status)
+{
+    if(!tasks[owner]->completion->count)
+    {
+        tasks[owner]->io.push_back({ routine, context, status, 0 });
+    }
+}
+
 void GuestThreads::UpdateClock(kernel::Deadline now)
 {
     const auto ticks = clock.InterruptTime(now);
@@ -154,9 +192,9 @@ void GuestThreads::UpdateClock(kernel::Deadline now)
     Write(SystemTime, kernel::SystemTicks());
 }
 
-void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory)
+void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory, GuestIo& fileIo)
 {
-    if(callback)
+    if(callback || !synchronizedIrql.empty())
     {
         if(kernel::WaitClock::now() >= limit)
         {
@@ -172,13 +210,20 @@ void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory)
         {
             throw std::runtime_error("Guest execution timed out");
         }
+        const bool outstanding = fileIo.Poll();
+        const auto earliest = std::min(ExpireTimers(now), ExpireHandleTimers(now));
         pending |= memory.Tick();
         if(DispatchCallback())
         {
             UpdateClock(now);
             return;
         }
-        auto next = interrupts.empty() ? kernel::Deadline::max() : now + std::chrono::milliseconds(1);
+        if(previousIrql >= 2 && !Current().completion->count && Current().waiting.empty() && Current().wake <= now)
+        {
+            UpdateClock(now);
+            return;
+        }
+        auto next = interrupts.empty() && !outstanding ? earliest : std::min(earliest, now + std::chrono::milliseconds(1));
         for(std::size_t n = 1; n <= tasks.size(); ++n)
         {
             const auto index = (active + n) % tasks.size();
@@ -187,7 +232,8 @@ void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory)
             {
                 continue;
             }
-            const bool deliver = task.alertable && !task.apcs.empty();
+            const bool io = !task.inIo && !task.io.empty();
+            const bool deliver = task.alertable && (io || !task.apcs.empty());
             if(!deliver && now < task.wake)
             {
                 next = std::min(next, task.wake);
@@ -205,13 +251,18 @@ void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory)
             task.alertable = false;
             if(deliver)
             {
-                const auto apc = task.apcs.front();
-                task.apcs.pop_front();
+                auto& queue = io ? task.io : task.apcs;
+                const auto apc = queue.front();
+                queue.pop_front();
+                if(io)
+                {
+                    task.inIo = true;
+                }
                 // The stdcall return removes three arguments. Keep the
                 // interrupted caller's return address below them on the
                 // guest stack so nested alertable delays remain independent.
                 const Word stack = Reg(UC_X86_REG_ESP) - 20;
-                Write(stack, std::array{ ApcReturn, apc.first, apc.second, apc.third, Reg(UC_X86_REG_EIP) });
+                Write(stack, std::array{ io ? IoReturn : ApcReturn, apc.first, apc.second, apc.third, Reg(UC_X86_REG_EIP) });
                 Set(UC_X86_REG_ESP, stack);
                 Set(UC_X86_REG_EIP, apc.routine);
             }
@@ -254,7 +305,16 @@ std::optional<Word> GuestThreads::TryWait(Task& task)
         {
             continue;
         }
-        if(object.kind == Object::Mutant)
+        if(object.kind == Object::Completion)
+        {
+            const auto packet = object.packets.front();
+            object.packets.pop_front();
+            --object.count;
+            Write(task.outputs[0], packet[0]);
+            Write(task.outputs[1], packet[1]);
+            Write(task.outputs[2], std::array{ packet[2], packet[3] });
+        }
+        else if(object.kind == Object::Mutant)
         {
             if(object.abandoned)
             {
@@ -285,10 +345,15 @@ std::optional<Word> GuestThreads::TryWait(Task& task)
 Word GuestThreads::Wait(std::vector<std::shared_ptr<Object>> objects, Word timeout, bool all)
 {
     auto& task = Current();
+    if(task.alertable && (!task.apcs.empty() || (!task.inIo && !task.io.empty())))
+    {
+        return 0xC0; // Deliver the queued APC before consuming any signal.
+    }
     task.waiting = std::move(objects);
     task.all = all;
     if(auto index = TryWait(task))
     {
+        task.alertable = false;
         task.waiting.clear();
         return *index;
     }
@@ -315,6 +380,7 @@ void GuestThreads::Notify()
         if(result)
         {
             task->waitResult = *result;
+            task->alertable = false;
             task->waiting.clear();
             task->wake = {};
         }
@@ -367,10 +433,172 @@ Word GuestThreads::Critical(Word ordinal, Word address)
     return ordinal == 306;
 }
 
+kernel::Deadline GuestThreads::ExpireTimers(kernel::Deadline now)
+{
+    auto next = kernel::Deadline::max();
+    for(auto it = timers.begin(); it != timers.end();)
+    {
+        const auto address = it->first;
+        auto& timer = it->second;
+        if(timer.due <= now)
+        {
+            auto& object = *dispatcher.at(address);
+            object.count = 1;
+            Write(address + 4, 1u);
+            Notify();
+            if(timer.dpc)
+            {
+                const auto ticks = kernel::SystemTicks();
+                const Word args[]{ timer.dpc, static_cast<Word>(ticks), static_cast<Word>(ticks >> 32) };
+                InterruptCall(119, args);
+            }
+            if(!timer.period)
+            {
+                Write(address + 3, std::uint8_t{ 0 });
+                it = timers.erase(it);
+                continue;
+            }
+            timer.due = now + std::chrono::milliseconds(timer.period);
+        }
+        next = std::min(next, timer.due);
+        ++it;
+    }
+    return next;
+}
+
+Word GuestThreads::FloatingPoint(Word address, bool save)
+{
+    auto& saved = Current().floating;
+    if(!address || (save ? saved.contains(address) : !saved.contains(address)))
+    {
+        return InvalidParameter;
+    }
+    auto& state = saved[address];
+    constexpr std::array controls{ UC_X86_REG_FPCW, UC_X86_REG_FPSW, UC_X86_REG_FPTAG, UC_X86_REG_MXCSR };
+    const auto transfer = [&](int reg, void* value)
+    {
+        Check(save ? uc_reg_read(cpu, reg, value) : uc_reg_write(cpu, reg, value));
+    };
+    for(unsigned i = 0; i < 8; ++i)
+    {
+        transfer(UC_X86_REG_FP0 + i, state.fp[i].data());
+        transfer(UC_X86_REG_XMM0 + i, state.xmm[i].data());
+    }
+    for(unsigned i = 0; i < controls.size(); ++i)
+    {
+        transfer(controls[i], &state.controls[i]);
+    }
+    if(save)
+    {
+        Write(address, std::array{ state.controls[0], state.controls[1] });
+        Set(UC_X86_REG_FPCW, 0x37f);
+        Set(UC_X86_REG_FPSW, 0);
+        Set(UC_X86_REG_FPTAG, 0xffff);
+        Set(UC_X86_REG_MXCSR, 0x1f80);
+    }
+    else
+    {
+        saved.erase(address);
+    }
+    return 0;
+}
+
+void GuestThreads::ReturnFromSynchronization()
+{
+    if(synchronizedIrql.empty())
+    {
+        throw std::runtime_error("Unexpected synchronization return");
+    }
+    Write(Current().pcr + 0x24, synchronizedIrql.back());
+    synchronizedIrql.pop_back();
+    const auto stack = Reg(UC_X86_REG_ESP);
+    Set(UC_X86_REG_EIP, Read<Word>(stack));
+    Set(UC_X86_REG_ESP, stack + 4);
+}
+
 Word GuestThreads::Call(Word ordinal, const Word* args)
 {
     switch(ordinal)
     {
+        case 139:
+        case 142: return FloatingPoint(args[0], ordinal == 142);
+        case 153:
+        {
+            if(!args[0] || !args[1])
+            {
+                return 0;
+            }
+            const auto previous = Read<std::uint8_t>(Current().pcr + 0x24);
+            synchronizedIrql.push_back(previous);
+            Write(Current().pcr + 0x24, std::max(previous, Read<std::uint8_t>(args[0] + 12)));
+            const auto stack = Reg(UC_X86_REG_ESP) - 12;
+            Write(stack, std::array{ SynchronizeReturn, args[2], Reg(UC_X86_REG_EIP) });
+            Set(UC_X86_REG_ESP, stack);
+            Set(UC_X86_REG_EIP, args[1]);
+            return 0;
+        }
+        case 319:
+        {
+            Word count = 0;
+            auto frame = Reg(UC_X86_REG_EBP);
+            while(!args[2] && count < args[1] && frame >= Current().pcr - StackBytes && frame <= Current().pcr - 8)
+            {
+                const auto next = Read<Word>(frame);
+                Write(args[0] + count * 4, Read<Word>(frame + 4));
+                ++count;
+                if(next <= frame)
+                {
+                    break;
+                }
+                frame = next;
+            }
+            return count;
+        }
+        case 129:
+        case 160:
+        case 161:
+        {
+            const auto address = Current().pcr + 0x24;
+            const auto previous = Read<std::uint8_t>(address);
+            const auto requested = static_cast<std::uint8_t>(ordinal == 129 ? 2 : Reg(UC_X86_REG_ECX));
+            Write(address, requested);
+            return previous;
+        }
+        case 113:
+        {
+            timers.erase(args[0]);
+            auto timer = std::make_shared<Object>(Object{ Object::Timer, 0, 1, !args[1] });
+            timer->header = args[0];
+            dispatcher[args[0]] = timer;
+            Write(args[0], std::array<Word, 10>{ 0xa0008u + (args[1] & 1), 0, args[0] + 8, args[0] + 8 });
+            return 0;
+        }
+        case 97:
+            Write(args[0] + 3, std::uint8_t{ 0 });
+            return static_cast<Word>(timers.erase(args[0]));
+        case 149:
+        case 150:
+        {
+            const auto it = dispatcher.find(args[0]);
+            if(it == dispatcher.end() || it->second->kind != Object::Timer)
+            {
+                return 0;
+            }
+            const auto due = std::bit_cast<std::int64_t>(args[1] | (std::uint64_t(args[2]) << 32));
+            const Word period = ordinal == 150 ? args[3] : 0;
+            const Word dpc = args[ordinal == 150 ? 4 : 3];
+            const bool previous = timers.contains(args[0]);
+            timers[args[0]] = { kernel::WaitDeadline(due), period, dpc };
+            it->second->count = 0;
+            Write(args[0] + 4, 0u);
+            Write(args[0] + 3, std::uint8_t{ 1 });
+            Write(args[0] + 16, due);
+            Write(args[0] + 32, std::array{ dpc, period });
+            return previous;
+        }
+        case 312:
+            Unwind(args);
+            return args[3];
         case 98:
         case 100:
         case 107:
@@ -423,6 +651,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             {
                 Write(args[0] + 16, args[2]);
             }
+            timers.erase(args[0]);
             dispatcher[args[0]] = std::move(object);
             return 0;
         }
@@ -450,7 +679,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
         {
             auto signal = handles.Pin(args[0]);
             auto target = handles.Pin(args[1]);
-            if(!signal || !target || signal->kind == Object::Thread)
+            if(!signal || !target || target->kind == Object::Directory || target->kind == Object::Completion || (signal->kind != Object::Mutant && signal->kind != Object::Event && signal->kind != Object::Semaphore))
             {
                 return InvalidHandle;
             }
@@ -470,26 +699,16 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
                 signal->count = signal->kind == Object::Event ? 1 : signal->count + 1;
                 Notify();
             }
+            Current().alertable = (args[3] & 0xff) != 0;
             return Wait({ target }, args[4], false);
         }
-        case 189:
-        case 193:
-        {
-            if(args[1])
-            {
-                return Unsupported;
-            }
-            const bool event = ordinal == 189;
-            if(event ? args[2] > 1 : (!args[3] || args[3] > INT32_MAX || args[2] > args[3]))
-            {
-                return InvalidParameter;
-            }
-            const Object object{ event ? Object::Event : Object::Semaphore,
-                                 event ? Word((args[3] & 0xff) != 0) : args[2],
-                                 event ? 1 : args[3], event && !args[2] };
-            Write(args[0], handles.Insert({ std::make_shared<Object>(object) }));
-            return 0;
-        }
+        case 185:
+        case 216:
+        case 229: return TimerCall(ordinal, args);
+        case 79:
+        case 212:
+        case 223:
+        case 227: return CompletionCall(ordinal, args);
         case 205:
         case 186:
         case 222:
@@ -509,8 +728,8 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             {
                 return 0xc0000047;
             }
-            const auto previous = args[semaphore ? 2 : 1];
-            if(ordinal != 186 && previous)
+            const auto previous = ordinal == 186 ? 0 : args[semaphore ? 2 : 1];
+            if(previous)
             {
                 Write(previous, object->count);
             }
@@ -520,12 +739,16 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             {
                 object->count = 0;
             }
+            if(object->header)
+            {
+                Write(object->header + 4, object->count);
+            }
             return 0;
         }
         case 224:
         case 231:
         {
-            auto object = handles.Pin(args[0]);
+            auto object = args[0] == 0xfffffffe ? Current().completion : handles.Pin(args[0]);
             if(!object || object->kind != Object::Thread || object->count)
             {
                 return InvalidHandle;
@@ -559,54 +782,44 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
                 }
             }
             return 0;
-        case 192:
-        {
-            if(args[1])
-            {
-                return Unsupported;
-            }
-            auto mutant = std::make_shared<Object>(Object{ Object::Mutant, 1 });
-            std::erase_if(mutants, [](const auto& item)
-                          { return item.expired(); });
-            mutants.emplace_back(mutant);
-            Write(args[0], handles.Insert({ mutant }));
-            if(args[2] & 0xff)
-            {
-                return Wait({ mutant }, 0, false);
-            }
-            return 0;
-        }
         case 221:
         {
             const auto object = handles.Pin(args[0]);
             return object ? Release(*object, args[1]) : InvalidHandle;
         }
-        case 246:
+        case 244:
         {
-            const auto object = args[0] == 0xfffffffe ? Current().completion : handles.Pin(args[0]);
-            if(!object)
+            const auto it = references.find(args[0]);
+            if(it == references.end())
             {
                 return InvalidHandle;
             }
-            if(args[1] && (args[1] != ThreadType || object->kind != Object::Thread))
+            if(args[1] && args[1] != ObjectType(*it->second.object))
             {
                 return 0xc0000024;
             }
-            if(object->kind != Object::Thread)
-            {
-                return Unsupported;
-            }
-            const auto address = tasks[object->id - 1]->pcr + 4096;
-            ++references[address];
-            Write(args[2], address);
+            Write(args[2], handles.Insert({ it->second.object }));
             return 0;
         }
-        case 250:
+        case 246:
         {
-            auto it = references.find(Reg(UC_X86_REG_ECX));
-            if(it != references.end() && !--it->second)
+            const auto object = args[0] == 0xfffffffe ? Current().completion : handles.Pin(args[0]);
+            return object ? ReferenceObject(object, args[1], args[2]) : InvalidHandle;
+        }
+        case 250:
+        case 251:
+        {
+            const auto it = references.find(Reg(UC_X86_REG_ECX));
+            if(it != references.end())
             {
-                references.erase(it);
+                if(ordinal == 251)
+                {
+                    ++it->second.count;
+                }
+                else if(!--it->second.count)
+                {
+                    references.erase(it);
+                }
             }
             return 0;
         }
@@ -634,6 +847,10 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
                 std::shared_ptr<Object> object;
                 if(ordinal == 158 || ordinal == 159)
                 {
+                    if(const auto reference = references.find(handle); reference != references.end())
+                    {
+                        object = reference->second.object;
+                    }
                     const auto it = dispatcher.find(handle);
                     if(it != dispatcher.end())
                     {
@@ -644,7 +861,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
                 {
                     object = handles.Pin(handle);
                 }
-                if(!object)
+                if(!object || object->kind == Object::Directory || object->kind == Object::Completion)
                 {
                     return InvalidHandle;
                 }
@@ -665,6 +882,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
                 case 235: timeout = 5; break;
                 default: break;
             }
+            Current().alertable = (args[timeout - 1] & 0xff) != 0;
             return Wait(std::move(objects), args[timeout], all);
         }
         case 238: return 0;

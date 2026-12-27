@@ -134,10 +134,22 @@ GuestImage LoadImage(const std::filesystem::path& file)
         {
             throw std::runtime_error("Guest TLS range is invalid");
         }
-        if(tls.dwTLSCallbackAddr && (!inside(tls.dwTLSCallbackAddr, 4) ||
-                                     Read<std::uint32_t>(image, tls.dwTLSCallbackAddr)))
+        for(auto address = tls.dwTLSCallbackAddr; address; address += 4)
         {
-            throw std::runtime_error("Guest TLS callbacks are unsupported");
+            if(!inside(address, 4))
+            {
+                throw std::runtime_error("Guest TLS callback list is outside the image");
+            }
+            const auto callback = Read<std::uint32_t>(image, address);
+            if(!callback)
+            {
+                break;
+            }
+            if(image.tlsCallbacks.size() >= 256 || !inside(callback, 1))
+            {
+                throw std::runtime_error("Invalid guest TLS callback");
+            }
+            image.tlsCallbacks.push_back(callback);
         }
         image.tlsIndex = tls.dwTLSIndexAddr;
         image.tls.resize(size + tls.dwSizeofZeroFill);

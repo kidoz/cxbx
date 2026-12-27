@@ -97,6 +97,10 @@ std::uint32_t GuestFiles::OpenObject(const std::string& name, bool directory, st
     }
     auto file = std::make_shared<File>();
     file->directory = directory;
+    if(!directory)
+    {
+        file->target = links.at(LinkLetter(name));
+    }
     handle = handles.Insert({ file });
     return handle ? 0 : 0xc000009au;
 }
@@ -116,11 +120,11 @@ std::uint32_t GuestFiles::NextLink(std::uint32_t handle, std::uint32_t index, ch
     return 0;
 }
 
-std::uint32_t GuestFiles::Resolve(const char* name, bool writable, fs::path& target) const
+std::uint32_t GuestFiles::Resolve(const char* name, bool writable, fs::path& target, bool allowRoot) const
 {
     char relative[kernel::GuestFilePathCapacity]{};
     auto path = kernel::TranslateGuestFilePath(name, relative, sizeof(relative));
-    if(!path.valid || path.trailing_separator || path.wildcard_truncated || !*relative)
+    if(!path.valid || path.wildcard_truncated || (!allowRoot && (path.trailing_separator || !*relative)))
     {
         return InvalidParameter;
     }
@@ -235,7 +239,12 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
         return { AccessDenied };
     }
     fs::path target;
-    if(const auto status = Resolve(name, writable || removable || disposition != 1, target))
+    if(directory && !removable && !writable && disposition == 1 &&
+       (SameName(name, "\\Device\\CdRom0") || SameName(name, "\\Device\\CdRom0\\") || SameName(name, "D:\\")))
+    {
+        target = titleDirectory;
+    }
+    else if(const auto status = Resolve(name, writable || removable || disposition != 1, target, directory && !removable && !writable && disposition == 1))
     {
         return { status };
     }
@@ -267,6 +276,7 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
         handle = handles.Insert({ file });
         return handle ? IoResult{ 0, exists ? 1u : 2u } : IoResult{ 0xc000009au };
     }
+    file->asynchronous = (options & 0x30) == 0;
     file->readable = (access & 0x90000001u) != 0;
     file->writable = writable;
     auto mode = std::ios::binary | std::ios::in;
@@ -515,7 +525,7 @@ IoResult GuestFiles::Information(std::uint32_t handle, std::uint32_t type, std::
         {
             return { IoError };
         }
-        return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / 4096, space.available / 4096, 8ull | (512ull << 32) });
+        return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / 16384, space.available / 16384, 32ull | (512ull << 32) });
     }
     if(!set)
     {
@@ -559,6 +569,57 @@ IoResult GuestFiles::Information(std::uint32_t handle, std::uint32_t type, std::
         fs::resize_file(file->path, size, error);
     }
     return { error ? IoError : 0 };
+}
+
+std::optional<std::string> GuestFiles::LinkTarget(std::uint32_t handle) const
+{
+    const auto file = handles.Pin(handle);
+    if(!file || file->target.empty())
+    {
+        return {};
+    }
+    return file->target;
+}
+
+IoResult GuestFiles::Flush(std::uint32_t handle)
+{
+    const auto file = handles.Pin(handle);
+    if(!file || !file->stream.is_open())
+    {
+        return { InvalidHandle };
+    }
+    if(!file->writable)
+    {
+        return { AccessDenied };
+    }
+    file->stream.clear();
+    file->stream.flush();
+    return { file->stream ? 0u : IoError };
+}
+
+IoResult GuestFiles::Control(std::uint32_t handle, std::uint32_t code, std::span<char> buffer)
+{
+    const auto file = handles.Pin(handle);
+    if(!file || file->path.empty())
+    {
+        return { InvalidHandle };
+    }
+    switch(code)
+    {
+        case 0x90028: return {}; // FSCTL_IS_VOLUME_MOUNTED
+        case 0x70000:            // IOCTL_DISK_GET_DRIVE_GEOMETRY
+        {
+            std::error_code error;
+            const auto space = fs::space(file->path, error);
+            if(error)
+            {
+                return { IoError };
+            }
+            constexpr std::uint64_t cylinder = 512 * 63 * 16;
+            return CopyInfo(buffer, std::array<std::uint64_t, 3>{ space.capacity / cylinder, 12ull | (16ull << 32), 63ull | (512ull << 32) });
+        }
+        default: return { 0xc0000010 }; // STATUS_INVALID_DEVICE_REQUEST
+    }
 }
 
 std::uint32_t GuestFiles::Close(std::uint32_t handle)

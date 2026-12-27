@@ -24,6 +24,7 @@ struct GuestImage
     std::vector<std::uint32_t> imports;
     static constexpr std::uint32_t MaxTls = 512 * 1024;
     std::uint32_t tlsIndex{};
+    std::vector<std::uint32_t> tlsCallbacks;
     std::vector<std::uint8_t> tls;
 };
 

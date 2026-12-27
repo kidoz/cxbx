@@ -27,6 +27,15 @@
     jne failed
     cmpl $length, status+4
     jne failed
+    pushl $status
+    pushl handle
+    call *flush
+    testl %eax, %eax
+    jne failed
+    cmpl $0, status
+    jne failed
+    cmpl $0, status+4
+    jne failed
     pushl $0
     pushl $alias
     pushl handle
@@ -60,8 +69,9 @@
     call *close
     testl %eax, %eax
     jne failed
-    # Reopen the file using a fresh synchronous handle.
-    pushl $0x60
+    # A handle opened without either synchronous option completes via the
+    # guest event and queues an APC for the issuing thread.
+    pushl $0x40
     pushl $0
     pushl $status
     pushl $attributes
@@ -70,6 +80,47 @@
     call *open
     testl %eax, %eax
     jne failed
+    pushl $1
+    pushl $1
+    pushl $0
+    pushl $event
+    call *create_event
+    testl %eax, %eax
+    jne failed
+    movb $0, buffer
+    pushl $offset
+    pushl $length
+    pushl $buffer
+    pushl $status
+    pushl $42
+    pushl $completed
+    pushl event
+    pushl handle
+    call *read
+    cmpl $0x103, %eax
+    jne failed
+    pushl $timeout
+    pushl $0
+    pushl event
+    call *wait
+    testl %eax, %eax
+    jne failed
+    cmpl $0, status
+    jne failed
+    cmpl $length, status+4
+    jne failed
+    cmpl $0, callbacks
+    jne failed
+    pushl $timeout
+    pushl $1
+    pushl event
+    call *wait
+    cmpl $0xc0, %eax
+    jne failed
+    cmpl $1, callbacks
+    jne failed
+    pushl event
+    call *close
     pushl handle
     call *close
     testl %eax, %eax
@@ -97,12 +148,22 @@
     addl $4, %esp
     pushl $2
     call *exit
+completed:
+    cmpl $42, 4(%esp)
+    jne failed
+    cmpl $status, 8(%esp)
+    jne failed
+    incl callbacks
+    ret $12
 failed:
     ud2
 .balign 4
 handle: .long 0
 alias: .long 0
 status: .quad 0
+event: .long 0
+timeout: .quad -10000000
+callbacks: .long 0
 offset: .quad 0
 attributes: .long 0, name, 64
 name: .short name_end-path, name_end-path+1
@@ -122,5 +183,8 @@ duplicate: .long 0x800000c5
 read: .long 0x800000db
 write: .long 0x800000ec
 open: .long 0x800000ca
+flush: .long 0x800000c6
+create_event: .long 0x800000bd
+wait: .long 0x800000e9
 .long 0
 .org 0x2000

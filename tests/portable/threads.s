@@ -5,6 +5,8 @@
     call *irql
     testb %al, %al
     jne failed
+    cmpl $1, attached
+    jne failed
     call check_tls
     movl $9, 4(%esi)
     movl %esi, parent
@@ -64,6 +66,8 @@
     call *wait
     testl %eax, %eax
     jne failed
+    cmpl $1, detached
+    jne failed
     pushl thread
     call *close
     pushl event
@@ -75,9 +79,6 @@
     jne failed
     cmpl $9, 4(%esi)
     jne failed
-    pushl $message
-    call *debug
-    addl $4, %esp
     pushl $2
     call *exit
 failed:
@@ -104,7 +105,36 @@ check_tls:
     cmpl 0x28(%eax), %esi
     jne failed
     ret
+tls_callback:
+    cmpl $0x10000, 4(%esp)
+    jne failed
+    cmpl $0, 12(%esp)
+    jne failed
+    movl 8(%esp), %eax
+    testl %eax, %eax
+    je shutdown
+    cmpl $3, %eax
+    je detach
+    cmpl $2, %eax
+    ja failed
+    movl %fs:4, %ecx
+    cmpl $42, 4(%ecx)
+    jne failed
+    incl attached
+    ret $12
+detach:
+    incl detached
+    ret $12
+shutdown:
+    cmpl $2, attached
+    jne failed
+    pushl $message
+    call *debug
+    addl $4, %esp
+    ret $12
 worker:
+    cmpl $2, attached
+    jne failed
     cmpl $0x1234, 4(%esp)
     jne failed
     call check_tls
@@ -123,7 +153,10 @@ event: .long 0
 previous: .long 0
 timeout: .quad -10000000
 zero: .quad 0
-tls_directory: .long template, template+8, tls_index, 0, 8, 0
+tls_directory: .long template, template+8, tls_index, callbacks, 8, 0
+callbacks: .long tls_callback, 0
+attached: .long 0
+detached: .long 0
 tls_index: .long 99
 template: .long 0, 42
 message: .asciz "PASS portable threads\n"

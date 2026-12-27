@@ -33,7 +33,7 @@ def main() -> None:
 
         # Fail explicitly when the image needs services beyond this runner.
         for offset, value, reason in (
-            (0x1F00, 0x80000100, b"Unsupported Xbox kernel ordinal 256"),
+            (0x1F00, 0x8000016F, b"Unsupported Xbox kernel ordinal 367"),
             (0x12C, 0x11400, b"Guest TLS"),
             (0x128, 0, b"XBE entry or kernel imports"),
         ):

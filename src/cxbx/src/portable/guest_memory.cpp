@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_memory.h"
 #include "core/nvnet.h"
-#include "hw/nv2a_boot.h"
 #include "../hle/runtime/usb_memory.h"
 #include "../hle/runtime/usb_ohci.h"
 #include "../hle/runtime/contiguous_alias.h"
@@ -19,9 +18,10 @@ constexpr Word Shadow = 0xf0000000;
 constexpr Word Ac97 = 0xfec00000;
 constexpr Word Nvnet = 0xfef00000;
 constexpr Word Usb = 0xfed00000;
-constexpr Word Gpu = 0xfd000000;
+constexpr Word Apu = 0xfe800000;
 constexpr Word Page = 4096;
 constexpr Word Ram = 64 * 1024 * 1024;
+constexpr Word Pool = 0xc0000000;
 constexpr Word VirtualBase = 0x10000000;
 constexpr Word VirtualLimit = VirtualBase + Ram;
 
@@ -105,49 +105,29 @@ namespace cxbx::portable
 GuestMemory::GuestMemory(uc_engine* engine, GuestAudio& output)
     : GuestCpu{ engine }, audioOutput(output), codec(Pcm, this)
 {
-    using Device = nv2a::DeviceState;
-    // Low physical memory is separate from the translated kernel gateways.
     Check(uc_mem_map(cpu, Cached, 0x100000, UC_PROT_READ | UC_PROT_WRITE));
-    master.values[0] = 0x02a000a1;
-    master.values[0x200 / 4] = 0x1100;
-    for(auto* page : { &master, &fifo, &video, &graphics, &display })
+    gpu = std::make_unique<GuestGpu>(engine);
+    const auto readApu = [](uc_engine*, std::uint64_t offset, unsigned size, void* context) -> std::uint64_t
     {
-        Check(uc_mmio_map(cpu, Gpu + page->base, Page, [](uc_engine*, std::uint64_t offset, unsigned size, void* context) -> std::uint64_t
-                          {
-                const auto& page=*static_cast<Registers*>(context);
-                return Extract(page.values[offset/4],static_cast<Word>(offset),size); }, page, [](uc_engine*, std::uint64_t offset, unsigned size, std::uint64_t value, void* context)
-                          {
-                auto& page=*static_cast<Registers*>(context);
-                const auto at=static_cast<Word>(offset);
-                auto& reg=page.values[at/4];
-                const Word bits=Merge(0,static_cast<Word>(value),at,size);
-                if(page.base==0 && at<4)
-                {
-                    return;
-                }
-                if(page.base==0x8000 && (at&~3u)==0x704)
-                {
-                    if(bits&1)
-                    {
-                        page.values[0x700/4]=0;
-                    }
-                    return;
-                }
-                if((at&~3u)==0x100)
-                {
-                    reg&=~bits;
-                    return;
-                }
-                reg=Merge(reg,static_cast<Word>(value),at,size); }, page));
-    }
-    const auto boot = nv2a::DecodeBootRegisters(0, 0, 0, 0, 0);
-    Check(uc_mem_map(cpu, Gpu + 0x100000, 2 * Page, UC_PROT_READ));
-    Write(Gpu + 0x100200, boot.pfbCfg0);
-    Write(Gpu + 0x100204, boot.pfbCfg1);
-    Write(Gpu + 0x101000, boot.straps);
-    Check(uc_mem_map(cpu, Gpu + 0x681000, Page, UC_PROT_READ | UC_PROT_WRITE));
-    Check(uc_mem_map_ptr(cpu, Gpu + Device::RaminBase, Device::RaminSize, UC_PROT_READ | UC_PROT_WRITE,
-                         gpu->RaminData()));
+        auto& self = *static_cast<GuestMemory*>(context);
+        auto value = self.apu[offset / 4];
+        if((offset & ~3ull) == 0x200c)
+        {
+            const auto elapsed = std::chrono::steady_clock::now() - self.started;
+            value = static_cast<Word>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() / 100);
+        }
+        else if((offset & ~3ull) == 0x20010)
+        {
+            value = 0x80; // The PIO queue drains synchronously.
+        }
+        return Extract(value, static_cast<Word>(offset), size);
+    };
+    const auto writeApu = [](uc_engine*, std::uint64_t offset, unsigned size, std::uint64_t value, void* context)
+    {
+        auto& reg = static_cast<GuestMemory*>(context)->apu[offset / 4];
+        reg = Merge(reg, static_cast<Word>(value), static_cast<Word>(offset), size);
+    };
+    Check(uc_mmio_map(cpu, Apu, 0x80000, readApu, this, writeApu, this));
     Check(uc_mmio_map(cpu, Usb, Page, ReadUsb, nullptr, WriteUsb, nullptr));
     Check(uc_mmio_map(cpu, Ac97, Page, [](uc_engine*, std::uint64_t offset, unsigned size, void* context) -> std::uint64_t
                       {
@@ -175,7 +155,6 @@ GuestMemory::~GuestMemory()
             uc_mem_unmap(cpu, address - Cached + Shadow, block.size);
         }
     }
-    uc_mem_unmap(cpu, Gpu + nv2a::DeviceState::RaminBase, nv2a::DeviceState::RaminSize);
 }
 
 void GuestMemory::Pcm(void* context, Word descriptor) noexcept
@@ -343,26 +322,9 @@ Word GuestMemory::Tick()
             usbInterrupt = false;
         }
     }
-    if(now - vblank >= microseconds(16667))
+    if(gpu->Tick(now))
     {
-        vblank = now;
-        if(display.values[0x140 / 4] & 1)
-        {
-            display.values[0x100 / 4] |= 1;
-            if(master.values[0x140 / 4] & 1)
-            {
-                pending |= 1u << 3;
-            }
-        }
-    }
-    auto& intr = master.values[0x100 / 4];
-    intr = 0;
-    for(auto [page, mask] : { std::pair{ &fifo, 0x100u }, std::pair{ &graphics, 0x1000u }, std::pair{ &display, 0x1000000u } })
-    {
-        if(page->values[0x100 / 4] & page->values[0x140 / 4])
-        {
-            intr |= mask;
-        }
+        pending |= 1u << 3;
     }
     return pending;
 }
@@ -372,6 +334,38 @@ bool GuestMemory::Transfer(Word address, void* dest, const void* source, Word by
     if(!address || address >= Ram || !bytes || bytes > Ram - address)
     {
         return false;
+    }
+    if(!pinned.empty() && pinned.contains(address / Page))
+    {
+        while(bytes)
+        {
+            const auto pin = pinned.find(address / Page);
+            if(pin == pinned.end())
+            {
+                return false;
+            }
+            const auto guest = pin->second.page + address % Page;
+            const auto count = std::min(bytes, Page - address % Page);
+            if(dest)
+            {
+                if(uc_mem_read(cpu, guest, dest, count) != UC_ERR_OK)
+                {
+                    return false;
+                }
+                dest = static_cast<char*>(dest) + count;
+            }
+            else
+            {
+                if(uc_mem_write(cpu, guest, source, count) != UC_ERR_OK)
+                {
+                    return false;
+                }
+                source = static_cast<const char*>(source) + count;
+            }
+            bytes -= count;
+            address += count;
+        }
+        return true;
     }
     const auto it = blocks.upper_bound(Cached + address);
     if(it != blocks.begin())
@@ -432,6 +426,8 @@ Word GuestMemory::Allocate(Word base, Word size, Word protection, bool contiguou
 void GuestMemory::Release(Word base)
 {
     const auto& block = blocks.at(base);
+    std::erase_if(pinned, [&](const auto& entry)
+                  { return entry.second.page - base < block.size; });
     Check(uc_mem_unmap(cpu, base, block.size));
     if(block.physical)
     {
@@ -442,13 +438,130 @@ void GuestMemory::Release(Word base)
 
 Word GuestMemory::Physical(Word address) const
 {
-    return address & 0x07ffffff;
+    return address & (Ram - 1);
+}
+
+void GuestMemory::LockPages(Word address, Word size, bool unlock)
+{
+    if(!size || size > Ram || size - 1 > UINT32_MAX - address)
+    {
+        return;
+    }
+    for(Word index = address / Page; index <= (address + size - 1) / Page; ++index)
+    {
+        const auto page = index * Page;
+        const auto physical = Physical(page) / Page;
+        const auto it = pinned.find(physical);
+        if(it == pinned.end())
+        {
+            if(!unlock)
+            {
+                pinned.emplace(physical, Pin{ page, 1 });
+            }
+        }
+        else if(it->second.page == page)
+        {
+            if(!unlock)
+            {
+                ++it->second.count;
+            }
+            else if(!--it->second.count)
+            {
+                pinned.erase(it);
+            }
+        }
+    }
+}
+
+Word GuestMemory::Protect(Word address, Word size, Word protection, Word previous, Operation operation)
+{
+    const auto it = blocks.upper_bound(address);
+    const auto access = Permissions(protection);
+    if(it == blocks.begin() || access < 0 || !size)
+    {
+        return InvalidParameter;
+    }
+    auto& [base, block] = *std::prev(it);
+    const auto offset = address - base;
+    if(offset >= block.size || size > block.size - offset)
+    {
+        return InvalidParameter;
+    }
+    const auto begin = offset / Page, end = Align(offset + size, Page) / Page;
+    const auto length = (end - begin) * Page;
+    const auto first = base + begin * Page;
+    block.protections.resize(block.size / Page, block.protection);
+    if(operation == Operation::Protect && std::find(block.protections.begin() + begin, block.protections.begin() + end, 0u) != block.protections.begin() + end)
+    {
+        return 0xc000002d; // STATUS_NOT_COMMITTED
+    }
+    if(operation == Operation::Decommit)
+    {
+        for(const auto& [key, pin] : pinned)
+        {
+            if(pin.page - first < length)
+            {
+                return InvalidParameter;
+            }
+        }
+        // Discard the contents so that a later commit sees fresh zero pages.
+        Check(uc_mem_unmap(cpu, first, length));
+        Check(uc_mem_map(cpu, first, length, UC_PROT_NONE));
+        std::fill(block.protections.begin() + begin, block.protections.begin() + end, 0);
+        return 0;
+    }
+    if(previous)
+    {
+        Write(previous, block.protections[begin]);
+    }
+    Check(uc_mem_protect(cpu, first, length, access));
+    if(block.physical)
+    {
+        Check(uc_mem_protect(cpu, first - Cached + Shadow, length, access));
+    }
+    std::fill(block.protections.begin() + begin, block.protections.begin() + end, protection);
+    return 0;
 }
 
 Word GuestMemory::Call(Word ordinal, const Word* args)
 {
     switch(ordinal)
     {
+        case 15:
+        {
+            const auto base = Allocate(Pool, args[0], 4, false, Page, Pool + Ram);
+            if(base)
+            {
+                blocks.at(base).poolBytes = args[0];
+            }
+            return base;
+        }
+        case 17:
+        case 23:
+        {
+            const auto block = blocks.find(args[0]);
+            if(block == blocks.end() || !block->second.poolBytes)
+            {
+                return 0;
+            }
+            if(ordinal == 23)
+            {
+                return block->second.poolBytes;
+            }
+            Release(args[0]);
+            return 0;
+        }
+        case 175:
+            LockPages(args[0], args[1], (args[2] & 0xff) != 0);
+            return 0;
+        case 176:
+        {
+            const auto physical = Physical(args[0]) / Page;
+            const auto pin = pinned.find(physical);
+            const auto page = pin == pinned.end() ? Cached + physical * Page : pin->second.page;
+            LockPages(page, Page, (args[1] & 0xff) != 0);
+            return 0;
+        }
         case 165: return Allocate(Cached + 0x02000000, args[0], 4, true, Page, Cached + Ram);
         case 166:
         {
@@ -460,6 +573,108 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
             const auto end = std::min(args[2], Ram - 1) + 1;
             return Allocate(Cached + first, args[0], args[4], true, std::max(args[3], Page), Cached + end);
         }
+        case 167:
+        case 169:
+        {
+            if(!args[0] || args[0] > Ram - Page)
+            {
+                return 0;
+            }
+            const bool stack = ordinal == 169;
+            const auto size = Align(args[0], Page) + (stack ? Page : 0);
+            const auto base = Allocate(nextSystem, size, stack ? 4 : args[1], false, Page, 0xf0000000);
+            if(!base)
+            {
+                return 0;
+            }
+            nextSystem = base + size;
+            if(stack)
+            {
+                blocks.at(base).stack = true;
+                Protect(base, Page, 1, 0);
+                return nextSystem;
+            }
+            return base;
+        }
+        case 168:
+        {
+            if(args[1])
+            {
+                Write(args[1], 0x10000u);
+            }
+            const Word size = args[0] == UINT32_MAX ? 0x10000 : std::max(0x10000u, args[0]);
+            if(!instance || blocks.at(instance).size < size)
+            {
+                const auto base = Allocate(VirtualBase, size, 4, false, Page, VirtualLimit);
+                if(!base)
+                {
+                    return 0;
+                }
+                if(instance)
+                {
+                    Release(instance);
+                }
+                instance = base;
+            }
+            return instance;
+        }
+        case 170:
+        case 172:
+        {
+            const Word base = ordinal == 170 ? args[1] - Page : args[0];
+            const auto it = blocks.find(base);
+            if(base < 0xd0000000 || it == blocks.end() || it->second.stack != (ordinal == 170))
+            {
+                return 0;
+            }
+            const auto size = it->second.size;
+            if(ordinal == 170 ? args[0] != base + size : (args[1] && (args[1] > size || Align(args[1], Page) != size)))
+            {
+                return 0;
+            }
+            Release(base);
+            return size / Page;
+        }
+        case 181:
+        {
+            if(Read<Word>(args[0]) != 36)
+            {
+                return 0xc0000004;
+            }
+            Word total{}, stack{}, pool{}, reserved{}, committed{};
+            for(const auto& [base, block] : blocks)
+            {
+                const auto bytes = block.size - static_cast<Word>(std::count(block.protections.begin(), block.protections.end(), 0u)) * Page;
+                total += bytes;
+                if(block.poolBytes || block.physical)
+                {
+                    pool += bytes;
+                }
+                else if(!block.stack)
+                {
+                    committed += bytes;
+                    reserved += block.size;
+                }
+                if(block.stack)
+                {
+                    stack += block.size - Page;
+                }
+            }
+            Write(args[0], std::array{ 36u, Ram / Page, (Ram - std::min(total, Ram)) / Page, committed, reserved, 0u, pool / Page, stack / Page, 0u });
+            return 0;
+        }
+        case 182: return Protect(args[0], args[1], args[2], 0);
+        case 204:
+        {
+            const auto address = Read<Word>(args[0]), size = Read<Word>(args[1]);
+            const auto status = Protect(address, size, args[2], args[3]);
+            if(!status)
+            {
+                Write(args[0], address & ~(Page - 1));
+                Write(args[1], Align((address % Page) + size, Page));
+            }
+            return status;
+        }
         case 171:
             if(blocks.contains(args[0]) && blocks.at(args[0]).physical)
             {
@@ -469,6 +684,16 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
         case 173: return Physical(args[0]);
         case 174:
         {
+            const auto upper = blocks.upper_bound(args[0]);
+            if(upper != blocks.begin())
+            {
+                const auto& [base, block] = *std::prev(upper);
+                const auto offset = args[0] - base;
+                if(offset < block.size)
+                {
+                    return Permissions(block.protections.empty() ? block.protection : block.protections[offset / Page]) > 0;
+                }
+            }
             std::uint8_t byte{};
             return uc_mem_read(cpu, args[0], &byte, 1) == UC_ERR_OK;
         }
@@ -479,15 +704,18 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
         {
             const Word address = args[0];
             const auto it = blocks.upper_bound(address);
-            if(it == blocks.begin())
+            if(it == blocks.begin() || address - std::prev(it)->first >= std::prev(it)->second.size)
             {
+                if(ordinal == 217 && address >= 0xd0000000 && address < nextSystem)
+                {
+                    const auto page = address & ~(Page - 1);
+                    const auto end = it == blocks.end() ? nextSystem : std::min(nextSystem, it->first);
+                    Write(args[1], std::array{ page, 0xd0000000u, 1u, end - page, 0x2000u, 0u, 0x20000u });
+                    return 0;
+                }
                 return ordinal == 217 ? InvalidParameter : 0;
             }
             auto& [base, block] = *std::prev(it);
-            if(address - base >= block.size)
-            {
-                return ordinal == 217 ? InvalidParameter : 0;
-            }
             if(ordinal == 178)
             {
                 const auto offset = address - base;
@@ -499,27 +727,53 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
                 std::fill(block.persistent.begin() + offset / Page, block.persistent.begin() + Align(offset + args[1], Page) / Page, (args[2] & 0xff) != 0);
                 return 0;
             }
+            const auto index = (address - base) / Page;
+            const auto current = block.protections.empty() ? block.protection : block.protections[index];
             if(ordinal == 217)
             {
-                Write(args[1], std::array{ base, base, block.protection, block.size, 0x1000u, block.protection, 0x20000u });
+                Word end = block.size / Page;
+                if(!block.protections.empty())
+                {
+                    end = index + 1;
+                    while(end < block.size / Page && block.protections[end] == current)
+                    {
+                        ++end;
+                    }
+                }
+                Write(args[1], std::array{ base + index * Page, base, block.protection, (end - index) * Page, current ? 0x1000u : 0x2000u, current, 0x20000u });
                 return 0;
             }
-            return ordinal == 179 ? block.protection : block.size;
+            return ordinal == 179 ? current : block.size - index * Page;
         }
         case 184:
         {
             const Word requested = Read<Word>(args[0]);
             const Word size = Read<Word>(args[2]);
-            if(!size || size > Ram || args[1] || (args[3] != 0x3000 && args[3] != 0x1000) ||
+            if(!size || size > Ram || Permissions(args[4]) < 0 || args[1] || (args[3] != 0x3000 && args[3] != 0x1000 && args[3] != 0x2000) ||
                (requested && (requested < VirtualBase || requested > VirtualLimit - size || requested % Page)))
             {
                 return InvalidParameter;
             }
-            const Word address = Allocate(requested ? requested : VirtualBase, size, args[4], false, Page,
+            if(requested && args[3] == 0x1000)
+            {
+                const auto status = Protect(requested, size, args[4], 0, Operation::Commit);
+                if(!status)
+                {
+                    Write(args[2], Align(size, Page));
+                }
+                return status;
+            }
+            const Word address = Allocate(requested ? requested : VirtualBase, size, args[3] == 0x2000 ? 1 : args[4], false, Page,
                                           requested ? requested + Align(size, Page) : VirtualLimit);
             if(!address)
             {
                 return 0xc0000017;
+            }
+            if(args[3] == 0x2000)
+            {
+                auto& block = blocks.at(address);
+                block.protection = args[4];
+                block.protections.assign(block.size / Page, 0);
             }
             Write(args[0], address);
             Write(args[2], Align(size, Page));
@@ -528,7 +782,26 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
         case 199:
         {
             const Word base = Read<Word>(args[0]);
-            if(!blocks.contains(base) || blocks.at(base).physical || args[2] != 0x8000 || Read<Word>(args[1]))
+            if(base < VirtualBase || base >= VirtualLimit || base == instance)
+            {
+                return InvalidParameter;
+            }
+            if(args[2] == 0x4000)
+            {
+                Word size = Read<Word>(args[1]);
+                if(!size && blocks.contains(base))
+                {
+                    size = blocks.at(base).size;
+                }
+                const auto status = Protect(base, size, 1, 0, Operation::Decommit);
+                if(!status)
+                {
+                    Write(args[0], base & ~(Page - 1));
+                    Write(args[1], Align(base % Page + size, Page));
+                }
+                return status;
+            }
+            if(!blocks.contains(base) || args[2] != 0x8000 || Read<Word>(args[1]))
             {
                 return InvalidParameter;
             }
