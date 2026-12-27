@@ -12669,6 +12669,26 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
         return;
     }
 
+    // DSOUND 3911 copies the complete six-word command block into GP
+    // scratch memory. It waits for completion at the next update, before
+    // posting another command. Match both the upload and update bodies.
+    constexpr uint08 Upload[] = { 0x81, 0xC7, 0, 8, 0, 0, 0x8D, 0x71, 0x28, 0x59, 0xF3, 0xA5 };
+    constexpr uint08 Deferred[] = { 0x05, 0, 8, 0, 0, 0x83, 0x78, 0x10, 0, 0x75, 0xFA };
+    constexpr uint08 Post[] = { 0x89, 0x50, 0x0C, 0xC7, 0x40, 0x10, 2, 0, 0, 0 };
+    if(cxbx::runtime::Current().profile.nativeDsound)
+    {
+        const auto upload = EmuFindUniquePattern(pXbeHeader, Upload, sizeof(Upload));
+        if(upload && EmuBytesMatch(upload + 0x5F, Deferred, sizeof(Deferred), pXbeHeader) &&
+           EmuBytesMatch(upload + 0x81, Post, sizeof(Post), pXbeHeader))
+        {
+            // and dword ptr [eax+0x10], 0 acknowledges the preceding command.
+            constexpr uint08 ack[] = { 0x83, 0x60, 0x10, 0, 0x90, 0x90 };
+            EmuWriteBytes(upload + 0x64, ack, sizeof(ack));
+            printf("Emu (0x%X): DSOUND deferred DSP command acknowledged.\n", cxbx::trace::HostThreadId());
+            return;
+        }
+    }
+
     uint32 SpinAddress = 0x001E4E06;
     if(!EmuBytesMatch(SpinAddress, MailboxSpinSig, sizeof(MailboxSpinSig), pXbeHeader))
     {
