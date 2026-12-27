@@ -35,17 +35,10 @@
 #define _XBOXKRNL_LOCAL_
 
 #include "emulation_runtime.h"
+#include "core/trace.h"
 #include "fs_emulation.h"
 #include "core/host_sockets.h"
 #include <cstring>
-
-// ******************************************************************
-// * prevent name collisions
-// ******************************************************************
-namespace NtDll
-{
-#include "ntdll_emulation.h"
-};
 
 // ******************************************************************
 // * prevent name collisions
@@ -74,7 +67,7 @@ int WINAPI XTL::EmuWSAStartup(
                "   wVersionRequested   : 0x%.08X\n"
                "   lpWSAData           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), wVersionRequested, lpWSAData);
+               cxbx::trace::HostThreadId(), wVersionRequested, lpWSAData);
     }
 #endif
 
@@ -108,7 +101,7 @@ INT WINAPI XTL::EmuXNetStartup(
                "(\n"
                "   pDummy              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pDummy);
+               cxbx::trace::HostThreadId(), pDummy);
     }
 #endif
 
@@ -130,7 +123,7 @@ DWORD WINAPI XTL::EmuXNetGetEthernetLinkStatus()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuXapi (0x%X): EmuXNetGetEthernetLinkStatus();\n", GetCurrentThreadId());
+        printf("EmuXapi (0x%X): EmuXNetGetEthernetLinkStatus();\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -162,7 +155,7 @@ SOCKET XTL::EmuThis::Emusocket(
                "   type                : 0x%.08X\n"
                "   protocol            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), this, af, type, protocol);
+               cxbx::trace::HostThreadId(), this, af, type, protocol);
     }
 #endif
 
@@ -192,7 +185,7 @@ int XTL::EmuThis::Emubind(SOCKET s, const struct sockaddr FAR* name, int namelen
                "   name                : 0x%.08X\n"
                "   namelen             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), this, s, name, namelen);
+               cxbx::trace::HostThreadId(), this, s, name, namelen);
     }
 #endif
 
@@ -221,7 +214,7 @@ int XTL::EmuThis::Emulisten(SOCKET s, int backlog)
                "   s                   : 0x%.08X\n"
                "   listen              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), this, s, backlog);
+               cxbx::trace::HostThreadId(), this, s, backlog);
     }
 #endif
 
@@ -251,7 +244,7 @@ int XTL::EmuThis::Emuioctlsocket(SOCKET s, long cmd, u_long FAR* argp)
                "   cmd                 : 0x%.08X\n"
                "   argp                : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), this, s, cmd, argp);
+               cxbx::trace::HostThreadId(), this, s, cmd, argp);
     }
 #endif
 

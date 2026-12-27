@@ -38,6 +38,8 @@
 #define POINTER_64 __ptr64
 
 #include <windows.h>
+#include "core/trace.h"
+#include "core/environment.h"
 
 #include <bit>
 #include <cstdint>
@@ -46,16 +48,6 @@
 #include "emulation_runtime.h"
 #include "win32/native_call.h"
 #include "fs_emulation.h"
-
-// ******************************************************************
-// * prevent name collisions
-// ******************************************************************
-namespace NtDll
-{
-#include "ntdll_emulation.h"
-};
-
-using VOID = void;
 
 // ******************************************************************
 // * prevent name collisions
@@ -92,8 +84,7 @@ static bool EmuXGTextureTraceEnabled()
     if(enabled < 0)
     {
         char value[2] = {};
-        enabled = GetEnvironmentVariableA(
-                      "CXBX_TEX_TRACE", value, sizeof(value)) != 0
+        enabled = cxbx::platform::ReadEnvironment("CXBX_TEX_TRACE", value) != 0
                       ? 1
                       : 0;
     }
@@ -116,7 +107,7 @@ PVOID WINAPI XTL::EmuXGIsSwizzledFormat(
                "(\n"
                "   Format              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Format);
+               cxbx::trace::HostThreadId(), Format);
         EmuSwapFS(); // Xbox FS
     }
 #endif
@@ -219,7 +210,7 @@ VOID WINAPI XTL::EmuXGSwizzleRect(
                "   pPoint              : 0x%.08X\n"
                "   BytesPerPixel       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pSource, Pitch, pRect, pDest, Width, Height,
+               cxbx::trace::HostThreadId(), pSource, Pitch, pRect, pDest, Width, Height,
                pPoint, BytesPerPixel);
     }
 #endif

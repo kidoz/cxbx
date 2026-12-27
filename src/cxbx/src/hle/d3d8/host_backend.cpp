@@ -1,14 +1,8 @@
 #include "host_backend.h"
+#include "core/environment.h"
 
 #include "vulkan/vulkan_backend.h"
 #include "vulkan/vulkan_renderer.h"
-
-// The vendored DirectX SDK basetsd.h shadows the Windows SDK one and does
-// not define POINTER_64, which winnt.h requires (same workaround as the
-// other windows.h consumers in this tree).
-#define POINTER_64 __ptr64
-
-#include <windows.h>
 
 #include <cstdio>
 #include <cstring>
@@ -26,7 +20,7 @@ bool g_PresenterReady = false;
 bool EnvironmentFlagEnabled(const char* name)
 {
     char value[8] = {};
-    const DWORD length = GetEnvironmentVariableA(name, value, sizeof(value));
+    const auto length = cxbx::platform::ReadEnvironment(name, value);
     return length > 0 && length < sizeof(value) && value[0] == '1';
 }
 

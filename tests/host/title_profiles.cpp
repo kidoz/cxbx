@@ -45,4 +45,8 @@ int main()
     static_assert(!ResolveOptions(0x4541005Bu, true, '0').gpu);
     static_assert(!ResolveOptions(0x4541005Bu, false, 0).gpu);
     static_assert(ResolveOptions(0, false, '1').gpu);
+    static_assert(ResolveOptions(0x4E4D0003u, true, 0).logicalSuspend);
+    static_assert(!ResolveOptions(0x4E4D0003u, false, 0).logicalSuspend);
+    static_assert(!ResolveOptions(0x4E4D0003u, true, 0, '0').logicalSuspend);
+    static_assert(ResolveOptions(0, false, 0, '1').logicalSuspend);
 }

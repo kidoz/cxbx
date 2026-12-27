@@ -1,8 +1,7 @@
 #include "nv2a_gpu_trace.h"
+#include "core/environment.h"
 #include "core/nv2a_capture.h"
 
-#define POINTER_64 __ptr64
-#include <windows.h>
 #include <bit>
 #include <charconv>
 #include <cstdio>
@@ -48,16 +47,18 @@ void Write(const T& value)
 
 bool Open()
 {
-    char path[MAX_PATH], frame[16];
-    const auto length = GetEnvironmentVariableA("CXBX_NV2A_GPU_TRACE", path, sizeof(path));
+    char path[1024]{}, frame[16]{};
+    const auto length = cxbx::platform::ReadEnvironment("CXBX_NV2A_GPU_TRACE", path);
     if(!length)
         return false;
-    const auto size = GetEnvironmentVariableA("CXBX_NV2A_GPU_FRAME", frame, sizeof(frame));
+    const auto size = cxbx::platform::ReadEnvironment("CXBX_NV2A_GPU_FRAME", frame);
     if(length < sizeof(path) && size && size < sizeof(frame))
     {
         const auto result = std::from_chars(frame, frame + size, lastFrame);
         if(result.ec == std::errc{} && result.ptr == frame + size && lastFrame && lastFrame <= 3600)
-            fopen_s(&file, path, "wbx");
+        {
+            file = std::fopen(path, "wbx");
+        }
     }
     if(!file)
     {

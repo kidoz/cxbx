@@ -1,4 +1,5 @@
 #include "emulation_runtime.h"
+#include "core/trace.h"
 #include "win32/native_call.h"
 #include "physical_map.h"
 #include "guest_memory_range.h"
@@ -74,8 +75,8 @@ static BYTE* EmuGetPhysicalPage(ULONG Address, bool Create)
         }
     }
 
-    printf("Emu (0x%lX): Physical map backing exhausted at 0x%.08lX.\n",
-           GetCurrentThreadId(), Address);
+    printf("Emu (0x%X): Physical map backing exhausted at 0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), Address);
     fflush(stdout);
 
     return nullptr;

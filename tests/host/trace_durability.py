@@ -74,7 +74,15 @@ def run_phase(helper: Path, root: Path, phase: str, wait_active: float) -> None:
     try:
         if phase != "immediate":
             wait_for(ready, process)
-            time.sleep(wait_active)
+            # Sample the visible file between flushes as well as after the kill.
+            # A CRT buffer that splits records can leave a corrupt prefix even
+            # when the final kill happens to land on a complete record.
+            deadline = time.monotonic() + wait_active
+            while time.monotonic() < deadline:
+                size = event.stat().st_size
+                if size < HEADER.size or (size - HEADER.size) % RECORD_SIZE:
+                    raise RuntimeError(f"active event file has a partial record at {size} bytes")
+                time.sleep(0.001)
     finally:
         process.kill()
         process.wait(timeout=5)

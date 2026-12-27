@@ -1,5 +1,6 @@
 #define POINTER_64 __ptr64
 #include "file_handles.h"
+#include "core/environment.h"
 #include "guest_drive_layout.h"
 #include "kernel_lifecycle.h"
 
@@ -53,7 +54,7 @@ try
         return "Could not map D:";
     }
     char root[MAX_PATH]{};
-    if(GetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", root, MAX_PATH) >= MAX_PATH - 32)
+    if(cxbx::platform::ReadEnvironment("CXBX_SYSTEM_PARTITION", root, MAX_PATH) >= MAX_PATH - 32)
     {
         return "Could not map Xbox hard disk partitions";
     }

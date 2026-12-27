@@ -1,4 +1,5 @@
 #include "runtime_log.h"
+#include "core/environment.h"
 
 #define POINTER_64 __ptr64
 #include <windows.h>
@@ -9,7 +10,7 @@
 
 bool EmuGetLogFile(char* szLogFile, DWORD dwLogFileSize)
 {
-    DWORD dwLogFile = GetEnvironmentVariableA("CXBX_LOG_FILE", szLogFile, dwLogFileSize);
+    DWORD dwLogFile = cxbx::platform::ReadEnvironment("CXBX_LOG_FILE", szLogFile, dwLogFileSize);
 
     return dwLogFile != 0 && dwLogFile < dwLogFileSize;
 }

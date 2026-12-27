@@ -41,6 +41,8 @@ namespace xboxkrnl
 {
 #include <xboxkrnl/xboxkrnl.h>
 };
+#include "core/environment.h"
+#include "core/profile_clock.h"
 
 #include "emulation_runtime.h"
 #include "win32/native_thread.h"
@@ -200,7 +202,7 @@ static bool EmuTryEmulateRdmsr(cxbx::X86Fault& fault)
             fault.registers.Edx = 0;
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated RDMSR 0x0000002A.\n", GetCurrentThreadId());
+            printf("Emu (0x%X): Emulated RDMSR 0x0000002A.\n", cxbx::trace::HostThreadId());
             fflush(stdout);
 
             return true;
@@ -210,7 +212,7 @@ static bool EmuTryEmulateRdmsr(cxbx::X86Fault& fault)
         {
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated WBINVD.\n", GetCurrentThreadId());
+            printf("Emu (0x%X): Emulated WBINVD.\n", cxbx::trace::HostThreadId());
             fflush(stdout);
 
             return true;
@@ -358,7 +360,7 @@ static bool EmuNvnetMmioTraceEnabled(void)
     {
         char Value[8] = { 0 };
         s_Enabled =
-            GetEnvironmentVariableA("CXBX_NVNET_MMIO_TRACE", Value, sizeof(Value)) != 0 ? 1 : 0;
+            cxbx::platform::ReadEnvironment("CXBX_NVNET_MMIO_TRACE", Value) != 0 ? 1 : 0;
     }
     return s_Enabled != 0;
 }
@@ -370,8 +372,8 @@ ULONG EmuNvnetReadRegister32(ULONG Address)
 
     if(EmuNvnetMmioTraceEnabled())
     {
-        printf("Emu (0x%lX): NVNET MMIO read 0x%.08lX = 0x%.08lX.\n",
-               GetCurrentThreadId(), Address, Value);
+        printf("Emu (0x%X): NVNET MMIO read 0x%.08lX = 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), Address, Value);
         fflush(stdout);
     }
     return Value;
@@ -385,8 +387,8 @@ void EmuNvnetWriteRegister32(ULONG Address, ULONG Value)
 
     if(EmuNvnetMmioTraceEnabled())
     {
-        printf("Emu (0x%lX): NVNET MMIO write 0x%.08lX = 0x%.08lX.\n",
-               GetCurrentThreadId(), Address, Value);
+        printf("Emu (0x%X): NVNET MMIO write 0x%.08lX = 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), Address, Value);
         fflush(stdout);
     }
 }
@@ -396,7 +398,7 @@ static const ULONG EmuApuVpVoiceOn = 0x00020124;
 static const ULONG EmuApuVpVoiceOff = 0x00020128;
 static ULONG g_EmuApuSelectedVoice = 0xFFFF;
 static bool g_EmuApuOutput = false;
-static volatile LONG g_EmuApuVoiceOffPending[8]; // 256-bit set
+static std::atomic<ULONG> g_EmuApuVoiceOffPending[8]{}; // 256-bit set
 
 static BYTE* EmuApuGetVoiceState(ULONG Voice)
 {
@@ -479,7 +481,7 @@ static void EmuApuAdvanceSelectedVoice()
         return;
     }
 
-    const DWORD Now = GetTickCount();
+    const DWORD Now = cxbx::Milliseconds32();
     DWORD& Previous = g_EmuVoiceLastTick[Voice];
     if(Previous == 0)
     {
@@ -522,14 +524,14 @@ static void EmuApuAdvanceSelectedVoice()
     const ULONG Current = OffsetAndLevel & 0x00FFFFFF;
     const ULONG LoopStart = *(ULONG*)(State + 0x24) & 0x00FFFFFF;
     const ULONG End = *(ULONG*)(State + 0x5C) & 0x00FFFFFF;
-    static LONG TraceCount = 0;
+    static std::atomic<LONG> TraceCount{};
     if(getenv("CXBX_APU_CURSOR_TRACE") != NULL &&
-       InterlockedIncrement(&TraceCount) <= 32)
+       ++TraceCount <= 32)
     {
-        printf("Emu (0x%lX): APU cursor voice=0x%02lX state=0x%.08lX "
+        printf("Emu (0x%X): APU cursor voice=0x%02lX state=0x%.08lX "
                "format=0x%.08lX pitch=%d cbo=0x%.06lX lbo=0x%.06lX "
                "ebo=0x%.06lX advance=0x%lX.\n",
-               GetCurrentThreadId(), Voice, VoiceState, Format, Pitch, Current,
+               cxbx::trace::HostThreadId(), Voice, VoiceState, Format, Pitch, Current,
                LoopStart, End, Advance);
         fflush(stdout);
     }
@@ -538,7 +540,7 @@ static void EmuApuAdvanceSelectedVoice()
     if(Step.ended && cxbx::runtime::Current().profile.soulCalibur)
     {
         *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
-        InterlockedOr(&g_EmuApuVoiceOffPending[Voice >> 5], 1u << (Voice & 31));
+        g_EmuApuVoiceOffPending[Voice >> 5].fetch_or(1u << (Voice & 31));
     }
 }
 
@@ -550,7 +552,7 @@ ULONG EmuApuReadRegister32(ULONG Address)
     switch(Offset)
     {
         case EmuApuXgscnt:
-            Value = GetTickCount() * 10000;
+            Value = cxbx::Milliseconds32() * 10000;
             break;
 
         case EmuApuVpPioFree:
@@ -565,8 +567,8 @@ ULONG EmuApuReadRegister32(ULONG Address)
 
     if(EmuMmioTraceEnabled())
     {
-        printf("Emu (0x%lX): APU MMIO read 0x%.08lX = 0x%.08lX.\n",
-               GetCurrentThreadId(), Address, Value);
+        printf("Emu (0x%X): APU MMIO read 0x%.08lX = 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), Address, Value);
         fflush(stdout);
     }
 
@@ -597,12 +599,12 @@ extern "C" int EmuApuConsumeOffPendingVoice(ULONG Voice)
     if(Voice >= 256)
         return 0;
     LONG Mask = 1u << (Voice & 31);
-    return (InterlockedAnd(&g_EmuApuVoiceOffPending[Voice >> 5], ~Mask) & Mask) != 0;
+    return (g_EmuApuVoiceOffPending[Voice >> 5].fetch_and(~Mask) & Mask) != 0;
 }
 
 extern "C" ULONG EmuApuPendingVoices(ULONG Group)
 {
-    return Group < 8 ? InterlockedCompareExchange(&g_EmuApuVoiceOffPending[Group], 0, 0) : 0;
+    return Group < 8 ? g_EmuApuVoiceOffPending[Group].load() : 0;
 }
 
 extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
@@ -650,7 +652,7 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
             if(cxbx::runtime::Current().profile.soulCalibur)
             {
                 EmuApuConsumeOffPendingVoice(Voice);
-                g_EmuVoiceLastTick[Voice] = GetTickCount();
+                g_EmuVoiceLastTick[Voice] = cxbx::Milliseconds32();
                 g_EmuVoiceRemainder[Voice] = 0;
             }
             *(ULONG*)(State + 0x54) |= cxbx::audio::VoiceActive;
@@ -674,11 +676,11 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
         {
             *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
         }
-        InterlockedOr(&g_EmuApuVoiceOffPending[Voice >> 5], 1u << (Voice & 31));
+        g_EmuApuVoiceOffPending[Voice >> 5].fetch_or(1u << (Voice & 31));
         if(EmuMmioTraceEnabled())
         {
-            printf("Emu (0x%lX): APU voice 0x%02lX commanded off.\n",
-                   GetCurrentThreadId(), Voice);
+            printf("Emu (0x%X): APU voice 0x%02lX commanded off.\n",
+                   cxbx::trace::HostThreadId(), Voice);
             fflush(stdout);
         }
     }
@@ -702,8 +704,8 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
 
     if(EmuMmioTraceEnabled())
     {
-        printf("Emu (0x%lX): APU MMIO write 0x%.08lX = 0x%.08lX.\n",
-               GetCurrentThreadId(), Address, Value);
+        printf("Emu (0x%X): APU MMIO write 0x%.08lX = 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), Address, Value);
         fflush(stdout);
     }
 }
@@ -748,8 +750,8 @@ static cxbx::audio::Ac97 g_EmuAc97;
 ULONG EmuAciReadRegister32(ULONG Address)
 {
     const ULONG Value = g_EmuAc97.Read(Address - EmuAciMmioBase);
-    printf("Emu (0x%lX): ACI MMIO read 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Address, Value);
+    printf("Emu (0x%X): ACI MMIO read 0x%.08lX = 0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), Address, Value);
     fflush(stdout);
     return Value;
 }
@@ -757,9 +759,9 @@ ULONG EmuAciReadRegister32(ULONG Address)
 void EmuAciWriteRegister(ULONG Address, ULONG Size, ULONG Value)
 {
     g_EmuAc97.Write(Address - EmuAciMmioBase, Size, Value);
-    printf("Emu (0x%lX): ACI MMIO %swrite 0x%.08lX = 0x%.08lX.\n",
-           GetCurrentThreadId(), Size == 1 ? "byte " : Size == 2 ? "word "
-                                                                 : "",
+    printf("Emu (0x%X): ACI MMIO %swrite 0x%.08lX = 0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), Size == 1 ? "byte " : Size == 2 ? "word "
+                                                                        : "",
            Address, Value);
     fflush(stdout);
 }
@@ -931,21 +933,19 @@ static void EmuNv2aConfigureCapture()
     g_EmuNv2aCaptureConfigured = true;
 
     char Path[1024] = {};
-    if(GetEnvironmentVariableA("CXBX_NV2A_CAPTURE", Path, sizeof(Path)) == 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_NV2A_CAPTURE", Path) == 0)
     {
         return;
     }
 
     char FrameValue[32] = {};
-    GetEnvironmentVariableA("CXBX_NV2A_CAPTURE_FRAME", FrameValue,
-                            sizeof(FrameValue));
+    cxbx::platform::ReadEnvironment("CXBX_NV2A_CAPTURE_FRAME", FrameValue);
     const ULONG TargetFrame = FrameValue[0] != '\0'
                                   ? strtoul(FrameValue, nullptr, 0)
                                   : 0;
 
     char LimitValue[32] = {};
-    GetEnvironmentVariableA("CXBX_NV2A_CAPTURE_LIMIT_MB", LimitValue,
-                            sizeof(LimitValue));
+    cxbx::platform::ReadEnvironment("CXBX_NV2A_CAPTURE_LIMIT_MB", LimitValue);
     ULONG LimitMb = LimitValue[0] != '\0' ? strtoul(LimitValue, nullptr, 0) : 256;
     if(LimitMb < 64)
     {
@@ -1160,9 +1160,9 @@ static void EmuNv2aDispatchInsertedCallback(
     if(!EmuNv2aIsExecutableGuestAddress(
            static_cast<ULONG>(Callback.address)))
     {
-        printf("Emu (0x%lX): NV2A rejected inserted callback "
+        printf("Emu (0x%X): NV2A rejected inserted callback "
                "address 0x%.08lX context=0x%.08lX.\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                static_cast<ULONG>(Callback.address),
                static_cast<ULONG>(Callback.context));
         fflush(stdout);
@@ -1171,9 +1171,9 @@ static void EmuNv2aDispatchInsertedCallback(
 
     if(g_EmuNv2aInsertedCallbackCount < 8)
     {
-        printf("Emu (0x%lX): NV2A inserted callback "
+        printf("Emu (0x%X): NV2A inserted callback "
                "address=0x%.08lX context=0x%.08lX.\n",
-               GetCurrentThreadId(),
+               cxbx::trace::HostThreadId(),
                static_cast<ULONG>(Callback.address),
                static_cast<ULONG>(Callback.context));
         fflush(stdout);
@@ -1201,7 +1201,7 @@ static bool EmuNv2aTextureDumpEnabled()
     if(Enabled < 0)
     {
         char Buffer[8] = {};
-        DWORD Length = GetEnvironmentVariableA("CXBX_NV2A_TEXTURE_DUMP", Buffer, sizeof(Buffer));
+        DWORD Length = cxbx::platform::ReadEnvironment("CXBX_NV2A_TEXTURE_DUMP", Buffer);
         Enabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
     }
     return Enabled == 1;
@@ -1235,7 +1235,7 @@ static bool EmuNv2aMethodStatsEnabled()
     if(g_EmuNv2aStatsEnabled < 0)
     {
         char Buffer[8] = {};
-        DWORD Length = GetEnvironmentVariableA("CXBX_NV2A_METHOD_STATS", Buffer, sizeof(Buffer));
+        DWORD Length = cxbx::platform::ReadEnvironment("CXBX_NV2A_METHOD_STATS", Buffer);
         g_EmuNv2aStatsEnabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
     }
     return g_EmuNv2aStatsEnabled == 1;
@@ -1380,7 +1380,7 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
     {
         char Value[16] = { 0 };
         g_EmuNv2aMethodLogBudget =
-            GetEnvironmentVariableA("CXBX_NV2A_METHOD_LOG", Value, sizeof(Value)) != 0
+            cxbx::platform::ReadEnvironment("CXBX_NV2A_METHOD_LOG", Value) != 0
                 ? (ULONG)strtoul(Value, NULL, 0)
                 : 64;
         if(g_EmuNv2aMethodLogBudget == 0)
@@ -1391,8 +1391,8 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
 
     if(g_EmuNv2aTextureMethodLogCount < g_EmuNv2aMethodLogBudget && Method != 0)
     {
-        printf("Emu (0x%lX): PGRAPH method class=0x%.04lX m=0x%.04lX data=0x%.08lX\n",
-               GetCurrentThreadId(), Class, Method, Data);
+        printf("Emu (0x%X): PGRAPH method class=0x%.04lX m=0x%.04lX data=0x%.08lX\n",
+               cxbx::trace::HostThreadId(), Class, Method, Data);
         fflush(stdout);
         g_EmuNv2aTextureMethodLogCount++;
     }
@@ -1432,8 +1432,8 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                    cxbx::nv2a::PgraphTextureStepKind::TextureStage &&
                g_EmuNv2aTextureMethodLogCount < 32)
             {
-                printf("Emu (0x%lX): KELVIN texture[%lu] method 0x%.04lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(),
+                printf("Emu (0x%X): KELVIN texture[%lu] method 0x%.04lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(),
                        static_cast<ULONG>(TextureStep.stage), Method, Data);
                 fflush(stdout);
                 g_EmuNv2aTextureMethodLogCount++;
@@ -1536,8 +1536,7 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                 {
                     char Buffer[8] = { 0 };
                     ClipTraceOn =
-                        GetEnvironmentVariableA("CXBX_NV2A_CLIP_TRACE", Buffer,
-                                                sizeof(Buffer)) != 0 &&
+                        cxbx::platform::ReadEnvironment("CXBX_NV2A_CLIP_TRACE", Buffer) != 0 &&
                         Buffer[0] == '1';
                     ClipTraceLookedUp = true;
                 }
@@ -1550,9 +1549,9 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                             SetSurfaceClipVertical))
                 {
                     printf(
-                        "NVCLIP| tid=0x%lX %s = 0x%.08lX -> clip now "
+                        "NVCLIP| tid=0x%X %s = 0x%.08lX -> clip now "
                         "x=%lu y=%lu w=%lu h=%lu\n",
-                        GetCurrentThreadId(),
+                        cxbx::trace::HostThreadId(),
                         Method == cxbx::nv2a::PgraphSurfaceMethod::
                                       SetSurfaceClipHorizontal
                             ? "H"
@@ -1782,8 +1781,8 @@ ULONG EmuNv2aReadRegister32(ULONG Address)
             // Native D3D polls raster position while pacing presentation. A
             // fixed zero stalls titles before their next pushbuffer submission.
             // Observable monotonic scan progress is sufficient for this model.
-            static volatile LONG Raster = 0;
-            Value = static_cast<ULONG>(InterlockedIncrement(&Raster)) - 1u;
+            static std::atomic<ULONG> Raster{};
+            Value = Raster.fetch_add(1);
             break;
         }
 
@@ -2065,8 +2064,8 @@ static bool EmuMaybeSatisfyNv2aNotifier(ULONG Address, ULONG ComparedValue, ULON
     if(s_Logged < 16)
     {
         s_Logged++;
-        printf("Emu (0x%lX): Satisfied NV2A completion notifier 0x%.08lX.\n",
-               GetCurrentThreadId(), Address);
+        printf("Emu (0x%X): Satisfied NV2A completion notifier 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), Address);
         fflush(stdout);
     }
 
@@ -2082,7 +2081,7 @@ static bool EmuMaybeSatisfyNv2aNotifier(ULONG Address, ULONG ComparedValue, ULON
 // path -- that hijacks the probe's own __except and churns an endless fault
 // storm (misdiagnosed as a Turok "Swap" hang). The VEH checks this id and
 // defers such faults to frame SEH instead.
-static volatile LONG g_EmuWatchdogThreadId = 0;
+static std::atomic<LONG> g_EmuWatchdogThreadId{};
 
 static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
 {
@@ -2353,7 +2352,7 @@ static void EmuNv2aWriteReport(const cxbx::nv2a::PgraphReport& request)
     if(host && (host & 3u) == 0)
     {
         auto* report = reinterpret_cast<volatile ULONG*>(host);
-        const ULONGLONG time = GetTickCount64() * 1000000ull;
+        const ULONGLONG time = cxbx::Milliseconds64() * 1000000ull;
         report[0] = static_cast<ULONG>(time);
         report[1] = static_cast<ULONG>(time >> 32u);
         report[2] = request.value;
@@ -2403,8 +2402,8 @@ static void EmuNv2aWriteBackendSemaphore(
     if(SemaphoreOffset > Limit ||
        Limit - SemaphoreOffset < sizeof(ULONG) - 1)
     {
-        printf("Emu (0x%lX): NV2A semaphore release out of range (limit=0x%.08lX off=0x%.08lX val=0x%.08lX).\n",
-               GetCurrentThreadId(), Limit, SemaphoreOffset, Data);
+        printf("Emu (0x%X): NV2A semaphore release out of range (limit=0x%.08lX off=0x%.08lX val=0x%.08lX).\n",
+               cxbx::trace::HostThreadId(), Limit, SemaphoreOffset, Data);
         fflush(stdout);
         return;
     }
@@ -2413,8 +2412,8 @@ static void EmuNv2aWriteBackendSemaphore(
 
     if(Host == 0)
     {
-        printf("Emu (0x%lX): NV2A semaphore release unresolved (dma=0x%.08lX obj={0x%.08lX,0x%.08lX,0x%.08lX} base=0x%.08lX off=0x%.08lX val=0x%.08lX).\n",
-               GetCurrentThreadId(), ContextDmaSemaphore, Flags, Limit, Frame,
+        printf("Emu (0x%X): NV2A semaphore release unresolved (dma=0x%.08lX obj={0x%.08lX,0x%.08lX,0x%.08lX} base=0x%.08lX off=0x%.08lX val=0x%.08lX).\n",
+               cxbx::trace::HostThreadId(), ContextDmaSemaphore, Flags, Limit, Frame,
                Base, SemaphoreOffset, Data);
         fflush(stdout);
         return;
@@ -2425,8 +2424,8 @@ static void EmuNv2aWriteBackendSemaphore(
     static ULONG s_ReleaseCount = 0;
     if(s_ReleaseCount < 8 || (s_ReleaseCount % 1000) == 0)
     {
-        printf("Emu (0x%lX): NV2A semaphore release #%lu: [0x%.08lX+0x%lX] <- 0x%.08lX.\n",
-               GetCurrentThreadId(), s_ReleaseCount, Base, SemaphoreOffset, Data);
+        printf("Emu (0x%X): NV2A semaphore release #%lu: [0x%.08lX+0x%lX] <- 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), s_ReleaseCount, Base, SemaphoreOffset, Data);
         fflush(stdout);
     }
     s_ReleaseCount++;
@@ -2480,7 +2479,7 @@ static bool EmuNv2aTextureLinearOverride(void)
     {
         char Value[8] = { 0 };
         s_Enabled =
-            GetEnvironmentVariableA("CXBX_NV2A_TEXTURE_LINEAR", Value, sizeof(Value)) != 0 ? 1 : 0;
+            cxbx::platform::ReadEnvironment("CXBX_NV2A_TEXTURE_LINEAR", Value) != 0 ? 1 : 0;
     }
     return s_Enabled != 0;
 }
@@ -3046,7 +3045,7 @@ static ULONG EmuNv2aTextureDumpBudget()
     if(s_Budget < 0)
     {
         char Value[16] = { 0 };
-        s_Budget = GetEnvironmentVariableA("CXBX_NV2A_TEXTURE_LOG", Value, sizeof(Value)) != 0
+        s_Budget = cxbx::platform::ReadEnvironment("CXBX_NV2A_TEXTURE_LOG", Value) != 0
                        ? (LONG)strtoul(Value, NULL, 0)
                        : 0;
     }
@@ -3101,8 +3100,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
     bool Swizzled = false;
     if(!EmuNv2aTextureFormatInfo(Color, &Bpp, &Kind, &Swizzled))
     {
-        printf("Emu (0x%lX): KELVIN texture[%lu] unsupported color format 0x%.02lX (offset=0x%.08lX); skipping dump.\n",
-               GetCurrentThreadId(), Stage, Color,
+        printf("Emu (0x%X): KELVIN texture[%lu] unsupported color format 0x%.02lX (offset=0x%.08lX); skipping dump.\n",
+               cxbx::trace::HostThreadId(), Stage, Color,
                static_cast<ULONG>(Texture.offset));
         fflush(stdout);
         return;
@@ -3124,8 +3123,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
 
     if(Width == 0 || Height == 0 || Width > 4096 || Height > 4096)
     {
-        printf("Emu (0x%lX): KELVIN texture[%lu] implausible size %lux%lu; skipping dump.\n",
-               GetCurrentThreadId(), Stage, Width, Height);
+        printf("Emu (0x%X): KELVIN texture[%lu] implausible size %lux%lu; skipping dump.\n",
+               cxbx::trace::HostThreadId(), Stage, Width, Height);
         fflush(stdout);
         return;
     }
@@ -3148,10 +3147,10 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
         EmuNv2aSampler PaletteProbe = {};
         PaletteLoaded = EmuNv2aLoadSamplerPalette(Stage, &PaletteProbe);
         memcpy(Palette, PaletteProbe.Palette, sizeof(Palette));
-        printf("Emu (0x%lX): KELVIN texture[%lu] palette %s: "
+        printf("Emu (0x%X): KELVIN texture[%lu] palette %s: "
                "[0]=0x%.08lX [1]=0x%.08lX [2]=0x%.08lX [3]=0x%.08lX "
                "[255]=0x%.08lX.\n",
-               GetCurrentThreadId(), Stage,
+               cxbx::trace::HostThreadId(), Stage,
                PaletteLoaded ? "loaded" : "UNREADABLE",
                Palette[0], Palette[1], Palette[2], Palette[3], Palette[255]);
         fflush(stdout);
@@ -3177,8 +3176,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
 
     if(SourceKind == NULL)
     {
-        printf("Emu (0x%lX): KELVIN texture[%lu] source 0x%.08lX unreadable (host=0x%.08lX); skipping dump.\n",
-               GetCurrentThreadId(), Stage, TextureAddress, HostAddress);
+        printf("Emu (0x%X): KELVIN texture[%lu] source 0x%.08lX unreadable (host=0x%.08lX); skipping dump.\n",
+               cxbx::trace::HostThreadId(), Stage, TextureAddress, HostAddress);
         fflush(stdout);
         delete[] Source;
         return;
@@ -3294,8 +3293,8 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
             fclose(sf);
         }
 
-        printf("Emu (0x%lX): KELVIN texture[%lu] dumped %lux%lu color=0x%.02lX %s src=%s format=0x%.08lX control1=0x%.08lX imageRect=0x%.08lX dma=0x%.08lX base=0x%.08lX offset=0x%.08lX address=0x%.08lX palette=0x%.08lX first=0x%.08lX firstraw=0x%.08lX alpha0=%lu alphaFF=%lu alphaMid=%lu distinct>=2:%s -> %s\n",
-               GetCurrentThreadId(), Stage, Width, Height, Color,
+        printf("Emu (0x%X): KELVIN texture[%lu] dumped %lux%lu color=0x%.02lX %s src=%s format=0x%.08lX control1=0x%.08lX imageRect=0x%.08lX dma=0x%.08lX base=0x%.08lX offset=0x%.08lX address=0x%.08lX palette=0x%.08lX first=0x%.08lX firstraw=0x%.08lX alpha0=%lu alphaFF=%lu alphaMid=%lu distinct>=2:%s -> %s\n",
+               cxbx::trace::HostThreadId(), Stage, Width, Height, Color,
                Swizzled ? "swizzled" : "linear", SourceKind, Format,
                static_cast<ULONG>(Texture.control1),
                static_cast<ULONG>(Texture.imageRect),
@@ -3320,18 +3319,15 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
 // default, so the conformance suite (which never sets it) is untouched.
 static HWND g_hEmuNv2aWindow = NULL;
 static HWND g_hEmuNv2aOverlayWindow = NULL;
-static volatile LONG g_EmuNv2aWindowChecked = 0;
-static bool g_bEmuNv2aWindow = false;
-
 static bool EmuNv2aWindowEnabled()
 {
-    if(InterlockedCompareExchange(&g_EmuNv2aWindowChecked, 1, 0) == 0)
+    static const bool enabled = []
     {
-        char Buffer[8] = { 0 };
-        DWORD Length = GetEnvironmentVariableA("CXBX_NV2A_WINDOW", Buffer, sizeof(Buffer));
-        g_bEmuNv2aWindow = (Length > 0 && Buffer[0] == '1');
-    }
-    return g_bEmuNv2aWindow;
+        char value[8]{};
+        cxbx::platform::ReadEnvironment("CXBX_NV2A_WINDOW", value);
+        return value[0] == '1';
+    }();
+    return enabled;
 }
 
 static LRESULT CALLBACK EmuNv2aWndProc(HWND Hwnd, UINT Msg, WPARAM W, LPARAM L)
@@ -3488,7 +3484,7 @@ static void EmuNv2aBlitToWindow(const ULONG* Pixels, ULONG Width, ULONG Height)
         }
         for(int i = 0; i < 200 && g_hEmuNv2aWindow == NULL; i++)
         {
-            Sleep(2);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
     EmuBlitPixelsToWindow(g_hEmuNv2aWindow, Pixels, Width, Height);
@@ -3553,9 +3549,9 @@ extern "C" void EmuNv2aBlitResolvedFrame()
         static ULONG PresentLogCount = 0;
         if(PresentLogCount < 4)
         {
-            printf("Emu (0x%lX): NV2A scanout presented via the host backend "
+            printf("Emu (0x%X): NV2A scanout presented via the host backend "
                    "addr=0x%.08lX size=%lux%lu.\n",
-                   GetCurrentThreadId(), Address, Width, Height);
+                   cxbx::trace::HostThreadId(), Address, Width, Height);
             fflush(stdout);
             ++PresentLogCount;
         }
@@ -3568,9 +3564,9 @@ extern "C" void EmuNv2aBlitResolvedFrame()
         LastPresentedSerial = LockedSerial;
         if(BlitLogCount < 4)
         {
-            printf("Emu (0x%lX): NV2A window blit snapshot addr=0x%.08lX "
+            printf("Emu (0x%X): NV2A window blit snapshot addr=0x%.08lX "
                    "hwnd=0x%p size=%lux%lu.\n",
-                   GetCurrentThreadId(), Address, XTL::g_hEmuWindow,
+                   cxbx::trace::HostThreadId(), Address, XTL::g_hEmuWindow,
                    Width, Height);
             fflush(stdout);
             ++BlitLogCount;
@@ -3595,9 +3591,9 @@ extern "C" void EmuNv2aBlitResolvedFrame()
                 }
                 if(FirstVisible != 0)
                 {
-                    printf("Emu (0x%lX): NV2A overlay received visible pixels "
+                    printf("Emu (0x%X): NV2A overlay received visible pixels "
                            "(first=0x%.08lX, StretchDIBits=%d).\n",
-                           GetCurrentThreadId(), FirstVisible, Result);
+                           cxbx::trace::HostThreadId(), FirstVisible, Result);
                     fflush(stdout);
                     LoggedVisibleFrame = true;
                 }
@@ -3693,13 +3689,9 @@ static ULONG EmuNv2aCrc32(const void* Data, ULONG Size)
     return Crc ^ 0xFFFFFFFFu;
 }
 
-// Read one environment variable via the Win32 API: msvcrt getenv() does not
-// reliably see the process environment inside the generated guest executable,
-// so the NV2A gates all query the live environment (compare
-// EmuNv2aRasterEnabled / EmuNv2aTextureDumpEnabled).
 static bool EmuNv2aGetEnv(const char* Name, char* Buffer, DWORD Size)
 {
-    DWORD Length = GetEnvironmentVariableA(Name, Buffer, Size);
+    DWORD Length = cxbx::platform::ReadEnvironment(Name, Buffer, Size);
     return Length > 0 && Length < Size;
 }
 
@@ -4172,7 +4164,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     bool WantWindow = EmuNv2aWindowEnabled();
     bool WantOverlay = XTL::g_hEmuWindow != NULL;
     static DWORD s_LastDumpTick = 0;
-    const DWORD NowTick = GetTickCount();
+    const DWORD NowTick = cxbx::Milliseconds32();
     bool WantBmp = g_EmuNv2aScanoutDumpIndex < cxbx::runtime::ScanoutDumpBudget() &&
                    (s_LastDumpTick == 0 || NowTick - s_LastDumpTick >= 1000);
     bool WantCrc = EmuNv2aCrcEnabled();
@@ -4222,8 +4214,8 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
 
     if(SourceKind == NULL)
     {
-        printf("Emu (0x%lX): scanout 0x%.08lX unreadable (host=0x%.08lX); skipping dump.\n",
-               GetCurrentThreadId(), PhysicalAddress, Host);
+        printf("Emu (0x%X): scanout 0x%.08lX unreadable (host=0x%.08lX); skipping dump.\n",
+               cxbx::trace::HostThreadId(), PhysicalAddress, Host);
         fflush(stdout);
         delete[] Pixels;
         return;
@@ -4330,8 +4322,8 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         fwrite(Pixels, 1, DataSize, f);
         fclose(f);
 
-        printf("Emu (0x%lX): NV2A scanout dumped %lux%lu pitch=%lu %s phys=0x%.08lX host=0x%.08lX first=0x%.08lX distinct>=2:%s -> %s\n",
-               GetCurrentThreadId(), Width, Height, Pitch, SourceKind,
+        printf("Emu (0x%X): NV2A scanout dumped %lux%lu pitch=%lu %s phys=0x%.08lX host=0x%.08lX first=0x%.08lX distinct>=2:%s -> %s\n",
+               cxbx::trace::HostThreadId(), Width, Height, Pitch, SourceKind,
                PhysicalAddress, Host, FirstColor,
                Distinct ? "yes" : "no", path);
         fflush(stdout);
@@ -4438,8 +4430,8 @@ static void EmuNv2aPresentColorSurface()
     static ULONG FlipLogCount = 0;
     if(FlipLogCount < 8)
     {
-        printf("Emu (0x%lX): NV2A flip read=%lu write=%lu modulo=%lu color=0x%.08lX.\n",
-               GetCurrentThreadId(),
+        printf("Emu (0x%X): NV2A flip read=%lu write=%lu modulo=%lu color=0x%.08lX.\n",
+               cxbx::trace::HostThreadId(),
                static_cast<ULONG>(g_EmuNv2aFlipState.readIndex),
                static_cast<ULONG>(g_EmuNv2aFlipState.writeIndex),
                static_cast<ULONG>(g_EmuNv2aFlipState.modulo),
@@ -4562,9 +4554,9 @@ static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
     static ULONG ResolveLogCount = 0;
     if(ResolveLogCount < 8)
     {
-        printf("Emu (0x%lX): NV2A resolved AA%lu color 0x%.08lX "
+        printf("Emu (0x%X): NV2A resolved AA%lu color 0x%.08lX "
                "(%lux%lu pitch=%lu) to scanout 0x%.08lX (%lux%lu pitch=%lu).\n",
-               GetCurrentThreadId(), Source.Mode, Source.Address,
+               cxbx::trace::HostThreadId(), Source.Mode, Source.Address,
                Source.Width, Height, Source.Pitch, DestinationAddress,
                DestinationWidth, Height, DestinationPitch);
         fflush(stdout);
@@ -4584,7 +4576,7 @@ static bool EmuNv2aRasterEnabled()
     if(!g_bEmuNv2aRasterChecked)
     {
         char Buffer[8] = { 0 };
-        DWORD Length = GetEnvironmentVariableA("CXBX_NV2A_RASTER", Buffer, sizeof(Buffer));
+        DWORD Length = cxbx::platform::ReadEnvironment("CXBX_NV2A_RASTER", Buffer);
         g_bEmuNv2aRaster = (Length > 0 && Buffer[0] == '1');
         g_bEmuNv2aRasterChecked = true;
     }
@@ -4630,47 +4622,44 @@ static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size
     }
 }
 
-// Total shaded pixels since the last NVPERF window (see the RasterPerfScope in
-// EmuNv2aRasterizeDrawArrays). Incremented unconditionally: one add per shaded
-// pixel is noise next to the shading itself.
-static volatile ULONG g_EmuNv2aShadedPixelCount = 0;
+// Collect worker totals once per draw. Each report consumes its counters
+// atomically so concurrent updates remain in the next window.
+static std::atomic<ULONG> g_EmuNv2aShadedPixelCount{};
 
 // Shared NVPERF accumulators. Raster and pusher work serialize on the pusher
 // thread; MMIO faults and guest dispatcher waits arrive on guest threads, so
 // their counters interlock.
-extern "C" volatile LONGLONG g_EmuPerfRasterNs = 0;
-extern "C" volatile LONGLONG g_EmuPerfPusherNs = 0;
-extern "C" volatile LONGLONG g_EmuPerfWaitNs = 0;
-extern "C" volatile ULONG g_EmuPerfWaitCalls = 0;
-extern "C" volatile ULONG g_EmuPerfPusherRuns = 0;
-extern "C" volatile ULONG g_EmuPerfWords = 0;
-extern "C" volatile ULONG g_EmuPerfFaults = 0;
-extern "C" volatile ULONG g_EmuPerfPacedSatisfies = 0;
-extern "C" volatile ULONG g_EmuPerfQuads = 0;
-extern "C" volatile ULONG g_EmuPerfP8Spans = 0;
-extern "C" volatile ULONG g_EmuPerfTriangles = 0;
-extern "C" volatile ULONG g_EmuPerfFlatSpans = 0;
-extern "C" volatile ULONG g_EmuPerfSpanPixels = 0;
-extern "C" volatile ULONG g_EmuPerfBlockPx = 0;
-extern "C" volatile ULONG g_EmuPerfScalarPx = 0;
-extern "C" volatile ULONG g_EmuPerfVertices = 0;
-extern "C" volatile ULONG g_EmuPerfQuadWRejects = 0;
-extern "C" volatile ULONG g_EmuPerfBigDrawLogs = 0;
-extern "C" volatile LONGLONG g_EmuPerfFetchNs = 0;
-extern "C" volatile LONGLONG g_EmuPerfStepNs = 0;
-extern "C" volatile LONGLONG g_EmuPerfMethodNs = 0;
-extern "C" volatile LONGLONG g_EmuPerfPresentNs = 0;
+static std::atomic<cxbx::ProfileTime> g_EmuPerfRasterNs{};
+static std::atomic<cxbx::ProfileTime> g_EmuPerfPusherNs{};
+std::atomic<cxbx::ProfileTime> g_EmuPerfWaitNs{};
+std::atomic<ULONG> g_EmuPerfWaitCalls{};
+static std::atomic<ULONG> g_EmuPerfPusherRuns{};
+static std::atomic<ULONG> g_EmuPerfWords{};
+static std::atomic<ULONG> g_EmuPerfFaults{};
+std::atomic<ULONG> g_EmuPerfPacedSatisfies{};
+static std::atomic<ULONG> g_EmuPerfQuads{};
+static std::atomic<ULONG> g_EmuPerfP8Spans{};
+static std::atomic<ULONG> g_EmuPerfTriangles{};
+static std::atomic<ULONG> g_EmuPerfFlatSpans{};
+static std::atomic<ULONG> g_EmuPerfSpanPixels{};
+static std::atomic<ULONG> g_EmuPerfBlockPx{};
+static std::atomic<ULONG> g_EmuPerfVertices{};
+static std::atomic<ULONG> g_EmuPerfQuadWRejects{};
+static std::atomic<ULONG> g_EmuPerfBigDrawLogs{};
+static std::atomic<cxbx::ProfileTime> g_EmuPerfFetchNs{};
+static std::atomic<cxbx::ProfileTime> g_EmuPerfStepNs{};
+static std::atomic<cxbx::ProfileTime> g_EmuPerfMethodNs{};
+static std::atomic<cxbx::ProfileTime> g_EmuPerfPresentNs{};
 
 static bool EmuNv2aPerfEnabled()
 {
-    static int Enabled = -1;
-    if(Enabled < 0)
+    static const bool enabled = []
     {
-        char Buffer[8] = { 0 };
-        DWORD Length = GetEnvironmentVariableA("CXBX_NV2A_PERF", Buffer, sizeof(Buffer));
-        Enabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-    }
-    return Enabled == 1;
+        char value[8]{};
+        cxbx::platform::ReadEnvironment("CXBX_NV2A_PERF", value);
+        return value[0] == '1';
+    }();
+    return enabled;
 }
 
 extern "C" bool EmuNv2aPerfEnabledC()
@@ -4680,64 +4669,43 @@ extern "C" bool EmuNv2aPerfEnabledC()
 
 // Print and reset the shared 5 s window. Called from the pusher scope, which
 // serializes with the raster scope on the pusher thread.
-static void EmuPerfReportWindow(LARGE_INTEGER Now, LARGE_INTEGER Freq)
+static void EmuPerfReportWindow(cxbx::ProfileTime Now)
 {
     static LONGLONG s_WindowStart = 0;
     if(s_WindowStart == 0)
     {
-        s_WindowStart = Now.QuadPart;
+        s_WindowStart = Now;
         return;
     }
-    const LONGLONG Window = Now.QuadPart - s_WindowStart;
-    if(Window < Freq.QuadPart * 5)
+    const LONGLONG Window = Now - s_WindowStart;
+    if(Window < 5000000000LL)
     {
         return;
     }
     const double WallSeconds =
-        static_cast<double>(Window) / static_cast<double>(Freq.QuadPart);
+        static_cast<double>(Window) / 1000000000.0;
     const double RasterSeconds =
-        static_cast<double>(g_EmuPerfRasterNs) / 1000000000.0;
+        static_cast<double>(g_EmuPerfRasterNs.exchange(0)) / 1000000000.0;
     const double PusherSeconds =
-        static_cast<double>(g_EmuPerfPusherNs) / 1000000000.0;
+        static_cast<double>(g_EmuPerfPusherNs.exchange(0)) / 1000000000.0;
     const double WaitSeconds =
-        static_cast<double>(g_EmuPerfWaitNs) / 1000000000.0;
+        static_cast<double>(g_EmuPerfWaitNs.exchange(0)) / 1000000000.0;
     printf("NVPERF| wall=%.1fs raster=%.1fs pusher=%.1fs wait=%.1fs "
            "wait_calls=%lu paced=%lu faults=%lu "
            "pusher_runs=%lu pusher_words=%lu pixels=%lu spanpx=%lu "
            "quads=%lu p8spans=%lu flats=%lu tris=%lu verts=%lu wrej=%lu blockpx=%lu fetch=%.2fs step=%.2fs method=%.2fs present=%.2fs\n",
            WallSeconds, RasterSeconds, PusherSeconds, WaitSeconds,
-           g_EmuPerfWaitCalls, g_EmuPerfPacedSatisfies, g_EmuPerfFaults,
-           g_EmuPerfPusherRuns, g_EmuPerfWords, g_EmuNv2aShadedPixelCount,
-           g_EmuPerfSpanPixels, g_EmuPerfQuads, g_EmuPerfP8Spans, g_EmuPerfFlatSpans,
-           g_EmuPerfTriangles, g_EmuPerfVertices, g_EmuPerfQuadWRejects,
-           g_EmuPerfBlockPx,
-           static_cast<double>(g_EmuPerfFetchNs) / 1000000000.0,
-           static_cast<double>(g_EmuPerfStepNs) / 1000000000.0,
-           static_cast<double>(g_EmuPerfMethodNs) / 1000000000.0,
-           static_cast<double>(g_EmuPerfPresentNs) / 1000000000.0);
+           g_EmuPerfWaitCalls.exchange(0), g_EmuPerfPacedSatisfies.exchange(0), g_EmuPerfFaults.exchange(0),
+           g_EmuPerfPusherRuns.exchange(0), g_EmuPerfWords.exchange(0), g_EmuNv2aShadedPixelCount.exchange(0),
+           g_EmuPerfSpanPixels.exchange(0), g_EmuPerfQuads.exchange(0), g_EmuPerfP8Spans.exchange(0), g_EmuPerfFlatSpans.exchange(0),
+           g_EmuPerfTriangles.exchange(0), g_EmuPerfVertices.exchange(0), g_EmuPerfQuadWRejects.exchange(0),
+           g_EmuPerfBlockPx.exchange(0),
+           static_cast<double>(g_EmuPerfFetchNs.exchange(0)) / 1000000000.0,
+           static_cast<double>(g_EmuPerfStepNs.exchange(0)) / 1000000000.0,
+           static_cast<double>(g_EmuPerfMethodNs.exchange(0)) / 1000000000.0,
+           static_cast<double>(g_EmuPerfPresentNs.exchange(0)) / 1000000000.0);
     fflush(stdout);
-    s_WindowStart = Now.QuadPart;
-    g_EmuPerfRasterNs = 0;
-    g_EmuPerfPusherNs = 0;
-    g_EmuPerfWaitNs = 0;
-    g_EmuPerfWaitCalls = 0;
-    g_EmuPerfPacedSatisfies = 0;
-    g_EmuPerfPusherRuns = 0;
-    g_EmuPerfWords = 0;
-    g_EmuPerfFaults = 0;
-    g_EmuNv2aShadedPixelCount = 0;
-    g_EmuPerfSpanPixels = 0;
-    g_EmuPerfBlockPx = 0;
-    g_EmuPerfFetchNs = 0;
-    g_EmuPerfStepNs = 0;
-    g_EmuPerfMethodNs = 0;
-    g_EmuPerfPresentNs = 0;
-    g_EmuPerfQuads = 0;
-    g_EmuPerfP8Spans = 0;
-    g_EmuPerfFlatSpans = 0;
-    g_EmuPerfTriangles = 0;
-    g_EmuPerfVertices = 0;
-    g_EmuPerfQuadWRejects = 0;
+    s_WindowStart = Now;
     g_EmuPerfBigDrawLogs = 0;
 }
 
@@ -4944,8 +4912,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
             }
         } }))
     {
-        printf("Emu (0x%lX): NV2A clear fault color=0x%.08lX zeta=0x%.08lX.\n",
-               GetCurrentThreadId(), ColorHost, ZetaHost);
+        printf("Emu (0x%X): NV2A clear fault color=0x%.08lX zeta=0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), ColorHost, ZetaHost);
         fflush(stdout);
     }
 
@@ -4956,8 +4924,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
     static ULONG ClearLogCount = 0;
     if(ClearLogCount < 8)
     {
-        printf("Emu (0x%lX): NV2A clear flags=0x%.02lX rect=(%d,%d)-(%d,%d) color=0x%.08lX@0x%.08lX zeta=0x%.08lX@0x%.08lX fmt=%lu.\n",
-               GetCurrentThreadId(), Flags, MinX, MinY, MaxX, MaxY,
+        printf("Emu (0x%X): NV2A clear flags=0x%.02lX rect=(%d,%d)-(%d,%d) color=0x%.08lX@0x%.08lX zeta=0x%.08lX@0x%.08lX fmt=%lu.\n",
+               cxbx::trace::HostThreadId(), Flags, MinX, MinY, MaxX, MaxY,
                static_cast<ULONG>(g_EmuNv2aSurfaceState.colorClearValue),
                ColorHost,
                static_cast<ULONG>(
@@ -6837,7 +6805,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
        Target->DepthWrite && Target->DepthFunc == 0x0206 &&
        !Target->StencilTest && UniformColor)
     {
-        InterlockedIncrement(&g_EmuPerfFlatSpans);
+        ++g_EmuPerfFlatSpans;
         EmuNv2aFillFlatBlendQuadSpans(
             Target, I0, TopRight, BottomRight, BottomLeft, VZ,
             Left, Right, Top, Bottom, MinX, MaxX, MinY, MaxY, VC[I0]);
@@ -6873,7 +6841,7 @@ static bool EmuNv2aFillAxisAlignedQuad(const EmuNv2aRasterTarget* Target,
     {
         if(P8LinearSpanPath)
         {
-            InterlockedIncrement(&g_EmuPerfP8Spans);
+            ++g_EmuPerfP8Spans;
             EmuNv2aFillP8LinearQuadSpans(
                 Target, TexCoords, I0, TopRight, BottomRight, BottomLeft,
                 VZ, Left, Right, Top, Bottom, MinX, MaxX, MinY, MaxY);
@@ -7068,7 +7036,7 @@ static ULONG EmuNv2aRasterLogBudget(ULONG Default)
     if(s_Budget < 0)
     {
         char Value[16] = { 0 };
-        s_Budget = GetEnvironmentVariableA("CXBX_NV2A_RASTER_LOG", Value, sizeof(Value)) != 0
+        s_Budget = cxbx::platform::ReadEnvironment("CXBX_NV2A_RASTER_LOG", Value) != 0
                        ? (LONG)strtoul(Value, NULL, 0)
                        : 0;
     }
@@ -7079,37 +7047,10 @@ static ULONG EmuNv2aRasterLogBudget(ULONG Default)
 // raster entry into the shared window reported by the pusher scope. All three
 // raster entries need it: Samurai Shodown V's background strips rasterize via
 // the inline path, whose cost previously hid inside the pusher's number.
-struct EmuNv2aRasterPerfScope
-{
-    bool Active;
-    LARGE_INTEGER Start;
-    explicit EmuNv2aRasterPerfScope(bool Enabled) : Active(Enabled)
-    {
-        if(Active)
-        {
-            QueryPerformanceCounter(&Start);
-        }
-    }
-    ~EmuNv2aRasterPerfScope()
-    {
-        if(!Active)
-        {
-            return;
-        }
-        LARGE_INTEGER End, Freq;
-        QueryPerformanceCounter(&End);
-        QueryPerformanceFrequency(&Freq);
-        InterlockedExchangeAdd64(
-            &g_EmuPerfRasterNs,
-            static_cast<LONG>((End.QuadPart - Start.QuadPart) * 1000000000 /
-                              Freq.QuadPart));
-    }
-};
-
 static void EmuNv2aRasterizeInlineArray(
     const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp, const std::uint32_t* Words)
 {
-    EmuNv2aRasterPerfScope PerfScope(EmuNv2aPerfEnabled());
+    const cxbx::ProfileScope perfScope(EmuNv2aPerfEnabled(), g_EmuPerfRasterNs);
     cxbx::nv2a::PgraphVertexLayout Layout{};
     if(Batch.overflow ||
        !cxbx::nv2a::BuildPgraphInlineVertexLayout(
@@ -7117,8 +7058,8 @@ static void EmuNv2aRasterizeInlineArray(
     {
         if(g_EmuNv2aRasterLogCount < EmuNv2aRasterLogBudget(16))
         {
-            printf("Emu (0x%lX): NV2A raster: invalid inline batch words=%lu overflow=%u.\n",
-                   GetCurrentThreadId(), static_cast<ULONG>(Batch.wordCount),
+            printf("Emu (0x%X): NV2A raster: invalid inline batch words=%lu overflow=%u.\n",
+                   cxbx::trace::HostThreadId(), static_cast<ULONG>(Batch.wordCount),
                    Batch.overflow ? 1u : 0u);
             fflush(stdout);
             g_EmuNv2aRasterLogCount++;
@@ -7137,8 +7078,8 @@ static void EmuNv2aRasterizeInlineArray(
 
     if(g_EmuNv2aRasterLogCount < EmuNv2aRasterLogBudget(16))
     {
-        printf("Emu (0x%lX): NV2A raster: inline words=%lu stride=%lu verts=%lu formats=0x%.08lX/0x%.08lX/0x%.08lX.\n",
-               GetCurrentThreadId(), static_cast<ULONG>(Batch.wordCount),
+        printf("Emu (0x%X): NV2A raster: inline words=%lu stride=%lu verts=%lu formats=0x%.08lX/0x%.08lX/0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(Batch.wordCount),
                VertexSize, VertexCount,
                static_cast<ULONG>(
                    g_EmuNv2aVertexState
@@ -7180,7 +7121,7 @@ static void EmuNv2aRasterizeInlineArray(
 static void EmuNv2aRasterizeImmediateVertices(
     const cxbx::nv2a::PgraphVertexBatchAction& Batch, ULONG BeginOp)
 {
-    EmuNv2aRasterPerfScope PerfScope(EmuNv2aPerfEnabled());
+    const cxbx::ProfileScope perfScope(EmuNv2aPerfEnabled(), g_EmuPerfRasterNs);
     const ULONG WordsPerVertex =
         static_cast<ULONG>(cxbx::nv2a::PgraphImmediateWordsPerVertex);
     if(Batch.overflow || Batch.wordCount % WordsPerVertex != 0)
@@ -7235,8 +7176,7 @@ static ULONG EmuNv2aRequestedWorkerCount()
 {
     char Buffer[8] = { 0 };
     ULONG Workers = 3;
-    if(GetEnvironmentVariableA("CXBX_NV2A_RASTER_WORKERS", Buffer,
-                               sizeof(Buffer)) != 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_NV2A_RASTER_WORKERS", Buffer) != 0)
     {
         const ULONG Parsed = static_cast<ULONG>(strtoul(Buffer, NULL, 0));
         Workers = Parsed > 7 ? 7 : Parsed;
@@ -7482,7 +7422,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
         Cache.commit(EmuNv2aCopyRasterVertex);
         Pending = 0;
     };
-    InterlockedExchangeAdd(&g_EmuPerfVertices, Ctx->End - Ctx->Begin);
+    g_EmuPerfVertices += Ctx->End - Ctx->Begin;
     for(ULONG i = Ctx->Begin; i < Ctx->End; i++)
     {
         ULONG Index = Ctx->Indices == nullptr ? Ctx->Start + i : Ctx->Indices[i];
@@ -7668,13 +7608,13 @@ static void EmuNv2aRasterizeOneQuad(
     {
         return;
     }
-    InterlockedIncrement(&g_EmuPerfQuads);
+    ++g_EmuPerfQuads;
     // Near-fullscreen quad diagnostic: report the vertex positions and UVs of
     // backdrop-sized quads a few times per window (stage background tracing).
     if(EmuNv2aPerfEnabled() && (QuadMaxX - QuadMinX) >= 500.0f &&
        (QuadMaxY - QuadMinY) >= 380.0f && g_EmuPerfBigDrawLogs < 8)
     {
-        InterlockedIncrement(&g_EmuPerfBigDrawLogs);
+        ++g_EmuPerfBigDrawLogs;
         printf("NVBIGQ| quad base=%lu pos=(%g,%g)(%g,%g)(%g,%g)(%g,%g) "
                "uv=(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)\n",
                Base, VX[Base], VY[Base], VX[Base + 1], VY[Base + 1],
@@ -7762,8 +7702,8 @@ static ULONG EmuNv2aRasterizeFillGuarded(const EmuNv2aFillChunk& Chunk)
                 break;
         } }))
     {
-        printf("Emu (0x%lX): NV2A raster: fault while filling (surf=0x%.08lX).\n",
-               GetCurrentThreadId(), (ULONG)Target.Color);
+        printf("Emu (0x%X): NV2A raster: fault while filling (surf=0x%.08lX).\n",
+               cxbx::trace::HostThreadId(), (ULONG)Target.Color);
         fflush(stdout);
     }
     return Triangles;
@@ -8129,7 +8069,7 @@ static void EmuNv2aRasterizeDrawArrays(
 
     // Self-profiling scope (CXBX_NV2A_PERF=1): accumulate rasterization time
     // into the shared window reported by the pusher scope.
-    EmuNv2aRasterPerfScope PerfScope(EmuNv2aPerfEnabled());
+    const cxbx::ProfileScope perfScope(EmuNv2aPerfEnabled(), g_EmuPerfRasterNs);
 
     const char* DrawKind = g_EmuNv2aRasterizingImmediate ? "immediate"
                                                          : (!InlineData.empty() ? "inline"
@@ -8158,8 +8098,8 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         if(g_EmuNv2aRasterLogCount < EmuNv2aRasterLogBudget(16))
         {
-            printf("Emu (0x%lX): NV2A raster: surface unresolved (dma=0x%.08lX off=0x%.08lX).\n",
-                   GetCurrentThreadId(),
+            printf("Emu (0x%X): NV2A raster: surface unresolved (dma=0x%.08lX off=0x%.08lX).\n",
+                   cxbx::trace::HostThreadId(),
                    static_cast<ULONG>(
                        g_EmuNv2aSurfaceState.contextDmaColor),
                    static_cast<ULONG>(
@@ -8220,8 +8160,8 @@ static void EmuNv2aRasterizeDrawArrays(
         static ULONG SurfaceBoundsLogCount = 0;
         if(SurfaceBoundsLogCount < 16)
         {
-            printf("Emu (0x%lX): NV2A raster: color span rejected host=0x%.08lX bytes=0x%llX block=0x%.08lX+0x%.08lX.\n",
-                   GetCurrentThreadId(), SurfaceHost,
+            printf("Emu (0x%X): NV2A raster: color span rejected host=0x%.08lX bytes=0x%llX block=0x%.08lX+0x%.08lX.\n",
+                   cxbx::trace::HostThreadId(), SurfaceHost,
                    static_cast<unsigned long long>(SurfaceEnd - SurfaceHost),
                    SurfaceBlockBase, SurfaceBlockSize);
             fflush(stdout);
@@ -8348,8 +8288,8 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         if(g_EmuNv2aRasterLogCount < EmuNv2aRasterLogBudget(16))
         {
-            printf("Emu (0x%lX): NV2A raster: position array not float (fmt=0x%.08lX); skipping.\n",
-                   GetCurrentThreadId(),
+            printf("Emu (0x%X): NV2A raster: position array not float (fmt=0x%.08lX); skipping.\n",
+                   cxbx::trace::HostThreadId(),
                    static_cast<ULONG>(Pos.rawFormat));
             fflush(stdout);
             g_EmuNv2aRasterLogCount++;
@@ -8703,9 +8643,9 @@ static void EmuNv2aRasterizeDrawArrays(
             if(DisplayFilterLogCount < 8)
             {
                 printf(
-                    "Emu (0x%lX): NV2A linear display filter "
+                    "Emu (0x%X): NV2A linear display filter "
                     "0x%.08lX %.1fx%.1f -> 0x%.08lX %dx%d.\n",
-                    GetCurrentThreadId(),
+                    cxbx::trace::HostThreadId(),
                     static_cast<ULONG>(DisplayTexture.offset),
                     DisplayFilterPlan.sourceWidth,
                     DisplayFilterPlan.sourceHeight,
@@ -8789,9 +8729,9 @@ static void EmuNv2aRasterizeDrawArrays(
                 if(PalettedTextLogCount < 8)
                 {
                     printf(
-                        "Emu (0x%lX): NV2A restored paletted text sampler "
+                        "Emu (0x%X): NV2A restored paletted text sampler "
                         "0x%.08lX palette=0x%.08lX vertices=%lu.\n",
-                        GetCurrentThreadId(),
+                        cxbx::trace::HostThreadId(),
                         static_cast<ULONG>(DisplayTexture.offset),
                         static_cast<ULONG>(DisplayTexture.palette),
                         Count);
@@ -8872,7 +8812,7 @@ static void EmuNv2aRasterizeDrawArrays(
                     }
                 }
             }
-            InterlockedIncrement(&g_EmuPerfBigDrawLogs);
+            ++g_EmuPerfBigDrawLogs;
             printf("NVBIGD| kind=%s op=%lu count=%lu start=%lu inspected=%lu "
                    "wrejects=%lu first_reject_quad=%lu w=(%g,%g,%g,%g)\n",
                    DrawKind, BeginOp, Count, Start, Inspected, RejectRuns,
@@ -8953,8 +8893,8 @@ static void EmuNv2aRasterizeDrawArrays(
                 Target.Sampler[0], (VU[0][0] + VU[0][1] + VU[0][2]) / 3.0f,
                 (VV[0][0] + VV[0][1] + VV[0][2]) / 3.0f);
         }
-        printf("Emu (0x%lX): NV2A raster op=%lu start=%lu verts=%lu tris=%lu surf=0x%.08lX %dx%d pitch=%d vp=%s(%lu@%lu) depth=%s(fmt=%lu func=0x%lX) tex=%s(%lux%lu) blend=%u(0x%lX,0x%lX) vp_scale=(%.1f,%.1f,%.1f) vp_off=(%.1f,%.1f,%.1f) v=(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f) uv=(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f) c0=0x%.08lX texel=0x%.08lX sample[%d,%d]=0x%.08lX\n",
-               GetCurrentThreadId(), BeginOp, Start, Count, Triangles,
+        printf("Emu (0x%X): NV2A raster op=%lu start=%lu verts=%lu tris=%lu surf=0x%.08lX %dx%d pitch=%d vp=%s(%lu@%lu) depth=%s(fmt=%lu func=0x%lX) tex=%s(%lux%lu) blend=%u(0x%lX,0x%lX) vp_scale=(%.1f,%.1f,%.1f) vp_off=(%.1f,%.1f,%.1f) v=(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f)(%.1f,%.1f,%.1f) uv=(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f) c0=0x%.08lX texel=0x%.08lX sample[%d,%d]=0x%.08lX\n",
+               cxbx::trace::HostThreadId(), BeginOp, Start, Count, Triangles,
                SurfaceHost, Width, Height, PitchB,
                VpActive ? "prog" : "raw",
                static_cast<ULONG>(
@@ -9061,32 +9001,18 @@ static void EmuNv2aRunPusher()
     // work serialize on this thread.
     struct PusherPerfScope
     {
-        bool Active;
-        LARGE_INTEGER Start;
-        explicit PusherPerfScope(bool Enabled) : Active(Enabled)
-        {
-            if(Active)
-            {
-                QueryPerformanceCounter(&Start);
-            }
-        }
+        cxbx::ProfileTime start = EmuNv2aPerfEnabled() ? cxbx::ProfileNow() : 0;
         ~PusherPerfScope()
         {
-            if(!Active)
+            if(start)
             {
-                return;
+                const auto end = cxbx::ProfileNow();
+                g_EmuPerfPusherNs += end - start;
+                ++g_EmuPerfPusherRuns;
+                EmuPerfReportWindow(end);
             }
-            LARGE_INTEGER End, Freq;
-            QueryPerformanceCounter(&End);
-            QueryPerformanceFrequency(&Freq);
-            InterlockedExchangeAdd64(
-                &g_EmuPerfPusherNs,
-                static_cast<LONG>((End.QuadPart - Start.QuadPart) * 1000000000 /
-                                  Freq.QuadPart));
-            InterlockedIncrement(&g_EmuPerfPusherRuns);
-            EmuPerfReportWindow(End, Freq);
         }
-    } PerfScope(EmuNv2aPerfEnabled());
+    } perfScope;
 
     // If PUT points into a host contiguous block, the guest built the pushbuffer
     // in host memory and programmed the NV2A with raw host pointers. Read it
@@ -9115,8 +9041,8 @@ static void EmuNv2aRunPusher()
 
     if(g_EmuNv2aPusherRunCount < 4 || (g_EmuNv2aPusherRunCount % 500) == 0)
     {
-        printf("Emu (0x%lX): NV2A pusher run #%lu %s base=0x%.08lX GET=0x%.08lX PUT=0x%.08lX.\n",
-               GetCurrentThreadId(), g_EmuNv2aPusherRunCount, HostMode ? "host" : "shadow",
+        printf("Emu (0x%X): NV2A pusher run #%lu %s base=0x%.08lX GET=0x%.08lX PUT=0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), g_EmuNv2aPusherRunCount, HostMode ? "host" : "shadow",
                HostMode ? BlockBase : BaseAddress, Get, Put);
         fflush(stdout);
     }
@@ -9161,7 +9087,7 @@ static void EmuNv2aRunPusher()
         for(const auto* name : { "CXBX_NV2A_SKIP_DRAWS", "CXBX_NV2A_DUMP_DRAWS", "CXBX_NV2A_DRAW_TRACE",
                                  "CXBX_NV2A_PIXEL_STATS", "CXBX_NV2A_VERTEX_TRACE", "CXBX_NV2A_IMMEDIATE_TRACE",
                                  "CXBX_NV2A_GPU_TRACE", "CXBX_VK_DRAW_TRACE", "CXBX_NV2A_NO_STRIP_BATCH" })
-            if(GetEnvironmentVariableA(name, nullptr, 0))
+            if(cxbx::platform::HasEnvironment(name))
                 return true;
         return false;
     }();
@@ -9170,7 +9096,7 @@ static void EmuNv2aRunPusher()
     for(ULONG Guard = 0; Guard < GuardLimit && PusherState.get != Put;
         Guard++)
     {
-        InterlockedIncrement(&g_EmuPerfWords);
+        ++g_EmuPerfWords;
         ULONG Word = 0;
         ULONG FetchAddress = static_cast<ULONG>(PusherState.get);
         if(HostMode && FetchAddress - BlockBase < BlockSize)
@@ -9181,11 +9107,11 @@ static void EmuNv2aRunPusher()
         {
             FetchAddress = EmuContiguousHostFromPhysical(FetchAddress);
         }
-        LARGE_INTEGER WordStart = {}, WordMid = {};
+        cxbx::ProfileTime WordStart{}, WordMid{};
         const bool PerfWord = EmuNv2aPerfEnabled();
         if(PerfWord)
         {
-            QueryPerformanceCounter(&WordStart);
+            WordStart = cxbx::ProfileNow();
         }
 
         ULONG Remaining = 0;
@@ -9205,20 +9131,15 @@ static void EmuNv2aRunPusher()
             cxbx::trace::RecordNv2aPush(static_cast<std::uint32_t>(Word));
         }
 
+        const auto fetched = PerfWord ? cxbx::ProfileNow() : 0;
         const cxbx::nv2a::PfifoPusherStep Step =
             cxbx::nv2a::StepPfifoPusher(
                 PusherState, static_cast<std::uint32_t>(Word));
         if(PerfWord)
         {
-            LARGE_INTEGER F, WFetch, WStep;
-            QueryPerformanceCounter(&WFetch);
-            QueryPerformanceFrequency(&F);
-            InterlockedExchangeAdd64(&g_EmuPerfFetchNs,
-                static_cast<LONG>((WFetch.QuadPart - WordStart.QuadPart) * 1000000000 / F.QuadPart));
-            QueryPerformanceCounter(&WStep);
-            InterlockedExchangeAdd64(&g_EmuPerfStepNs,
-                static_cast<LONG>((WStep.QuadPart - WFetch.QuadPart) * 1000000000 / F.QuadPart));
-            WordMid = WStep;
+            WordMid = cxbx::ProfileNow();
+            g_EmuPerfFetchNs += fetched - WordStart;
+            g_EmuPerfStepNs += WordMid - fetched;
         }
         if(Step.kind == cxbx::nv2a::PfifoPusherStepKind::Method)
         {
@@ -9235,7 +9156,7 @@ static void EmuNv2aRunPusher()
             {
                 char Buffer[8] = {};
                 s_SkipMethods =
-                    GetEnvironmentVariableA("CXBX_NV2A_PERF_SKIP_METHODS", Buffer, sizeof(Buffer)) != 0
+                    cxbx::platform::ReadEnvironment("CXBX_NV2A_PERF_SKIP_METHODS", Buffer) != 0
                         ? 1
                         : 0;
             }
@@ -9296,18 +9217,14 @@ static void EmuNv2aRunPusher()
                             }
                             EmuNv2aStoreRegister(NV_PGRAPH + Step.method, Source[Words - 1]);
                         }
-                        InterlockedExchangeAdd(&g_EmuPerfWords, Words);
+                        g_EmuPerfWords += Words;
                         Guard += Words;
                     }
                 }
             }
             if(PerfWord)
             {
-                LARGE_INTEGER F, W3;
-                QueryPerformanceCounter(&W3);
-                QueryPerformanceFrequency(&F);
-                InterlockedExchangeAdd64(&g_EmuPerfMethodNs,
-                    static_cast<LONG>((W3.QuadPart - WordMid.QuadPart) * 1000000000 / F.QuadPart));
+                g_EmuPerfMethodNs += cxbx::ProfileNow() - WordMid;
             }
             EmuNv2aStoreRegister(
                 NV_PFIFO_CACHE1_DMA_STATE,
@@ -9419,8 +9336,8 @@ static bool EmulateRegisterMemoryFlags(cxbx::X86ThreadContext* context, const BY
     {
         if(EmuMmioTraceEnabled())
         {
-            printf("Emu (0x%lX): Emulated %s test 0x%.08lX & 0x%.08lX.\n",
-                   GetCurrentThreadId(), space == MemorySpace::Physical ? "physical" : "MMIO", static_cast<ULONG>(address), reg);
+            printf("Emu (0x%X): Emulated %s test 0x%.08lX & 0x%.08lX.\n",
+                   cxbx::trace::HostThreadId(), space == MemorySpace::Physical ? "physical" : "MMIO", static_cast<ULONG>(address), reg);
             fflush(stdout);
         }
         return true;
@@ -9428,8 +9345,8 @@ static bool EmulateRegisterMemoryFlags(cxbx::X86ThreadContext* context, const BY
     const bool memoryFirst = opcode == 0x39;
     if(space == MemorySpace::Physical)
     {
-        printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
-               GetCurrentThreadId(), memoryFirst ? address : reg, memoryFirst ? reg : address);
+        printf("Emu (0x%X): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), memoryFirst ? address : reg, memoryFirst ? reg : address);
     }
     else if(cxbx::trace::CompactMmioCompare(eip, address, memoryFirst ? memory : reg, memoryFirst ? reg : memory))
     {
@@ -9437,13 +9354,13 @@ static bool EmulateRegisterMemoryFlags(cxbx::X86ThreadContext* context, const BY
     }
     else if(memoryFirst)
     {
-        printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-               GetCurrentThreadId(), static_cast<ULONG>(address), reg);
+        printf("Emu (0x%X): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(address), reg);
     }
     else
     {
-        printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
-               GetCurrentThreadId(), reg, static_cast<ULONG>(address), memory, eip);
+        printf("Emu (0x%X): Emulated MMIO compare 0x%.08lX with [0x%.08lX]=0x%.08lX (eip=0x%.08lX).\n",
+               cxbx::trace::HostThreadId(), reg, static_cast<ULONG>(address), memory, eip);
     }
     fflush(stdout);
     return true;
@@ -9483,9 +9400,9 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
     // Keep enough samples to identify new decoder paths without turning large
     // CPU-side resource conversions into a synchronous log workload. Explicit
     // physical tracing retains the complete access stream.
-    static volatile LONG s_PhysicalAccessCount = 0;
+    static std::atomic<LONG> s_PhysicalAccessCount{};
     static bool s_FullPhysicalAccessTrace = getenv("CXBX_PHYS_TRACE") != NULL;
-    const ULONG AccessCount = (ULONG)InterlockedIncrement(&s_PhysicalAccessCount);
+    const ULONG AccessCount = static_cast<ULONG>(++s_PhysicalAccessCount);
     const bool LogAccess = s_FullPhysicalAccessTrace || AccessCount <= 64 ||
                            (AccessCount & (AccessCount - 1)) == 0;
 
@@ -9499,8 +9416,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
         static bool s_RebootTrace = getenv("CXBX_REBOOT_TRACE") != NULL;
         if(s_RebootTrace || g_EmuPhysTraceArmed != 0)
         {
-            printf("Emu (0x%lX): PHYSFAULT eip=0x%.08lX access=%lu addr=0x%.08lX bytes=%02X %02X %02X %02X %02X %02X %02X\n",
-                   GetCurrentThreadId(), (ULONG)Instruction, AccessType, FaultAddress,
+            printf("Emu (0x%X): PHYSFAULT eip=0x%.08lX access=%lu addr=0x%.08lX bytes=%02X %02X %02X %02X %02X %02X %02X\n",
+                   cxbx::trace::HostThreadId(), (ULONG)Instruction, AccessType, FaultAddress,
                    Instruction[0], Instruction[1], Instruction[2], Instruction[3],
                    Instruction[4], Instruction[5], Instruction[6]);
             fflush(stdout);
@@ -9527,8 +9444,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
             if(LogAccess)
             {
-                printf("Emu (0x%lX): Emulated physical rep stos%c 0x%.08lX count 0x%.08lX value 0x%.08lX.\n",
-                       GetCurrentThreadId(), Size == 4 ? 'd' : 'b', FaultAddress, Count, static_cast<ULONG>(fault.registers.Eax));
+                printf("Emu (0x%X): Emulated physical rep stos%c 0x%.08lX count 0x%.08lX value 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), Size == 4 ? 'd' : 'b', FaultAddress, Count, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -9571,8 +9488,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
             if(LogAccess)
             {
-                printf("Emu (0x%lX): Emulated physical %smovs%c 0x%.08lX <- 0x%.08lX count 0x%.08lX.\n",
-                       GetCurrentThreadId(), repeat ? "rep " : "", Size == 4 ? 'd' : 'b',
+                printf("Emu (0x%X): Emulated physical %smovs%c 0x%.08lX <- 0x%.08lX count 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), repeat ? "rep " : "", Size == 4 ? 'd' : 'b',
                        destination, SourceAddress, Count);
                 fflush(stdout);
             }
@@ -9613,15 +9530,15 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(!EmuReadContextXmmRegister(fault.floating, RegisterIndex, Value))
                 {
-                    printf("Emu (0x%lX): physical movntps could not read xmm%lu context flags=0x%.08lX.\n",
-                           GetCurrentThreadId(), RegisterIndex, static_cast<ULONG>(fault.contextFlags));
+                    printf("Emu (0x%X): physical movntps could not read xmm%lu context flags=0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), RegisterIndex, static_cast<ULONG>(fault.contextFlags));
                     fflush(stdout);
                     return false;
                 }
                 if(!EmuWritePhysicalMapBytes(Address, Value, sizeof(Value)))
                 {
-                    printf("Emu (0x%lX): physical movntps write failed address=0x%.08lX edi=0x%.08lX eax=0x%.08lX.\n",
-                           GetCurrentThreadId(), static_cast<ULONG>(Address),
+                    printf("Emu (0x%X): physical movntps write failed address=0x%.08lX edi=0x%.08lX eax=0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), static_cast<ULONG>(Address),
                            static_cast<ULONG>(fault.registers.Edi), static_cast<ULONG>(fault.registers.Eax));
                     fflush(stdout);
                     return false;
@@ -9631,14 +9548,14 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(g_EmuPhysicalMovntpsLogCount < 16)
                 {
-                    printf("Emu (0x%lX): Emulated physical movntps 0x%.08lX <- xmm%lu.\n",
-                           GetCurrentThreadId(), static_cast<ULONG>(Address), RegisterIndex);
+                    printf("Emu (0x%X): Emulated physical movntps 0x%.08lX <- xmm%lu.\n",
+                           cxbx::trace::HostThreadId(), static_cast<ULONG>(Address), RegisterIndex);
                     fflush(stdout);
                 }
                 else if(g_EmuPhysicalMovntpsLogCount == 16)
                 {
-                    printf("Emu (0x%lX): Emulated physical movntps logging suppressed.\n",
-                           GetCurrentThreadId());
+                    printf("Emu (0x%X): Emulated physical movntps logging suppressed.\n",
+                           cxbx::trace::HostThreadId());
                     fflush(stdout);
                 }
 
@@ -9674,8 +9591,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 static ULONG s_MovqLogCount = 0;
                 if(s_MovqLogCount < 8)
                 {
-                    printf("Emu (0x%lX): Emulated physical movq store 0x%.08lX <- mm%lu.\n",
-                           GetCurrentThreadId(), static_cast<ULONG>(Address), RegisterIndex);
+                    printf("Emu (0x%X): Emulated physical movq store 0x%.08lX <- mm%lu.\n",
+                           cxbx::trace::HostThreadId(), static_cast<ULONG>(Address), RegisterIndex);
                     fflush(stdout);
                     s_MovqLogCount++;
                 }
@@ -9695,8 +9612,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
             if(LogAccess)
             {
-                printf("Emu (0x%lX): Emulated physical read 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated physical read 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
             }
 
@@ -9720,8 +9637,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical read 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical read 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -9752,8 +9669,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical fld dword 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical fld dword 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -9778,8 +9695,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical byte read 0x%.08lX = 0x%.02lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical byte read 0x%.08lX = 0x%.02lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -9806,8 +9723,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical movzx %s read 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), Size == 1 ? "byte" : "word", FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical movzx %s read 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), Size == 1 ? "byte" : "word", FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -9831,8 +9748,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, Value & Immediate, 0x80000000);
                 fault.registers.Eip += OperandLength + 4;
 
-                printf("Emu (0x%lX): Emulated physical test 0x%.08lX & 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Immediate);
+                printf("Emu (0x%X): Emulated physical test 0x%.08lX & 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                 fflush(stdout);
 
                 return true;
@@ -9855,8 +9772,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, (Value & Immediate) & 0xFF, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated physical byte test 0x%.08lX & 0x%.02lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Immediate);
+                printf("Emu (0x%X): Emulated physical byte test 0x%.08lX & 0x%.02lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                 fflush(stdout);
 
                 return true;
@@ -9902,8 +9819,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, Value, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated physical byte %s 0x%.08lX with 0x%.02lX = 0x%.02lX.\n",
-                       GetCurrentThreadId(), OperationName, FaultAddress, Immediate, Value);
+                printf("Emu (0x%X): Emulated physical byte %s 0x%.08lX with 0x%.02lX = 0x%.02lX.\n",
+                       cxbx::trace::HostThreadId(), OperationName, FaultAddress, Immediate, Value);
                 fflush(stdout);
 
                 return true;
@@ -9961,8 +9878,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, Value, 0x80000000);
                 fault.registers.Eip += OperandLength + ImmediateLength;
 
-                printf("Emu (0x%lX): Emulated physical %s 0x%.08lX with 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), OperationName, FaultAddress, Immediate, Value);
+                printf("Emu (0x%X): Emulated physical %s 0x%.08lX with 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), OperationName, FaultAddress, Immediate, Value);
                 fflush(stdout);
 
                 return true;
@@ -9986,8 +9903,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
+                printf("Emu (0x%X): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Right);
                 fflush(stdout);
 
                 return true;
@@ -10011,8 +9928,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
                 fault.registers.Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
+                printf("Emu (0x%X): Emulated physical byte compare 0x%.08lX with 0x%.02lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Right);
                 fflush(stdout);
 
                 return true;
@@ -10036,8 +9953,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left, Right, (Left - Right) & 0xFF, 0x80);
                 fault.registers.Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated physical byte compare 0x%.02lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), Left, FaultAddress);
+                printf("Emu (0x%X): Emulated physical byte compare 0x%.02lX with 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), Left, FaultAddress);
                 fflush(stdout);
 
                 return true;
@@ -10069,8 +9986,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetContextRegister(&fault.registers, (Instruction[1] >> 3) & 0x07, Left - Right);
                 fault.registers.Eip += OperandLength;
 
-                printf("Emu (0x%lX): Emulated physical subtract 0x%.08lX - [0x%.08lX].\n",
-                       GetCurrentThreadId(), Left, FaultAddress);
+                printf("Emu (0x%X): Emulated physical subtract 0x%.08lX - [0x%.08lX].\n",
+                       cxbx::trace::HostThreadId(), Left, FaultAddress);
                 fflush(stdout);
 
                 return true;
@@ -10093,8 +10010,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
+                printf("Emu (0x%X): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Right);
                 fflush(stdout);
 
                 return true;
@@ -10122,8 +10039,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
                 fault.registers.Eip += OperandLength + 4;
 
-                printf("Emu (0x%lX): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
+                printf("Emu (0x%X): Emulated physical compare 0x%.08lX with 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Right);
                 fflush(stdout);
 
                 return true;
@@ -10150,8 +10067,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
                 EmuSetSubtractFlags(&fault.registers, Left & 0xFFFF, Right, (Left & 0xFFFF) - Right, 0x8000);
                 fault.registers.Eip += 1 + OperandLength + 2;
 
-                printf("Emu (0x%lX): Emulated physical word compare 0x%.08lX with 0x%.04lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Right);
+                printf("Emu (0x%X): Emulated physical word compare 0x%.08lX with 0x%.04lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Right);
                 fflush(stdout);
 
                 return true;
@@ -10168,8 +10085,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
             if(LogAccess)
             {
-                printf("Emu (0x%lX): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
             }
 
@@ -10192,8 +10109,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -10217,8 +10134,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical byte write 0x%.08lX = 0x%.02lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical byte write 0x%.08lX = 0x%.02lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -10263,8 +10180,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical write 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -10289,8 +10206,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical word write 0x%.08lX = 0x%.04lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical word write 0x%.08lX = 0x%.04lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -10314,8 +10231,8 @@ static bool EmuTryEmulatePhysicalMapAccess(cxbx::X86Fault& fault)
 
                 if(LogAccess)
                 {
-                    printf("Emu (0x%lX): Emulated physical byte write 0x%.08lX = 0x%.02lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated physical byte write 0x%.08lX = 0x%.02lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -10345,7 +10262,7 @@ static bool EmuTryEmulatePortIo(cxbx::X86Fault& fault)
                 fault.registers.Eip += 1;
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated IN AL, DX port=0x%.04lX.\n", GetCurrentThreadId(), Port);
+                    printf("Emu (0x%X): Emulated IN AL, DX port=0x%.04lX.\n", cxbx::trace::HostThreadId(), Port);
                     fflush(stdout);
                 }
                 return true;
@@ -10353,49 +10270,49 @@ static bool EmuTryEmulatePortIo(cxbx::X86Fault& fault)
             case 0xED:
                 fault.registers.Eax = 0;
                 fault.registers.Eip += 1;
-                printf("Emu (0x%lX): Emulated IN EAX, DX port=0x%.04lX.\n", GetCurrentThreadId(), Port);
+                printf("Emu (0x%X): Emulated IN EAX, DX port=0x%.04lX.\n", cxbx::trace::HostThreadId(), Port);
                 fflush(stdout);
                 return true;
 
             case 0xEE:
                 fault.registers.Eip += 1;
-                printf("Emu (0x%lX): Emulated OUT DX, AL port=0x%.04lX value=0x%.02X.\n",
-                       GetCurrentThreadId(), Port, EmuContextByteRegister(&fault.registers, 0));
+                printf("Emu (0x%X): Emulated OUT DX, AL port=0x%.04lX value=0x%.02X.\n",
+                       cxbx::trace::HostThreadId(), Port, EmuContextByteRegister(&fault.registers, 0));
                 fflush(stdout);
                 return true;
 
             case 0xEF:
                 fault.registers.Eip += 1;
-                printf("Emu (0x%lX): Emulated OUT DX, EAX port=0x%.04lX value=0x%.08lX.\n",
-                       GetCurrentThreadId(), Port, static_cast<ULONG>(fault.registers.Eax));
+                printf("Emu (0x%X): Emulated OUT DX, EAX port=0x%.04lX value=0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), Port, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
                 return true;
 
             case 0xE4:
                 EmuSetContextByteRegister(&fault.registers, 0, 0);
                 fault.registers.Eip += 2;
-                printf("Emu (0x%lX): Emulated IN AL, 0x%.02X.\n", GetCurrentThreadId(), Instruction[1]);
+                printf("Emu (0x%X): Emulated IN AL, 0x%.02X.\n", cxbx::trace::HostThreadId(), Instruction[1]);
                 fflush(stdout);
                 return true;
 
             case 0xE5:
                 fault.registers.Eax = 0;
                 fault.registers.Eip += 2;
-                printf("Emu (0x%lX): Emulated IN EAX, 0x%.02X.\n", GetCurrentThreadId(), Instruction[1]);
+                printf("Emu (0x%X): Emulated IN EAX, 0x%.02X.\n", cxbx::trace::HostThreadId(), Instruction[1]);
                 fflush(stdout);
                 return true;
 
             case 0xE6:
                 fault.registers.Eip += 2;
-                printf("Emu (0x%lX): Emulated OUT 0x%.02X, AL value=0x%.02X.\n",
-                       GetCurrentThreadId(), Instruction[1], EmuContextByteRegister(&fault.registers, 0));
+                printf("Emu (0x%X): Emulated OUT 0x%.02X, AL value=0x%.02X.\n",
+                       cxbx::trace::HostThreadId(), Instruction[1], EmuContextByteRegister(&fault.registers, 0));
                 fflush(stdout);
                 return true;
 
             case 0xE7:
                 fault.registers.Eip += 2;
-                printf("Emu (0x%lX): Emulated OUT 0x%.02X, EAX value=0x%.08lX.\n",
-                       GetCurrentThreadId(), Instruction[1], static_cast<ULONG>(fault.registers.Eax));
+                printf("Emu (0x%X): Emulated OUT 0x%.02X, EAX value=0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), Instruction[1], static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
                 return true;
 
@@ -10451,8 +10368,8 @@ static bool EmuTryEmulateGdtPatch(cxbx::X86Fault& fault)
                 ULONG Reg = (Instruction[1] >> 3) & 0x07;
                 EmuSetContextRegister(&fault.registers, Reg, 0);
                 fault.registers.Eip += Length;
-                printf("Emu (0x%lX): Emulated GDT-patch xchg [0x%.08lX] (skipped).\n",
-                       GetCurrentThreadId(), static_cast<ULONG>(Address));
+                printf("Emu (0x%X): Emulated GDT-patch xchg [0x%.08lX] (skipped).\n",
+                       cxbx::trace::HostThreadId(), static_cast<ULONG>(Address));
                 fflush(stdout);
                 return true;
             }
@@ -10462,8 +10379,8 @@ static bool EmuTryEmulateGdtPatch(cxbx::X86Fault& fault)
         {
             ULONG Target = *(ULONG*)&Instruction[1];
             fault.registers.Eip = Target;
-            printf("Emu (0x%lX): Emulated far jump to 0x%.08lX (flat CS).\n",
-                   GetCurrentThreadId(), Target);
+            printf("Emu (0x%X): Emulated far jump to 0x%.08lX (flat CS).\n",
+                   cxbx::trace::HostThreadId(), Target);
             fflush(stdout);
             return true;
         }
@@ -10565,7 +10482,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
     if(EmuNv2aPerfEnabled())
     {
-        InterlockedIncrement(&g_EmuPerfFaults);
+        ++g_EmuPerfFaults;
     }
 
     const auto emulate = [&]
@@ -10613,8 +10530,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Ecx = 0;
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated MMIO rep movs%c dst=0x%.08lX src=0x%.08lX count 0x%lX.\n",
-                   GetCurrentThreadId(), Size == 4 ? 'd' : 'b',
+            printf("Emu (0x%X): Emulated MMIO rep movs%c dst=0x%.08lX src=0x%.08lX count 0x%lX.\n",
+                   cxbx::trace::HostThreadId(), Size == 4 ? 'd' : 'b',
                    fault.registers.Edi - Count * Step,
                    fault.registers.Esi - Count * Step, Count);
             fflush(stdout);
@@ -10631,7 +10548,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             {
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+                    printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
                     fflush(stdout);
                 }
             }
@@ -10647,7 +10564,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = (fault.registers.Eax & ~0xFFul) | (Value & 0xFF);
             fault.registers.Eip += 5;
 
-            printf("Emu (0x%lX): Emulated MMIO byte read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO byte read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10663,7 +10580,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = (fault.registers.Eax & ~0xFFFFul) | (Value & 0xFFFF);
             fault.registers.Eip += 6;
 
-            printf("Emu (0x%lX): Emulated MMIO word read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO word read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10683,7 +10600,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+                    printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
                     fflush(stdout);
                 }
 
@@ -10703,8 +10620,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuSetContextWordRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, (WORD)Value);
                 fault.registers.Eip += 1 + OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO word read 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress);
+                printf("Emu (0x%X): Emulated MMIO word read 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress);
                 fflush(stdout);
 
                 return true;
@@ -10728,8 +10645,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuSetContextRegister(&fault.registers, (Instruction[2] >> 3) & 0x07, Value);
                 fault.registers.Eip += 1 + OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO movzx %s read 0x%.08lX.\n",
-                       GetCurrentThreadId(), Size == 1 ? "byte" : "word", FaultAddress);
+                printf("Emu (0x%X): Emulated MMIO movzx %s read 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), Size == 1 ? "byte" : "word", FaultAddress);
                 fflush(stdout);
 
                 return true;
@@ -10742,7 +10659,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10754,7 +10671,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Ecx = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10766,7 +10683,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 2;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10786,7 +10703,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO byte read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+                    printf("Emu (0x%X): Emulated MMIO byte read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
                     fflush(stdout);
                 }
 
@@ -10802,7 +10719,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                                   EmuReadMmio(FaultAddress, 1));
             fault.registers.Eip += 4;
 
-            printf("Emu (0x%lX): Emulated MMIO byte read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO byte read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10814,7 +10731,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 6;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10826,7 +10743,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Edx = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 6;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10838,7 +10755,7 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             fault.registers.Eax = EmuReadMmio(FaultAddress, 4);
             fault.registers.Eip += 6;
 
-            printf("Emu (0x%lX): Emulated MMIO read 0x%.08lX.\n", GetCurrentThreadId(), FaultAddress);
+            printf("Emu (0x%X): Emulated MMIO read 0x%.08lX.\n", cxbx::trace::HostThreadId(), FaultAddress);
             fflush(stdout);
 
             return true;
@@ -10859,8 +10776,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO test 0x%.08lX & 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Immediate);
+                    printf("Emu (0x%X): Emulated MMIO test 0x%.08lX & 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                     fflush(stdout);
                 }
 
@@ -10883,8 +10800,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO byte test 0x%.08lX & 0x%.02lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Immediate);
+                    printf("Emu (0x%X): Emulated MMIO byte test 0x%.08lX & 0x%.02lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                     fflush(stdout);
                 }
 
@@ -10913,8 +10830,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
                 {
-                    printf("Emu (0x%lX): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Right);
+                    printf("Emu (0x%X): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Right);
                     fflush(stdout);
                 }
 
@@ -10929,8 +10846,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
             if(EmuMmioTraceEnabled())
             {
-                printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
+                printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -10944,8 +10861,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             EmuWriteMmio(FaultAddress, 1, fault.registers.Eax & 0xFF);
             fault.registers.Eip += 5;
 
-            printf("Emu (0x%lX): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
-                   GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax) & 0xFF);
+            printf("Emu (0x%X): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
+                   cxbx::trace::HostThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax) & 0xFF);
             fflush(stdout);
 
             return true;
@@ -10961,8 +10878,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             EmuWriteMmio(FaultAddress, 2, Value);
             fault.registers.Eip += 6;
 
-            printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
-                   GetCurrentThreadId(), FaultAddress, Value);
+            printf("Emu (0x%X): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
+                   cxbx::trace::HostThreadId(), FaultAddress, Value);
             fflush(stdout);
 
             return true;
@@ -10976,8 +10893,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
             if(EmuMmioTraceEnabled())
             {
-                printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
+                printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, static_cast<ULONG>(fault.registers.Eax));
                 fflush(stdout);
             }
 
@@ -10993,8 +10910,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
             if(EmuMmioTraceEnabled())
             {
-                printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
             }
 
@@ -11015,8 +10932,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -11036,8 +10953,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuWriteMmio(FaultAddress, 2, Value);
                 fault.registers.Eip += 1 + OperandLength;
 
-                printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
 
                 return true;
@@ -11058,8 +10975,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -11080,8 +10997,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuWriteMmio(FaultAddress, 2, Value);
                 fault.registers.Eip += 1 + OperandLength + 2;
 
-                printf("Emu (0x%lX): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated MMIO word write 0x%.08lX = 0x%.04lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
 
                 return true;
@@ -11103,8 +11020,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
 
                 if(EmuMmioTraceEnabled())
                 {
-                    printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                           GetCurrentThreadId(), FaultAddress, Value);
+                    printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                           cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
 
@@ -11129,8 +11046,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, Value, 0x80000000);
                 fault.registers.Eip += OperandLength + 4;
 
-                printf("Emu (0x%lX): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Immediate);
+                printf("Emu (0x%X): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                 fflush(stdout);
 
                 return true;
@@ -11153,8 +11070,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuSetTestFlags(&fault.registers, Value, 0x80000000);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Immediate);
+                printf("Emu (0x%X): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
                 fflush(stdout);
 
                 return true;
@@ -11174,8 +11091,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                 EmuWriteMmio(FaultAddress, 1, Value);
                 fault.registers.Eip += OperandLength + 1;
 
-                printf("Emu (0x%lX): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
-                       GetCurrentThreadId(), FaultAddress, Value);
+                printf("Emu (0x%X): Emulated MMIO byte write 0x%.08lX = 0x%.02lX.\n",
+                       cxbx::trace::HostThreadId(), FaultAddress, Value);
                 fflush(stdout);
 
                 return true;
@@ -11189,8 +11106,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             EmuWriteMmio(FaultAddress, 4, Value);
             fault.registers.Eip += 10;
 
-            printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                   GetCurrentThreadId(), FaultAddress, Value);
+            printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                   cxbx::trace::HostThreadId(), FaultAddress, Value);
             fflush(stdout);
 
             return true;
@@ -11203,8 +11120,8 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             EmuWriteMmio(FaultAddress, 4, Value);
             fault.registers.Eip += 10;
 
-            printf("Emu (0x%lX): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
-                   GetCurrentThreadId(), FaultAddress, Value);
+            printf("Emu (0x%X): Emulated MMIO write 0x%.08lX = 0x%.08lX.\n",
+                   cxbx::trace::HostThreadId(), FaultAddress, Value);
             fflush(stdout);
 
             return true;
@@ -11215,12 +11132,12 @@ static bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
         // process -- so name it instead of leaving a bare 0xC0000005 to triage.
         // (EvolutionX died ~23 s in on exactly one such instruction.)
         {
-            static volatile LONG UnhandledCount = 0;
-            if(InterlockedIncrement(&UnhandledCount) <= 16)
+            static std::atomic<LONG> UnhandledCount{};
+            if(++UnhandledCount <= 16)
             {
-                printf("Emu (0x%lX): *UNEMULATED MMIO* eip=0x%.08lX addr=0x%.08lX %s "
+                printf("Emu (0x%X): *UNEMULATED MMIO* eip=0x%.08lX addr=0x%.08lX %s "
                        "bytes=%.02X %.02X %.02X %.02X %.02X %.02X %.02X %.02X\n",
-                       GetCurrentThreadId(), (ULONG)fault.registers.Eip, FaultAddress,
+                       cxbx::trace::HostThreadId(), (ULONG)fault.registers.Eip, FaultAddress,
                        AccessType == 1 ? "write" : "read",
                        Instruction[0], Instruction[1], Instruction[2], Instruction[3],
                        Instruction[4], Instruction[5], Instruction[6], Instruction[7]);
@@ -11266,7 +11183,7 @@ static DWORD g_EmuInitialThreadId = 0;
 // single-step exception on the fatal path.
 static uint32_t g_Crc32BpAddr = 0;
 static uint8_t g_Crc32OrigByte = 0;
-static volatile LONG g_Crc32SingleStep = 0;
+static std::atomic<LONG> g_Crc32SingleStep{};
 
 // Single-step trace mode (CXBX_SS_TRACE=<count>): each breakpoint hit arms a
 // budget of <count> single-stepped instructions logged as "SS| eip esp" lines,
@@ -11274,7 +11191,7 @@ static volatile LONG g_Crc32SingleStep = 0;
 // handlers emulate (MMIO/physical accesses) are not logged but the trap flag
 // survives them, so the trace continues on the other side.
 static LONG g_SsTraceLimit = -1;
-static volatile LONG g_SsTraceBudget = 0;
+static std::atomic<LONG> g_SsTraceBudget{};
 
 static LONG EmuSsTraceLimit()
 {
@@ -11304,12 +11221,12 @@ extern "C" void EmuCrc32TraceRearm()
     // Deferred first arming.
     if(g_Crc32ArmAtTick != 0)
     {
-        if(GetTickCount64() < g_Crc32ArmAtTick)
+        if(cxbx::Milliseconds64() < g_Crc32ArmAtTick)
             return;
         g_Crc32ArmAtTick = 0;
         *(uint8_t*)g_Crc32BpAddr = 0xCC;
-        printf("Emu (0x%lX): CRC32 trace breakpoint now armed at 0x%.08lX.\n",
-               GetCurrentThreadId(), (unsigned long)g_Crc32BpAddr);
+        printf("Emu (0x%X): CRC32 trace breakpoint now armed at 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), (unsigned long)g_Crc32BpAddr);
         fflush(stdout);
         return;
     }
@@ -11320,7 +11237,7 @@ extern "C" void EmuCrc32TraceRearm()
         return;
     }
 
-    ULONGLONG Now = GetTickCount64();
+    ULONGLONG Now = cxbx::Milliseconds64();
     if(StuckSince == 0)
     {
         StuckSince = Now;
@@ -11329,12 +11246,12 @@ extern "C" void EmuCrc32TraceRearm()
     if(Now - StuckSince < 300)
         return;
 
-    InterlockedExchange(&g_Crc32SingleStep, 0);
+    g_Crc32SingleStep.store(0);
     g_SsTraceBudget = 0;
     *(uint8_t*)g_Crc32BpAddr = 0xCC;
     StuckSince = 0;
-    printf("Emu (0x%lX): CRC trace breakpoint re-armed after a stalled single-step chain.\n",
-           GetCurrentThreadId());
+    printf("Emu (0x%X): CRC trace breakpoint re-armed after a stalled single-step chain.\n",
+           cxbx::trace::HostThreadId());
     fflush(stdout);
 }
 
@@ -11368,7 +11285,7 @@ struct EmuWatchPageDef
     ULONG Base;
     DWORD GuardProtect; // protection while armed
     DWORD OpenProtect;  // original protection, restored for the step
-    volatile LONG Armed;
+    std::atomic<LONG> Armed{};
 };
 
 static EmuWatchWordDef g_WatchWords[EMU_WATCH_MAX];
@@ -11376,11 +11293,11 @@ static ULONG g_WatchWordCount = 0;
 static EmuWatchPageDef g_WatchPages[EMU_WATCH_MAX];
 static ULONG g_WatchPageCount = 0;
 static int g_WatchReads = 0;
-static volatile LONG g_WatchPendingPages = 0;
+static std::atomic<LONG> g_WatchPendingPages{};
 
 struct EmuWatchStepState
 {
-    volatile LONG Tid; // 0 = free slot
+    std::atomic<LONG> Tid{}; // 0 = free slot
     ULONG PageIdx;
     ULONG Eip;
     ULONG FaultAddr;
@@ -11426,13 +11343,13 @@ static void EmuWatchLogHit(const char* Kind, ULONG Eip, ULONG Addr,
 
     if(ShowNew)
     {
-        printf("WATCH| %s eip=0x%08lX tid=0x%lX addr=0x%08lX old=0x%08lX new=0x%08lX hits=%lu\n",
-               Kind, Eip, GetCurrentThreadId(), Addr, OldVal, NewVal, Count);
+        printf("WATCH| %s eip=0x%08lX tid=0x%X addr=0x%08lX old=0x%08lX new=0x%08lX hits=%lu\n",
+               Kind, Eip, cxbx::trace::HostThreadId(), Addr, OldVal, NewVal, Count);
     }
     else
     {
-        printf("WATCH| %s eip=0x%08lX tid=0x%lX addr=0x%08lX val=0x%08lX hits=%lu\n",
-               Kind, Eip, GetCurrentThreadId(), Addr, OldVal, Count);
+        printf("WATCH| %s eip=0x%08lX tid=0x%X addr=0x%08lX val=0x%08lX hits=%lu\n",
+               Kind, Eip, cxbx::trace::HostThreadId(), Addr, OldVal, Count);
     }
     fflush(stdout);
 }
@@ -11468,9 +11385,9 @@ static BOOL EmuWatchArmPage(EmuWatchPageDef* Page)
     }
     Page->OpenProtect = Old;
     Page->GuardProtect = Guard;
-    InterlockedExchange(&Page->Armed, 1);
-    printf("Emu (0x%lX): WATCH page 0x%08lX armed (protect 0x%lX -> 0x%lX).\n",
-           GetCurrentThreadId(), Page->Base, static_cast<ULONG>(Old), Guard);
+    Page->Armed.store(1);
+    printf("Emu (0x%X): WATCH page 0x%08lX armed (protect 0x%lX -> 0x%lX).\n",
+           cxbx::trace::HostThreadId(), Page->Base, static_cast<ULONG>(Old), Guard);
     fflush(stdout);
     return TRUE;
 }
@@ -11483,7 +11400,7 @@ static void EmuWatchRetryArm(void)
     {
         return;
     }
-    ULONGLONG Now = GetTickCount64();
+    ULONGLONG Now = cxbx::Milliseconds64();
     if(Now < NextTick)
     {
         return;
@@ -11494,7 +11411,7 @@ static void EmuWatchRetryArm(void)
     {
         if(g_WatchPages[i].Armed == 0 && EmuWatchArmPage(&g_WatchPages[i]))
         {
-            InterlockedDecrement(&g_WatchPendingPages);
+            --g_WatchPendingPages;
         }
     }
 }
@@ -11531,9 +11448,9 @@ static void EmuFlashInit(void)
         !flashPages.Reserve(EmuFlashSize, Flash)) ||
        !flashPages.Commit(0, EmuFlashSize, cxbx::kernel::page::ReadWrite))
     {
-        printf("Emu (0x%lX): flash aperture 0x%.08lX+0x%lX could not be backed "
+        printf("Emu (0x%X): flash aperture 0x%.08lX+0x%lX could not be backed "
                "(0x%lX); BIOS reads will still fault.\n",
-               GetCurrentThreadId(), EmuFlashBase, EmuFlashSize, GetLastError());
+               cxbx::trace::HostThreadId(), EmuFlashBase, EmuFlashSize, GetLastError());
         fflush(stdout);
         return;
     }
@@ -11542,14 +11459,14 @@ static void EmuFlashInit(void)
 
     ULONG ImageSize = 0;
     char Path[MAX_PATH] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_FLASH_IMAGE", Path, sizeof(Path)) != 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_FLASH_IMAGE", Path) != 0)
     {
         FILE* File = fopen(Path, "rb");
         if(File == NULL)
         {
-            printf("Emu (0x%lX): flash image \"%s\" could not be opened; "
+            printf("Emu (0x%X): flash image \"%s\" could not be opened; "
                    "aperture left zero-filled.\n",
-                   GetCurrentThreadId(), Path);
+                   cxbx::trace::HostThreadId(), Path);
         }
         else
         {
@@ -11577,8 +11494,8 @@ static void EmuFlashInit(void)
         EmuCleanup("Could not protect flash aperture");
     }
 
-    printf("Emu (0x%lX): flash aperture backed at 0x%.08lX+0x%lX (%s).\n",
-           GetCurrentThreadId(), EmuFlashBase, EmuFlashSize,
+    printf("Emu (0x%X): flash aperture backed at 0x%.08lX+0x%lX (%s).\n",
+           cxbx::trace::HostThreadId(), EmuFlashBase, EmuFlashSize,
            ImageSize != 0 ? "image loaded, mirrored" : "zero-filled");
     fflush(stdout);
 }
@@ -11586,12 +11503,12 @@ static void EmuFlashInit(void)
 static void EmuWatchInit(void)
 {
     char Value[256];
-    if(GetEnvironmentVariableA("CXBX_WATCH_ADDR", Value, sizeof(Value)) == 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_WATCH_ADDR", Value) == 0)
     {
         return;
     }
     char Reads[8];
-    g_WatchReads = GetEnvironmentVariableA("CXBX_WATCH_READS", Reads, sizeof(Reads)) != 0 &&
+    g_WatchReads = cxbx::platform::ReadEnvironment("CXBX_WATCH_READS", Reads) != 0 &&
                            Reads[0] != '0'
                        ? 1
                        : 0;
@@ -11640,13 +11557,13 @@ static void EmuWatchInit(void)
     {
         if(!EmuWatchArmPage(&g_WatchPages[i]))
         {
-            InterlockedIncrement(&g_WatchPendingPages);
-            printf("Emu (0x%lX): WATCH page 0x%08lX not committed yet -- arming deferred.\n",
-                   GetCurrentThreadId(), g_WatchPages[i].Base);
+            ++g_WatchPendingPages;
+            printf("Emu (0x%X): WATCH page 0x%08lX not committed yet -- arming deferred.\n",
+                   cxbx::trace::HostThreadId(), g_WatchPages[i].Base);
         }
     }
-    printf("Emu (0x%lX): WATCH %lu word(s) on %lu page(s), mode=%s.\n",
-           GetCurrentThreadId(), g_WatchWordCount, g_WatchPageCount,
+    printf("Emu (0x%X): WATCH %lu word(s) on %lu page(s), mode=%s.\n",
+           cxbx::trace::HostThreadId(), g_WatchWordCount, g_WatchPageCount,
            g_WatchReads ? "read+write" : "write");
     fflush(stdout);
 }
@@ -11699,7 +11616,8 @@ static bool EmuWatchTryHandleAccessViolation(cxbx::X86Fault& fault)
     EmuWatchStepState* Slot = NULL;
     for(int i = 0; i < 16; i++)
     {
-        if(InterlockedCompareExchange(&g_WatchSteps[i].Tid, Tid, 0) == 0)
+        LONG freeSlot = 0;
+        if(g_WatchSteps[i].Tid.compare_exchange_strong(freeSlot, Tid))
         {
             Slot = &g_WatchSteps[i];
             break;
@@ -11712,7 +11630,7 @@ static bool EmuWatchTryHandleAccessViolation(cxbx::X86Fault& fault)
 
     if(!cxbx::kernel::host::ProtectPages((LPVOID)Page->Base, 0x1000, Page->OpenProtect))
     {
-        InterlockedExchange(&Slot->Tid, 0);
+        Slot->Tid.store(0);
         return false;
     }
     Slot->PageIdx = PageIdx;
@@ -11774,7 +11692,7 @@ static bool EmuWatchTryHandleSingleStep(cxbx::X86Fault& fault)
     }
 
     cxbx::kernel::host::ProtectPages((LPVOID)Page->Base, 0x1000, Page->GuardProtect);
-    InterlockedExchange(&Slot->Tid, 0);
+    Slot->Tid.store(0);
     return true;
 }
 static const uint32_t crc32_table[256] = {
@@ -12118,11 +12036,11 @@ static ReportResult EmuReportVectoredException(cxbx::X86Fault& fault)
         return EmuDumpVectoredException(fault) ? ReportResult::Recovered : ReportResult::Reported;
 
     if(report.Nested())
-        printf("Emu (0x%lX): nested exception [0x%.08lX]@0x%.08lX during vectored dump -- suppressed.\n",
-               GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
+        printf("Emu (0x%X): nested exception [0x%.08lX]@0x%.08lX during vectored dump -- suppressed.\n",
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
     else
-        printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX repeat x%u -- dump suppressed.\n",
-               GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip), report.Count());
+        printf("Emu (0x%X): Vectored exception [0x%.08lX]@0x%.08lX repeat x%u -- dump suppressed.\n",
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip), report.Count());
     fflush(stdout);
     return ReportResult::Suppressed;
 }
@@ -12269,7 +12187,7 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
         if(g_SsTraceBudget > 0 && fault.registers.Eip >= 0x10000000)
         {
             g_SsTraceBudget = 0;
-            InterlockedDecrement(&g_Crc32SingleStep);
+            --g_Crc32SingleStep;
             *(uint8_t*)g_Crc32BpAddr = 0xCC;
             printf("SS| (host call, trace hit ended)\n");
             fflush(stdout);
@@ -12278,7 +12196,7 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
 
         if(g_SsTraceBudget > 0)
         {
-            InterlockedDecrement(&g_SsTraceBudget);
+            --g_SsTraceBudget;
             printf("SS| eip=0x%08lX esp=0x%08lX\n",
                    static_cast<ULONG>(fault.registers.Eip), static_cast<ULONG>(fault.registers.Esp));
             cxbx::trace::RecordSingleStep(
@@ -12290,7 +12208,7 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
             return true;
         }
 
-        InterlockedDecrement(&g_Crc32SingleStep);
+        --g_Crc32SingleStep;
         *(uint8_t*)g_Crc32BpAddr = 0xCC;
         fflush(stdout);
         return true;
@@ -12319,12 +12237,12 @@ static bool EmuInterceptFault(cxbx::X86Fault& fault)
 
             *(uint8_t*)g_Crc32BpAddr = g_Crc32OrigByte;
             fault.registers.EFlags |= 0x100; // Trap Flag
-            InterlockedIncrement(&g_Crc32SingleStep);
+            ++g_Crc32SingleStep;
             return true;
         }
 
-        printf("Emu (0x%lX): guest breakpoint (int3) at 0x%.08lX skipped (devkit debugger emulation).\n",
-               GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eip));
+        printf("Emu (0x%X): guest breakpoint (int3) at 0x%.08lX skipped (devkit debugger emulation).\n",
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.registers.Eip));
         fflush(stdout);
         fault.registers.Eip += 1;
         return true;
@@ -12361,8 +12279,8 @@ static cxbx::FaultAction EmuDispatchFault(cxbx::X86Fault& fault, cxbx::FaultStag
     if(g_EmuInitialThreadId != 0 && GetCurrentThreadId() != g_EmuInitialThreadId &&
        getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
     {
-        printf("Emu (0x%lX): worker thread fault survived -- exiting this thread only.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): worker thread fault survived -- exiting this thread only.\n",
+               cxbx::trace::HostThreadId());
         fflush(stdout);
         fault.registers.Eip = reinterpret_cast<std::uint32_t>(&EmuThreadFaultExit);
         return FaultAction::ExitWorker;
@@ -12372,12 +12290,12 @@ static cxbx::FaultAction EmuDispatchFault(cxbx::X86Fault& fault, cxbx::FaultStag
 
 static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
 {
-    printf("Emu (0x%lX): Vectored exception [0x%.08lX]@0x%.08lX\n",
-           GetCurrentThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
-    printf("Emu (0x%lX): Vectored ESP=0x%.08lX EBP=0x%.08lX\n",
-           GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Esp), static_cast<ULONG>(fault.registers.Ebp));
-    printf("Emu (0x%lX): Vectored EAX=0x%.08lX EBX=0x%.08lX ECX=0x%.08lX EDX=0x%.08lX ESI=0x%.08lX EDI=0x%.08lX\n",
-           GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eax), static_cast<ULONG>(fault.registers.Ebx),
+    printf("Emu (0x%X): Vectored exception [0x%.08lX]@0x%.08lX\n",
+           cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.record.code), static_cast<ULONG>(fault.registers.Eip));
+    printf("Emu (0x%X): Vectored ESP=0x%.08lX EBP=0x%.08lX\n",
+           cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.registers.Esp), static_cast<ULONG>(fault.registers.Ebp));
+    printf("Emu (0x%X): Vectored EAX=0x%.08lX EBX=0x%.08lX ECX=0x%.08lX EDX=0x%.08lX ESI=0x%.08lX EDI=0x%.08lX\n",
+           cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.registers.Eax), static_cast<ULONG>(fault.registers.Ebx),
            static_cast<ULONG>(fault.registers.Ecx), static_cast<ULONG>(fault.registers.Edx),
            static_cast<ULONG>(fault.registers.Esi), static_cast<ULONG>(fault.registers.Edi));
     // On the log before anything below can go wrong: a wild EIP or ESP
@@ -12389,10 +12307,10 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
     // faulting state. External debuggers cannot capture this here -- the host
     // environment blocks cross-process ReadProcessMemory.
     {
-        static volatile LONG s_CrashDumpDone = 0;
+        static std::atomic_flag s_CrashDumpDone{};
         char DumpPath[MAX_PATH] = { 0 };
-        if(GetEnvironmentVariableA("CXBX_CRASH_DUMP", DumpPath, sizeof(DumpPath)) != 0 &&
-           InterlockedExchange(&s_CrashDumpDone, 1) == 0)
+        if(cxbx::platform::ReadEnvironment("CXBX_CRASH_DUMP", DumpPath) != 0 &&
+           !s_CrashDumpDone.test_and_set())
         {
             FILE* Dump = fopen(DumpPath, "wb");
             if(Dump != NULL)
@@ -12411,8 +12329,8 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
                     fwrite(Page, 1, sizeof(Page), Dump);
                 }
                 fclose(Dump);
-                printf("Emu (0x%lX): crash dump written to \"%s\" (0x10000..0x600000).\n",
-                       GetCurrentThreadId(), DumpPath);
+                printf("Emu (0x%X): crash dump written to \"%s\" (0x10000..0x600000).\n",
+                       cxbx::trace::HostThreadId(), DumpPath);
                 fflush(stdout);
             }
         }
@@ -12424,15 +12342,15 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
     {
         const char* last = EmuGetLastD3DCall();
         if(last != NULL)
-            printf("Emu (0x%lX): Vectored last D3D call: %s\n",
-                   GetCurrentThreadId(), last);
+            printf("Emu (0x%X): Vectored last D3D call: %s\n",
+                   cxbx::trace::HostThreadId(), last);
     }
 
     cxbx::platform::DumpHostStack(fault.registers);
     if(fault.record.count >= 2)
     {
-        printf("Emu (0x%lX): Vectored access type=%u address=0x%.08X\n",
-               GetCurrentThreadId(), fault.record.information[0],
+        printf("Emu (0x%X): Vectored access type=%u address=0x%.08X\n",
+               cxbx::trace::HostThreadId(), fault.record.information[0],
                fault.record.information[1]);
     }
 
@@ -12467,14 +12385,14 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
             }
         }
 
-        printf("Emu (0x%lX): Vectored C++ throw type='%.64s' object=0x%.08lX\n",
-               GetCurrentThreadId(), TypeName, Object);
+        printf("Emu (0x%X): Vectored C++ throw type='%.64s' object=0x%.08lX\n",
+               cxbx::trace::HostThreadId(), TypeName, Object);
 
         if(EmuIsReadableRange(Object, 16))
         {
             ULONG* Data = (ULONG*)Object;
-            printf("Emu (0x%lX): Vectored C++ throw object data: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-                   GetCurrentThreadId(), Data[0], Data[1], Data[2], Data[3]);
+            printf("Emu (0x%X): Vectored C++ throw object data: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
+                   cxbx::trace::HostThreadId(), Data[0], Data[1], Data[2], Data[3]);
         }
     }
 
@@ -12514,8 +12432,8 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
 
         if(ResumeAddress != 0)
         {
-            printf("Emu (0x%lX): near-null call recovered -- resuming at 0x%.08lX, ESP 0x%.08lX->0x%.08lX (stubbed callback).\n",
-                   GetCurrentThreadId(), ResumeAddress, static_cast<ULONG>(fault.registers.Esp), ResumeEsp);
+            printf("Emu (0x%X): near-null call recovered -- resuming at 0x%.08lX, ESP 0x%.08lX->0x%.08lX (stubbed callback).\n",
+                   cxbx::trace::HostThreadId(), ResumeAddress, static_cast<ULONG>(fault.registers.Esp), ResumeEsp);
             fflush(stdout);
             fault.registers.Eip = ResumeAddress;
             fault.registers.Esp = ResumeEsp;
@@ -12523,48 +12441,48 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
             return true;
         }
 
-        printf("Emu (0x%lX): Vectored EIP is near-null (0x%.08lX) -- guest called/jumped "
+        printf("Emu (0x%X): Vectored EIP is near-null (0x%.08lX) -- guest called/jumped "
                "through a NULL or uninitialised function pointer.\n",
-               GetCurrentThreadId(), static_cast<ULONG>(fault.registers.Eip));
+               cxbx::trace::HostThreadId(), static_cast<ULONG>(fault.registers.Eip));
     }
     else if(fault.registers.Eip == 0x7FFFFFFF)
     {
-        printf("Emu (0x%lX): Vectored bytes unavailable (unresolved XRef sentinel).\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): Vectored bytes unavailable (unresolved XRef sentinel).\n",
+               cxbx::trace::HostThreadId());
     }
     else if(!EmuIsReadableRange((ULONG)fault.registers.Eip, 8))
     {
         // Probed rather than faulted: a read here re-enters this handler,
         // and on a wild EIP it was the read that took the process down.
-        printf("Emu (0x%lX): Vectored bytes unavailable (EIP 0x%.08lX unreadable).\n",
-               GetCurrentThreadId(), (ULONG)fault.registers.Eip);
+        printf("Emu (0x%X): Vectored bytes unavailable (EIP 0x%.08lX unreadable).\n",
+               cxbx::trace::HostThreadId(), (ULONG)fault.registers.Eip);
     }
     else if(!cxbx::platform::TryNativeCall([&]
                                            {
             BYTE* Instruction = (BYTE*)fault.registers.Eip;
-            printf("Emu (0x%lX): Vectored bytes: 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X\n",
-                   GetCurrentThreadId(), Instruction[0], Instruction[1], Instruction[2], Instruction[3],
+            printf("Emu (0x%X): Vectored bytes: 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X\n",
+                   cxbx::trace::HostThreadId(), Instruction[0], Instruction[1], Instruction[2], Instruction[3],
                    Instruction[4], Instruction[5], Instruction[6], Instruction[7]); }))
     {
-        printf("Emu (0x%lX): Vectored bytes unavailable.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Vectored bytes unavailable.\n", cxbx::trace::HostThreadId());
     }
 
     if(!EmuIsReadableRange((ULONG)fault.registers.Esp, 20 * sizeof(DWORD)))
     {
-        printf("Emu (0x%lX): Vectored stack unavailable (ESP 0x%.08lX unreadable).\n",
-               GetCurrentThreadId(), (ULONG)fault.registers.Esp);
+        printf("Emu (0x%X): Vectored stack unavailable (ESP 0x%.08lX unreadable).\n",
+               cxbx::trace::HostThreadId(), (ULONG)fault.registers.Esp);
     }
     else if(!cxbx::platform::TryNativeCall([&]
                                            {
             DWORD* Stack = (DWORD*)fault.registers.Esp;
 
-            printf("Emu (0x%lX): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-                   GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
+            printf("Emu (0x%X): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
+                   cxbx::trace::HostThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
                    Stack[8], Stack[9], Stack[10], Stack[11]);
-            printf("Emu (0x%lX): Vectored stack+12: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-                   GetCurrentThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]); }))
+            printf("Emu (0x%X): Vectored stack+12: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
+                   cxbx::trace::HostThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]); }))
     {
-        printf("Emu (0x%lX): Vectored stack unavailable.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Vectored stack unavailable.\n", cxbx::trace::HostThreadId());
     }
 
     // Attribute host frames: the faulting EIP plus every stack slot that
@@ -12576,7 +12494,7 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
         char Where[MAX_PATH + 16];
 
         if(cxbx::platform::DescribeHostAddress(fault.registers.Eip, Where, sizeof(Where)) != NULL)
-            printf("Emu (0x%lX): Vectored EIP = %s\n", GetCurrentThreadId(), Where);
+            printf("Emu (0x%X): Vectored EIP = %s\n", cxbx::trace::HostThreadId(), Where);
 
         DWORD* Stack = (DWORD*)fault.registers.Esp;
         for(ULONG Slot = 0; Slot < 256; Slot++)
@@ -12584,11 +12502,11 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
             if(!EmuIsReadableRange((ULONG)&Stack[Slot], 4))
                 break;
             if(cxbx::platform::DescribeHostAddress(Stack[Slot], Where, sizeof(Where)) != NULL)
-                printf("Emu (0x%lX): Vectored stack[%03lu] 0x%.08lX = %s\n",
-                       GetCurrentThreadId(), Slot, Stack[Slot], Where);
+                printf("Emu (0x%X): Vectored stack[%03lu] 0x%.08lX = %s\n",
+                       cxbx::trace::HostThreadId(), Slot, Stack[Slot], Where);
             else if(Stack[Slot] >= 0x00011000 && Stack[Slot] < 0x00400000)
-                printf("Emu (0x%lX): Vectored stack[%03lu] 0x%.08lX = guest\n",
-                       GetCurrentThreadId(), Slot, Stack[Slot]);
+                printf("Emu (0x%X): Vectored stack[%03lu] 0x%.08lX = guest\n",
+                       cxbx::trace::HostThreadId(), Slot, Stack[Slot]);
         } });
 
     // Call-validated backtrace. The raw stack scan above lists every slot that
@@ -12623,8 +12541,8 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
                 (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10);   // call r/m32 / reg
             if(bAfterCall)
             {
-                printf("Emu (0x%lX): Vectored frame[%02lu] 0x%.08lX = %s (after call)\n",
-                       GetCurrentThreadId(), Frame, Ret, Where);
+                printf("Emu (0x%X): Vectored frame[%02lu] 0x%.08lX = %s (after call)\n",
+                       cxbx::trace::HostThreadId(), Frame, Ret, Where);
                 Frame++;
             }
         } });
@@ -12666,7 +12584,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         {
             PVOID Frames[12] = {};
             const USHORT Captured = CaptureStackBackTrace(0, 12, Frames, NULL);
-            printf("DETACH| tid=0x%lX reserved=%p frames:", GetCurrentThreadId(), lpvReserved);
+            printf("DETACH| tid=0x%X reserved=%p frames:", cxbx::trace::HostThreadId(), lpvReserved);
             for(USHORT Index = 0; Index < Captured; Index++)
             {
                 MEMORY_BASIC_INFORMATION Memory = {};
@@ -12701,7 +12619,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuNoFunc()
 
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("Emu (0x%X): EmuNoFunc()\n", GetCurrentThreadId());
+    printf("Emu (0x%X): EmuNoFunc()\n", cxbx::trace::HostThreadId());
 
     EmuSwapFS(); // XBox FS
 }
@@ -13034,7 +12952,7 @@ static void EmuThreadSampleAll(LONG generation)
     if(s_MaxThreads < 0)
     {
         char Value[16] = { 0 };
-        s_MaxThreads = GetEnvironmentVariableA("CXBX_THREAD_SAMPLE_MAX", Value, sizeof(Value)) != 0
+        s_MaxThreads = cxbx::platform::ReadEnvironment("CXBX_THREAD_SAMPLE_MAX", Value) != 0
                            ? (LONG)strtoul(Value, NULL, 0)
                            : 0;
     }
@@ -13054,7 +12972,7 @@ static void EmuThreadSampleAll(LONG generation)
     if(s_DebugThreads < 0)
     {
         char Value[8] = { 0 };
-        s_DebugThreads = GetEnvironmentVariableA("CXBX_THREAD_SAMPLE_DEBUG", Value, sizeof(Value)) != 0 ? 1 : 0;
+        s_DebugThreads = cxbx::platform::ReadEnvironment("CXBX_THREAD_SAMPLE_DEBUG", Value) != 0 ? 1 : 0;
     }
     printf("THREADS| pass begin%s\n", s_DebugThreads ? " (per-thread)" : "");
     fflush(stdout);
@@ -13090,7 +13008,7 @@ static DWORD WINAPI EmuThreadSamplerThread(LPVOID)
 {
     char Value[16] = { 0 };
     ULONG IntervalMs = 3000;
-    if(GetEnvironmentVariableA("CXBX_THREAD_SAMPLE_MS", Value, sizeof(Value)) != 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_THREAD_SAMPLE_MS", Value) != 0)
     {
         const ULONG Parsed = strtoul(Value, NULL, 0);
         // Floor the interval: suspending ~20 threads perturbs the guest, and
@@ -13199,7 +13117,7 @@ static void EmuStartThreadSampler()
     // Opt-in (CXBX_THREAD_SAMPLE_MS): suspending threads perturbs timing and
     // the print volume is high, so the sampler never runs by default.
     char Value[16] = { 0 };
-    if(GetEnvironmentVariableA("CXBX_THREAD_SAMPLE_MS", Value, sizeof(Value)) == 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_THREAD_SAMPLE_MS", Value) == 0)
         return;
 
     if(!g_EmuThreadSamplerStarted.exchange(true))
@@ -13212,7 +13130,7 @@ static void EmuStartThreadSampler()
             EmuWarning("Could not start the guest thread sampler");
             return;
         }
-        printf("Emu (0x%lX): guest thread sampler started.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): guest thread sampler started.\n", cxbx::trace::HostThreadId());
         fflush(stdout);
     }
 }
@@ -13276,8 +13194,8 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
     XTL::EmuD3DDeferredRenderState[25] = 0x3f800000; // minimum
     XTL::EmuD3DDeferredRenderState[28] = 0x3f800000; // constant attenuation
     XTL::EmuD3DDeferredRenderState[31] = 0x42800000; // maximum (64 pixels)
-    printf("Emu (0x%lX): %u deferred states: texture=0x%08lX render=0x%08lX\n",
-           GetCurrentThreadId(), build, texture, render);
+    printf("Emu (0x%X): %u deferred states: texture=0x%08lX render=0x%08lX\n",
+           cxbx::trace::HostThreadId(), build, texture, render);
 }
 
 // ******************************************************************
@@ -13342,14 +13260,14 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                                     cxbx::kernel::ReservationSource::Runtime) == nullptr)
                     printf("Emu (0x%X): guest-low fence: failed to reserve "
                            "0x%.08lX+0x%lX (0x%lX).\n",
-                           GetCurrentThreadId(), PieceBase, PieceEnd - PieceBase,
+                           cxbx::trace::HostThreadId(), PieceBase, PieceEnd - PieceBase,
                            GetLastError());
             }
             else if(Info.State != MEM_FREE && Info.Type != 0 && Cursor < FenceEnd)
             {
                 printf("Emu (0x%X): guest-low fence: 0x%.08lX+0x%lX already "
                        "occupied (type=0x%lX state=0x%lX).\n",
-                       GetCurrentThreadId(), Cursor, PieceEnd - Cursor,
+                       cxbx::trace::HostThreadId(), Cursor, PieceEnd - Cursor,
                        (ULONG)Info.Type, (ULONG)Info.State);
             }
 
@@ -13382,7 +13300,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         // fresh reserve+commit when launched without the fence.
         const bool PhysPageZero = cxbx::kernel::host::BackGuestPages(reinterpret_cast<void*>(0x80000000u), 0x10000);
         printf("Emu (0x%X): physical page-0 window at 0x80000000 %s.\n",
-               GetCurrentThreadId(), PhysPageZero ? "mapped" : "unavailable (trap path)");
+               cxbx::trace::HostThreadId(), PhysPageZero ? "mapped" : "unavailable (trap path)");
     }
 
     // ******************************************************************
@@ -13398,7 +13316,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
             SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_RED);
 
-            printf("Emu (0x%X): Debug console allocated (DM_CONSOLE).\n", GetCurrentThreadId());
+            printf("Emu (0x%X): Debug console allocated (DM_CONSOLE).\n", cxbx::trace::HostThreadId());
         }
     }
     else if(DbgMode == DM_FILE)
@@ -13407,7 +13325,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
         freopen(szDebugFilename, "a", stdout);
 
-        printf("Emu (0x%X): Debug console allocated (DM_FILE).\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Debug console allocated (DM_FILE).\n", cxbx::trace::HostThreadId());
     }
     else
     {
@@ -13451,7 +13369,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // ******************************************************************
     {
 #ifdef _DEBUG_TRACE
-        printf("Emu (0x%X): Debug Trace Enabled.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Debug Trace Enabled.\n", cxbx::trace::HostThreadId());
 
         printf("Emu (0x%X): EmuInit\n"
                "(\n"
@@ -13464,10 +13382,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                "   pXBEHeaderSize      : 0x%.08X\n"
                "   Entry               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), pTLSData, pTLS, pLibraryVersion, DbgMode, szDebugFilename, pXbeHeader, dwXbeHeaderSize, Entry);
+               cxbx::trace::HostThreadId(), pTLSData, pTLS, pLibraryVersion, DbgMode, szDebugFilename, pXbeHeader, dwXbeHeaderSize, Entry);
 
 #else
-        printf("Emu (0x%X): Debug Trace Disabled.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Debug Trace Disabled.\n", cxbx::trace::HostThreadId());
 #endif
     }
 
@@ -13518,7 +13436,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // * Initialize OpenXDK emulation
     // ******************************************************************
     if(pLibraryVersion == 0)
-        printf("Emu (0x%X): Detected OpenXDK application...\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Detected OpenXDK application...\n", cxbx::trace::HostThreadId());
 
     // ******************************************************************
     // * Initialize Microsoft XDK emulation
@@ -13526,7 +13444,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     bool soulCalibur = false;
     if(pLibraryVersion != 0)
     {
-        printf("Emu (0x%X): Detected Microsoft XDK application...\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Detected Microsoft XDK application...\n", cxbx::trace::HostThreadId());
 
         // Samurai Shodown V and King of Fighters 2002 submit raw NV2A commands
         // through inlined LTCG code. Their XNET consumers require native startup
@@ -13546,12 +13464,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         const bool snkProfile = profile.snk;
         const bool nativeD3D = profile.nativeD3D;
         soulCalibur = profile.soulCalibur;
-        if(soulCalibur && !GetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", nullptr, 0))
-        {
-            SetEnvironmentVariableA("CXBX_SUSPEND_LOGICAL", "1");
-        }
         const char* skip = getenv("CXBX_HLE_SKIP");
-        if((snkProfile || nativeD3D) && GetEnvironmentVariableA("CXBX_NV2A_RASTER", nullptr, 0) == 0)
+        if((snkProfile || nativeD3D) && !cxbx::platform::HasEnvironment("CXBX_NV2A_RASTER"))
         {
             g_bEmuNv2aRaster = true;
             g_bEmuNv2aRasterChecked = true;
@@ -13581,7 +13495,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
         for(int p = 0; UnResolvedXRefs < LastUnResolvedXRefs; p++)
         {
-            printf("Emu (0x%X): Beginning HLE Pass %d...\n", GetCurrentThreadId(), p);
+            printf("Emu (0x%X): Beginning HLE Pass %d...\n", cxbx::trace::HostThreadId(), p);
 
             LastUnResolvedXRefs = UnResolvedXRefs;
 
@@ -13597,7 +13511,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 for(uint32 c = 0; c < 8; c++)
                     szLibraryName[c] = pLibraryVersion[v].szName[c];
 
-                printf("Emu (0x%X): Locating HLE Information for %s %d.%d.%d...", GetCurrentThreadId(), szLibraryName, MajorVersion, MinorVersion, BuildVersion);
+                printf("Emu (0x%X): Locating HLE Information for %s %d.%d.%d...", cxbx::trace::HostThreadId(), szLibraryName, MajorVersion, MinorVersion, BuildVersion);
 
                 // TODO: HACK: These libraries are packed into one database
                 if(strcmp(szLibraryName, "D3DX8") == 0)
@@ -13690,11 +13604,11 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             printf(
                                 "Emu (0x%X): 0x%.08X -> "
                                 "EmuXapiProcessHeap\n",
-                                GetCurrentThreadId(),
+                                cxbx::trace::HostThreadId(),
                                 XTL::EmuXapiProcessHeap);
                             printf(
                                 "Emu (0x%X): 0x%.08X -> RtlCreateHeap\n",
-                                GetCurrentThreadId(),
+                                cxbx::trace::HostThreadId(),
                                 XTL::g_pRtlCreateHeap);
                         }
                         else
@@ -13757,8 +13671,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                 XTL::g_pRtlCreateHeap = *(XTL::pfRtlCreateHeap*)((uint32)pFunc + 0x37);
                                 XTL::g_pRtlCreateHeap = (XTL::pfRtlCreateHeap)((uint32)pFunc + (uint32)XTL::g_pRtlCreateHeap + 0x37 + 0x04);
 
-                                printf("Emu (0x%X): 0x%.08X -> EmuXapiProcessHeap\n", GetCurrentThreadId(), XTL::EmuXapiProcessHeap);
-                                printf("Emu (0x%X): 0x%.08X -> RtlCreateHeap\n", GetCurrentThreadId(), XTL::g_pRtlCreateHeap);
+                                printf("Emu (0x%X): 0x%.08X -> EmuXapiProcessHeap\n", cxbx::trace::HostThreadId(), XTL::EmuXapiProcessHeap);
+                                printf("Emu (0x%X): 0x%.08X -> RtlCreateHeap\n", cxbx::trace::HostThreadId(), XTL::g_pRtlCreateHeap);
                             }
                         }
                     }
@@ -13789,7 +13703,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             for(int v = 0; v < 146; v++)
                                 XTL::EmuD3DDeferredRenderState[v] = X_D3DRS_UNK;
 
-                            printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredRenderState\n", GetCurrentThreadId(), XTL::EmuD3DDeferredRenderState);
+                            printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredRenderState\n", cxbx::trace::HostThreadId(), XTL::EmuD3DDeferredRenderState);
                         }
                         else
                         {
@@ -13818,7 +13732,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                 for(int v = 0; v < 32 * 4; v++)
                                     XTL::EmuD3DDeferredTextureState[v] = X_D3DTSS_UNK;
 
-                                printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredTextureState\n", GetCurrentThreadId(), XTL::EmuD3DDeferredTextureState);
+                                printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredTextureState\n", cxbx::trace::HostThreadId(), XTL::EmuD3DDeferredTextureState);
                             }
                             else
                             {
@@ -13836,7 +13750,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         // ******************************************************************
         // * Display XRef Summary
         // ******************************************************************
-        printf("Emu (0x%X): Resolved %d cross reference(s)\n", GetCurrentThreadId(), OrigUnResolvedXRefs - UnResolvedXRefs);
+        printf("Emu (0x%X): Resolved %d cross reference(s)\n", cxbx::trace::HostThreadId(), OrigUnResolvedXRefs - UnResolvedXRefs);
     }
 
     // The fake kernel PE image at 0x80010000 is title-agnostic: OpenXDK-style
@@ -13848,16 +13762,16 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // * Initialize FS Emulation
     // ******************************************************************
     {
-        printf("Emu (0x%X): Initializing FS emulation.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Initializing FS emulation.\n", cxbx::trace::HostThreadId());
 
         EmuInitFS();
         EmuSeparateInlineIrql(pXbeHeader, dwXbeHeaderSize);
 
-        printf("Emu (0x%X): Generating initial FS state.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): Generating initial FS state.\n", cxbx::trace::HostThreadId());
 
         EmuGenerateFS(pTLS, pTLSData);
 
-        printf("Emu (0x%X): FS emulation initialized.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): FS emulation initialized.\n", cxbx::trace::HostThreadId());
     }
 
     // CRC32 trace breakpoint (opt-in): install an int3 at a guest hash
@@ -13880,30 +13794,27 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         const char* DelayValue = getenv("CXBX_CRC_DELAY");
         if(DelayValue != NULL)
         {
-            g_Crc32ArmAtTick = GetTickCount64() + strtoul(DelayValue, NULL, 10);
+            g_Crc32ArmAtTick = cxbx::Milliseconds64() + strtoul(DelayValue, NULL, 10);
             printf("Emu (0x%X): CRC32 trace breakpoint at 0x%.08X armed in %s ms.\n",
-                   GetCurrentThreadId(), Addr, DelayValue);
+                   cxbx::trace::HostThreadId(), Addr, DelayValue);
         }
         else
         {
             *(uint8_t*)Addr = 0xCC;
             printf("Emu (0x%X): CRC32 trace breakpoint installed at 0x%.08X (orig byte 0x%02X).\n",
-                   GetCurrentThreadId(), Addr, g_Crc32OrigByte);
+                   cxbx::trace::HostThreadId(), Addr, g_Crc32OrigByte);
         }
     }
 
-    // Initialize the host XInput backend before the guest thread starts.
-    // LoadLibrary/GetProcAddress inside the host XInput DLLs uses CRT
-    // synchronization whose C++ throws have no catch frame across the
-    // patched-call/FS-swap boundary; doing it here (on the init thread,
-    // before FS-swap is active) avoids that entirely.
+    // Load the selected controller backend on the initialization thread
+    // before guest FS switching begins.
     {
         bool ok = HostInput::Initialize();
-        printf("Emu (0x%X): Host XInput backend %s.\n",
-               GetCurrentThreadId(), ok ? "initialized" : "unavailable");
+        printf("Emu (0x%X): Host gamepad backend %s.\n",
+               cxbx::trace::HostThreadId(), ok ? "initialized" : "unavailable");
     }
 
-    printf("Emu (0x%X): Initializing Direct3D.\n", GetCurrentThreadId());
+    printf("Emu (0x%X): Initializing Direct3D.\n", cxbx::trace::HostThreadId());
 
     XTL::EmuD3DInit(pXbeHeader, dwXbeHeaderSize);
 
@@ -13913,13 +13824,13 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     EmuAciStartDmaThread();
     char mute[2]{};
     g_EmuApuOutput = soulCalibur &&
-        !(GetEnvironmentVariableA("CXBX_APU_MUTE", mute, sizeof(mute)) == 1 && mute[0] == '1');
+                     !(cxbx::platform::ReadEnvironment("CXBX_APU_MUTE", mute) == 1 && mute[0] == '1');
     if(g_EmuApuOutput)
         cxbx::audio::StartApuOutput();
     EmuApuStartVoiceThread(soulCalibur || EmuIsNestopiaX13(pXbeHeader));
     EmuStartTimerDpcThread();
 
-    printf("Emu (0x%X): Initial thread starting.\n", GetCurrentThreadId());
+    printf("Emu (0x%X): Initial thread starting.\n", cxbx::trace::HostThreadId());
 
     g_EmuInitialThreadId = GetCurrentThreadId();
 
@@ -14000,7 +13911,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
     cxbx::platform::EnterGuestMain(Entry);
 
-    printf("Emu (0x%X): Initial thread ended.\n", GetCurrentThreadId());
+    printf("Emu (0x%X): Initial thread ended.\n", cxbx::trace::HostThreadId());
 
     fflush(stdout);
 
@@ -14034,7 +13945,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuWarning(const char* szWarningMessage, ...)
 
     char szBuffer[512];
     const int prefixLength = snprintf(szBuffer, sizeof(szBuffer),
-                                      "Emu (0x%lX): *WARNING* -> ", GetCurrentThreadId());
+                                      "Emu (0x%X): *WARNING* -> ", cxbx::trace::HostThreadId());
     if(prefixLength < 0)
     {
         return;
@@ -14065,8 +13976,8 @@ extern "C" [[noreturn]] CXBXKRNL_API void NTAPI EmuCleanup(const char* szErrorMe
     {
         char szBuffer[512];
         const int prefixLength = snprintf(szBuffer, sizeof(szBuffer),
-                                          "Emu (0x%lX): Recieved Fatal Message -> \n\n",
-                                          GetCurrentThreadId());
+                                          "Emu (0x%X): Recieved Fatal Message -> \n\n",
+                                          cxbx::trace::HostThreadId());
 
         if(prefixLength >= 0)
         {
@@ -14121,7 +14032,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuPanic()
     if(EmuIsXboxFS())
         EmuSwapFS(); // Win2k/XP FS
 
-    printf("Emu (0x%X): EmuPanic()\n", GetCurrentThreadId());
+    printf("Emu (0x%X): EmuPanic()\n", cxbx::trace::HostThreadId());
 
     EmuCleanup("Kernel Panic!");
 
@@ -14160,7 +14071,7 @@ static VOID WINAPI EmuNestopiaX13XapiInitProcess()
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("Emu (0x%lX): NestopiaX 1.3 XapiInitProcess skipped.\n", GetCurrentThreadId());
+    printf("Emu (0x%X): NestopiaX 1.3 XapiInitProcess skipped.\n", cxbx::trace::HostThreadId());
 
     EmuInstallNestopiaX13DSoundCounters(true);
 
@@ -14180,7 +14091,7 @@ static VOID WINAPI EmuNestopiaX13XapiInitProcess()
 static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader)
 {
     char rom[300] = { 0 };
-    const DWORD romLength = GetEnvironmentVariableA("CXBX_AUTOBOOT_ROM", rom, sizeof(rom));
+    const DWORD romLength = cxbx::platform::ReadEnvironment("CXBX_AUTOBOOT_ROM", rom);
     if(romLength == 0 || romLength >= sizeof(rom) || rom[0] == '\0')
     {
         return;
@@ -14216,8 +14127,8 @@ static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader)
 
     xboxkrnl::LaunchDataPage = (xboxkrnl::DWORD)(uintptr_t)Page;
 
-    printf("Emu (0x%lX): auto-boot launch data installed rom=\"%s\" title=0x%.08lX page=0x%.08lX.\n",
-           GetCurrentThreadId(), rom, (unsigned long)pCertificate->dwTitleId,
+    printf("Emu (0x%X): auto-boot launch data installed rom=\"%s\" title=0x%.08lX page=0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), rom, (unsigned long)pCertificate->dwTitleId,
            (unsigned long)(uintptr_t)Page);
     fflush(stdout);
 }
@@ -14313,8 +14224,8 @@ static void EmuInstallFakeKernelImage()
     if(EmuWritePhysicalMapBytes(EmuPhysicalMapBase + 0x00010000, Image, sizeof(Image)) &&
        EmuWritePhysicalMapBytes(EmuPhysicalMapBase + 0x00010000 + ExportDirRva, Edata, sizeof(Edata)))
     {
-        printf("Emu (0x%lX): fake Xbox kernel PE installed at 0x80010000 (INIT @ RVA 0x61000, %lu exports).\n",
-               GetCurrentThreadId(), ExportFunctionCount);
+        printf("Emu (0x%X): fake Xbox kernel PE installed at 0x80010000 (INIT @ RVA 0x61000, %lu exports).\n",
+               cxbx::trace::HostThreadId(), ExportFunctionCount);
         fflush(stdout);
     }
 }
@@ -14361,7 +14272,7 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
             constexpr uint08 Completed = 0;
             EmuWriteBytes(SpinAddress + 2, Ack, sizeof(Ack));
             EmuWriteBytes(UpdateAddress + 3, &Completed, sizeof(Completed));
-            printf("Emu (0x%lX): DSOUND DSP mailbox commands acknowledged.\n", GetCurrentThreadId());
+            printf("Emu (0x%X): DSOUND DSP mailbox commands acknowledged.\n", cxbx::trace::HostThreadId());
             fflush(stdout);
         }
         return;
@@ -14380,8 +14291,8 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
     const uint08 MailboxAckPatch[] = { 0x90, 0x90 }; // nop ; nop (was jne -5)
     EmuWriteBytes(SpinAddress + 5, MailboxAckPatch, sizeof(MailboxAckPatch));
 
-    printf("Emu (0x%lX): DSOUND DSP mailbox spin (0x%.08lX) acknowledged on the DSP's behalf.\n",
-           GetCurrentThreadId(), SpinAddress + 5);
+    printf("Emu (0x%X): DSOUND DSP mailbox spin (0x%.08lX) acknowledged on the DSP's behalf.\n",
+           cxbx::trace::HostThreadId(), SpinAddress + 5);
     fflush(stdout);
 }
 
@@ -14410,13 +14321,13 @@ static void EmuInstallFceultraBootstrap(Xbe::Header* pXbeHeader)
     if(EmuBytesMatch(0x000AFCC4, XLaunchNewImageSig, sizeof(XLaunchNewImageSig), pXbeHeader))
     {
         EmuWriteBytes(0x000AFCC4, XLaunchNewImagePatch, sizeof(XLaunchNewImagePatch));
-        printf("Emu (0x%lX): FCEUltra XLaunchNewImage (0x000AFCC4) neutralised (no reboot-to-self).\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): FCEUltra XLaunchNewImage (0x000AFCC4) neutralised (no reboot-to-self).\n",
+               cxbx::trace::HostThreadId());
     }
     else
     {
-        printf("Emu (0x%lX): FCEUltra XLaunchNewImage signature NOT matched at 0x000AFCC4.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): FCEUltra XLaunchNewImage signature NOT matched at 0x000AFCC4.\n",
+               cxbx::trace::HostThreadId());
     }
 
     // DSOUND tracks APU-heap usage through a pointer global at 0x00110E98 that the
@@ -14432,13 +14343,13 @@ static void EmuInstallFceultraBootstrap(Xbe::Header* pXbeHeader)
         uint08 ApuAccountPatch[10] = { 0x8B, 0x4B, 0x08, 0x01, 0x0D, 0, 0, 0, 0, 0x90 };
         *(uint32*)&ApuAccountPatch[5] = (uint32)(uintptr_t)&s_FceultraApuCounter;
         EmuWriteBytes(0x0010C1D7, ApuAccountPatch, sizeof(ApuAccountPatch));
-        printf("Emu (0x%lX): FCEUltra DSOUND APU accounting (0x0010C1D7) redirected to scratch.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): FCEUltra DSOUND APU accounting (0x0010C1D7) redirected to scratch.\n",
+               cxbx::trace::HostThreadId());
     }
     else
     {
-        printf("Emu (0x%lX): FCEUltra DSOUND APU accounting signature NOT matched at 0x0010C1D7.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): FCEUltra DSOUND APU accounting signature NOT matched at 0x0010C1D7.\n",
+               cxbx::trace::HostThreadId());
     }
 
     fflush(stdout);
@@ -14462,7 +14373,7 @@ struct EmuCallTraceSlot
     ULONG ReturnAddress; // guest address just past the displaced bytes
     uint08 Displaced[16];
     ULONG DisplacedLength;
-    volatile LONG Hits;
+    std::atomic<LONG> Hits{};
 };
 
 static EmuCallTraceSlot g_EmuCallTraceSlots[EmuCallTraceMaxSlots] = {};
@@ -14474,11 +14385,11 @@ extern "C" void EmuCallTraceReport(ULONG SlotIndex, ULONG CallerAddress)
         return;
 
     EmuCallTraceSlot& Slot = g_EmuCallTraceSlots[SlotIndex];
-    const LONG Hit = InterlockedIncrement(&Slot.Hits);
+    const LONG Hit = ++Slot.Hits;
     if(Hit <= 4 || (Hit % 256) == 0)
     {
-        printf("CALL| enter guest=0x%.08lX caller=0x%.08lX hit=%ld tid=0x%lX\n",
-               Slot.GuestAddress, CallerAddress, Hit, GetCurrentThreadId());
+        printf("CALL| enter guest=0x%.08lX caller=0x%.08lX hit=%ld tid=0x%X\n",
+               Slot.GuestAddress, CallerAddress, Hit, cxbx::trace::HostThreadId());
         fflush(stdout);
     }
 }
@@ -14615,7 +14526,7 @@ static ULONG EmuCallTracePrologueLength(const uint08* Code)
 static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
 {
     char Value[256] = {};
-    if(GetEnvironmentVariableA("CXBX_CALL_TRACE", Value, sizeof(Value)) == 0)
+    if(cxbx::platform::ReadEnvironment("CXBX_CALL_TRACE", Value) == 0)
         return;
 
     if(!g_EmuCallTraceStubs.Allocate(cxbx::kernel::page::Size, cxbx::kernel::page::ReadWrite))
@@ -14791,8 +14702,8 @@ static void EmuInstallDsoundApuAccountingPatch(Xbe::Header* pXbeHeader)
         uint08 Patch[10] = { 0x8B, p[6], 0x08, p[8], 0x0D, 0, 0, 0, 0, 0x90 };
         *(uint32*)&Patch[5] = (uint32)(uintptr_t)&s_ApuScratchCounters[Patched];
         EmuWriteBytes(Address, Patch, sizeof(Patch));
-        printf("Emu (0x%lX): DSOUND APU accounting (0x%.08lX, %s, global 0x%.08lX) redirected to scratch.\n",
-               GetCurrentThreadId(), Address, (p[8] == 0x01) ? "add" : "sub", GlobalAddr);
+        printf("Emu (0x%X): DSOUND APU accounting (0x%.08lX, %s, global 0x%.08lX) redirected to scratch.\n",
+               cxbx::trace::HostThreadId(), Address, (p[8] == 0x01) ? "add" : "sub", GlobalAddr);
         Patched++;
     }
 
@@ -14866,8 +14777,8 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
         // path's own singleton branch reuses the original instance.
         g_EmuDsoundSingletonAddress = InterruptBase - 0x58;
 
-        printf("Emu (0x%lX): DSOUND ~CMcpxAPU (0x%.08lX, interrupt 0x%.08lX, singleton 0x%.08lX) neutralised.\n",
-               GetCurrentThreadId(), Address, InterruptBase, g_EmuDsoundSingletonAddress);
+        printf("Emu (0x%X): DSOUND ~CMcpxAPU (0x%.08lX, interrupt 0x%.08lX, singleton 0x%.08lX) neutralised.\n",
+               cxbx::trace::HostThreadId(), Address, InterruptBase, g_EmuDsoundSingletonAddress);
 
         // ~CDirectSound clears m_pDirectSound and releases the core's members
         // -- the whole multi-instance divergence (a fresh core whose interrupt
@@ -14902,8 +14813,8 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
 
             const uint08 Ret[1] = { 0xC3 }; // thiscall, no args
             EmuWriteBytes(Clear - 9, Ret, sizeof(Ret));
-            printf("Emu (0x%lX): DSOUND ~CDirectSound (0x%.08lX) neutralised.\n",
-                   GetCurrentThreadId(), Clear - 9);
+            printf("Emu (0x%X): DSOUND ~CDirectSound (0x%.08lX) neutralised.\n",
+                   cxbx::trace::HostThreadId(), Clear - 9);
             break;
         }
 
@@ -14936,8 +14847,8 @@ extern "C" void EmuDsoundSingletonKeepAlive()
         return;
 
     *(ULONG*)g_EmuDsoundSingletonAddress = Remembered;
-    printf("Emu (0x%lX): DSOUND singleton pointer restored (0x%.08lX).\n",
-           GetCurrentThreadId(), Remembered);
+    printf("Emu (0x%X): DSOUND singleton pointer restored (0x%.08lX).\n",
+           cxbx::trace::HostThreadId(), Remembered);
     fflush(stdout);
 }
 
@@ -14960,8 +14871,8 @@ static void EmuInstallXapiRdtscQpcPatch(Xbe::Header* pXbeHeader)
         return;
 
     EmuInstallWrapper((void*)Address, XTL::EmuQueryPerformanceCounter);
-    printf("Emu (0x%lX): XAPI rdtsc QueryPerformanceCounter (0x%.08lX) -> EmuQueryPerformanceCounter.\n",
-           GetCurrentThreadId(), Address);
+    printf("Emu (0x%X): XAPI rdtsc QueryPerformanceCounter (0x%.08lX) -> EmuQueryPerformanceCounter.\n",
+           cxbx::trace::HostThreadId(), Address);
     fflush(stdout);
 }
 
@@ -15037,8 +14948,8 @@ static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader)
         const uint08 Patch[2] = { 0xEB, 0x39 };
         EmuWriteBytes(Address + 0x03, Patch, sizeof(Patch));
         g_EmuDsoundApuContextTable = CtxBase;
-        printf("Emu (0x%lX): DSOUND APU context release (0x%.08lX, table 0x%.08lX) neutralised.\n",
-               GetCurrentThreadId(), Address, CtxBase);
+        printf("Emu (0x%X): DSOUND APU context release (0x%.08lX, table 0x%.08lX) neutralised.\n",
+               cxbx::trace::HostThreadId(), Address, CtxBase);
         fflush(stdout);
         return; // one table per DSOUND; first unique match wins
     }
@@ -15127,8 +15038,8 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
 
     EmuInstallCdxReturn(pXbeHeader, WrapperAddr);
     EmuWriteBytes(WrapperAddr, LaunchWrapperPatch, sizeof(LaunchWrapperPatch));
-    printf("Emu (0x%lX): CDX XLaunchNewImage wrapper (0x%.08lX) neutralised (no reboot-to-self).\n",
-           GetCurrentThreadId(), WrapperAddr);
+    printf("Emu (0x%X): CDX XLaunchNewImage wrapper (0x%.08lX) neutralised (no reboot-to-self).\n",
+           cxbx::trace::HostThreadId(), WrapperAddr);
 
     // Native D3D creates its own device and needs LazySetState to emit
     // pending texture, shader and viewport state into the pushbuffer.
@@ -15243,21 +15154,21 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
                 *(uint32*)(s_CdxFakeD3DDevice + 0x794) = (uint32)(uintptr_t)s_CdxFakeD3DDeviceLeaf;
                 *(uint32*)DeviceGlobal = (uint32)(uintptr_t)s_CdxFakeD3DDevice;
                 DeviceGlobalFound = true;
-                printf("Emu (0x%lX): CDX D3D__pDevice (0x%.08lX) pointed at a scratch device.\n",
-                       GetCurrentThreadId(), DeviceGlobal);
+                printf("Emu (0x%X): CDX D3D__pDevice (0x%.08lX) pointed at a scratch device.\n",
+                       cxbx::trace::HostThreadId(), DeviceGlobal);
             }
             else
             {
-                printf("Emu (0x%lX): CDX D3D__pDevice candidate at 0x%.08lX rejected (global 0x%.08lX out of image).\n",
-                       GetCurrentThreadId(), Address, DeviceGlobal);
+                printf("Emu (0x%X): CDX D3D__pDevice candidate at 0x%.08lX rejected (global 0x%.08lX out of image).\n",
+                       cxbx::trace::HostThreadId(), Address, DeviceGlobal);
             }
             break;
         }
     }
 
     if(!DeviceGlobalFound)
-        printf("Emu (0x%lX): CDX D3D__pDevice prologue not located in the image.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): CDX D3D__pDevice prologue not located in the image.\n",
+               cxbx::trace::HostThreadId());
 
     // D3D::LazySetState is the dirty-flag flush dispatcher: it reads
     // D3D__DirtyFlags, reads D3D__pDevice, and calls per-bit flush handlers
@@ -15303,8 +15214,8 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
             const uint08 LazyPatch[] = { 0xC3 }; // ret
             uint32 DirtyFlagsGlobal = *(uint32*)(LazyAddr + 3);
             EmuWriteBytes(LazyAddr, LazyPatch, sizeof(LazyPatch));
-            printf("Emu (0x%lX): CDX D3D::LazySetState (0x%.08lX, dirty flags 0x%.08lX) neutralised (no raw pushbuffer flush).\n",
-                   GetCurrentThreadId(), LazyAddr, DirtyFlagsGlobal);
+            printf("Emu (0x%X): CDX D3D::LazySetState (0x%.08lX, dirty flags 0x%.08lX) neutralised (no raw pushbuffer flush).\n",
+                   cxbx::trace::HostThreadId(), LazyAddr, DirtyFlagsGlobal);
         }
     }
 
@@ -15315,8 +15226,8 @@ static DWORD WINAPI EmuNestopiaX13XLaunchNewImageA(LPCSTR lpTitlePath, PVOID pLa
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("Emu (0x%lX): NestopiaX 1.3 XLaunchNewImageA title=\"%s\" launchData=0x%.08lX.\n",
-           GetCurrentThreadId(), lpTitlePath != NULL ? lpTitlePath : "(null)", (uint32)pLaunchData);
+    printf("Emu (0x%X): NestopiaX 1.3 XLaunchNewImageA title=\"%s\" launchData=0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), lpTitlePath != NULL ? lpTitlePath : "(null)", (uint32)pLaunchData);
 
     EmuSwapFS(); // XBox FS
 
@@ -15332,8 +15243,8 @@ static PVOID WINAPI EmuNestopiaX13GetXapiProcess()
 
     if(!Logged)
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 returning fallback XAPI process 0x%.08lX.\n",
-               GetCurrentThreadId(), (uint32)XapiProcess);
+        printf("Emu (0x%X): NestopiaX 1.3 returning fallback XAPI process 0x%.08lX.\n",
+               cxbx::trace::HostThreadId(), (uint32)XapiProcess);
         Logged = true;
     }
 
@@ -15539,33 +15450,33 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
 
     if(!EmuBytesMatch(XapiThreadStartup, XapiThreadStartupBytes, sizeof(XapiThreadStartupBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; XapiThreadStartup bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; XapiThreadStartup bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(XapiInitProcess, XapiInitProcessBytes, sizeof(XapiInitProcessBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; XapiInitProcess bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; XapiInitProcess bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(XLaunchNewImageA, XLaunchNewImageABytes, sizeof(XLaunchNewImageABytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; XLaunchNewImageA bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; XLaunchNewImageA bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(XapiProcessGetter, XapiProcessGetterBytes, sizeof(XapiProcessGetterBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; XapiProcess getter bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; XapiProcess getter bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(QueryPerformanceCounter, QueryPerformanceCounterBytes,
                       sizeof(QueryPerformanceCounterBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; QueryPerformanceCounter bytes did not match.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; QueryPerformanceCounter bytes did not match.\n",
+               cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15578,20 +15489,20 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
        !EmuBytesMatch(DSoundApuHeapResetAccounting, DSoundApuHeapResetAccountingBytes,
                       sizeof(DSoundApuHeapResetAccountingBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; DSOUND APU heap accounting bytes did not match.\n",
-               GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; DSOUND APU heap accounting bytes did not match.\n",
+               cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(XapiBugCheckGuard, XapiBugCheckGuardBytes, sizeof(XapiBugCheckGuardBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; Xapi bugcheck guard bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; Xapi bugcheck guard bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
     if(!EmuBytesMatch(XapiPerThreadData, XapiPerThreadDataBytes, sizeof(XapiPerThreadDataBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; Xapi per-thread data bytes did not match.\n", GetCurrentThreadId());
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; Xapi per-thread data bytes did not match.\n", cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15599,9 +15510,9 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
                       D3DDeviceGetCreationParametersBytes,
                       sizeof(D3DDeviceGetCreationParametersBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; "
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; "
                "D3DDevice_GetCreationParameters bytes did not match.\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15609,9 +15520,9 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
                       D3DDeviceSetFlickerFilterBytes,
                       sizeof(D3DDeviceSetFlickerFilterBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; "
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; "
                "D3DDevice_SetFlickerFilter bytes did not match.\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15619,9 +15530,9 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
                       D3DDeviceSetSoftDisplayFilterBytes,
                       sizeof(D3DDeviceSetSoftDisplayFilterBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; "
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; "
                "D3DDevice_SetSoftDisplayFilter bytes did not match.\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15632,9 +15543,9 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
                       D3DDeviceSetTextureStageStateNotInlineBytes,
                       sizeof(D3DDeviceSetTextureStageStateNotInlineBytes), pXbeHeader))
     {
-        printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; "
+        printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; "
                "D3D deferred-state bytes did not match.\n",
-               GetCurrentThreadId());
+               cxbx::trace::HostThreadId());
         return;
     }
 
@@ -15642,39 +15553,39 @@ static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader)
     {
         if(!EmuBytesMatch(XapiFsCallbackPatches[i].From, XapiFsCallbackBytes, sizeof(XapiFsCallbackBytes), pXbeHeader))
         {
-            printf("Emu (0x%lX): NestopiaX 1.3 bootstrap skipped; %s bytes did not match.\n",
-                   GetCurrentThreadId(), XapiFsCallbackPatches[i].Name);
+            printf("Emu (0x%X): NestopiaX 1.3 bootstrap skipped; %s bytes did not match.\n",
+                   cxbx::trace::HostThreadId(), XapiFsCallbackPatches[i].Name);
             return;
         }
     }
 
-    printf("Emu (0x%lX): Installing NestopiaX 1.3 bootstrap HLE patches.\n", GetCurrentThreadId());
-    printf("Emu (0x%lX): 0x%.08lX -> EmuXapiThreadStartup\n", GetCurrentThreadId(), XapiThreadStartup);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuNestopiaX13XapiInitProcess\n", GetCurrentThreadId(), XapiInitProcess);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuNestopiaX13XLaunchNewImageA\n", GetCurrentThreadId(), XLaunchNewImageA);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuNestopiaX13GetXapiProcess\n", GetCurrentThreadId(), XapiProcessGetter);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuNestopiaX13D3DDeviceGetCreationParameters\n",
-           GetCurrentThreadId(), D3DDeviceGetCreationParameters);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuIDirect3DDevice8_SetFlickerFilter\n",
-           GetCurrentThreadId(), D3DDeviceSetFlickerFilter);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuIDirect3DDevice8_SetSoftDisplayFilter\n",
-           GetCurrentThreadId(), D3DDeviceSetSoftDisplayFilter);
-    printf("Emu (0x%lX): NestopiaX 1.3 D3D deferred render=0x%.08lX "
+    printf("Emu (0x%X): Installing NestopiaX 1.3 bootstrap HLE patches.\n", cxbx::trace::HostThreadId());
+    printf("Emu (0x%X): 0x%.08lX -> EmuXapiThreadStartup\n", cxbx::trace::HostThreadId(), XapiThreadStartup);
+    printf("Emu (0x%X): 0x%.08lX -> EmuNestopiaX13XapiInitProcess\n", cxbx::trace::HostThreadId(), XapiInitProcess);
+    printf("Emu (0x%X): 0x%.08lX -> EmuNestopiaX13XLaunchNewImageA\n", cxbx::trace::HostThreadId(), XLaunchNewImageA);
+    printf("Emu (0x%X): 0x%.08lX -> EmuNestopiaX13GetXapiProcess\n", cxbx::trace::HostThreadId(), XapiProcessGetter);
+    printf("Emu (0x%X): 0x%.08lX -> EmuNestopiaX13D3DDeviceGetCreationParameters\n",
+           cxbx::trace::HostThreadId(), D3DDeviceGetCreationParameters);
+    printf("Emu (0x%X): 0x%.08lX -> EmuIDirect3DDevice8_SetFlickerFilter\n",
+           cxbx::trace::HostThreadId(), D3DDeviceSetFlickerFilter);
+    printf("Emu (0x%X): 0x%.08lX -> EmuIDirect3DDevice8_SetSoftDisplayFilter\n",
+           cxbx::trace::HostThreadId(), D3DDeviceSetSoftDisplayFilter);
+    printf("Emu (0x%X): NestopiaX 1.3 D3D deferred render=0x%.08lX "
            "texture=0x%.08lX.\n",
-           GetCurrentThreadId(), D3DDeferredRenderState,
+           cxbx::trace::HostThreadId(), D3DDeferredRenderState,
            D3DDeferredTextureState);
-    printf("Emu (0x%lX): 0x%.08lX -> EmuQueryPerformanceCounter\n", GetCurrentThreadId(), QueryPerformanceCounter);
-    printf("Emu (0x%lX): 0x%.08lX -> 0x%.08lX (skip FS bugcheck guard)\n", GetCurrentThreadId(), XapiBugCheckGuard, XapiAfterBugCheckGuard);
-    printf("Emu (0x%lX): 0x%.08lX -> 0x%.08lX (use XAPI global data fallback)\n", GetCurrentThreadId(), XapiPerThreadData, XapiGlobalDataFallback);
-    printf("Emu (0x%lX): 0x%.08lX -> 0x%.08lX (DSOUND APU heap used counter)\n",
-           GetCurrentThreadId(), EmuNestopiaX13DSoundApuHeapUsedPointer, EmuNestopiaX13DSoundApuHeapUsedCounter);
-    printf("Emu (0x%lX): 0x%.08lX -> 0x%.08lX (DSOUND APU heap committed counter)\n",
-           GetCurrentThreadId(), EmuNestopiaX13DSoundApuHeapCommittedPointer, EmuNestopiaX13DSoundApuHeapCommittedCounter);
-    printf("Emu (0x%lX): Patching NestopiaX 1.3 DSOUND APU heap accounting.\n", GetCurrentThreadId());
+    printf("Emu (0x%X): 0x%.08lX -> EmuQueryPerformanceCounter\n", cxbx::trace::HostThreadId(), QueryPerformanceCounter);
+    printf("Emu (0x%X): 0x%.08lX -> 0x%.08lX (skip FS bugcheck guard)\n", cxbx::trace::HostThreadId(), XapiBugCheckGuard, XapiAfterBugCheckGuard);
+    printf("Emu (0x%X): 0x%.08lX -> 0x%.08lX (use XAPI global data fallback)\n", cxbx::trace::HostThreadId(), XapiPerThreadData, XapiGlobalDataFallback);
+    printf("Emu (0x%X): 0x%.08lX -> 0x%.08lX (DSOUND APU heap used counter)\n",
+           cxbx::trace::HostThreadId(), EmuNestopiaX13DSoundApuHeapUsedPointer, EmuNestopiaX13DSoundApuHeapUsedCounter);
+    printf("Emu (0x%X): 0x%.08lX -> 0x%.08lX (DSOUND APU heap committed counter)\n",
+           cxbx::trace::HostThreadId(), EmuNestopiaX13DSoundApuHeapCommittedPointer, EmuNestopiaX13DSoundApuHeapCommittedCounter);
+    printf("Emu (0x%X): Patching NestopiaX 1.3 DSOUND APU heap accounting.\n", cxbx::trace::HostThreadId());
     for(uint32 i = 0; i < sizeof(XapiFsCallbackPatches) / sizeof(XapiFsCallbackPatches[0]); i++)
     {
-        printf("Emu (0x%lX): 0x%.08lX -> 0x%.08lX (skip %s)\n",
-               GetCurrentThreadId(), XapiFsCallbackPatches[i].From, XapiFsCallbackPatches[i].To,
+        printf("Emu (0x%X): 0x%.08lX -> 0x%.08lX (skip %s)\n",
+               cxbx::trace::HostThreadId(), XapiFsCallbackPatches[i].From, XapiFsCallbackPatches[i].To,
                XapiFsCallbackPatches[i].Name);
     }
 
@@ -16020,7 +15931,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
             Matches++;
 
 #ifdef _DEBUG_TRACE
-            printf("Emu (0x%X): 0x%.08X -> %s\n", GetCurrentThreadId(), pFunc, OovpaTable[a].szFuncName);
+            printf("Emu (0x%X): 0x%.08X -> %s\n", cxbx::trace::HostThreadId(), pFunc, OovpaTable[a].szFuncName);
 #endif
 
             if(HleTrace)
@@ -16061,8 +15972,8 @@ void EmuXRefFailure()
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    printf("Emu (0x%lX): XRef-only function called from guest return address 0x%.08lX.\n",
-           GetCurrentThreadId(), (ULONG)__builtin_return_address(0));
+    printf("Emu (0x%X): XRef-only function called from guest return address 0x%.08lX.\n",
+           cxbx::trace::HostThreadId(), (ULONG)__builtin_return_address(0));
     fflush(stdout);
 
     EmuCleanup("XRef-only function body reached. Fatal Error.");
@@ -16078,19 +15989,19 @@ static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
         cxbx::trace::RecordFlight(cxbx::trace::Event::Exception,
                                   static_cast<std::uint32_t>(fault.record.code));
         cxbx::trace::DumpFlightEmergency();
-        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
-        printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", GetCurrentThreadId(), fault.record.code, fault.registers.Eip);
-        printf("Emu (0x%X): ESP=0x%.08X EBP=0x%.08X\n", GetCurrentThreadId(), fault.registers.Esp, fault.registers.Ebp);
+        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", cxbx::trace::HostThreadId());
+        printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", cxbx::trace::HostThreadId(), fault.record.code, fault.registers.Eip);
+        printf("Emu (0x%X): ESP=0x%.08X EBP=0x%.08X\n", cxbx::trace::HostThreadId(), fault.registers.Esp, fault.registers.Ebp);
         if(!cxbx::platform::TryNativeCall([&]
                                           {
             DWORD* Stack = (DWORD*)fault.registers.Esp;
 
             printf("Emu (0x%X): Stack: 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X\n",
-                   GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]); }))
+                   cxbx::trace::HostThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]); }))
         {
-            printf("Emu (0x%X): Stack unavailable.\n", GetCurrentThreadId());
+            printf("Emu (0x%X): Stack unavailable.\n", cxbx::trace::HostThreadId());
         }
-        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
+        printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", cxbx::trace::HostThreadId());
     }
 
     fflush(stdout);
@@ -16113,7 +16024,7 @@ static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
            getenv("CXBX_SURVIVE_THREAD_FAULT") != NULL)
         {
             printf("Emu (0x%X): worker thread fault survived -- terminating this thread only.\n",
-                   GetCurrentThreadId());
+                   cxbx::trace::HostThreadId());
             fflush(stdout);
             return cxbx::FaultAction::Handle;
         }

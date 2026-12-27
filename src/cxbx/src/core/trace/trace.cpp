@@ -1,5 +1,6 @@
 // Runtime-owned structured text tracing.
 #include "core/trace.h"
+#include "core/environment.h"
 #include "mmio_poll_queue.h"
 #include <array>
 #include "core/trace_atomic_flight.h"
@@ -175,9 +176,9 @@ struct TriggerWindow
         drops.fill(0);
         reason = CaptureReason::Disabled;
         char value[64]{};
-        if(!TraceOsReadEnvironment("CXBX_TRACE_TRIGGER", value, sizeof(value)))
+        if(!platform::ReadOption("CXBX_TRACE_TRIGGER", value))
         {
-            if(TraceOsEnvironmentExists("CXBX_TRACE_TRIGGER"))
+            if(platform::HasEnvironment("CXBX_TRACE_TRIGGER"))
             {
                 g_BinaryState.writeFailed.store(true, std::memory_order_release);
             }
@@ -465,7 +466,7 @@ void BinaryDrainer(void*) noexcept
 void OpenBinaryFile() noexcept
 {
     char path[1024]{};
-    if(!TraceOsReadEnvironment("CXBX_TRACE_EVT_FILE", path, sizeof(path)))
+    if(!platform::ReadOption("CXBX_TRACE_EVT_FILE", path))
     {
         return;
     }
@@ -473,6 +474,15 @@ void OpenBinaryFile() noexcept
     std::FILE* output = nullptr;
     if(fopen_s(&output, path, "wb") != 0 || output == nullptr)
     {
+        return;
+    }
+    // The CRT default buffer can split a 24-byte record across writes.
+    // Use whole-record batches and flush the header separately so a
+    // process stopped between buffer flushes leaves a decodable prefix.
+    static char buffer[512 * sizeof(TraceRecord)];
+    if(std::setvbuf(output, buffer, _IOFBF, sizeof(buffer)) != 0)
+    {
+        std::fclose(output);
         return;
     }
     const TraceEventFileHeader header{
@@ -504,7 +514,7 @@ void StartBinarySink() noexcept
 {
     OpenBinaryFile();
     char value[8]{};
-    const bool compact = TraceOsReadEnvironment("CXBX_COMPACT_MMIO", value, sizeof(value)) &&
+    const bool compact = platform::ReadOption("CXBX_COMPACT_MMIO", value) &&
                          std::strcmp(value, "1") == 0;
     if(g_BinaryState.output == nullptr && !compact)
     {
@@ -730,14 +740,14 @@ void EnableConfiguredChannels() noexcept
     for(const ChannelDefinition& info : kChannelDefinitions)
     {
         if(info.available && info.environmentAlias != nullptr &&
-           TraceOsEnvironmentExists(info.environmentAlias))
+           platform::HasEnvironment(info.environmentAlias))
         {
             mask |= ChannelBit(info.channel);
         }
     }
 
     char configured[1024]{};
-    if(TraceOsReadEnvironment("CXBX_TRACE", configured, sizeof(configured)))
+    if(platform::ReadOption("CXBX_TRACE", configured))
     {
         std::size_t offset = 0;
         const std::size_t listLength = std::strlen(configured);
@@ -940,7 +950,7 @@ void SetFlightEnabled(bool enabled) noexcept
 void ConfigureFlight() noexcept
 {
     char configured[16]{};
-    if(TraceOsReadEnvironment("CXBX_FLIGHT", configured, sizeof(configured)) &&
+    if(platform::ReadOption("CXBX_FLIGHT", configured) &&
        (KeyEquals(configured, std::strlen(configured), "0") ||
         KeyEquals(configured, std::strlen(configured), "off") ||
         KeyEquals(configured, std::strlen(configured), "false") ||

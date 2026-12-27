@@ -62,27 +62,6 @@ std::uint64_t TraceOsTickFrequency() noexcept
     return static_cast<std::uint64_t>(frequency.QuadPart);
 }
 
-bool TraceOsEnvironmentExists(const char* name) noexcept
-{
-    if(name == nullptr)
-    {
-        return false;
-    }
-    SetLastError(ERROR_SUCCESS);
-    const DWORD length = GetEnvironmentVariableA(name, nullptr, 0);
-    return length != 0 || GetLastError() == ERROR_SUCCESS;
-}
-
-bool TraceOsReadEnvironment(const char* name, char* buffer, std::size_t capacity) noexcept
-{
-    if(name == nullptr || buffer == nullptr || capacity == 0 || capacity > MAXDWORD)
-    {
-        return false;
-    }
-    const DWORD length = GetEnvironmentVariableA(name, buffer, static_cast<DWORD>(capacity));
-    return length != 0 && length < capacity;
-}
-
 void TraceOsEmergencyInitialize(std::FILE* output) noexcept
 {
     g_EmergencyHandle = INVALID_HANDLE_VALUE;

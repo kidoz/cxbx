@@ -144,7 +144,12 @@ cxbx_launch_files = static_library('cxbx_launch_files', 'src/frontend/launch_fil
 cxbx_launch_files_dep = declare_dependency(link_with : cxbx_launch_files,
   include_directories : [cxbx_public_inc, include_directories('src/frontend')])
 
+cxbx_environment = static_library('cxbx_environment', 'src/platform/environment.cpp',
+  include_directories : cxbx_public_inc)
+cxbx_environment_dep = declare_dependency(link_with : cxbx_environment, include_directories : cxbx_public_inc)
+
 cxbx_runtime_options = static_library('cxbx_runtime_options', 'src/hle/runtime/runtime_options.cpp',
+  dependencies : cxbx_environment_dep,
   include_directories : cxbx_public_inc)
 cxbx_runtime_options_dep = declare_dependency(link_with : cxbx_runtime_options,
   include_directories : [cxbx_public_inc, include_directories('src/hle/runtime')])
@@ -499,6 +504,7 @@ cxbx_trace = static_library(
   'cxbx_trace',
   'src/core/trace/trace.cpp',
   'src/platform/win32/trace_os.cpp',
+  dependencies : cxbx_environment_dep,
   include_directories : cxbx_public_inc,
 )
 

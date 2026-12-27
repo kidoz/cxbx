@@ -12,9 +12,6 @@ using TraceOsThreadRoutine = void (*)(void* context) noexcept;
 
 [[nodiscard]] std::uint64_t TraceOsNowTicks() noexcept;
 [[nodiscard]] std::uint64_t TraceOsTickFrequency() noexcept;
-[[nodiscard]] bool TraceOsEnvironmentExists(const char* name) noexcept;
-[[nodiscard]] bool TraceOsReadEnvironment(const char* name, char* buffer,
-                                          std::size_t capacity) noexcept;
 void TraceOsEmergencyInitialize(std::FILE* output) noexcept;
 void TraceOsEmergencyShutdown() noexcept;
 void TraceOsEmergencyWrite(const char* data, std::size_t length) noexcept;

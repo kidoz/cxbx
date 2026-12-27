@@ -63,6 +63,8 @@ portable_tests = {
     dependencies : [cxbx_portable_guest_dep, cxbx_launch_files_dep]),
   'host-input-translation' : executable('host_input_test', 'input_translation.cpp',
     dependencies : cxbx_host_input_dep),
+  'host-runtime-utilities' : executable('host_runtime_utilities_test', 'runtime_utilities.cpp',
+    '../../src/cxbx/src/core/profile_clock.cpp', dependencies : [cxbx_runtime_options_dep, thread_dep]),
   'host-services' : executable('host_services_test', 'host_services.cpp',
     dependencies : [cxbx_guest_layout_dep, cxbx_launch_files_dep, cxbx_runtime_options_dep]),
   'host-detached-thread' : executable('host_detached_thread_test', 'detached_thread.cpp',
@@ -197,7 +199,7 @@ endif
 
 host_guest_drives_test = executable('host_guest_drives_test',
   'guest_drives.cpp', '../../src/cxbx/src/hle/kernel/file_handles.cpp',
-  dependencies : cxbx_guest_layout_dep,
+  dependencies : [cxbx_guest_layout_dep, cxbx_environment_dep],
   include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
   install : false)
 guest_drives_args = [files('run_guest_drives.py'), host_guest_drives_test]
@@ -293,6 +295,7 @@ host_trace_benchmark = executable(
   'trace_benchmark.cpp',
   '../../src/cxbx/src/core/trace/trace.cpp',
   '../../src/cxbx/src/platform/win32/trace_os.cpp',
+  dependencies : cxbx_environment_dep,
   include_directories : cxbx_public_inc,
   cpp_args : '-DCXBX_TRACE_BENCH_OPTIMIZATION="3"',
   override_options : ['optimization=3', 'debug=false'],

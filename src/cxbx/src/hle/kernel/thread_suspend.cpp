@@ -3,19 +3,12 @@
 #include "thread_suspend.h"
 #include "win32/native_thread.h"
 #include "host_pages.h"
+#include "../runtime/runtime_options.h"
 #include <cstdio>
-#include <cstdlib>
 
 bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle)
 {
-    // Some titles use self-suspension for scheduling. Keep the existing
-    // opt-in logical-only mode while investigating their scheduling.
-    static const bool logicalOnly = []
-    {
-        const auto* value = std::getenv("CXBX_SUSPEND_LOGICAL");
-        return value && value[0] == '1';
-    }();
-    if(logicalOnly)
+    if(cxbx::runtime::Current().logicalSuspend)
     {
         return false;
     }
