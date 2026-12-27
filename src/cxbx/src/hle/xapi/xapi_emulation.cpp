@@ -651,7 +651,15 @@ VOID WINAPI XTL::EmuXInitDevices(
     }
 #endif
 
-    // TODO: Initialize devices if/when necessary
+    // Establish the connected set at initialization. A pad already present
+    // at startup must not look like a hotplug during the first enumeration.
+    if(EmuGamepadDeviceType != nullptr)
+    {
+        const auto snapshot = EmuXInputConnectionSnapshot(false, true);
+        EmuGamepadDeviceType->CurrentConnected = snapshot.currentMask;
+        EmuGamepadDeviceType->PreviousConnected = snapshot.currentMask;
+        EmuGamepadDeviceType->ChangeConnected = 0;
+    }
 
     EmuSwapFS(); // XBox FS
 
