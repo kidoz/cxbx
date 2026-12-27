@@ -198,10 +198,31 @@ callbacks. Each caller chooses the value or action to use after a fault.
 The caller also owns the guest FS transition and restores it on either
 outcome. Keep cleanup outside the guarded action. The Windows
 [guest entry adapter](../../src/cxbx/src/platform/win32/guest_tls/guest_entry.cpp)
-sets up native exception filters and the worker's x86 stack. Windows process
-exception registration, x86 context decoding and instruction emulation still
-require the native runtime. The Linux runner handles guest exceptions through
+sets up the worker's x86 stack and attaches the entry filter.
+
+The [Windows exception adapter](../../src/cxbx/src/platform/win32/exception_dispatch.cpp)
+owns process filter registration, stack guard handling, host stack repair and
+FS transitions for instruction faults. It converts the native context into
+[guest registers and an exception record](../../include/cxbx/include/core/x86_exception.h).
+The [operand decoder](../../src/cxbx/src/hle/runtime/x86_memory_operand.cpp)
+uses fixed-width integers for register selection, effective addresses and
+condition flags. Floating-point operations borrow the interrupted thread's
+x87 and FXSAVE buffers for the duration of dispatch. The adapter writes
+register changes back when resuming execution. Windows retains control of
+segment selectors and debug registers.
+
+The first-chance handler checks watchpoints and breakpoints before normal
+instruction handling. Both it and the entry filter try privileged operations,
+port I/O, physical memory and MMIO in that order. Descriptor handling and
+single-step rearming apply only to first-chance faults. The Linux runner
+uses the same 80-byte guest exception record and handles traps through
 Unicorn.
+
+The [dispatch fixture](../../tests/portable/dispatch.s) checks the order of
+two guest handlers, both exception parameters and the caller's saved
+instruction, stack and frame pointers. Its normal build runs in the Linux
+guest suite. Assembling with `--defsym native=1` also exercises Windows
+breakpoint handling, context capture and the Ex and Rtl raise exports.
 
 ## Software audio
 
