@@ -11855,7 +11855,12 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || strstr(skip, "D3D8") != nullptr);
         EmuInstallDsoundApuAccountingPatch(pXbeHeader);
         EmuInstallDsoundApuContextReleasePatch(pXbeHeader);
-        EmuInstallDsoundApuDestructorPatch(pXbeHeader);
+        // Underground 2 tears down and recreates DirectSound on race
+        // entry. Retaining the old singleton leaves null mix-in buffers.
+        if(!cxbx::runtime::Current().profile.nativeDsoundTeardown)
+        {
+            EmuInstallDsoundApuDestructorPatch(pXbeHeader);
+        }
         EmuInstallXapiRdtscQpcPatch(pXbeHeader);
         EmuInstallAutoBootLaunchData(pXbeHeader);
         EmuInstallCallTrace(pXbeHeader); // opt-in, last: displaces prologues
