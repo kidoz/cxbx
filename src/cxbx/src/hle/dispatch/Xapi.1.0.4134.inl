@@ -243,6 +243,64 @@ SOOVPA<10> XMountUtilityDrive_1_0_4134 =
     }
 };
 
+// Shared with the later retail table included after this one.
+extern SOOVPA<8> XGetDeviceChanges_1_0_4361;
+extern SOOVPA<8> XInputClose_1_0_4361;
+
+SOOVPA<10> XInputGetCapabilities_1_0_4134 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0E, 0xFF },
+        { 0x1C, 0x3B },
+        { 0x29, 0x85 },
+        { 0x38, 0xF3 },
+        { 0x46, 0x40 },
+        { 0x54, 0x45 },
+        { 0x68, 0x8D },
+        { 0x70, 0xF0 },
+        { 0x7F, 0x13 }
+    }
+};
+
+
+SOOVPA<10> XInputPoll_1_0_4134 =
+{
+    0, 10, -1, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x05, 0x15 },
+        { 0x13, 0xCE },
+        { 0x1D, 0x80 },
+        { 0x27, 0x04 },
+        { 0x30, 0x00 },
+        { 0x3A, 0x83 },
+        { 0x46, 0x8F },
+        { 0x4D, 0x15 },
+        { 0x58, 0x00 }
+    }
+};
+
+
+SOOVPA<10> XID_fCloseDevice_1_0_4134 =
+{
+    0, 10, XREF_FCLOSEDEVICE, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0A, 0xFF },
+        { 0x15, 0xC8 },
+        { 0x1F, 0x00 },
+        { 0x2C, 0x04 },
+        { 0x34, 0x00 },
+        { 0x3F, 0x45 },
+        { 0x49, 0x88 },
+        { 0x54, 0x86 },
+        { 0x59, 0xE8 }
+    }
+};
+
+
 // ******************************************************************
 // * XAPI_1_0_4134
 // ******************************************************************
@@ -339,7 +397,37 @@ OOVPATable XAPI_1_0_4134[] =
         #ifdef _DEBUG_TRACE
         "EmuXMountUtilityDrive" 
         #endif
-    }
+    },
+    {
+        (OOVPA*)&XGetDeviceChanges_1_0_4361, XTL::EmuXGetDeviceChanges,
+        #ifdef _DEBUG_TRACE
+        "EmuXGetDeviceChanges"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputGetCapabilities_1_0_4134, XTL::EmuXInputGetCapabilities,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputGetCapabilities"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputPoll_1_0_4134, XTL::EmuXInputPoll,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputPoll"
+        #endif
+    },
+    {
+        (OOVPA*)&XID_fCloseDevice_1_0_4134, 0,
+        #ifdef _DEBUG_TRACE
+        "XID_fCloseDevice (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputClose_1_0_4361, XTL::EmuXInputClose,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputClose"
+        #endif
+    },
 };
 
 // ******************************************************************

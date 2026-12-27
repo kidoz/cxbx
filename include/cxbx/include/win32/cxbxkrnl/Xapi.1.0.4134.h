@@ -36,6 +36,8 @@
 
 #include "oovpa.h"
 
+extern SOOVPA<12> XInputOpen_1_0_4134;
+
 extern OOVPATable XAPI_1_0_4134[];
 extern uint32 XAPI_1_0_4134_SIZE;
 
