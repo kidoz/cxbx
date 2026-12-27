@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from xtest import ProbeResult, golden_compare, parse_trace, probe_golden_mode
+from xtest import ProbeResult, golden_compare, parse_trace, probe_env, probe_golden_mode
 
 SUITE = Path(__file__).resolve().parents[2] / "tests" / "suite"
 
@@ -19,6 +21,7 @@ def compare(runner: Path, image: Path) -> str:
         try:
             run = subprocess.run(
                 [runner, image, "--data", data, "--overlay"],
+                env={**os.environ, **probe_env(SUITE, name)},
                 capture_output=True,
                 timeout=12,
                 check=False,
@@ -26,7 +29,10 @@ def compare(runner: Path, image: Path) -> str:
         except subprocess.TimeoutExpired:
             return "timeout"
         if run.returncode:
-            return run.stderr.decode(errors="replace").strip() or f"exit {run.returncode}"
+            return (
+                " ".join(run.stderr.decode(errors="replace").strip().splitlines()[-2:])
+                or f"exit {run.returncode}"
+            )
         path = Path(data) / "D" / f"{name}.trace"
         if not path.is_file():
             return "missing trace"
@@ -48,18 +54,26 @@ def compare(runner: Path, image: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runner", type=Path)
+    parser.add_argument("--jobs", type=int, default=1, help="parallel guest processes")
     parser.add_argument("probes", nargs="*", help="probe names (default: all built probes)")
     args = parser.parse_args()
     images = {p.parents[1].name: p for p in (SUITE / "probes").glob("*/bin/default.xbe")}
     selection = args.probes or sorted(images)
     if not selection or not args.runner.is_file():
         parser.error("build the runner and probes first")
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    runner = args.runner.resolve()
+
+    def run_probe(name: str) -> str:
+        return compare(runner, images[name]) if name in images else "missing XBE"
+
     failed = 0
-    for name in selection:
-        reason = compare(args.runner.resolve(), images[name]) if name in images else "missing XBE"
-        if reason:
-            failed += 1
-        print(name, reason or "PASS")
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for name, reason in zip(selection, pool.map(run_probe, selection), strict=True):
+            if reason:
+                failed += 1
+            print(name, reason or "PASS", flush=True)
     print(f"{len(selection) - failed}/{len(selection)} matching text goldens")
     return int(failed != 0)
 
