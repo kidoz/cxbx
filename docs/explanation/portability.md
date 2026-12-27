@@ -19,27 +19,82 @@ settings, runtime options, guest drive layout and launcher file services.
 Windows and Linux link their tests to the same production targets. Both builds
 also exercise thread suspension, dispatcher waits, synchronization handles,
 audio polling, stream ownership, device requests, exception reporting, mapped
-ranges and reservation diagnostics.
+ranges, page-backed buffers, pitched copies and reservation diagnostics.
 
 | Boundary | Shared behavior | Host responsibility |
 | --- | --- | --- |
 | [Guest threads](../../src/cxbx/src/hle/kernel/guest_thread_registry.h) | Track priority, suspend counts and live guest membership by ID. Reset state on ID reuse. | Resolve aliases, create and join native threads, install guest TLS and stop a running thread at a guest boundary. |
 | [Dispatcher](../../src/cxbx/src/hle/kernel/guest_dispatcher.h) | Coordinate recursive locks, event and timer reset rules, semaphore counts, deadlines, cancellation and atomic wait sets. | Supply guest dispatcher headers, service I/O completion callbacks and pace native display waits. |
 | [Synchronization handles](../../src/cxbx/src/hle/kernel/guest_handle_table.h) | Allocate 32-bit guest IDs, share ownership across aliases, retain private references and transfer or close handles. | Back NT objects with host resources and perform alertable waits. |
-| [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Supply region information from the owned page table or from VirtualQuery for other Windows mappings. |
+| [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Query native mappings with `VirtualQuery` on Windows and `/proc/self/maps` on Linux. Keep translated guest addresses in the guest page table. |
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
 | [Software audio](../../src/cxbx/src/core/null_audio.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. RtAudio delivers samples in the Windows runtime. |
 | [Guest storage](../../src/cxbx/src/hle/kernel/guest_drive_layout.cpp) | Prepare title and cache directories and resolve dashboard paths. | Open and retain directory handles and enforce the mapped root during native file access. |
 | [Launcher](../../src/cxbx/src/frontend/launch_files.cpp) | Create staging directories, install a complete runtime copy, append logs and store preferences. | Locate the runtime module and create, monitor and stop the guest process. |
 | [Input](../../src/cxbx/src/core/host_input.cpp) | Track connections and packets, translate controllers, apply keyboard and recorded input, and publish XID reports. | XInput and raw device notifications on Windows. Optional SDL3 gamepads on Linux. |
+| [Direct3D diagnostics](../../include/cxbx/include/core/d3d_diagnostics.h) | Locate Xbox performance counters, manage event nesting and markers, and encode the 32-bit push-buffer description. Both builds use the same bitmap writer. | The native adapter accesses mapped guest data directly. The translated runner reads and writes through Unicorn. |
 | [Video](../../src/cxbx/src/hle/runtime/nv2a_presentation.cpp) | Convert YUY2 pixels, select render targets, pace flips, count fields and encode BMP captures. | Read guest mappings, deliver native interrupts and create the Vulkan surface. |
+
+The native Windows D3D path uses a steady clock for elapsed time and standard
+atomics for diagnostic counts. Guest and host timings use nanoseconds internally.
+Clock reads around a guest FS transition occur with the host thread environment
+installed. Diagnostic lines obtain numeric process and thread IDs from the
+trace adapter. Draw and texture dumps use the system temporary directory and
+stream converted rows through the [shared BMP writer](../../include/cxbx/include/core/framebuffer_bitmap.h).
+The Windows window procedure, native page operations, exception handling and
+optional D3D9 profiling events still require Windows APIs.
+
+## Guest thread execution
 
 The runtime owns one thread registry. Callers hold its mutex across a state
 change and the corresponding host operation. A self-suspending thread releases
 the mutex while waiting and reacquires it before returning. Its entry must
 survive that wait. Closing a duplicate handle does not retire the thread.
 Only a live guest contributes to the count returned by PsQueryStatistics.
+
+The [native thread adapter](../../src/cxbx/src/platform/win32/native_thread.cpp)
+creates Windows workers with a 2 MiB stack reservation for both guest and
+host frames. The kernel publishes a new thread's ID, initial suspend count
+and handle while holding the registry mutex. The adapter also handles host
+priority, affinity, APC delivery, context capture and thread exit. Normal
+worker completion retires the guest and cleans up its FS state before the
+host thread exits.
+
+Both runners use the [guest thread layout](../../include/cxbx/include/core/guest_thread_environment.h)
+for the entry point, two 32-bit arguments and per-thread TLS. An XBE template
+is copied and zero-filled, with a self-pointer immediately before the first
+16-byte-aligned variable. Without a template, an extended thread request
+gets a zeroed block. The thread points to its start and FS offset 4 points
+just past the end so guest startup can index backwards. With both inputs,
+the native runner keeps the template layout and the translated runner
+reserves room for the request and offsets FS by the requested size.
+
+The [Windows FS adapter](../../src/cxbx/src/platform/win32/guest_tls/fs_emulation.cpp)
+owns the guest thread, processor control region and TLS allocation together.
+In content-swap mode it reads the live processor control region pointer to
+identify the current role, even after an exception skips a switch. It restores
+the host fields before removing the thread from the lookup table and releasing
+the allocation. In legacy mode the KPCR fields stay installed, but the
+adapter still restores the Windows thread ID during host calls. The low
+byte of that ID shares the guest's interrupt level slot. The translated
+runner stores these fields in guest memory.
+
+The [suspension policy](../../include/cxbx/include/core/thread_boundary.h)
+allows a native suspension to remain in effect only in executable guest
+memory outside a kernel critical region. It retries up to 64 times, resuming
+after each rejected context. Without a suitable boundary, the registry
+records a logical suspension. Sampling and watchdog recovery share ownership
+of a single capture. If recovery cancels a pending suspension, the sampler
+balances it only when the host confirms it succeeded. An existing guest
+suspension remains in effect.
+
+Both runners use the [Xbox register layout](../../include/cxbx/include/core/x86_thread_context.h)
+for the integer and control fields of a 32-bit context. The translated runner
+saves those fields in the guest exception record and restores the edited
+values while retaining the task's segment selectors. Its scheduler switches
+Unicorn tasks directly. The 64-bit Windows host tests keep native pointers
+at full width.
 
 ## Synchronization and handles
 
@@ -90,6 +145,21 @@ pages and retires the allocation record. A zero size frees the whole block.
 An explicit size must round to the same page count. Allocation records can
 be reused while guest addresses continue to increase.
 
+Native D3D, DirectSound, NV2A and kernel code use the same
+[range and copy helpers](../../src/cxbx/src/hle/kernel/guest_memory_range.h).
+A range check does not pin the pages. Exact reads use `ReadProcessMemory`
+on Windows or `process_vm_readv` on Linux, always within the emulator
+process. Callers discard partial copies. Pitched copies skip row padding.
+Vertex reads can use the readable prefix and zero-fill missing padding.
+
+The [page interface](../../src/cxbx/src/hle/kernel/host_pages.h) separates
+standalone allocations from pages committed inside a larger reservation.
+The Windows kernel uses it for contiguous RAM and I/O mappings. Freeing a
+DMA alias decommits only its pages. The low RAM window keeps freed pages
+committed for outstanding I/O and clears them before reuse. DirectSound
+fallback locks and GPU instance buffers retain earlier allocations when
+they grow. Each buffer ends with an inaccessible page.
+
 Both backends require 4 KiB host pages. Linux uses anonymous mappings and
 rejects unsupported cache and write-copy requests. The live
 `host-virtual-memory` test inspects host permissions through VirtualQuery or
@@ -100,6 +170,38 @@ checks the launcher handoff, memory statistics and kernel exports.
 The translated Linux runner maps the XBE, virtual allocations, kernel stacks,
 contiguous RAM aliases and device registers inside Unicorn. These mappings
 belong to one boot and are independent of the native Windows address space.
+
+## Executable images and native faults
+
+Both runners use the [section reference rules](../../include/cxbx/include/core/section_reference.h).
+The first load restores the relocated section, and the final unload clears it.
+Intermediate loads and unloads only change the reference count. A failed
+content update leaves the count unchanged. Each runner updates the counters
+for both section endpoints, even when they share a page.
+
+The native [section writer](../../src/cxbx/src/hle/kernel/image_section.cpp)
+checks the entire range against the loader's saved image bounds and accessible
+mappings before writing. It copies the initialized bytes, zeroes the rest,
+restores each region's protection and flushes the instruction cache. Windows
+also verifies the allocation base. The [PE alias adapter](../../src/cxbx/src/platform/win32/image_alias.cpp)
+handles requests that overlap the converted Windows executable. The translated
+runner writes into Unicorn memory and invalidates the translated code cache.
+
+The native XBE header shadow, diagnostic code page and flash aperture use
+owned page reservations. The diagnostic page starts writable and becomes
+readable and executable before guest entry. Flash becomes read-only after
+initialization.
+
+The Windows [native call helper](../../include/cxbx/include/win32/native_call.h)
+isolates structured exception handling for routine host calls and guest
+callbacks. Each caller chooses the value or action to use after a fault.
+The caller also owns the guest FS transition and restores it on either
+outcome. Keep cleanup outside the guarded action. The Windows
+[guest entry adapter](../../src/cxbx/src/platform/win32/guest_tls/guest_entry.cpp)
+sets up native exception filters and the worker's x86 stack. Windows process
+exception registration, x86 context decoding and instruction emulation still
+require the native runtime. The Linux runner handles guest exceptions through
+Unicorn.
 
 ## Software audio
 
@@ -163,9 +265,11 @@ debug entry and import addresses.
 The [session](../../src/cxbx/src/portable/guest_session.cpp) runs the guest
 in Unicorn's 32-bit x86 mode. A fresh CPU, file table, PCI bus, memory
 mappings and optional SDL devices belong to each invocation. The runner
-requires firmware action 2 for success. It stops at a budget of fifty million
-instructions or five seconds, checked at scheduling boundaries. Use a
-dedicated test directory and trusted inputs.
+requires firmware action 2 for success. The instruction budget starts at
+50 million and rises to 250 million when PFIFO uses a pushbuffer in contiguous
+guest memory. Graphics startup can clear several megabytes one byte at a time.
+The five-second time limit applies in both cases. The runner checks these
+limits at scheduling boundaries. Use a dedicated test directory and trusted inputs.
 
 ### Guest services
 
@@ -183,9 +287,28 @@ ordinal stops loading before execution.
 | [Memory](../../src/cxbx/src/portable/guest_memory.cpp) | Reserve, commit, protect, decommit and release 4 KiB pages within 64 MiB starting at 0x10000000. Separate pool and system allocations, kernel stacks with guard pages, and DMA page locks. Contiguous allocations have cached and shadow aliases. With `--repeat`, only pages marked persistent survive in RAM, along with launch and saved display pointers into those pages. Section reloads restore the relocated image. |
 | [Files](../../src/cxbx/src/portable/guest_io.cpp) | Transfers up to 16 MiB, scatter/gather, flush, directory enumeration, links, disk geometry and deletion on final close. Data and caches use the directory supplied by `--data`. The XBE directory stays read-only. |
 | [Interrupts](../../src/cxbx/src/portable/guest_interrupts.cpp) | Guest handlers and deferred procedure calls run on the translated CPU. The scheduler polls devices while threads sleep. The display model generates vertical blank at about 60 Hz. Interrupt synchronization raises and restores the current IRQL. |
-| [NV2A](../../src/cxbx/src/portable/guest_gpu.cpp) | Boot registers, interrupts, display registers, RAMIN, RAMHT lookup, PFIFO DMA packet decoding, object binding, semaphore release and report writes. |
+| [NV2A](../../src/cxbx/src/portable/guest_gpu.cpp) | Boot registers, interrupts, display registers, RAMIN, RAMHT lookup, PFIFO DMA packet decoding, object binding, semaphore release, report writes, surface copies and software drawing. |
 | Display and devices | PCI configuration, NVNET registers, OHCI transfers, controller reports, basic APU registers and AC97 PCM output. Display mode accepts a 640 by 480 frame, pitch 2,560 and format 0x12. |
 | Other services | Bounded debug output with common string and integer formats, ANSI strings, hardware and version data, console settings, SHA-1, clocks and delays. |
+
+The [software renderer](../../src/cxbx/src/hw/nv2a/nv2a_software.cpp) reads
+vertex arrays, indices, inline data and immediate attributes. It uses shared
+PGRAPH state and CPU vertex shader execution. Triangle lists, strips, fans,
+quads and convex polygons can draw into a 32-bit color buffer with Z16 or
+Z24S8 depth. The renderer supports masked clears, depth and stencil tests,
+blending, a subset of register combiners and filtered 2D textures. The GPU
+adapter bounds each surface by its guest allocation and DMA range. A display
+start write selects the frame to capture or show at the next scheduling
+boundary. SDL3 handles presentation, including optional Vulkan output.
+
+The [translated D3D adapter](../../src/cxbx/src/portable/guest_d3d.cpp)
+uses a [build-time subset](../../tools/oovpa/portable_d3d.py) of the native
+signature tables. It requires the corresponding XBE library version and a
+unique match in executable sections. Retail D3D8 5849 retains guest device
+initialization and command encoding. The adapter handles selected state,
+tiles and pixel shader lifetime. D3D8D and D3D8I 5849 have separate handlers
+for instrumentation and 640 by 480 color clears. The 4627 subset covers
+MakeSpace only. Unmatched routines continue executing guest code.
 
 The [shared OHCI controller](../../src/cxbx/src/hle/runtime/usb_ohci.cpp)
 uses native pinned buffers on Windows and translated memory on Linux. It
@@ -205,7 +328,9 @@ accessing the file table. Requests without an event or APC run synchronously.
 
 The [guest fixtures](../../tests/portable) assemble without an Xbox SDK.
 Each runs twice in one process. The storage test checks file contents and
-every captured pixel. The device test verifies a controller report delivered
+every captured pixel. The graphics test binds a Kelvin object, submits
+an inline triangle through PFIFO and checks every pixel of the scanout,
+including the shared-edge coverage rule. The device test verifies a controller report delivered
 by DMA and compares the captured audio bytes. The kernel and object fixtures
 exercise timer expiry, completion packets, callback order and object lifetime.
 The virtual memory fixture checks page boundaries, decommit and zero-fill.
@@ -214,21 +339,24 @@ For prebuilt conformance probes, use the [comparison command](../../tools/xtest/
 It runs each XBE with a fresh data directory, checks the file trace against
 the DbgPrint mirror and compares the normalized result with the Windows
 text golden. Use `--jobs 4` to run four isolated processes concurrently.
-The command reports a missing baseline separately. Image and audio
-goldens still use the Windows conformance runner.
+The command reports a missing baseline separately. For a probe with one
+image golden it also captures the scanout and applies the same channel and
+pixel tolerances as the Windows runner. Multiple frame captures and audio
+goldens still require the Windows runner.
 
 The optional `--overlay` flag directs title-drive writes into the `D`
 subdirectory of `--data`. Reads prefer the copy. A deleted copy can expose
 the original again. Use an empty, separate directory for each independent run.
-Set `CXBX_PORTABLE_TRACE=1` to log guest kernel calls on standard error.
+Set `CXBX_PORTABLE_TRACE=1` to log kernel calls and GPU activity on standard error.
 
 The XDK smoke probe reaches startup, file write, readback and shutdown on
 Linux. General game startup remains Windows-only. Remaining kernel work
 includes file object references, I/O request packets, cancellation, collided
 exception unwinds, additional file controls and XOnline services.
-Other gaps include non-kernel imports, XDK library hooks, rendering from
-NV2A draw commands, full APU voices and a portable graphical launcher.
-Displaying a supplied framebuffer through SDL3 exercises presentation only.
+Other gaps include non-kernel imports, broader XDK library coverage, full APU voices
+and a portable graphical launcher. Rendering still needs broader texture
+support (including cube, volume and shadow sampling), additional combiner
+operations and the native Vulkan drawing path.
 
 ## Migration order
 

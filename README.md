@@ -176,7 +176,7 @@ The Windows emulator continues to use XInput.
 
 Use a separate build with Unicorn 2.1.4 or newer available through pkg-config.
 On x86-64 Linux, GNU binutils and Python 3 build and run the included
-[self-checking XBEs](tests/portable). They cover storage, scanout, thread
+[self-checking XBEs](tests/portable). They cover storage, NV2A drawing, scanout, thread
 startup, TLS, exceptions, clocks, memory mappings, device transfers,
 interrupt handlers, timers, asynchronous file completion, page protection
 and warm reboot persistence.
@@ -201,12 +201,19 @@ CXBX_USB_CONNECT=1 CXBX_INPUT_STATE=0x34,42 \
     --data build-guest/title-data --pcm build-guest/samples.raw --repeat
 ```
 
-To compare prebuilt conformance XBEs with the Windows text baselines,
+The graphics fixture submits a clear and an inline triangle through PFIFO
+and verifies the entire captured frame. The portable runner draws on the CPU.
+SDL3 can present the result through Vulkan or another available driver.
+The runner also handles selected XDK Direct3D calls. See the
+[portability notes](docs/explanation/portability.md#guest-services) for supported versions.
+
+To compare prebuilt conformance XBEs with the Windows text and image baselines,
 run the following from the repository root with Python 3.11 or newer.
 
 ```sh
 python3 tools/xtest/portable.py build-guest/src/cxbx/cxbx-portable \
-    smoke xdk_smoke fileio_segments kernel_object_lifetime kernel_wait_multiple nv2a_pfifo
+    smoke xdk_smoke fileio_segments kernel_object_lifetime kernel_wait_multiple nv2a_pfifo \
+    nv2a_raster nv2a_texture gfx_present d3d_state d3d_debug d3d_perf
 ```
 
 Omit the probe names to check every built XBE. Pass `--jobs 4` before the
