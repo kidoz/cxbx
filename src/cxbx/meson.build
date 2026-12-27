@@ -888,6 +888,7 @@ cxbx_hle_d3d8_dep = declare_dependency(
 cxbx_hle_runtime = static_library(
   'cxbx_hle_runtime',
   'src/hle/runtime/emulation_runtime.cpp',
+  'src/hle/runtime/thread_sampler.cpp',
   'src/platform/win32/exception_dispatch.cpp',
   'src/hle/runtime/nv2a_push_reader.cpp',
   'src/hle/runtime/mmio_dispatch.cpp',
