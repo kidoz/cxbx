@@ -259,6 +259,35 @@ static const ULONG EmuNvnetMmioEnd = EmuNvnetMmioBase + 0x00000FFF;
 static cxbx::nv2a::DeviceState g_EmuNv2aDeviceState{};
 static cxbx::nv2a::PgraphDrawState g_EmuNv2aDrawState{};
 static cxbx::nv2a::PgraphFlipState g_EmuNv2aFlipState{};
+static ULONG g_EmuFlipDeviceSlot = 0;
+
+// Early D3D8 Present limits the queue to two frames. Identify both
+// counters from its queue check and the matching synchronous kickoff.
+static void EmuLocateFlipCounters(Xbe::Header* header)
+{
+    g_EmuFlipDeviceSlot = 0;
+    if(!header || header->dwBaseAddr != 0x10000 || header->dwSizeofImage < 0x2B64 ||
+       header->dwSizeofImage > 0x04000000 - header->dwBaseAddr)
+        return;
+
+    constexpr uint08 Queue[] = { 0x8B, 0x86, 0x18, 0x25, 0, 0, 0x8B, 0x8E, 0x60, 0x2B, 0, 0,
+                                 0x2B, 0xC8, 0x83, 0xF9, 0x02, 0x72, 0x18 };
+    constexpr uint08 Complete[] = { 0x8B, 0x88, 0x60, 0x2B, 0, 0, 0x89, 0x88, 0x18, 0x25, 0, 0 };
+    const ULONG check = EmuFindUniquePattern(header, Queue, sizeof(Queue));
+    if(check < header->dwBaseAddr + 17 || !EmuFindUniquePattern(header, Complete, sizeof(Complete)))
+        return;
+    constexpr uint08 Present[] = { 0x83, 0xEC, 8, 0x56, 0x8B, 0x35 };
+    if(!EmuBytesMatch(check - 17, Present, sizeof(Present), header))
+        return;
+    ULONG slot;
+    memcpy(&slot, reinterpret_cast<void*>(check - 11), sizeof(slot));
+    if(slot % alignof(ULONG) == 0 && slot >= header->dwBaseAddr &&
+       slot - header->dwBaseAddr <= header->dwSizeofImage - sizeof(slot))
+    {
+        g_EmuFlipDeviceSlot = slot;
+        printf("Emu: native D3D flip queue located at 0x%08lX.\n", slot);
+    }
+}
 static cxbx::nv2a::PgraphRenderState g_EmuNv2aRenderState{};
 static cxbx::nv2a::PgraphSemaphoreState g_EmuNv2aSemaphoreState{};
 static cxbx::nv2a::PgraphReportState g_EmuNv2aReportState{};
@@ -1443,6 +1472,16 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
         {
             const ULONG PresentedFrame = g_EmuNv2aDebugFrame;
             EmuNv2aPresentColorSurface();
+            if(g_EmuFlipDeviceSlot && EmuIsReadableMemoryRange(reinterpret_cast<void*>(g_EmuFlipDeviceSlot), sizeof(ULONG)))
+            {
+                const ULONG device = *reinterpret_cast<const ULONG*>(g_EmuFlipDeviceSlot);
+                if(device % alignof(ULONG) == 0 && device >= g_pXbeHeader->dwBaseAddr &&
+                   device - g_pXbeHeader->dwBaseAddr <= g_pXbeHeader->dwSizeofImage - 0x2B64 &&
+                   EmuIsWritableMemoryRange(reinterpret_cast<void*>(device), 0x2B64))
+                {
+                    *reinterpret_cast<ULONG*>(device + 0x2518) = *reinterpret_cast<ULONG*>(device + 0x2B60);
+                }
+            }
             EmuNv2aFinishCaptureFrame(PresentedFrame);
             EmuNv2aInvalidateFrameSamplers();
         }
@@ -11798,6 +11837,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         EmuInstallNestopiaX13Bootstrap(pXbeHeader);
         EmuInstallFceultraBootstrap(pXbeHeader);
         EmuInstallDsoundDspMailboxPatch(pXbeHeader, soulCalibur);
+        if(cxbx::runtime::Current().profile.earlyFlipQueue)
+            EmuLocateFlipCounters(pXbeHeader);
         EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || strstr(skip, "D3D8") != nullptr);
         EmuInstallDsoundApuAccountingPatch(pXbeHeader);
         EmuInstallDsoundApuContextReleasePatch(pXbeHeader);
