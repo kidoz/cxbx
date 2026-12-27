@@ -1,0 +1,33 @@
+# XDK 4627. Compare activation and explicit commit at the same distance.
+tags = ["xdk", "audio"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
+
+[[audio_tone]]
+name = "near"
+hz = 1000.0
+db = [-17.0, -13.0]
+balance_db = 0.0
+
+[[audio_tone]]
+name = "far_on_play"
+hz = 1000.0
+rel_to = "near"
+rel_db = -20.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "far"
+hz = 1000.0
+rel_to = "near"
+rel_db = -20.0
+balance_db = 0.0
+
+[[audio_tone]]
+name = "volume"
+hz = 1000.0
+rel_to = "near"
+rel_db = -10.0
+balance_db = 0.0

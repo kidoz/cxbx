@@ -138,6 +138,16 @@ struct X_DSRoutedVoice
     X_CDirectSoundStream* Stream;
 };
 
+// Host-side state for the legacy 3D setters. A listener move may need
+// to recalculate an active source while its next position is deferred.
+struct X_DSBuffer3D
+{
+    ::cxbx::audio::Vector3 position{};
+    float minimum = 1.0f;
+    float maximum = 1.0e9f;
+    float rolloff = 1.0f;
+};
+
 struct X_CDirectSoundBuffer
 {
     BYTE UnknownA[0x20]; // Offset: 0x00
@@ -181,6 +191,10 @@ struct X_CDirectSoundBuffer
     BOOL EmuXboxAdpcmRegistered;
     X_CDirectSoundBuffer* EmuXboxAdpcmNext;
     X_DSMixBinState EmuMixBins;
+    X_DSBuffer3D EmuSource{};
+    X_DSBuffer3D EmuPendingSource{};
+    bool EmuSourceActive = false;
+    bool EmuSourceDirty = false;
 
     // The voices routed into this buffer with SetOutputBuffer, and this
     // buffer's own link when it is routed into another one.
@@ -978,6 +992,11 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_SetI3DL2Source(
     X_CDirectSoundBuffer* pThis,
     LPVOID pds3db,
     DWORD dwApply);
+
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetPosition(X_CDirectSoundBuffer* buffer, FLOAT x, FLOAT y, FLOAT z, DWORD apply);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetMinDistance(X_CDirectSoundBuffer* buffer, FLOAT distance, DWORD apply);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetMaxDistance(X_CDirectSoundBuffer* buffer, FLOAT distance, DWORD apply);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetRolloffFactor(X_CDirectSoundBuffer* buffer, FLOAT factor, DWORD apply);
 
 // ******************************************************************
 // * func: EmuCDirectSoundBuffer_SetDeferred3dVector

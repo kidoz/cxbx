@@ -291,7 +291,7 @@ SOOVPA<13> CMcpxVoiceClient_SetVolume_1_0_4361 =
     0,  // Large == 0
     13, // Count == 13
 
-    XREF_DSSTREAMSETVOLUME, // XRef Is  Saved
+    XREF_DS4627_BUF_SETMIXBINVOLUMES_T_T, // XRef Is  Saved
     0,                      // XRef Not Used
 
     {
@@ -326,25 +326,27 @@ SOOVPA<11> CDirectSoundStream_SetVolume_1_0_4361 =
     0,  // Large == 0
     11, // Count == 11
 
-    -1, // XRef Not Saved
+    // This is CDirectSoundVoice::SetVolume, shared with buffers. Save
+    // its address before installing the stream redirect over the body.
+    XREF_DS4627_BUF_SETVOLUME_T,
     1,  // XRef Is  Used
 
     {
-        // CDirectSoundBuffer_SetBufferData+0x15 : call [CMcpxVoiceClient::SetVolume]
-        { 0x15, XREF_DSSTREAMSETVOLUME },  // (Offset,Value)-Pair #1
+        // CDirectSoundVoice_SetVolume+0x15 : call [CMcpxVoiceClient::SetVolume]
+        { 0x15, XREF_DS4627_BUF_SETMIXBINVOLUMES_T_T },  // (Offset,Value)-Pair #1
 
-        // CDirectSoundBuffer_SetBufferData+0x00 : mov ecx, [esp+0x04]
+        // CDirectSoundVoice_SetVolume+0x00 : mov ecx, [esp+0x04]
         { 0x00, 0x8B }, // (Offset,Value)-Pair #2
         { 0x01, 0x4C }, // (Offset,Value)-Pair #3
         { 0x02, 0x24 }, // (Offset,Value)-Pair #4
         { 0x03, 0x04 }, // (Offset,Value)-Pair #5
 
-        // CDirectSoundBuffer_SetBufferData+0x0B : sub edx, [eax+0x20]
+        // CDirectSoundVoice_SetVolume+0x0B : sub edx, [eax+0x20]
         { 0x0B, 0x2B }, // (Offset,Value)-Pair #6
         { 0x0C, 0x50 }, // (Offset,Value)-Pair #7
         { 0x0D, 0x20 }, // (Offset,Value)-Pair #8
 
-        // CDirectSoundBuffer_SetBufferData+0x11 : mov ecx, [ecx+0x0C]
+        // CDirectSoundVoice_SetVolume+0x11 : mov ecx, [ecx+0x0C]
         { 0x11, 0x8B }, // (Offset,Value)-Pair #9
         { 0x12, 0x49 }, // (Offset,Value)-Pair #10
         { 0x13, 0x0C }, // (Offset,Value)-Pair #11
@@ -917,7 +919,8 @@ SOOVPA<8> CSetMixBinVolumesTT_1_0_4627 =
     }
 };
 
-// ?SetMixBinVolumes@CDirectSoundVoice@DirectSound@@QAGJPBU_DSMIXBINS@@@Z (dsound.lib, 29 bytes; call@0x15 ?SetVolume@CMcpxVoiceClient@DirectSound@@QAEJXZ -> XREF_DS4627_BUF_SETMIXBINVOLUMES_T_T)
+// The stream chain also saves CMcpxVoiceClient::SetVolume. Either signature
+// can resolve the shared target before the first redirect overwrites it.
 // XRef chain level: saved to XREF_DS4627_BUF_SETMIXBINVOLUMES_T, discriminated by callee.
 SOOVPA<9> CSetMixBinVolumesT_1_0_4627 =
 {
@@ -1385,9 +1388,7 @@ SOOVPA<8> IDirectSoundBuffer_Deferred3dFloat_1_0_4627 =
 
 // _IDirectSoundBuffer_* @8 wrapper family shape (28 bytes) -- PATCH-ALL
 // FALLBACK: members whose specific XRef chains resolved are already E9-
-// patched and skipped; the rest (SetVolume / SetMixBinVolumes and the
-// siblings Turok never calls) get the @8 accept-and-ignore impl, which is
-// also the intended behavior for both called members.
+// patched and skipped. Only unresolved siblings use the generic handler.
 SOOVPA<8> IDirectSoundBuffer_Setter8_1_0_4627 =
 {
     0, 8, -1, 0,
@@ -1402,6 +1403,21 @@ SOOVPA<8> IDirectSoundBuffer_Setter8_1_0_4627 =
         { 0x1B, 0x00 }
     }
 };
+
+// The 4627 and 5233 distance and position wrappers share the same call
+// chains. Resolve them before the generic deferred setter sweeps.
+extern SOOVPA<14> CDirectSoundVoice_SetPosition_1_0_5233;
+extern SOOVPA<11> CDirectSoundBuffer_SetPosition_1_0_5233;
+extern SOOVPA<12> IDirectSoundBuffer_SetPosition_1_0_5233;
+extern SOOVPA<14> CDirectSoundVoice_SetMinDistance_1_0_5233;
+extern SOOVPA<12> CDirectSoundBuffer_SetMinDistance_1_0_5233;
+extern SOOVPA<13> IDirectSoundBuffer_SetMinDistance_1_0_5233;
+extern SOOVPA<14> CDirectSoundVoice_SetMaxDistance_1_0_5233;
+extern SOOVPA<12> CDirectSoundBuffer_SetMaxDistance_1_0_5233;
+extern SOOVPA<13> IDirectSoundBuffer_SetMaxDistance_1_0_5233;
+extern SOOVPA<14> CDirectSoundVoice_SetRolloffFactor_1_0_5233;
+extern SOOVPA<12> CDirectSoundBuffer_SetRolloffFactor_1_0_5233;
+extern SOOVPA<13> IDirectSoundBuffer_SetRolloffFactor_1_0_5233;
 
 // ******************************************************************
 // * DirectSoundCreate_1_0_4627
@@ -2003,6 +2019,78 @@ OOVPATable DSound_1_0_4627[] =
 
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundBuffer8_Stop"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetPosition_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetPosition_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetPosition_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPosition"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMinDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMinDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMinDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMinDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMinDistance"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMaxDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMaxDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMaxDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMaxDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMaxDistance"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetRolloffFactor_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetRolloffFactor (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetRolloffFactor_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetRolloffFactor (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetRolloffFactor_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetRolloffFactor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetRolloffFactor"
         #endif
     },
     // IDirectSoundBuffer_Deferred3dVector_1_0_4627 (patch-all twin family)
