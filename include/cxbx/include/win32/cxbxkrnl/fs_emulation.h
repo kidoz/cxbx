@@ -49,6 +49,7 @@ void EmuInitFS();
 void EmuSwapFS();
 bool EmuIsXboxFS();
 void EmuFsSwapEnsureRole(bool xbox);
+bool EmuGuestDpcActive();
 void EmuResetGuestIrql();
 void* EmuExceptionChain();
 

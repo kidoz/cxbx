@@ -59,22 +59,23 @@ bool TestWorker()
 constexpr bool TestRoles(bool separate)
 {
     FsRoles roles{ {}, { 6, 7, 0x12345678, 9, 10 } };
-    FsSlots host{ 1, 2, 0x87654321, 4, 5 };
+    FsSlots host{ 1, 2, 0x87654321, 4, 5, 0x1234 };
     for(unsigned i = 0; i < 10; ++i)
     {
         auto guest = roles.Exchange(host, separate);
         if(!roles.IsGuest(guest.selfPcr) || guest.prcb != 7 || guest.currentThread != 9 ||
-           guest.stackBase != 10 + i ||
+           guest.stackBase != 10 + i || guest.dpcActive != i ||
            guest.irqlOrThreadId != (separate ? host.irqlOrThreadId : 0x12345600))
         {
             return false;
         }
         ++guest.stackBase;
+        ++guest.dpcActive;
         guest.irqlOrThreadId |= 2;
         const auto restored = roles.Exchange(guest, separate);
         if(roles.IsGuest(restored.selfPcr) || restored.selfPcr != 1 || restored.prcb != 2 ||
            restored.irqlOrThreadId != host.irqlOrThreadId || restored.currentThread != 4 ||
-           restored.stackBase != host.stackBase)
+           restored.stackBase != host.stackBase || restored.dpcActive != host.dpcActive)
         {
             return false;
         }

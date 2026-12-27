@@ -3524,7 +3524,7 @@ static bool EmuDpcRoutineLooksValid(xboxkrnl::PKDPC Dpc);
 // across guest execution or touch the DPC after the call.
 static void EmuDispatchPendingDpc()
 {
-    while(!g_EmuInterruptDepth)
+    while(!g_EmuInterruptDepth && !EmuGuestDpcActive())
     {
         xboxkrnl::PKDPC dpc;
         EmuDeferredRoutine routine;

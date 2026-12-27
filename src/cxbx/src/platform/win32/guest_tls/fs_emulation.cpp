@@ -89,7 +89,7 @@ thread_local bool swapActive{};
 cxbx::kernel::FsSlots ReadSlots()
 {
     return { __readfsdword(0x1c), __readfsdword(0x20), __readfsdword(0x24),
-             __readfsdword(0x28), __readfsdword(0x04) };
+             __readfsdword(0x28), __readfsdword(0x04), __readfsdword(cxbx::kernel::DpcActiveOffset) };
 }
 
 void WriteFsDword(std::uint32_t offsetValue, std::uint32_t wordValue)
@@ -110,6 +110,7 @@ void WriteSlots(const cxbx::kernel::FsSlots& slots)
     WriteFsDword(0x24, slots.irqlOrThreadId);
     WriteFsDword(0x28, slots.currentThread);
     WriteFsDword(0x04, slots.stackBase);
+    WriteFsDword(cxbx::kernel::DpcActiveOffset, slots.dpcActive);
 }
 
 void ExchangeRoles()
@@ -141,6 +142,22 @@ EmuGuestTiming EmuTakeGuestTiming()
 void* EmuExceptionChain()
 {
     return reinterpret_cast<void*>(__readfsdword(0));
+}
+
+// Called with host FS active. Selector mode has a separate KPCR, while
+// both overlay modes save the guest slot when entering the kernel.
+bool EmuGuestDpcActive()
+{
+    if(!environment || !environment->installed)
+    {
+        return false;
+    }
+    if(environment->selector)
+    {
+        static_assert(cxbx::kernel::DpcActiveOffset < sizeof(environment->pcr));
+        return reinterpret_cast<const unsigned char*>(&environment->pcr)[cxbx::kernel::DpcActiveOffset] != 0;
+    }
+    return (roles.guest.dpcActive & 0xffu) != 0;
 }
 
 void EmuResetGuestIrql()
@@ -179,9 +196,13 @@ void EmuSwapFS()
         }
         else if(environment && environment->installed)
         {
-            // Legacy mode keeps the KPCR overlay installed. Only the IRQL
-            // byte overlaps the thread ID Windows needs for host calls.
+            // The legacy overlay keeps the guest pointers installed. Preserve
+            // the host thread ID and isolate the guest DPC flag on each swap.
+            auto& current = environment->legacyGuest ? roles.guest : roles.host;
+            current.dpcActive = __readfsdword(cxbx::kernel::DpcActiveOffset);
             environment->legacyGuest = !environment->legacyGuest;
+            WriteFsDword(cxbx::kernel::DpcActiveOffset,
+                         environment->legacyGuest ? roles.guest.dpcActive : roles.host.dpcActive);
             WriteFsDword(0x24, environment->legacyGuest ? roles.guest.irqlOrThreadId : roles.host.irqlOrThreadId);
         }
         return;
@@ -388,6 +409,7 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
         {
             auto overlay = roles.guest;
             overlay.irqlOrThreadId = roles.host.irqlOrThreadId;
+            overlay.dpcActive = roles.host.dpcActive;
             WriteSlots(overlay);
         }
         return;

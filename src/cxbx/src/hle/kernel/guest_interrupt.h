@@ -83,6 +83,8 @@ class DpcQueue
         return true;
     }
 
+    bool Empty() const { return entries.empty(); }
+
     Key Take(std::uint8_t irql, bool executing, std::thread::id owner = {})
     {
         if(executing || irql >= DispatchLevel)

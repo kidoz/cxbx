@@ -74,11 +74,15 @@ struct GuestTlsLayout
     }
 };
 
-// The five fields shared by the Windows thread environment and the Xbox
+// The guest can inhibit immediate DPC dispatch through the KPCR overlay.
+inline constexpr std::uint32_t DpcActiveOffset = 0x58;
+
+// The fields shared by the Windows thread environment and the Xbox
 // processor control region. All values are guest-width, including addresses.
 struct FsSlots
 {
     std::uint32_t selfPcr, prcb, irqlOrThreadId, currentThread, stackBase;
+    std::uint32_t dpcActive{};
 };
 
 struct FsRoles

@@ -46,6 +46,35 @@
     pushl $routine
     pushl $third
     call *init
+    # While the processor reports an active DPC, an insertion at passive
+    # level remains queued. A duplicate cannot replace its arguments.
+    movl $1, %fs:0x58
+    pushl $53
+    pushl $0
+    pushl $third
+    call *enqueue
+    testb %al, %al
+    je failed
+    pushl $0
+    pushl $0
+    pushl $third
+    call *enqueue
+    testb %al, %al
+    jne failed
+    call *raise
+    xorl %ecx, %ecx
+    call *lower
+    cmpl $53, third+24
+    jne failed
+    cmpb $1, third+2
+    jne failed
+    pushl $third
+    call *remove
+    testb %al, %al
+    je failed
+    movl $0, %fs:0x58
+    cmpl $0, order
+    jne failed
     call *raise
     testb %al, %al
     jne failed

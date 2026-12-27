@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_threads.h"
+#include "core/guest_thread_environment.h"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +98,10 @@ bool GuestThreads::DispatchCallback()
             callback = true;
             return true;
         }
+    }
+    if(dpcs.Empty() || Read<std::uint8_t>(Current().pcr + kernel::DpcActiveOffset))
+    {
+        return false;
     }
     if(const Word object = dpcs.Take(previousIrql, executingDpc))
     {
