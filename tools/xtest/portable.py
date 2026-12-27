@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: MIT
+"""Compare already-built XBEs against Cxbx text goldens on the portable runner."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+from xtest import ProbeResult, golden_compare, parse_trace, probe_golden_mode
+
+SUITE = Path(__file__).resolve().parents[2] / "tests" / "suite"
+
+
+def compare(runner: Path, image: Path) -> str:
+    name = image.parents[1].name
+    with tempfile.TemporaryDirectory(prefix="cxbx probe ") as data:
+        try:
+            run = subprocess.run(
+                [runner, image, "--data", data, "--overlay"],
+                capture_output=True,
+                timeout=12,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return "timeout"
+        if run.returncode:
+            return run.stderr.decode(errors="replace").strip() or f"exit {run.returncode}"
+        path = Path(data) / "D" / f"{name}.trace"
+        if not path.is_file():
+            return "missing trace"
+        trace = path.read_bytes()
+        debug = [line[4:] for line in run.stdout.splitlines() if line.startswith(b"XT| ")]
+        if not debug or debug[-1] != b"#end" or trace.splitlines() != debug:
+            return "incomplete or inconsistent file and DbgPrint traces"
+        result = ProbeResult(name)
+        result.trace_text = trace.decode("utf-8", errors="replace")
+        parse_trace(result.trace_text, result)
+        if result.verdict != "PASS" or result.fails or result.fail_names:
+            return f"{result.verdict} {result.fail_names}"
+        golden_compare(SUITE, "cxbx", result, False, probe_golden_mode(SUITE, name) == "values")
+        if result.golden == "NEW":
+            return "passed without a text golden"
+        return "" if result.golden == "OK" else result.diff
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runner", type=Path)
+    parser.add_argument("probes", nargs="*", help="probe names (default: all built probes)")
+    args = parser.parse_args()
+    images = {p.parents[1].name: p for p in (SUITE / "probes").glob("*/bin/default.xbe")}
+    selection = args.probes or sorted(images)
+    if not selection or not args.runner.is_file():
+        parser.error("build the runner and probes first")
+    failed = 0
+    for name in selection:
+        reason = compare(args.runner.resolve(), images[name]) if name in images else "missing XBE"
+        if reason:
+            failed += 1
+        print(name, reason or "PASS")
+    print(f"{len(selection) - failed}/{len(selection)} matching text goldens")
+    return int(failed != 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
