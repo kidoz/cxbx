@@ -365,6 +365,11 @@ tones. The reference sine also checks estimated harmonic distortion on
 the louder channel using harmonics two through five below Nyquist.
 The example limit is 3 percent. Each of the probe's three finite stream
 packets may drain the queue once. Review underrun counts with the trace.
+The first 32 drains in capture order appear in `trace.audio_gaps` with a
+stream generation, capture tick and microseconds until the next submission
+to that stream. A null delay means no paired refill was observed. A drain
+can occur at the end of a clip even while another stream remains audible.
+Check process audio levels alongside these counts.
 For gameplay, choose limits from known good runs. For example,
 `audio = { min_active_seconds = 8, max_peak_db = -1.0, max_underruns = 0 }`
 checks activity in one-second windows, peak headroom in dBFS and complete
@@ -785,6 +790,16 @@ ordered progress, exit evidence, exception-code counts and aligned CRCs and
 draw counts. Inspect the first changed frame with the
 [capture comparison tools](compare-nv2a-captures.md). A representative shot
 provides context. Image equality requires a separate golden check.
+
+For a scene that starts a few presents earlier or later, capture extra
+candidate frames around each reference. For example, compare reference
+frames `[300, 900]` with `[298, 299, 300, 301, 302, 898, 899, 900, 901, 902]`
+using `compare_runs.py old-run new-run --visual-window 2`. The comparator
+requires an ordered, distinct match for every reference within two presents.
+It minimizes the sum of absolute offsets, reports the pairs in `visual_matches`
+and still checks source, dimensions and pixel tolerance. Missing requested
+captures make the result inconclusive. Keep the default exact comparison
+for deterministic scenes and inspect the extra frames for transient glitches.
 
 Exit 0 means the observations matched or every requested scenario passed.
 Exit 1 reports a difference or failed expectation. Exit 2 reports missing

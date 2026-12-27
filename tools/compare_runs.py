@@ -153,12 +153,25 @@ def compare(
     budget: float | None = None,
     *,
     scene: tuple[Path, Path, int, int] | None = None,
+    visual_window: int = 0,
 ) -> Report:
     if budget is not None and (not math.isfinite(budget) or budget < 0):
         raise ValueError("slowdown budget must be finite and nonnegative")
     la, lb = a["log"], b["log"]
     pa, pb = a.get("provenance", {}), b.get("provenance", {})
-    reasons = input_mismatches(a, b)
+    selected = a.get("settings", {}).get("visual_frames")
+    samples = b.get("settings", {}).get("visual_frames")
+    mapping: list[Report] = []
+    if visual_window:
+        if visual_window < 0 or not selected or not samples:
+            raise ValueError("visual window requires a positive radius and two frame selections")
+        # Only the sample indices may differ. All other settings, including
+        # input, duration and pixel tolerance, must still agree.
+        reasons = input_mismatches(
+            a, {**b, "settings": {**b["settings"], "visual_frames": selected}}
+        )
+    else:
+        reasons = input_mismatches(a, b)
     changes: Report = {}
     present_progress.compare(a, b, changes, reasons)
     for run in (a, b):
@@ -169,16 +182,20 @@ def compare(
                 reasons.append("baseline failed audio checks")
             else:
                 changes["audio"] = failures
-    selected = a.get("settings", {}).get("visual_frames")
     if (
         selected
-        and selected == b.get("settings", {}).get("visual_frames")
+        and (visual_window or selected == samples)
         and a["settings"].get("visual_tolerance") == b["settings"].get("visual_tolerance")
     ):
         issues = visual_frames.issues(a) + visual_frames.issues(b, allow_solid=True)
         reasons.extend(issues)
-        if not issues and (diff := visual_frames.first_change(a, b)):
-            changes["visual"] = diff
+        if not issues:
+            if visual_window:
+                mapping, diff = visual_frames.align(a, b, visual_window)
+            else:
+                diff = visual_frames.first_change(a, b)
+            if diff:
+                changes["visual"] = diff
     states = [outcome(a), outcome(b)]
     if "unknown" in states:
         reasons.append("unknown exit or stop reason")
@@ -287,6 +304,7 @@ def compare(
         "first_missing_checkpoint": first_missing,
         "outcomes": states,
         "changes": changes,
+        **({"visual_window": visual_window, "visual_matches": mapping} if visual_window else {}),
         "first_frame": min(
             (changes[k]["frame"] for k in ("crc", "draws", "visual") if k in changes), default=None
         ),
@@ -300,6 +318,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("baseline", type=Path)
     ap.add_argument("candidate", type=Path)
+    ap.add_argument(
+        "--visual-window",
+        type=int,
+        default=0,
+        metavar="PRESENTS",
+        help="allow ordered matches within this many presents of each reference",
+    )
     ap.add_argument("--max-slowdown", type=float, metavar="PERCENT")
     ap.add_argument(
         "--frames",
@@ -317,7 +342,13 @@ def main() -> int:
         scene = None
         if args.frames:
             scene = (args.baseline, args.candidate, args.frames[0], args.frames[1])
-        report = compare(load(args.baseline), load(args.candidate), args.max_slowdown, scene=scene)
+        report = compare(
+            load(args.baseline),
+            load(args.candidate),
+            args.max_slowdown,
+            scene=scene,
+            visual_window=args.visual_window,
+        )
         print(json.dumps(report, indent=2, allow_nan=False))
         return {"match": 0, "different": 1, "inconclusive": skip}[report["verdict"]]
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:

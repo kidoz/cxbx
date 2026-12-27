@@ -1,5 +1,7 @@
 # Copy to a private folder next to a games/ directory containing trusted XBEs.
 # These timed inputs come from exploratory runs. They may stop in menus.
+# For the four longer scene reviews with shots enabled, inspect the late
+# window captures too. Early presents can all precede gameplay.
 # The proposed present indices need calibration for each build and game.
 # Gap and slowdown limits are provisional. Calibrate them on the same host.
 # Inspect all three runs against the goal before accepting a local baseline.
@@ -14,6 +16,7 @@ title_id = "534E0004"
 xbe = "games/samurai-shodown-v/default.xbe"
 seconds = 300
 repeat = 3
+shots = 6
 present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
@@ -64,6 +67,7 @@ title_id = "4E4D0003"
 xbe = "games/soul-calibur-2/default.xbe"
 seconds = 90
 repeat = 3
+shots = 6
 present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
@@ -108,6 +112,7 @@ title_id = "44430002"
 xbe = "games/arx-fatalis/default.xbe"
 seconds = 95
 repeat = 3
+shots = 6
 present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"
@@ -127,6 +132,7 @@ title_id = "45410047"
 xbe = "games/nfs-underground/default.xbe"
 seconds = 165
 repeat = 3
+shots = 6
 present = { max_gap_seconds = 30, max_slowdown_percent = 20 }
 record_pad = true
 expect = "deadline"

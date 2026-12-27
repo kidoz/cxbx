@@ -207,3 +207,40 @@ def first_change(a: Row, b: Row) -> Row | None:
                 ],
             }
     return None
+
+
+def align(a: Row, b: Row, window: int) -> tuple[list[Row], Row | None]:
+    """Match every reference in order, minimizing total displacement without reuse."""
+    # State j holds the best prefix ending at candidate j. Only the best
+    # strictly earlier prefix can improve a match at the current position.
+    candidates = b["visual_frames"]
+    paths: dict[int, tuple[int, list[int]]] = {-1: (0, [])}
+    mapping: list[Row] = []
+    tolerant = any(a["settings"].get("visual_tolerance", []))
+    for old in a["visual_frames"]:
+        best = None
+        next_paths: dict[int, tuple[int, list[int]]] = {}
+        for j, new in enumerate(candidates):
+            prefix = paths.get(j - 1)
+            if prefix is not None and (best is None or prefix < best):
+                best = prefix
+            distance = abs(old["frame"] - new["frame"])
+            if best is None or distance > window:
+                continue
+            if any(old[k] != new[k] for k in ("width", "height", "source", "solid")):
+                continue
+            if old["sha256"] != new["sha256"] and (
+                not tolerant
+                or first_change({**a, "visual_frames": [old]}, {**b, "visual_frames": [new]})
+            ):
+                continue
+            next_paths[j] = best[0] + distance, [*best[1], j]
+        if not next_paths:
+            return [], {"frame": old["frame"], "reason": "no ordered visual match within window"}
+        paths = next_paths
+    for old, index in zip(a["visual_frames"], min(paths.values())[1], strict=True):
+        frame = candidates[index]["frame"]
+        mapping.append(
+            {"baseline": old["frame"], "candidate": frame, "offset": frame - old["frame"]}
+        )
+    return mapping, None

@@ -73,6 +73,63 @@ class VisualTests(unittest.TestCase):
         (out / "summary.json").write_text(json.dumps(summary))
         return compare_runs.load(out)
 
+    def test_ordered_window_keeps_strict_default_and_other_settings(self) -> None:
+        a, b = self.run_data(), self.run_data()
+
+        def select(run: dict[str, Any], frames: list[int]) -> None:
+            run["settings"]["visual_frames"] = frames
+            run["visual_frames"] = [dict(run["visual_frames"][0], frame=f) for f in frames]
+
+        select(a, [7, 8])
+        select(b, [6, 7, 11])
+        self.assertEqual(compare_runs.compare(a, b)["verdict"], "inconclusive")
+        report = compare_runs.compare(a, b, visual_window=1)
+        self.assertEqual(report["verdict"], "match")
+        self.assertEqual([m["candidate"] for m in report["visual_matches"]], [6, 7])
+        select(b, [7, 11])
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["first_frame"], 8)
+        select(b, [6, 7, 8])
+        self.assertEqual(
+            [m["offset"] for m in compare_runs.compare(a, b, visual_window=1)["visual_matches"]],
+            [0, 0],
+        )
+        b["settings"]["seconds"] = 1
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["verdict"], "inconclusive")
+        b["settings"].pop("seconds")
+        b["visual_frames"][0]["error"] = "missing"
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["verdict"], "inconclusive")
+
+    def test_window_preserves_pixel_tolerance_and_source(self) -> None:
+        a, b = self.run_data(tolerance=[1, 0]), self.run_data(2, tolerance=[1, 0])
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["verdict"], "match")
+        b["visual_frames"][0]["source"] = "target"
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["verdict"], "different")
+        with self.assertRaises(ValueError):
+            compare_runs.compare(a, b, visual_window=-1)
+
+    def test_verified_candidate_samples_match_in_order_only(self) -> None:
+        def sequence(name: str, colors: dict[int, int]) -> dict[str, Any]:
+            run = self.run_data()
+            out = self.root / name
+            (out / "frames").mkdir(parents=True)
+            for frame, color in colors.items():
+                self.run_data(color)
+                (self.root / f"cxbx_visual_{frame}.bmp").write_bytes(self.capture.read_bytes())
+            run["settings"]["visual_frames"] = list(colors)
+            run["visual_frames"] = visual_frames.collect(
+                out, self.root, list(colors), {str(frame): "upload" for frame in colors}
+            )
+            (out / "summary.json").write_text(json.dumps(run))
+            return compare_runs.load(out)
+
+        a = sequence("before", {10: 5, 12: 6})
+        b = sequence("after", {9: 2, 10: 3, 11: 5, 12: 4, 13: 6})
+        self.assertEqual(compare_runs.compare(a, b, visual_window=1)["verdict"], "match")
+        reversed_frames = sequence("reverse", {10: 6, 12: 5})
+        self.assertEqual(
+            compare_runs.compare(a, reversed_frames, visual_window=2)["verdict"], "different"
+        )
+
     def test_pixel_diff_ignores_alpha_and_locates_first_changed_tile(self) -> None:
         before = self.run_data()
         self.assertEqual(compare_runs.compare(before, self.run_data(alpha=0))["verdict"], "match")
@@ -267,6 +324,13 @@ class VisualTests(unittest.TestCase):
                 self.assertTrue(row["review_goal"])
                 self.assertTrue(row["input"] and row["checkpoints"])
                 self.assertEqual(row["argv"].count("--visual-frame"), 3)
+                if row["name"] in {
+                    "samurai-shodown-v",
+                    "soul-calibur-2",
+                    "arx-fatalis",
+                    "nfs-underground",
+                }:
+                    self.assertEqual(row["argv"][row["argv"].index("--shots") + 1], "6")
                 self.assertIn("--record-pad", row["argv"])
             ids[path] = 0
             with self.assertRaisesRegex(ValueError, "title ID"):
