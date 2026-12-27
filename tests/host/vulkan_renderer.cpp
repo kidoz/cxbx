@@ -1392,11 +1392,12 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "descriptors") == 0)
     {
-        // More draws than the pool can hold, with no constant changes or
-        // readbacks to hide exhaustion by submitting early.
-        for(unsigned int i = 0; i < 1800; ++i)
+        // Alternate samplers to exhaust the pool even with adjacent reuse.
+        // Each second draw shares the set. Repeat after recycling slots.
+        for(unsigned int i = 0; i < 3200; ++i)
         {
-            if(!Draw(8, 8, Red))
+            vk::RendererSetSamplerState(0, 0, (i & 1u) ? 1 : 3);
+            if(!Draw(8, 8, Red) || !Draw(40, 8, Blue))
             {
                 return false;
             }
@@ -1561,6 +1562,31 @@ bool Run(const char* scenario, HWND window)
             return false;
         vk::RendererSetRasterState(22, HostCullMode(true, 0x405, 0x900));
         return Draw(40, 72, Green) && Pixel(48, 80, Green);
+    }
+    if(std::strcmp(scenario, "present_lifetime") == 0)
+    {
+        // Release immediately after Swap, then reuse the same key with a
+        // different image. Alternate raw and renderer submissions without
+        // an intervening readback to exercise acquire semaphore ownership.
+        int key = 0;
+        const std::uint32_t raw[] = { Blue, Red, Green, Blue };
+        for(unsigned frame = 0; frame < 8; ++frame)
+        {
+            const auto color = frame & 1u ? Green : Red;
+            if(!vk::RendererSetTexture(0, &key, &color, 4, 1, 1, 21) ||
+               !Draw(8, 8, 0xFFFFFFFFu) || !vk::PresentFrame(nullptr, 0, 0, 0))
+            {
+                return false;
+            }
+            vk::RendererReleaseTexture(&key);
+            if(!Pixel(16, 16, color) || !vk::PresentFrame(nullptr, 0, 0, 0) ||
+               !vk::PresentExternalFrame(raw, 2, 2, 8) || !vk::PresentFrame(nullptr, 0, 0, 0))
+            {
+                return false;
+            }
+        }
+        // Leave the last submitted batch for shutdown to retire.
+        return true;
     }
     if(std::strcmp(scenario, "present") == 0)
     {

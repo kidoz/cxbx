@@ -33,6 +33,7 @@ SCENARIOS = (
     "state_block",
     "lifetime",
     "present",
+    "present_lifetime",
     "overlay",
     "cpu_fallback",
 )
@@ -84,9 +85,7 @@ def run_validation(layer: Path, output: Path, executable: Path | None = None) ->
                 result = subprocess.run(
                     [str(executable), scenario],
                     cwd=root,
-                    env=dict(environment, CXBX_VK_PROFILE="1")
-                    if scenario == "present"
-                    else environment,
+                    env=dict(environment, CXBX_VK_PROFILE="1" if scenario == "present" else "0"),
                     stdout=stream,
                     stderr=subprocess.STDOUT,
                     timeout=30,

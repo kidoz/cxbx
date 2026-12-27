@@ -42,6 +42,11 @@ constexpr VkDescriptorSetLayoutBinding bindings[] = {
 
 bool DrawDescriptors::Create(VkDevice device)
 {
+    sets.reset(new(std::nothrow) VkDescriptorSet[Capacity]{});
+    if(!sets)
+    {
+        return false;
+    }
     VkDescriptorSetLayoutCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     info.bindingCount = std::size(bindings);
@@ -62,21 +67,54 @@ bool DrawDescriptors::Create(VkDevice device)
     return vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool) == VK_SUCCESS;
 }
 
+static bool SameImages(const DrawImages& a, const DrawImages& b)
+{
+    const auto same = [](const VkDescriptorImageInfo& x, const VkDescriptorImageInfo& y)
+    {
+        return x.sampler == y.sampler && x.imageView == y.imageView && x.imageLayout == y.imageLayout;
+    };
+    for(unsigned i = 0; i < std::size(a.flat); ++i)
+    {
+        if(!same(a.flat[i], b.flat[i]) || !same(a.cube[i], b.cube[i]) || !same(a.volume[i], b.volume[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool DrawDescriptors::Bind(VkDevice device, VkCommandBuffer commands, VkPipelineLayout pipeline,
                            const DrawImages& images, const VkDescriptorBufferInfo& combiner, uint32_t offset)
 {
-    VkDescriptorSetAllocateInfo alloc{};
-    alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    alloc.descriptorPool = pool;
-    alloc.descriptorSetCount = 1;
-    alloc.pSetLayouts = &layout;
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if(vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+    // The dynamic offset belongs to the bind command, not the descriptor.
+    if(used && combiner.buffer == lastBuffer.buffer && combiner.offset == lastBuffer.offset &&
+       combiner.range == lastBuffer.range && SameImages(images, lastImages))
     {
-        std::printf("VULKAN| descriptor set allocation failed\n");
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pipeline, 0, 1, &sets[used - 1], 1, &offset);
+        return true;
+    }
+    if(Full())
+    {
         return false;
     }
+    auto& set = sets[used];
+    if(!set)
+    {
+        VkDescriptorSetAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        alloc.descriptorPool = pool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &layout;
+        if(vkAllocateDescriptorSets(device, &alloc, &set) != VK_SUCCESS)
+        {
+            std::printf("VULKAN| descriptor set allocation failed\n");
+            return false;
+        }
+    }
     ++used;
+    lastImages = images;
+    lastBuffer = combiner;
     VkWriteDescriptorSet writes[std::size(bindings)]{};
     for(const auto& binding : bindings)
     {
@@ -94,16 +132,6 @@ bool DrawDescriptors::Bind(VkDevice device, VkCommandBuffer commands, VkPipeline
     vkUpdateDescriptorSets(device, std::size(writes), writes, 0, nullptr);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             pipeline, 0, 1, &set, 1, &offset);
-    return true;
-}
-
-bool DrawDescriptors::ResetAfterFence(VkDevice device)
-{
-    if(vkResetDescriptorPool(device, pool, 0) != VK_SUCCESS)
-    {
-        return false;
-    }
-    used = 0;
     return true;
 }
 

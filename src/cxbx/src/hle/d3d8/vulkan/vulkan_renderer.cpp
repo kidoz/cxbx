@@ -218,6 +218,7 @@ struct RendererState
 
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkFence batchComplete = VK_NULL_HANDLE;
+    bool presentationPending = false;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
 
     StagingBuffer vertex;
@@ -345,12 +346,58 @@ RendererStateBlock g_StateBlocks[kMaxStateBlocks];
 unsigned long long g_StateBlockUseCounter = 0;
 bool g_StateBlockEvictLogged = false;
 
+void RecycleBatch()
+{
+    g_R.frameOpen = false;
+    g_R.vertexCursor = 0;
+    g_R.indexCursor = 0;
+    g_R.textureCursor = 0;
+    g_R.descriptors.ResetAfterFence();
+    g_R.combinerWriteSlot = 0;
+    g_R.combinerActiveSlot = 0;
+    // Preserve emulated shader state across implicit submits. Its next draw
+    // allocates a fresh GPU snapshot before a recycled slot can be referenced.
+    g_R.combinerDirty = true;
+}
+
+bool WaitForBatch()
+{
+    const auto waitStart = profile.Start();
+    if(vkWaitForFences(g_R.device, 1, &g_R.batchComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+       vkResetFences(g_R.device, 1, &g_R.batchComplete) != VK_SUCCESS)
+    {
+        g_R.valid = false;
+        return false;
+    }
+    profile.Stop(profile.costs.wait, waitStart);
+    return true;
+}
+
+bool FinishPresentationLocked()
+{
+    if(!g_R.presentationPending)
+    {
+        return true;
+    }
+    if(!WaitForBatch())
+    {
+        return false;
+    }
+    RecycleBatch();
+    g_R.presentationPending = false;
+    return true;
+}
+
 // The renderer is entered from the guest execution thread, the device proxy
 // thread (initial present), and present/readback paths; all public entries
 // serialize here because they share one command buffer.
 struct RendererLockScope
 {
     std::lock_guard<std::recursive_mutex> lock{ QueueMutex };
+    RendererLockScope()
+    {
+        FinishPresentationLocked();
+    }
 };
 
 unsigned int FindMemoryType(unsigned int typeBits, VkMemoryPropertyFlags flags)
@@ -1035,6 +1082,7 @@ struct PresentTarget
     VkImage image;
     unsigned width, height;
     VkSemaphore acquired;
+    VkSemaphore ready;
     PresentPacing* pacing;
 };
 
@@ -1150,6 +1198,8 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
         submit.waitSemaphoreCount = 1;
         submit.pWaitSemaphores = &target->acquired;
         submit.pWaitDstStageMask = &waitStage;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = &target->ready;
     }
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &g_R.commandBuffer;
@@ -1163,14 +1213,18 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     // through completion. Only a presenting Swap has a pacing deadline.
     if(target && target->pacing)
         target->pacing->Wait();
-    const auto waitStart = profile.Start();
-    if(vkWaitForFences(g_R.device, 1, &g_R.batchComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-       vkResetFences(g_R.device, 1, &g_R.batchComplete) != VK_SUCCESS)
+    if(target && !profile.enabled && !VkDrawTraceEnabled())
     {
-        g_R.valid = false;
+        // The per-image semaphore orders display. Keep the batch intact
+        // until the next GPU resource access, allowing guest work to overlap.
+        g_R.frameOpen = false;
+        g_R.presentationPending = true;
+        return true;
+    }
+    if(!WaitForBatch())
+    {
         return false;
     }
-    profile.Stop(profile.costs.wait, waitStart);
     if(profile.enabled)
     {
         profile.Collect(g_R.device, readback != nullptr);
@@ -1252,21 +1306,7 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
             }
         }
     }
-    g_R.frameOpen = false;
-    g_R.vertexCursor = 0;
-    g_R.indexCursor = 0;
-    g_R.textureCursor = 0;
-    // Draws recorded this frame referenced descriptor sets from the pool;
-    // the batch fence now permits recycling the pool.
-    if(!g_R.descriptors.ResetAfterFence(g_R.device))
-    {
-        return false;
-    }
-    g_R.combinerWriteSlot = 0;
-    g_R.combinerActiveSlot = 0;
-    // Preserve emulated shader state across implicit submits. Its next draw
-    // allocates a fresh GPU snapshot before a recycled slot can be referenced.
-    g_R.combinerDirty = true;
+    RecycleBatch();
     return true;
 }
 
@@ -5425,9 +5465,15 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
     return true;
 }
 
+bool RendererFinishPresentation()
+{
+    const std::lock_guard lock(QueueMutex);
+    return FinishPresentationLocked();
+}
+
 bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
                              unsigned int imageWidth, unsigned int imageHeight,
-                             std::uint64_t acquireSemaphoreHandle, PresentPacing* pacing)
+                             std::uint64_t acquireSemaphoreHandle, std::uint64_t readySemaphoreHandle, PresentPacing* pacing)
 {
     RendererLockScope rendererLock;
     const VkImage swapchainImage = static_cast<VkImage>(swapchainImageHandle);
@@ -5436,7 +5482,7 @@ bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
         return false;
     }
     const PresentTarget target{ swapchainImage, imageWidth, imageHeight,
-                                static_cast<VkSemaphore>(acquireSemaphoreHandle), pacing };
+                                static_cast<VkSemaphore>(acquireSemaphoreHandle), static_cast<VkSemaphore>(readySemaphoreHandle), pacing };
     if(!OpenFrame() || !SubmitFrame(nullptr, &target))
     {
         g_R.valid = false;

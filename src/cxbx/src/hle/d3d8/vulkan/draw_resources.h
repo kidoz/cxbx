@@ -3,6 +3,7 @@
 #include <volk.h>
 #include <compare>
 #include <map>
+#include <memory>
 #include <new>
 
 namespace cxbx::d3d8::vulkan
@@ -93,12 +94,17 @@ class DrawDescriptors
     bool Full() const { return used >= Capacity; }
     bool Bind(VkDevice device, VkCommandBuffer commands, VkPipelineLayout pipeline,
               const DrawImages& images, const VkDescriptorBufferInfo& combiner, uint32_t offset);
-    bool ResetAfterFence(VkDevice device);
+    void ResetAfterFence() { used = 0; }
     void Destroy(VkDevice device);
 
   private:
     VkDescriptorPool pool = VK_NULL_HANDLE;
+    // A set is immutable until its batch fence signals. The next batch
+    // rewrites each reused slot before binding it, even for recycled views.
+    std::unique_ptr<VkDescriptorSet[]> sets;
     unsigned used = 0;
+    DrawImages lastImages{};
+    VkDescriptorBufferInfo lastBuffer{};
 };
 
 // The caller detaches stage references and waits for submitted users first.

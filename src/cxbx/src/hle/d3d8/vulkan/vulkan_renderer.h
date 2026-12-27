@@ -273,12 +273,13 @@ void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned p
 // Submit the pending batch and the presentation transfer together to the given
 // swapchain image (which transitions to present source). The image is a
 // non-dispatchable Vulkan handle, which is a 64-bit integer on Windows.
-// The copy submission consumes acquireSemaphore before touching the image,
-// and completes before returning, so the presenter can safely queue Present.
+// Wait on readySemaphore when presenting. The caller must retire the
+// submission before reusing acquireSemaphore, even for an external frame.
 bool RendererCopyToSwapchain(std::uint64_t swapchainImage,
                              unsigned int imageWidth,
                              unsigned int imageHeight,
-                             std::uint64_t acquireSemaphore, PresentPacing* pacing);
+                             std::uint64_t acquireSemaphore, std::uint64_t readySemaphore, PresentPacing* pacing);
+bool RendererFinishPresentation();
 
 // P6 state blocks: capture/restore the guest-visible renderer state under a
 // caller-chosen token (the device's state-block token; 0 is rejected).

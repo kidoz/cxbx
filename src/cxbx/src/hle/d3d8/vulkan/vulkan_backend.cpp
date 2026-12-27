@@ -71,6 +71,7 @@ struct PresenterState
     VkDeviceSize stagingSize = 0;
     VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
     VkFence uploadComplete = VK_NULL_HANDLE;
+    bool uploadPending = false;
     std::vector<VkSemaphore> readyToPresent;
 };
 
@@ -273,6 +274,7 @@ void DestroyFrameObjects()
         return;
     }
     vkDeviceWaitIdle(g_Presenter.device);
+    g_Presenter.uploadPending = false;
     if(g_Presenter.acquireSemaphore != VK_NULL_HANDLE)
     {
         vkDestroySemaphore(g_Presenter.device, g_Presenter.acquireSemaphore,
@@ -853,6 +855,24 @@ void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned p
     }
 }
 
+static bool FinishUpload()
+{
+    if(!g_Presenter.uploadPending)
+    {
+        return true;
+    }
+    const auto waitStart = profile.Start();
+    if(vkWaitForFences(g_Presenter.device, 1, &g_Presenter.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+       vkResetFences(g_Presenter.device, 1, &g_Presenter.uploadComplete) != VK_SUCCESS)
+    {
+        return false;
+    }
+
+    profile.Stop(profile.costs.wait, waitStart);
+    g_Presenter.uploadPending = false;
+    return true;
+}
+
 static bool PresentFrameInternal(const void* pixels, unsigned int width,
                                  unsigned int height, unsigned int pitch,
                                  bool forceExternalFrame, PresentPacing* pacing)
@@ -863,6 +883,13 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
+    // Both paths share the acquire semaphore. Retire its previous wait
+    // before acquiring again, including when switching presentation paths.
+    if(!FinishUpload() || !RendererFinishPresentation())
+    {
+        g_Presenter.valid = false;
+        return false;
+    }
     const PresentDpiScope dpi;
     // Render path: the renderer owns the frame content; the caller's
     // pixels are ignored and the render target is the present source. A
@@ -948,7 +975,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         if(!RendererCopyToSwapchain(g_Presenter.swapchainImages[imageIndex],
                                     g_Presenter.extent.width,
                                     g_Presenter.extent.height,
-                                    g_Presenter.acquireSemaphore, pacing))
+                                    g_Presenter.acquireSemaphore, g_Presenter.readyToPresent[imageIndex], pacing))
         {
             g_Presenter.valid = false;
             return false;
@@ -956,6 +983,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
 
         VkPresentInfoKHR renderPresent = {};
         renderPresent.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        renderPresent.waitSemaphoreCount = 1;
+        renderPresent.pWaitSemaphores = &g_Presenter.readyToPresent[imageIndex];
         renderPresent.swapchainCount = 1;
         renderPresent.pSwapchains = &g_Presenter.swapchain;
         renderPresent.pImageIndices = &imageIndex;
@@ -1118,9 +1147,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     }
 
     profile.Stop(profile.costs.present, presentStart);
-    const auto waitStart = profile.Start();
-    if(vkWaitForFences(g_Presenter.device, 1, &g_Presenter.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-       vkResetFences(g_Presenter.device, 1, &g_Presenter.uploadComplete) != VK_SUCCESS)
+    g_Presenter.uploadPending = true;
+    if(profile.enabled && !FinishUpload())
     {
         g_Presenter.valid = false;
         return false;
@@ -1135,7 +1163,6 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     g_Presenter.resizePending = acquired == VK_SUBOPTIMAL_KHR || presented == VK_SUBOPTIMAL_KHR;
     if(profile.enabled)
     {
-        profile.Stop(profile.costs.wait, waitStart);
         profile.Collect(g_Presenter.device, false);
         printf("VKSCANOUT| v=1 frame=%u width=%u height=%u copy=%lld\n",
                profile.frame, width, height,

@@ -74,7 +74,7 @@ def samples(log: str, gpu: str) -> dict[str, float]:
         raise ValueError("Unexpected texture or submission counts")
     if any(row["gpu"] < 0 for row in measured):
         raise ValueError("GPU timestamp queries are unavailable or incomplete")
-    for key in ("texture", "wait", "copy", "wall", "gpu", "present", "acquire"):
+    for key in ("texture", "draw", "wait", "copy", "wall", "gpu", "present", "acquire"):
         results[f"frame_{key}_us"] = statistics.median(row[key] for row in measured)
     return results
 

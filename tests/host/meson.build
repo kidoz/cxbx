@@ -372,7 +372,7 @@ if not build_host_asan
     dependencies : [cxbx_hle_d3d8_vulkan_dep, cxbx_nv2a_pgraph_state_dep,
                     meson.get_compiler('cpp').find_library('user32')],
   )
-  foreach scenario : ['vertex', 'index', 'backbuffer', 'target', 'target_write', 'combiner', 'combiner_logic', 'bump', 'fog', 'depth', 'stencil', 'cube', 'shadow', 'volume', 'sampling', 'descriptors', 'raster', 'state_block', 'lifetime', 'present', 'overlay', 'cpu_fallback']
+  foreach scenario : ['vertex', 'index', 'backbuffer', 'target', 'target_write', 'combiner', 'combiner_logic', 'bump', 'fog', 'depth', 'stencil', 'cube', 'shadow', 'volume', 'sampling', 'descriptors', 'raster', 'state_block', 'lifetime', 'present', 'present_lifetime', 'overlay', 'cpu_fallback']
     test('host-vulkan-' + scenario, host_vulkan_renderer_test,
       args : [scenario], suite : 'vulkan-gpu', timeout : 30, is_parallel : false)
   endforeach
