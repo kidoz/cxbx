@@ -70,7 +70,6 @@ namespace XTL
 #include "Xapi.1.0.5659.inl"
 #include "D3D8.1.0.3925.inl"
 #include "D3D8.1.0.4034.inl"
-#include "D3D8.1.0.4134.inl"
 #include "D3D8.1.0.4361.inl"
 #include "D3D8.1.0.4627.inl"
 #include "D3D8.1.0.5558.inl"
@@ -80,6 +79,8 @@ namespace XTL
 #include "D3D8.1.0.5788.inl"
 #include "D3D8.1.0.3911.inl"
 #include "D3D8.1.0.5233.inl"
+// The 4134 retail table also reuses signatures from 4361 through 5233.
+#include "D3D8.1.0.4134.inl"
 #include "D3D8D.1.0.5849.inl"
 #include "D3D8I.1.0.5849.inl"
 #include "DSound.1.0.3936.inl"

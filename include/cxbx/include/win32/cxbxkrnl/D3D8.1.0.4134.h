@@ -38,6 +38,9 @@
 
 extern SOOVPA<10> IDirect3DDevice8_SetTextureState_TexCoordIndex_1_0_4134;
 extern SOOVPA<13> IDirect3DDevice8_SetRenderState_CullMode_1_0_4134;
+extern SOOVPA<10> IDirect3DDevice8_SetTransform_1_0_4134;
+extern SOOVPA<10> IDirect3DDevice8_SetRenderState_FogColor_1_0_4134;
+extern LOOVPA<9> IDirect3DDevice8_Clear_1_0_4134;
 
 extern OOVPATable D3D8_1_0_4134[];
 extern uint32 D3D8_1_0_4134_SIZE;
