@@ -83,6 +83,7 @@ namespace xboxkrnl
 #include "nv2a_sampler.h"
 #include "nv2a_gpu_trace.h"
 #include "nv2a_gpu_vertex.h"
+#include "soul_calibur_effects.h"
 #include "core/vertex_shader_translator.h"
 #include "core/yuy2_converter.h"
 #include "core/trace.h"
@@ -7577,6 +7578,14 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw, std::span<const std::ui
             V.Tex[Stage][2] = 0;
             V.Tex[Stage][3] = 1;
         }
+    }
+    if(Draw.BeginOp == 8 && Count == 6 && cxbx::runtime::Current().profile.soulCalibur &&
+       T.DepthTest && !T.DepthWrite && !T.StencilTest && T.AlphaTest && T.AlphaRef == 6 && T.AlphaFunc == 0x206 &&
+       T.BlendEnable && T.BlendSFactor == 0x302 && T.BlendDFactor == 0x303 && T.BlendEquation == 0x8006 &&
+       cxbx::runtime::UnresolvedWaterfrontParticle(std::span{ Vertices }.first<6>(), g_EmuNv2aCombinerState.shaderStageProgram,
+                                                   g_EmuNv2aTextureState.stages[0].format))
+    {
+        return;
     }
     EmuNv2aSubmitGpuDraw(T, Draw.BeginOp, Elements.empty() ? Draw.Count : Elements.size(),
                          { Vertices.data(), Count }, Elements);

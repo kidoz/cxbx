@@ -1,12 +1,50 @@
 #include "contiguous_alias.h"
 #include "runtime_options.h"
+#include "soul_calibur_effects.h"
 #include "core/title_profiles.h"
 
 using cxbx::titles::Profile;
 using cxbx::titles::Resolve;
 
+namespace
+{
+bool CheckWaterfrontParticles()
+{
+    using cxbx::runtime::UnresolvedWaterfrontParticle;
+    cxbx::d3d8::RawRasterVertex quad[6]{};
+    for(auto& vertex : quad)
+    {
+        vertex.Rhw = 1;
+        vertex.Color = 0x80808080;
+    }
+    quad[1].X = quad[2].X = 40;
+    quad[2].Y = quad[5].Y = 47.44f;
+    quad[1].Tex[0][0] = quad[2].Tex[0][0] = 0.125f;
+    quad[2].Tex[0][1] = quad[5].Tex[0][1] = 0.25f;
+    quad[3] = quad[0];
+    quad[4] = quad[2];
+    if(!UnresolvedWaterfrontParticle(quad, 0, 0) ||
+       !UnresolvedWaterfrontParticle(quad, 1, 0x07710C29) ||
+       !UnresolvedWaterfrontParticle(quad, 1, 0x08810B29) ||
+       UnresolvedWaterfrontParticle(quad, 1, 0x07810F29) ||
+       UnresolvedWaterfrontParticle(quad, 0x21, 0x07710C29))
+        return false;
+
+    // Ordinary hit sparks use a different cell size. Dust uses a
+    // different aspect ratio even when it shares the UV layout.
+    quad[1].Tex[0][0] = quad[2].Tex[0][0] = quad[4].Tex[0][0] = 0.25f;
+    if(UnresolvedWaterfrontParticle(quad, 1, 0x07710C29))
+        return false;
+    quad[1].Tex[0][0] = quad[2].Tex[0][0] = quad[4].Tex[0][0] = 0.125f;
+    quad[2].Y = quad[4].Y = quad[5].Y = 71.16f;
+    return !UnresolvedWaterfrontParticle(quad, 0, 0);
+}
+} // namespace
+
 int main()
 {
+    if(!CheckWaterfrontParticles())
+        return 1;
     constexpr auto burnout = Resolve(0x4541005Bu, true);
     constexpr auto whiteOut = Resolve(0x4B4E0001u, true);
     constexpr auto soul = Resolve(0x4E4D0003u, true);

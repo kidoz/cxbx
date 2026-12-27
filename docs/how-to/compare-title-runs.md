@@ -256,6 +256,13 @@ underneath for a single frame. Compare that frame with both neighbors.
 The gears and idle poses move normally, so a change in the frame checksum
 alone cannot identify this problem.
 
+For the [waterfront recording](../../tools/soul_calibur_waterfront.controller.toml),
+use the same save and replace the quick Practice controller path. Change
+the capture range to `2843..2906`. Look behind Talim as she approaches
+Cassandra. The black and white rectangles should be gone. Check that the
+blue trail and hit sparks remain and that the total reaches 49. Allow a
+few frames of variation in attack timing.
+
 For an attack check, use the [combo recording](../../tools/soul_calibur_combo.controller.toml)
 in the same command with `--seconds 128` and capture frames 5,630 and
 5,650 instead. It appends 14 transitions after the idle benchmark.
