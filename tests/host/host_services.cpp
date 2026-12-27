@@ -19,6 +19,10 @@
 namespace fs = std::filesystem;
 using namespace cxbx::display;
 static_assert(FieldAt(Clock::time_point{}) == Field{ 0 });
+static_assert(ScanLineAt(Clock::time_point{}) == 0);
+static_assert(ScanLineAt(Clock::time_point{} + std::chrono::milliseconds(10)) == 315);
+static_assert(ScanLineAt(Clock::time_point{} + std::chrono::milliseconds(16)) == 0);
+static_assert(ScanLineAt(Clock::time_point{} + std::chrono::milliseconds(17)) == 10);
 static_assert(FieldAt(NextField(Clock::time_point{})) == Field{ 1 });
 static_assert(FieldAt(NextField(Clock::time_point{} + std::chrono::milliseconds(999))) == Field{ 60 });
 

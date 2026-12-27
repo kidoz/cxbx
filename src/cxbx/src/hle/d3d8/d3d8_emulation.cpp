@@ -9241,6 +9241,35 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     pTexture8->UnlockRect(0);
 }
 
+VOID WINAPI XTL::EmuIDirect3DDevice8_GetTexture(DWORD stage, X_D3DResource** texture)
+{
+    EmuSwapFS();
+    D3D_TRACE("GetTexture");
+    auto* bound = stage < g_EmuBoundGuestTextures.size()
+                      ? reinterpret_cast<X_D3DResource*>(g_EmuBoundGuestTextures[stage])
+                      : nullptr;
+    EmuSwapFS();
+    if(texture != nullptr)
+    {
+        if(bound != nullptr)
+        {
+            EmuIDirect3DResource8_AddRef(bound);
+        }
+        *texture = bound;
+    }
+}
+
+VOID WINAPI XTL::EmuIDirect3DDevice8_GetRasterStatus(D3DRASTER_STATUS* status)
+{
+    EmuSwapFS();
+    if(status != nullptr)
+    {
+        status->ScanLine = cxbx::display::ScanLineAt(cxbx::display::Clock::now());
+        status->InVBlank = status->ScanLine == 0;
+    }
+    EmuSwapFS();
+}
+
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetTexture
 // ******************************************************************
@@ -14358,12 +14387,36 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTransform(
     return;
 }
 
+// Xbox ramps hold three arrays of 256 bytes, unlike the host WORD channels.
+static std::mutex g_GammaRampMutex;
+static std::array<BYTE, 3 * 256> g_GuestGammaRamp = []
+{
+    std::array<BYTE, 3 * 256> ramp{};
+    for(size_t index = 0; index < ramp.size(); ++index)
+    {
+        ramp[index] = static_cast<BYTE>(index);
+    }
+    return ramp;
+}();
+
+VOID WINAPI XTL::EmuIDirect3DDevice8_GetGammaRamp(BYTE* ramp)
+{
+    EmuSwapFS();
+    D3D_TRACE("GetGammaRamp");
+    if(ramp != nullptr)
+    {
+        const std::lock_guard lock(g_GammaRampMutex);
+        memcpy(ramp, g_GuestGammaRamp.data(), g_GuestGammaRamp.size());
+    }
+    EmuSwapFS();
+}
+
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetGammaRamp
 // ******************************************************************
 VOID WINAPI XTL::EmuIDirect3DDevice8_SetGammaRamp(
     DWORD Flags,
-    CONST D3DGAMMARAMP* pRamp)
+    const BYTE* pRamp)
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("SetGammaRamp");
@@ -14382,6 +14435,11 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetGammaRamp(
     // The Xbox implementation writes the console video DAC. Applying the
     // ramp to the display would alter the entire desktop, so it is accepted
     // as emulated display state until per-window gamma is available.
+    if(pRamp != nullptr)
+    {
+        const std::lock_guard lock(g_GammaRampMutex);
+        memcpy(g_GuestGammaRamp.data(), pRamp, g_GuestGammaRamp.size());
+    }
     EmuSwapFS(); // XBox FS
 
     return;

@@ -943,6 +943,10 @@ HRESULT WINAPI EmuIDirect3DDevice8_SetTexture(
     DWORD Stage,
     X_D3DResource* pTexture);
 
+VOID WINAPI EmuIDirect3DDevice8_GetTexture(DWORD stage, X_D3DResource** texture);
+VOID WINAPI EmuIDirect3DDevice8_GetRasterStatus(D3DRASTER_STATUS* status);
+VOID WINAPI EmuIDirect3DDevice8_GetGammaRamp(BYTE* ramp);
+
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SwitchTexture
 // ******************************************************************
@@ -1321,7 +1325,7 @@ VOID WINAPI EmuIDirect3DDevice8_SetTransform(
 // ******************************************************************
 VOID WINAPI EmuIDirect3DDevice8_SetGammaRamp(
     DWORD Flags,
-    CONST D3DGAMMARAMP* pRamp);
+    const BYTE* pRamp);
 
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_GetTransform
