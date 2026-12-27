@@ -89,6 +89,7 @@ namespace xboxkrnl
 #include "file_io.h"
 #include "thread_suspend.h"
 #include "guest_dispatcher.h"
+#include "deferred_calls.h"
 #include "guest_clock.h"
 #include "guest_interrupt.h"
 #include "interrupt_worker.h"
@@ -3213,12 +3214,6 @@ extern "C" xboxkrnl::PLIST_ENTRY __fastcall EmuExfInterlockedRemoveHeadList(
     return First;
 }
 
-static thread_local UCHAR g_EmuCurrentIrql = 0;
-static thread_local bool g_EmuExecutingDpc{};
-static thread_local unsigned g_EmuInterruptDepth{};
-static std::mutex g_DpcMutex;
-static cxbx::kernel::DpcQueue<xboxkrnl::PKDPC> g_PendingDpcs;
-
 static std::mutex g_TimerMutex;
 static std::condition_variable g_TimerChanged;
 static cxbx::kernel::TimerQueue<xboxkrnl::PKTIMER, xboxkrnl::PKDPC> g_Timers;
@@ -3308,7 +3303,7 @@ extern "C" VOID NTAPI EmuKeBugCheck(ULONG BugCheckCode)
     printf("EmuKrnl (0x%X): KeBugCheck code=0x%.08lX caller=0x%.08lX.\n",
            cxbx::trace::HostThreadId(), BugCheckCode, (ULONG)_ReturnAddress());
 
-    // The kernel HLE models IRQL in g_EmuCurrentIrql, so a nonzero KPCR Irql
+    // The kernel HLE tracks IRQL separately, so a nonzero KPCR Irql
     // byte is emulator contamination, not a real raised-IRQL condition. With
     // CXBX_SURVIVE_BUGCHECK set, log the event, restore the Xbox role and
     // heal the Irql byte back to PASSIVE_LEVEL, then let the title continue.
@@ -3506,91 +3501,6 @@ extern "C" BOOLEAN NTAPI EmuKeInsertQueueApc(PVOID Apc, PVOID SystemArgument1, P
     return TRUE;
 }
 
-extern "C" UCHAR NTAPI EmuKeGetCurrentIrql()
-{
-    return g_EmuCurrentIrql;
-}
-
-typedef VOID(NTAPI* EmuDeferredRoutine)(
-    IN xboxkrnl::PKDPC Dpc,
-    IN PVOID DeferredContext,
-    IN PVOID SystemArgument1,
-    IN PVOID SystemArgument2);
-
-static bool EmuDpcRoutineLooksValid(xboxkrnl::PKDPC Dpc);
-
-// Enter with host FS. A guest callback can queue another DPC, remove a
-// queued one, or release its own storage. Never retain the queue lock
-// across guest execution or touch the DPC after the call.
-static void EmuDispatchPendingDpc()
-{
-    while(!g_EmuInterruptDepth && !EmuGuestDpcActive())
-    {
-        xboxkrnl::PKDPC dpc;
-        EmuDeferredRoutine routine;
-        void* context;
-        void* first;
-        void* second;
-        {
-            const std::lock_guard lock(g_DpcMutex);
-            dpc = g_PendingDpcs.Take(g_EmuCurrentIrql, g_EmuExecutingDpc, std::this_thread::get_id());
-            if(!dpc)
-            {
-                return;
-            }
-            if(!EmuIsWritableMemoryRange(dpc, sizeof(*dpc)) || !dpc->Number)
-            {
-                continue;
-            }
-            dpc->Number = 0;
-            if(!EmuDpcRoutineLooksValid(dpc))
-            {
-                continue;
-            }
-            routine = reinterpret_cast<EmuDeferredRoutine>(dpc->DeferredRoutine);
-            context = dpc->DeferredContext;
-            first = dpc->SystemArgument1;
-            second = dpc->SystemArgument2;
-        }
-        const auto previous = g_EmuCurrentIrql;
-        g_EmuExecutingDpc = true;
-        g_EmuCurrentIrql = cxbx::kernel::DispatchLevel;
-        EmuSwapFS();
-        cxbx::platform::TryNativeCall([&]
-                                      { routine(dpc, context, first, second); });
-        EmuSwapFS();
-        g_EmuCurrentIrql = previous;
-        g_EmuExecutingDpc = false;
-    }
-}
-
-static bool EmuQueueDpc(xboxkrnl::PKDPC dpc, void* first, void* second)
-{
-    {
-        const std::lock_guard lock(g_DpcMutex);
-        if(!dpc || !EmuIsWritableMemoryRange(dpc, sizeof(*dpc)) || dpc->Number || !dpc->DeferredRoutine)
-        {
-            return false;
-        }
-        try
-        {
-            if(!g_PendingDpcs.Insert(dpc, std::this_thread::get_id()))
-            {
-                return false;
-            }
-        }
-        catch(const std::bad_alloc&)
-        {
-            return false;
-        }
-        dpc->SystemArgument1 = first;
-        dpc->SystemArgument2 = second;
-        dpc->Number = 1;
-    }
-    EmuDispatchPendingDpc();
-    return true;
-}
-
 extern "C" VOID __fastcall EmuHalRequestSoftwareInterrupt(UCHAR Request)
 {
     if(Request < 32)
@@ -3786,14 +3696,10 @@ static void* EmuInterruptContext(ULONG level)
 template <class Routine>
 static void EmuRunInterruptRoutine(ULONG irql, Routine run)
 {
-    const auto previous = g_EmuCurrentIrql;
-    g_EmuCurrentIrql = (std::max)(previous, static_cast<UCHAR>(irql));
-    ++g_EmuInterruptDepth;
+    const EmuInterruptScope interrupt(static_cast<UCHAR>(irql));
     EmuSwapFS();
     cxbx::platform::TryNativeCall(run);
     EmuSwapFS();
-    --g_EmuInterruptDepth;
-    g_EmuCurrentIrql = previous;
 }
 
 // Serialize only this source with disconnect and KeSynchronizeExecution.
@@ -4342,66 +4248,6 @@ extern "C" VOID NTAPI EmuKeInitializeInterrupt(PVOID InterruptObject, PVOID Serv
     EmuSwapFS(); // Xbox FS
 }
 
-// A DPC routine must look like guest code before it is called: a KDPC that was
-// never KeInitializeDpc'd (or lives in freed/stack memory) carries a garbage
-// DeferredRoutine, and calling it is a wild jump the crash dump attributes to
-// nonsense (KOF2002's USB bring-up jumped onto its own stack this way).
-static bool EmuDpcRoutineLooksValid(xboxkrnl::PKDPC Dpc)
-{
-    ULONG Routine = (ULONG)Dpc->DeferredRoutine;
-
-    if(Routine >= 0x00010000 && Routine < 0x10000000)
-        return true;
-
-    printf("EmuKrnl (0x%X): *WARNING* skipping DPC 0x%.08lX with non-guest routine 0x%.08lX.\n",
-           cxbx::trace::HostThreadId(), (ULONG)Dpc, Routine);
-    fflush(stdout);
-    return false;
-}
-
-extern "C" BOOLEAN NTAPI EmuKeInsertQueueDpc(xboxkrnl::PKDPC dpc, PVOID first, PVOID second)
-{
-    EmuSwapFS();
-    const bool inserted = EmuQueueDpc(dpc, first, second);
-    EmuSwapFS();
-    return inserted;
-}
-
-extern "C" BOOLEAN NTAPI EmuKeIsExecutingDpc()
-{
-    return g_EmuExecutingDpc;
-}
-
-extern "C" UCHAR NTAPI EmuKeRaiseIrqlToDpcLevel()
-{
-    UCHAR PreviousIrql = g_EmuCurrentIrql;
-    g_EmuCurrentIrql = 2;
-    return PreviousIrql;
-}
-
-extern "C" UCHAR NTAPI EmuKeRaiseIrqlToSynchLevel()
-{
-    UCHAR PreviousIrql = g_EmuCurrentIrql;
-    g_EmuCurrentIrql = 2;
-    return PreviousIrql;
-}
-
-extern "C" BOOLEAN NTAPI EmuKeRemoveQueueDpc(xboxkrnl::PKDPC dpc)
-{
-    EmuSwapFS();
-    bool removed;
-    {
-        const std::lock_guard lock(g_DpcMutex);
-        removed = g_PendingDpcs.Remove(dpc);
-        if(removed)
-        {
-            dpc->Number = 0;
-        }
-    }
-    EmuSwapFS();
-    return removed;
-}
-
 // ******************************************************************
 // * 0x0091 - KeSetEvent
 // ******************************************************************
@@ -4629,13 +4475,6 @@ extern "C" LONG NTAPI EmuKeResetEvent(PVOID Event)
     return PreviousState;
 }
 
-extern "C" UCHAR __fastcall EmuKfRaiseIrql(UCHAR NewIrql)
-{
-    UCHAR PreviousIrql = g_EmuCurrentIrql;
-    g_EmuCurrentIrql = NewIrql;
-    return PreviousIrql;
-}
-
 // Native DSOUND 5455 owns both the voice slots and their free counts.
 // Deliver requested idle traps on the guest CPU after its list updates.
 // Running the ISR on a separate host thread can race these updates.
@@ -4667,8 +4506,7 @@ static void EmuServiceApuIdleTraps()
 
 extern "C" VOID __fastcall EmuKfLowerIrql(UCHAR NewIrql)
 {
-    UCHAR PreviousIrql = g_EmuCurrentIrql;
-    g_EmuCurrentIrql = NewIrql;
+    const auto PreviousIrql = EmuSetCurrentIrql(NewIrql);
 
     if(PreviousIrql >= 2 && NewIrql < 2)
     {
@@ -5694,45 +5532,6 @@ XBSYSAPI EXPORTNUM(99) NTSTATUS NTAPI xboxkrnl::KeDelayExecutionThread(
     EmuSwapFS(); // Xbox FS
 
     return ret;
-}
-
-// ******************************************************************
-// * 0x006B - KeInitializeDpc
-// ******************************************************************
-XBSYSAPI EXPORTNUM(107) VOID NTAPI xboxkrnl::KeInitializeDpc(
-    KDPC* Dpc,
-    PKDEFERRED_ROUTINE DeferredRoutine,
-    PVOID DeferredContext)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        printf("EmuKrnl (0x%X): KeInitializeDpc\n"
-               "(\n"
-               "   Dpc                 : 0x%p\n"
-               "   DeferredRoutine     : 0x%p\n"
-               "   DeferredContext     : 0x%p\n"
-               ");\n",
-               cxbx::trace::HostThreadId(), Dpc, DeferredRoutine, DeferredContext);
-    }
-#endif
-
-    {
-        const std::lock_guard lock(g_DpcMutex);
-        g_PendingDpcs.Remove(Dpc);
-        Dpc->Number = 0;
-        Dpc->DeferredRoutine = DeferredRoutine;
-        Dpc->Type = DpcObject;
-        Dpc->DeferredContext = DeferredContext;
-    }
-
-    EmuSwapFS(); // Xbox FS
-
-    return;
 }
 
 // ******************************************************************
