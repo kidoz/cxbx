@@ -263,10 +263,24 @@ texture through SDL3. The host can select SDL's Vulkan renderer.
 
 [Kernel timing](../../src/cxbx/src/hle/kernel/guest_clock.h) uses a session
 steady clock for elapsed time, the 3,375,000 Hz counter and the millisecond
-tick count. Absolute timestamps count 100 ns units since 1601. The native
-timer worker takes a pending callback under a standard mutex, then releases
-the lock before running any guest code. The translated runner refreshes the
-time exports between CPU slices.
+tick count. Absolute timestamps count 100 ns units since 1601. Both runners
+use the same queue for Xbox kernel timers. Arming a timer replaces its
+deadline, callback and period together. Expiry signals waiters even when
+there is no callback. A periodic timer rearms before its callback runs, so
+the callback can cancel the next tick. The Windows worker sleeps until the
+next deadline or maintenance tick and wakes on rearm. The translated runner
+checks timers between CPU slices. Windows NT timer handles still use the
+[native adapter](../../src/cxbx/src/platform/win32/native_timer.cpp) for
+waits and APC delivery.
+
+[Guest interrupts](../../src/cxbx/src/hle/kernel/guest_interrupt.h) share
+vector mapping, connection rules and a FIFO for deferred procedure calls
+(DPCs). Each Windows worker drains its own work after returning below
+dispatch level. The translated CPU has one queue. A DPC runs at IRQL 2
+and can enqueue more work without recursively dispatching it. Windows
+serializes interrupt delivery, disconnection and `KeSynchronizeExecution`
+on each interrupt line. The worker releases the line before draining DPCs.
+The timer and DPC queues also release their locks before calling guest code.
 
 The [socket adapter](../../src/cxbx/src/platform/host_sockets.cpp) maps IPv4
 socket creation, binding, listening, nonblocking mode and available-byte
@@ -354,6 +368,9 @@ an inline triangle through PFIFO and checks every pixel of the scanout,
 including the shared-edge coverage rule. The device test verifies a controller report delivered
 by DMA and compares the captured audio bytes. The kernel and object fixtures
 exercise timer expiry, completion packets, callback order and object lifetime.
+The [deferred work fixture](../../tests/portable/deferred.s) checks
+interrupt synchronization, FIFO order, nested enqueue, cancellation from
+a periodic callback and notification timer waits without a callback.
 The virtual memory fixture checks page boundaries, decommit and zero-fill.
 
 For prebuilt conformance probes, use the [comparison command](../../tools/xtest/portable.py).
