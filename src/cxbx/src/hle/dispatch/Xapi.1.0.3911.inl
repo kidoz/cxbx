@@ -259,6 +259,17 @@ SOOVPA<10> XCalculateSignatureBegin_1_0_3911 =
 // ******************************************************************
 // * XAPI_1_0_3911
 // ******************************************************************
+// Silent Hill 2 uses the same retail controller routines as 4134.
+extern SOOVPA<14> XGetDevices_1_0_4134;
+extern SOOVPA<8> XGetDeviceChanges_1_0_4361;
+extern SOOVPA<12> XInputOpen_1_0_4134;
+extern SOOVPA<10> XInputGetCapabilities_1_0_4134;
+extern SOOVPA<12> XInputGetState_1_0_4134;
+extern SOOVPA<12> XInputSetState_1_0_4134;
+extern SOOVPA<10> XInputPoll_1_0_4134;
+extern SOOVPA<10> XID_fCloseDevice_1_0_4134;
+extern SOOVPA<8> XInputClose_1_0_4361;
+
 OOVPATable XAPI_1_0_3911[] =
 {
     // XInitDevices
@@ -337,6 +348,61 @@ OOVPATable XAPI_1_0_3911[] =
         #endif
     },
     */
+    {
+        (OOVPA*)&XGetDevices_1_0_4134, XTL::EmuXGetDevices,
+        #ifdef _DEBUG_TRACE
+        "EmuXGetDevices"
+        #endif
+    },
+    {
+        (OOVPA*)&XGetDeviceChanges_1_0_4361, XTL::EmuXGetDeviceChanges,
+        #ifdef _DEBUG_TRACE
+        "EmuXGetDeviceChanges"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputOpen_1_0_4134, XTL::EmuXInputOpen,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputOpen"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputGetCapabilities_1_0_4134, XTL::EmuXInputGetCapabilities,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputGetCapabilities"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputGetState_1_0_4134, XTL::EmuXInputGetState,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputGetState"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputSetState_1_0_4134, XTL::EmuXInputSetState,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputSetState"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputPoll_1_0_4134, XTL::EmuXInputPoll,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputPoll"
+        #endif
+    },
+    {
+        (OOVPA*)&XID_fCloseDevice_1_0_4134, 0,
+        #ifdef _DEBUG_TRACE
+        "XID_fCloseDevice (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputClose_1_0_4361, XTL::EmuXInputClose,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputClose"
+        #endif
+    },
+
 };
 
 // ******************************************************************

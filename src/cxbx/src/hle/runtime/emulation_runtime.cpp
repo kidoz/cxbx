@@ -13912,7 +13912,6 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
     return 0;
 }
 
-extern SOOVPA<8> XInputOpen_1_0_5849;
 extern SOOVPA<8> IDirect3DDevice8_SetVertexShaderConstantNotInlineFast_1_0_5849;
 extern SOOVPA<6> IDirect3DDevice8_SetVertexShaderConstant4_1_0_5849;
 extern "C" void EmuD3DSetPushCursor(DWORD* cursor);
@@ -14084,8 +14083,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
                 printf("HLE| patch entry=%lu addr=0x%.8lX redirect=0x%.8lX flags=%lu\n",
                        a, (uint32)pFunc, (uint32)OovpaTable[a].lpRedirect.address, OovpaTable[a].Flags);
 
-            if(Oovpa == reinterpret_cast<OOVPA*>(&XInputOpen_1_0_4134) ||
-               Oovpa == reinterpret_cast<OOVPA*>(&XInputOpen_1_0_5849))
+            if(OovpaTable[a].lpRedirect.address == reinterpret_cast<void*>(&XTL::EmuXInputOpen))
             {
                 EmuLocateGamepadType(reinterpret_cast<uint32>(pFunc), lower, upper);
             }

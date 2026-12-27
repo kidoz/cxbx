@@ -105,6 +105,11 @@ SOOVPA<8> XInputSetState_1_0_5455 =
     }
 };
 
+// D&D Heroes also enumerates changes and releases its controller handles.
+extern SOOVPA<12> USBD_Init_1_0_5659;
+extern SOOVPA<8> XInputCloseInternal_1_0_5849;
+extern SOOVPA<9> XInputClose_1_0_5849;
+
 OOVPATable XAPI_1_0_5455[] =
 {
     {
@@ -147,6 +152,30 @@ OOVPATable XAPI_1_0_5455[] =
         XTL::EmuXInputSetState,
         #ifdef _DEBUG_TRACE
         "EmuXInputSetState"
+        #endif
+    },
+    {
+        (OOVPA*)&USBD_Init_1_0_5659, XTL::EmuXInitDevices,
+        #ifdef _DEBUG_TRACE
+        "EmuXInitDevices"
+        #endif
+    },
+    {
+        (OOVPA*)&XGetDeviceChanges_1_0_5233, XTL::EmuXGetDeviceChanges,
+        #ifdef _DEBUG_TRACE
+        "EmuXGetDeviceChanges"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputCloseInternal_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "XInputCloseInternal (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&XInputClose_1_0_5849, XTL::EmuXInputClose,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputClose"
         #endif
     },
 };
