@@ -1036,3 +1036,38 @@ It does not translate sample source or set up devices. Extend the generated
 probe for APIs needing initialization, assets or parameters. Run the new
 probe through xtest, inspect its trace and review the result before creating
 a golden.
+
+## Measure rasterization and texture uploads
+
+Use the [render benchmark](../../tests/host/render_benchmark.py) on a Windows
+host with a native i686 build, a Vulkan GPU with timestamp queries, and the
+[nxdk probe toolchain](../../tests/suite/README.md). Set `$build` to the Meson
+build directory. Close other GPU workloads and use the same display refresh
+rate, build options and driver for each comparison.
+
+```powershell
+meson compile -C $build
+uv run python tests/host/render_benchmark.py --build $build --runs 5
+```
+
+For paired runs, add `--baseline $baseline`. That directory must contain
+`cxbx.exe`, `Cxbx.dll` and `host_vulkan_renderer_test.exe` built against
+the baseline sources with the same benchmark scenario. The script alternates
+the execution order. It retains the probe, logs and `results.json` in the
+printed directory. Check the adapter, build hashes and sample spread before
+interpreting the medians.
+
+- The guest measures triangle submission through push-buffer completion.
+  Each case warms up for four draws, times 96 draws with the guest performance
+  counter, then checks pixels. The two cases use a flat triangle and a
+  covering triangle clipped to 160 ? 100 pixels. Startup is excluded.
+- The Vulkan host test rebinds one 128 ? 128 texture 64 times per frame.
+  Frames 5 through 34 must each record 63 hits, one 65,536-byte upload,
+  64 draws and one submission. The final pixel must match the last update.
+  The reported values are per-run frame medians in microseconds. Fence wait
+  includes swapchain synchronization and can reflect display pacing.
+  The reported GPU time comes from completed timestamp queries.
+
+A failed pixel check, missing timing data or unexpected counters stop the
+run. The script leaves timing thresholds to the caller. Use a matching title
+recording to assess effects on gameplay.

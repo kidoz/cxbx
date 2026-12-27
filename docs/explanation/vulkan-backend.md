@@ -308,6 +308,19 @@ subproject in a separate native build directory.
 python tests/host/run_vulkan_validation.py --layer-directory "$env:VULKAN_SDK/Bin"
 ```
 
+For native i686 validation, set `$renderer` to the built
+`host_vulkan_renderer_test.exe` and `$layer` to the folder containing the
+32-bit Khronos manifest and DLL. This selects the layer for the child
+processes without changing system registration.
+
+```powershell
+python tests/host/run_vulkan_validation.py --layer-directory $layer --executable $renderer
+```
+
+Each scenario requires the active-layer log message and a successful exit.
+Run the [render benchmark](../how-to/compare-title-runs.md#measure-rasterization-and-texture-uploads)
+separately for timing comparisons.
+
 `CXBX_D3D_PERF_MARKERS=1` asks the driver for `VK_EXT_debug_utils` labels, one
 per frame and one per draw, so a RenderDoc or apitrace capture names its
 commands. A driver without the entry points reports that labels are disabled.

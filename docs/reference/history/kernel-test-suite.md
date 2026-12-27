@@ -11,10 +11,32 @@ suite. For current procedures, use [Run kernel conformance probes](../../how-to/
 The batch runner converted the input to `%TEMP%\kernel_test_suite.exe` and
 copied `Cxbx.dll` beside it.
 
-## Last recorded status
+## Original run
 
 - The XBE parsed successfully.
 - The generated EXE was written successfully.
 - The generated EXE loaded `Cxbx.dll` and reached `EmuInit`.
 - Runtime detected the test as an OpenXDK application.
 - The next blocker was process exit code `0xE06D7363` after OpenXDK startup.
+
+## Native i686 follow-up on 2026-12-27
+
+The prebuilt suite completed with exit code zero. Its log reported seven
+failing groups on revision `b0a0238a`. Inspect the per-group verdicts even
+when the process succeeds.
+
+- `RtlAnsiStringToUnicodeString` received a 65,534-byte ANSI string.
+  Its UTF-16 result exceeds the counted string limit. Returning
+  `STATUS_INVALID_PARAMETER_2` for the oversized source resolved this case.
+  The portable RTL probe now covers the same error.
+- `KeInsertQueueDpc` and `KeRemoveQueueDpc` observed that the deferred
+  callback had already run. The native queue tries to dispatch immediately
+  below dispatch level. The suite expected the entry to remain removable.
+- The Ke and Nt suspend and resume groups reported unexpected thread
+  counters. With `CXBX_SUSPEND_TRACE=1` and thread sampling disabled,
+  the trace showed targets in host waits, with logical suspension counts
+  increasing while host suspension counts stayed at zero. The native
+  runtime avoids suspending a thread inside host code.
+
+The latter six groups still failed on the repeat run. The trace establishes
+where the threads stopped. It does not establish a safe scheduling change.
