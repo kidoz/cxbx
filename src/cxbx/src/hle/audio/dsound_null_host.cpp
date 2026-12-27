@@ -3,6 +3,7 @@
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
+#include "guest_memory_range.h"
 #include "core/null_audio.h"
 
 #include <atomic>
@@ -106,7 +107,7 @@ class SoftwareBuffer final : public ReferenceCounted,
         }
 
         const std::size_t formatSize = sizeof(WAVEFORMATEX) + format->cbSize;
-        if(IsBadReadPtr(format, formatSize))
+        if(!EmuIsReadableMemoryRange(format, formatSize))
         {
             return DSERR_INVALIDPARAM;
         }
@@ -474,7 +475,7 @@ class SoftwareBuffer final : public ReferenceCounted,
         {
             return DSERR_INVALIDPARAM;
         }
-        if(count != 0 && IsBadReadPtr(notifications, count * sizeof(*notifications)))
+        if(count != 0 && !EmuIsReadableMemoryRange(notifications, count * sizeof(*notifications)))
         {
             return DSERR_INVALIDPARAM;
         }

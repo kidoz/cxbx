@@ -35,6 +35,25 @@ bool PageReservation::Reserve(std::size_t bytes, void* exact, ReservationSource 
     return true;
 }
 
+bool PageReservation::Allocate(std::size_t bytes, std::uint32_t protection)
+{
+    if(!bytes || bytes > UINT32_MAX - (page::Size - 1) || !page::ValidProtection(protection))
+    {
+        return false;
+    }
+    const auto rounded = (bytes + page::Size - 1) & ~(page::Size - 1);
+    if(!Reserve(rounded))
+    {
+        return false;
+    }
+    if(!Commit(0, rounded, protection))
+    {
+        (void)Release();
+        return false;
+    }
+    return true;
+}
+
 bool PageReservation::Release()
 {
     if(base && !host::ReleasePages(base, size))

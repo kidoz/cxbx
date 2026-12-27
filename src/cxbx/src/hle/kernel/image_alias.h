@@ -11,6 +11,6 @@ namespace cxbx::kernel
     return image != 0 && base >= image && base <= 0xFFFFF000u && size <= 0xFFFFF000u - base;
 }
 
-[[nodiscard]] bool IsImageAlias(unsigned long image, unsigned long base, unsigned long size);
-[[nodiscard]] long AliasImageAllocation(unsigned long image, unsigned long base, unsigned long size, unsigned long type, unsigned long protect);
+[[nodiscard]] bool IsImageAlias(std::uint32_t image, std::uint32_t base, std::uint32_t size);
+[[nodiscard]] std::int32_t AliasImageAllocation(std::uint32_t image, std::uint32_t base, std::uint32_t size, std::uint32_t type, std::uint32_t protect);
 } // namespace cxbx::kernel

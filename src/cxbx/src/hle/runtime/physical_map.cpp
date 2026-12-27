@@ -1,5 +1,7 @@
 #include "emulation_runtime.h"
+#include "win32/native_call.h"
 #include "physical_map.h"
+#include "guest_memory_range.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -89,38 +91,7 @@ static BYTE* EmuGetPhysicalPage(ULONG Address, bool Create)
 // decode, the probe apertures at 0xF0000000+).
 bool EmuIsWritableHostRange(ULONG Address, ULONG Size)
 {
-    if(Address == 0 || Size == 0 || Address + Size < Address)
-    {
-        return false;
-    }
-
-    const ULONG End = Address + Size;
-    ULONG Current = Address;
-    while(Current < End)
-    {
-        MEMORY_BASIC_INFORMATION Memory;
-        if(VirtualQuery((const void*)(uintptr_t)Current, &Memory, sizeof(Memory)) != sizeof(Memory) ||
-           Memory.State != MEM_COMMIT || (Memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        {
-            return false;
-        }
-
-        const DWORD Access = Memory.Protect & 0xFF;
-        if(Access != PAGE_READWRITE && Access != PAGE_WRITECOPY &&
-           Access != PAGE_EXECUTE_READWRITE && Access != PAGE_EXECUTE_WRITECOPY)
-        {
-            return false;
-        }
-
-        const ULONG RegionEnd = (ULONG)(uintptr_t)Memory.BaseAddress + (ULONG)Memory.RegionSize;
-        if(RegionEnd <= Current)
-        {
-            return false;
-        }
-        Current = RegionEnd < End ? RegionEnd : End;
-    }
-
-    return true;
+    return EmuIsWritableMemoryRange(reinterpret_cast<void*>(Address), Size);
 }
 
 // D3D-visible resolver for physically-aliased guest pointers. A title library
@@ -416,27 +387,13 @@ static bool EmuReadMemoryValue(ULONG Address, ULONG Size, ULONG* Value)
         return EmuReadPhysicalMap(Address, Size, Value);
     }
 
-    __try
-    {
-        if(Size == 1)
-        {
-            *Value = *(BYTE*)Address;
-        }
-        else if(Size == 4)
-        {
-            std::memcpy(Value, reinterpret_cast<const void*>(Address), sizeof(*Value));
-        }
-        else
-        {
-            return false;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    if(Size != 1 && Size != sizeof(*Value))
     {
         return false;
     }
-
-    return true;
+    *Value = 0;
+    return cxbx::platform::TryNativeCall([&]
+                                         { std::memcpy(Value, reinterpret_cast<const void*>(Address), Size); });
 }
 
 bool EmuCopyToPhysicalMapRepeated(ULONG DestinationAddress, ULONG SourceAddress, ULONG Count, ULONG Size, bool DirectionDown)

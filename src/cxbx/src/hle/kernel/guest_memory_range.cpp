@@ -1,32 +1,64 @@
-#define POINTER_64 __ptr64
+// SPDX-License-Identifier: MIT
 #include "guest_memory_range.h"
-#include "mapped_range.h"
+#include "host_pages.h"
 
-namespace
+using namespace cxbx::kernel;
+
+bool EmuIsWritableMemoryRange(const void* address, std::size_t size) noexcept
 {
-cxbx::kernel::MappedRegion QueryWin32Region(std::uintptr_t address)
+    return IsMappedRange(reinterpret_cast<std::uintptr_t>(address), size,
+                         MemoryAccess::Write, host::QueryRegion);
+}
+
+bool EmuIsReadableMemoryRange(const void* address, std::size_t size) noexcept
 {
-    MEMORY_BASIC_INFORMATION region{};
-    if(VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) != sizeof(region) ||
-       region.State != MEM_COMMIT || (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
+    return size && EmuReadablePrefix(address, size) == size;
+}
+
+std::size_t EmuReadablePrefix(const void* address, std::size_t size) noexcept
+{
+    return MappedPrefix(reinterpret_cast<std::uintptr_t>(address), size,
+                        MemoryAccess::Read, host::QueryRegion);
+}
+
+std::size_t EmuReadableRegionSize(const void* address) noexcept
+{
+    const auto start = reinterpret_cast<std::uintptr_t>(address);
+    const auto region = host::QueryRegion(start);
+    return region.readable ? region.Remaining(start) : 0;
+}
+
+bool EmuReadMemory(const void* source, void* destination, std::size_t size) noexcept
+{
+    return source && destination && size &&
+           size <= UINTPTR_MAX - reinterpret_cast<std::uintptr_t>(source) &&
+           size <= UINTPTR_MAX - reinterpret_cast<std::uintptr_t>(destination) &&
+           host::ReadBytes(source, destination, size);
+}
+
+bool EmuReadMemoryRows(const void* source, std::size_t sourcePitch, void* destination,
+                       std::size_t destinationPitch, std::size_t rows, std::size_t rowBytes) noexcept
+{
+    const auto fits = [=](const void* base, std::size_t pitch)
     {
-        return {};
+        const auto room = UINTPTR_MAX - reinterpret_cast<std::uintptr_t>(base);
+        return base && pitch >= rowBytes && room >= rowBytes && rows - 1 <= (room - rowBytes) / pitch;
+    };
+    if(!rows || !rowBytes || !fits(source, sourcePitch) || !fits(destination, destinationPitch))
+    {
+        return false;
     }
-    const DWORD protection = region.Protect & 0xFF;
-    const bool writable = protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
-                          protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
-    return { reinterpret_cast<std::uintptr_t>(region.BaseAddress), region.RegionSize, writable };
-}
-} // namespace
-
-bool EmuIsWritableMemoryRange(PVOID address, SIZE_T size)
-{
-    return cxbx::kernel::IsMappedRange(reinterpret_cast<std::uintptr_t>(address), size,
-                                       cxbx::kernel::MemoryAccess::Write, QueryWin32Region);
-}
-
-bool EmuIsReadableMemoryRange(const void* address, SIZE_T size)
-{
-    return cxbx::kernel::IsMappedRange(reinterpret_cast<std::uintptr_t>(address), size,
-                                       cxbx::kernel::MemoryAccess::Read, QueryWin32Region);
+    if(rowBytes == sourcePitch && rowBytes == destinationPitch)
+    {
+        return EmuReadMemory(source, destination, rows * rowBytes);
+    }
+    for(std::size_t row = 0; row < rows; ++row)
+    {
+        if(!EmuReadMemory(static_cast<const std::byte*>(source) + row * sourcePitch,
+                          static_cast<std::byte*>(destination) + row * destinationPitch, rowBytes))
+        {
+            return false;
+        }
+    }
+    return true;
 }

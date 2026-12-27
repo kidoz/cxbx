@@ -1,7 +1,8 @@
 #include "emulation_runtime.h"
 #include "xbe_sections.h"
 
-#include <cstring>
+#include "image_section.h"
+#include "core/section_reference.h"
 #include <mutex>
 #include <vector>
 
@@ -14,57 +15,19 @@ struct Section
     uint32 size;
     WORD* head;
     WORD* tail;
-    uint32 references;
+    std::uint32_t references;
     std::vector<uint08> initialized;
 };
 
 std::mutex sectionMutex;
 std::vector<Section> sections;
 
-// HLE patching can split a section into several protection regions.
-uint32 ImageSpan(uint08* address, uint32 remaining)
-{
-    MEMORY_BASIC_INFORMATION memory{};
-    if(!VirtualQuery(address, &memory, sizeof(memory)) || memory.State != MEM_COMMIT ||
-       memory.AllocationBase != GetModuleHandle(nullptr) ||
-       (memory.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-    {
-        return 0;
-    }
-    const auto available = memory.RegionSize - (address - static_cast<uint08*>(memory.BaseAddress));
-    return remaining < available ? remaining : available;
-}
+cxbx::kernel::NativeImage nativeImage{};
 
-// The converted image shares pages between adjacent sections. Keep the
-// mapping and restore each region's protection after updating its bytes.
 bool SetContents(const Section& section, bool load)
 {
-    const auto bytes = load ? section.initialized.size() : 0;
-    for(uint32 offset = 0; offset < section.size;)
-    {
-        auto* address = section.address + offset;
-        const auto size = ImageSpan(address, section.size - offset);
-        DWORD oldProtection;
-        if(!size || !VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtection))
-        {
-            return false;
-        }
-        const auto remaining = bytes > offset ? bytes - offset : 0;
-        const auto copy = remaining < size ? remaining : size;
-        if(copy)
-        {
-            std::memcpy(address, section.initialized.data() + offset, copy);
-        }
-        std::memset(address + copy, 0, size - copy);
-        DWORD unused;
-        if(!VirtualProtect(address, size, oldProtection, &unused))
-        {
-            return false;
-        }
-        offset += size;
-    }
-    FlushInstructionCache(GetCurrentProcess(), section.address, section.size);
-    return true;
+    const std::span<const std::uint8_t> snapshot(section.initialized);
+    return nativeImage.Restore({ section.address, section.size }, load ? snapshot : snapshot.first(0));
 }
 
 void CountEdges(const Section& section, int delta)
@@ -78,6 +41,11 @@ void CountEdges(const Section& section, int delta)
 bool EmuInitializeXbeSections(const Xbe::Header& image, uint08* shadow, uint32 shadowSize,
                               Xbe::SectionHeader* headers)
 {
+    nativeImage = { reinterpret_cast<std::uintptr_t>(GetModuleHandle(nullptr)), image.dwSizeofImage };
+    if(nativeImage.base != image.dwBaseAddr || shadowSize < sizeof(WORD))
+    {
+        return false;
+    }
     const auto validCounter = [=](uint32 address) {
         const auto offset = address - reinterpret_cast<uint32>(shadow);
         return !(address & 1) && offset <= shadowSize - sizeof(WORD);
@@ -96,14 +64,9 @@ bool EmuInitializeXbeSections(const Xbe::Header& image, uint08* shadow, uint32 s
             return false;
         }
         auto* address = reinterpret_cast<uint08*>(h.dwVirtualAddr);
-        for(uint32 pos = 0; pos < h.dwVirtualSize;)
+        if(!nativeImage.Contains(address, h.dwVirtualSize))
         {
-            const auto span = ImageSpan(address + pos, h.dwVirtualSize - pos);
-            if(!span)
-            {
-                return false;
-            }
-            pos += span;
+            return false;
         }
         // Snapshot after thunk relocation and HLE patching so a reload keeps
         // the converted entry points. Never take write addresses from the
@@ -142,20 +105,20 @@ bool EmuChangeSectionReference(void* header, bool load)
         {
             continue;
         }
-        auto& count = section.references;
-        if(load ? count == UINT32_MAX : count == 0)
-        {
-            return false;
-        }
-        if(load ? count == 0 : count == 1)
+        const auto update = [&]
         {
             if(!SetContents(section, load))
             {
                 return false;
             }
             CountEdges(section, load ? 1 : -1);
+            return true;
+        };
+        if(!cxbx::kernel::ChangeSectionReference(section.references, load, update))
+        {
+            return false;
         }
-        section.header->dwSectionRefCount = load ? ++count : --count;
+        section.header->dwSectionRefCount = section.references;
         return true;
     }
     return false;

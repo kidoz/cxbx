@@ -1,9 +1,3 @@
-# The Windows build also exercises VirtualQuery against real pages.
-range_deps = []
-if not portable_host_only
-  range_deps += cxbx_guest_memory_range_dep
-endif
-
 portable_tests = {
   'host-console-hardware-info' : executable('host_console_hardware_info_test', 'console_hardware_info.cpp',
     dependencies : cxbx_pci_dep),
@@ -104,7 +98,7 @@ portable_tests = {
   'host-guest-thread-registry' : executable('host_guest_thread_registry_test', 'guest_thread_registry.cpp',
     dependencies : cxbx_thread_registry_dep),
   'host-guest-memory-range' : executable('host_guest_memory_range_test', 'guest_memory_range.cpp',
-    dependencies : range_deps, include_directories : kernel_inc),
+    dependencies : cxbx_virtual_memory_dep),
   'host-pcm-conversion' : executable('host_pcm_test', 'pcm_conversion.cpp', dependencies : cxbx_pcm_dep),
   'host-xbox-adpcm' : executable('host_xbox_adpcm_test', 'xbox_adpcm.cpp', dependencies : cxbx_xbox_adpcm_dep),
   'host-yuy2-conversion' : executable('host_yuy2_test', 'yuy2_conversion.cpp', dependencies : cxbx_yuy2_dep),
@@ -183,7 +177,7 @@ endif
 
 if not build_host_asan
   host_image_alias_test = executable('host_image_alias_test',
-    'image_alias.cpp', '../../src/cxbx/src/hle/kernel/image_alias.cpp',
+    'image_alias.cpp', '../../src/cxbx/src/platform/win32/image_alias.cpp',
     include_directories : include_directories('../../src/cxbx/src/hle/kernel'),
     install : false)
   test('host-image-alias', host_image_alias_test)

@@ -1,5 +1,6 @@
 #define _XBOXKRNL_LOCAL_
 #include "dsound_voice.h"
+#include "guest_memory_range.h"
 #include "core/trace.h"
 #include <cmath>
 #include <cstring>
@@ -35,7 +36,7 @@ static bool ReadMixBins(const XTL::X_DSMIXBINS* pMixBins,
                         cxbx::audio::MixBinVolumePair* pPairs,
                         DWORD& dwCount)
 {
-    if(IsBadReadPtr(pMixBins, sizeof(*pMixBins)))
+    if(!EmuIsReadableMemoryRange(pMixBins, sizeof(*pMixBins)))
     {
         return false;
     }
@@ -54,13 +55,7 @@ static bool ReadMixBins(const XTL::X_DSMIXBINS* pMixBins,
     }
 
     const DWORD bytes = dwCount * sizeof(XTL::X_DSMIXBINVOLUMEPAIR);
-    if(IsBadReadPtr(pMixBins->lpMixBinVolumePairs, bytes))
-    {
-        return false;
-    }
-
-    std::memcpy(pPairs, pMixBins->lpMixBinVolumePairs, bytes);
-    return true;
+    return EmuReadMemory(pMixBins->lpMixBinVolumePairs, pPairs, bytes);
 }
 
 // CDirectSoundVoiceSettings::SetMixBins, on a guest request: a null one
@@ -100,7 +95,7 @@ HRESULT ResetMixBinsForFormat(XTL::X_DSMixBinState* pState,
     if((pState->flags & (kXbVoiceCtrl3D | kXbVoiceMixin)) == 0 &&
        pWaveFormat->wFormatTag == kWaveFormatExtensible &&
        pWaveFormat->cbSize >= 22 &&
-       !IsBadReadPtr(pWaveFormat, sizeof(WAVEFORMATEX) + 22))
+       EmuIsReadableMemoryRange(pWaveFormat, sizeof(WAVEFORMATEX) + 22))
     {
         DWORD dwChannelMask = 0;
         std::memcpy(&dwChannelMask, reinterpret_cast<const BYTE*>(pWaveFormat) + 20, sizeof(dwChannelMask));

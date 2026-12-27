@@ -56,6 +56,8 @@ namespace xboxkrnl
 
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
+#include "stable_page_buffers.h"
+#include "guest_memory_range.h"
 #include "core/dsound_voice_model.h"
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
@@ -114,14 +116,14 @@ static bool CacheStaticBufferFormat(XTL::X_CDirectSoundBuffer* buffer,
                                     const WAVEFORMATEX* format)
 {
     if(buffer == NULL || format == NULL ||
-       IsBadReadPtr(format, sizeof(WAVEFORMATEX)))
+       !EmuIsReadableMemoryRange(format, sizeof(WAVEFORMATEX)))
     {
         return false;
     }
 
     const DWORD formatBytes = sizeof(WAVEFORMATEX) + format->cbSize;
     if(formatBytes > kStaticBufferWaveFormatCapacity ||
-       IsBadReadPtr(format, formatBytes))
+       !EmuIsReadableMemoryRange(format, formatBytes))
     {
         return false;
     }
@@ -327,7 +329,7 @@ void RefreshPcmRing(XTL::X_CDirectSoundBuffer* buffer, DWORD play, DWORD write)
         return;
     }
     const BYTE* data = buffer->EmuPcmBank + buffer->EmuPcmPlayStart + offset;
-    if(!IsBadReadPtr(data, chunk) && SUCCEEDED(UploadPcmRegion(host, data, chunk, offset)))
+    if(EmuIsReadableMemoryRange(data, chunk) && SUCCEEDED(UploadPcmRegion(host, data, chunk, offset)))
     {
         buffer->EmuPcmRefreshOffset = offset;
     }
@@ -634,8 +636,8 @@ HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state,
     {
         return DSERR_INVALIDCALL;
     }
-    if(format == nullptr || IsBadReadPtr(format, sizeof(*format)) ||
-       format->cbSize > 256 || IsBadReadPtr(format, sizeof(*format) + format->cbSize))
+    if(format == nullptr || !EmuIsReadableMemoryRange(format, sizeof(*format)) ||
+       format->cbSize > 256 || !EmuIsReadableMemoryRange(format, sizeof(*format) + format->cbSize))
     {
         return DSERR_INVALIDPARAM;
     }
@@ -707,15 +709,15 @@ HRESULT ConfigureStreamBuffer(XTL::X_DSoundStreamState* state,
 
 HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSoundStream** streamOut)
 {
-    if(streamOut == NULL || IsBadWritePtr(streamOut, sizeof(*streamOut)))
+    if(streamOut == NULL || !EmuIsWritableMemoryRange(streamOut, sizeof(*streamOut)))
     {
         return E_INVALIDARG;
     }
 
     *streamOut = NULL;
-    if(descriptor == NULL || IsBadReadPtr(descriptor, sizeof(*descriptor)) ||
+    if(descriptor == NULL || !EmuIsReadableMemoryRange(descriptor, sizeof(*descriptor)) ||
        descriptor->lpwfxFormat == NULL ||
-       IsBadReadPtr(descriptor->lpwfxFormat, sizeof(WAVEFORMATEX)))
+       !EmuIsReadableMemoryRange(descriptor->lpwfxFormat, sizeof(WAVEFORMATEX)))
     {
         return E_INVALIDARG;
     }
@@ -900,7 +902,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreate(
     // the device must not have it clobbered/released out from under it.
     HRESULT hRet = DS_OK;
 
-    if(ppDirectSound == NULL || IsBadWritePtr(ppDirectSound, sizeof(*ppDirectSound)))
+    if(ppDirectSound == NULL || !EmuIsWritableMemoryRange(ppDirectSound, sizeof(*ppDirectSound)))
     {
         EmuSwapFS(); // XBox FS
         return DSERR_INVALIDPARAM;
@@ -950,24 +952,24 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     DSBUFFERDESC DSBufferDesc;
     WAVEFORMATEX hostFormat = {};
 
-    if(ppBuffer == NULL || IsBadWritePtr(ppBuffer, sizeof(*ppBuffer)))
+    if(ppBuffer == NULL || !EmuIsWritableMemoryRange(ppBuffer, sizeof(*ppBuffer)))
     {
         return DSERR_INVALIDPARAM;
     }
     *ppBuffer = NULL;
-    if(pdsbd == NULL || IsBadReadPtr(pdsbd, sizeof(*pdsbd)))
+    if(pdsbd == NULL || !EmuIsReadableMemoryRange(pdsbd, sizeof(*pdsbd)))
     {
         return DSERR_INVALIDPARAM;
     }
     if(pdsbd->lpwfxFormat != NULL)
     {
-        if(IsBadReadPtr(pdsbd->lpwfxFormat, sizeof(WAVEFORMATEX)))
+        if(!EmuIsReadableMemoryRange(pdsbd->lpwfxFormat, sizeof(WAVEFORMATEX)))
         {
             return DSERR_BADFORMAT;
         }
         const DWORD formatBytes = sizeof(WAVEFORMATEX) + pdsbd->lpwfxFormat->cbSize;
         if(formatBytes > kStaticBufferWaveFormatCapacity ||
-           IsBadReadPtr(pdsbd->lpwfxFormat, formatBytes))
+           !EmuIsReadableMemoryRange(pdsbd->lpwfxFormat, formatBytes))
         {
             return DSERR_BADFORMAT;
         }
@@ -2587,7 +2589,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
             dwBufferBytes, guestFormat->nChannels);
         if(!ConfigureAdpcmHostFormat(guestFormat, hostFormat) || decodedBytes == 0 ||
            decodedBytes > MAXDWORD || pvBufferData == NULL ||
-           IsBadReadPtr(pvBufferData, dwBufferBytes))
+           !EmuIsReadableMemoryRange(pvBufferData, dwBufferBytes))
         {
             return DSERR_BADFORMAT;
         }
@@ -2612,7 +2614,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         hostDataBytes = static_cast<DWORD>(decodedBytes);
     }
 
-    if(!hostData || IsBadReadPtr(hostData, hostDataBytes))
+    if(!hostData || !EmuIsReadableMemoryRange(hostData, hostDataBytes))
     {
         return DSERR_INVALIDPARAM;
     }
@@ -2688,7 +2690,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetNotificationPositions(
        dwNotifyCount > kDsoundNotificationLimit ||
        (dwNotifyCount != 0 &&
         (paNotifies == NULL ||
-         IsBadReadPtr(paNotifies, dwNotifyCount * sizeof(*paNotifies)))))
+         !EmuIsReadableMemoryRange(paNotifies, dwNotifyCount * sizeof(*paNotifies)))))
     {
         return DSERR_INVALIDPARAM;
     }
@@ -2756,7 +2758,7 @@ static HRESULT UpdateBufferSpatial(XTL::X_CDirectSoundBuffer* object,
     auto& voice = buffer->EmuMixBins;
     if(frame != nullptr)
     {
-        if(IsBadReadPtr(frame, sizeof(voice.spatial)))
+        if(!EmuIsReadableMemoryRange(frame, sizeof(voice.spatial)))
         {
             return DSERR_INVALIDPARAM;
         }
@@ -2777,7 +2779,7 @@ static HRESULT UpdateStreamSpatial(XTL::X_CDirectSoundStream* object,
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     auto* stream = ResolveStream(object);
     if(stream == nullptr || stream->EmuState == nullptr ||
-       (frame != nullptr && IsBadReadPtr(frame, sizeof(stream->EmuMixBins.spatial))))
+       (frame != nullptr && !EmuIsReadableMemoryRange(frame, sizeof(stream->EmuMixBins.spatial))))
     {
         return DSERR_INVALIDPARAM;
     }
@@ -2854,8 +2856,8 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_Calculate3D(
     const HostAudioScope hostScope;
     cxbx::audio::Listener3D listener;
     cxbx::audio::Source3D source;
-    if(IsBadWritePtr(pListener, sizeof(listener)) ||
-       (pBuffer != nullptr && IsBadWritePtr(pBuffer, sizeof(source))))
+    if(!EmuIsWritableMemoryRange(pListener, sizeof(listener)) ||
+       (pBuffer != nullptr && !EmuIsWritableMemoryRange(pBuffer, sizeof(source))))
     {
         return;
     }
@@ -2880,8 +2882,8 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
     cxbx::audio::Listener3D listener;
     cxbx::audio::Source3D source;
     cxbx::audio::VoiceData3D result;
-    if(IsBadReadPtr(pListener, sizeof(listener)) || IsBadReadPtr(pBuffer, sizeof(source)) ||
-       IsBadWritePtr(pVoiceData, sizeof(result)))
+    if(!EmuIsReadableMemoryRange(pListener, sizeof(listener)) || !EmuIsReadableMemoryRange(pBuffer, sizeof(source)) ||
+       !EmuIsWritableMemoryRange(pVoiceData, sizeof(result)))
     {
         return;
     }
@@ -2895,7 +2897,7 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
     const auto* points = reinterpret_cast<const float*>(source.curveAddress);
     if(points != nullptr && source.curveCount != 0 && source.curveCount <= 65536 &&
        source.curveAddress % alignof(float) == 0 &&
-       !IsBadReadPtr(points, source.curveCount * sizeof(float)))
+       EmuIsReadableMemoryRange(points, source.curveCount * sizeof(float)))
     {
         curve = { points, source.curveCount };
     }
@@ -2910,7 +2912,7 @@ VOID WINAPI XTL::EmuIDirectSound3DCalculator_GetVoiceData(
     };
     Levels levels;
     if(pI3DL2Listener != nullptr && pI3DL2Buffer != nullptr &&
-       !IsBadReadPtr(pI3DL2Buffer, sizeof(levels)))
+       EmuIsReadableMemoryRange(pI3DL2Buffer, sizeof(levels)))
     {
         std::memcpy(&levels, pI3DL2Buffer, sizeof(levels));
         const LONG direct = source.mode == 2 ? 0 : levels.direct;
@@ -3031,7 +3033,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetVoiceProperties(
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
     HRESULT hRet = DS_OK;
-    if(ResolveBuffer(pThis) == NULL || IsBadWritePtr(pVoiceProperties, sizeof(*pVoiceProperties)))
+    if(ResolveBuffer(pThis) == NULL || !EmuIsWritableMemoryRange(pVoiceProperties, sizeof(*pVoiceProperties)))
     {
         hRet = DSERR_INVALIDPARAM;
     }
@@ -3050,7 +3052,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_GetVoiceProperties(
     EmuSwapFS(); // Win2k/XP FS
 
     HRESULT hRet = DS_OK;
-    if(pThis == NULL || IsBadWritePtr(pVoiceProperties, sizeof(*pVoiceProperties)))
+    if(pThis == NULL || !EmuIsWritableMemoryRange(pVoiceProperties, sizeof(*pVoiceProperties)))
     {
         hRet = DSERR_INVALIDPARAM;
     }
@@ -3202,7 +3204,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetPlayRegion(
     }
     else
     {
-        if(format->wFormatTag != WAVE_FORMAT_PCM || IsBadReadPtr(pThis->EmuPcmBank + dwPlayStart, length))
+        if(format->wFormatTag != WAVE_FORMAT_PCM || !EmuIsReadableMemoryRange(pThis->EmuPcmBank + dwPlayStart, length))
         {
             return DSERR_INVALIDPARAM;
         }
@@ -3508,7 +3510,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, c
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     DWORD envelope[10]{};
     if(!ResolveBuffer(buffer) ||
-       !ReadProcessMemory(GetCurrentProcess(), descriptor, envelope, sizeof(envelope), nullptr) ||
+       !EmuReadMemory(descriptor, envelope, sizeof(envelope)) ||
        envelope[0] > 1 || envelope[1] > 3)
     {
         return DSERR_INVALIDPARAM;
@@ -3523,7 +3525,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffe
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     DWORD filter[6]{};
     if(!ResolveBuffer(buffer) ||
-       !ReadProcessMemory(GetCurrentProcess(), descriptor, filter, sizeof(filter), nullptr) ||
+       !EmuReadMemory(descriptor, filter, sizeof(filter)) ||
        filter[0] > 3)
     {
         return DSERR_INVALIDPARAM;
@@ -4119,7 +4121,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFormat(
 #endif
 
     HRESULT hRet = DSERR_INVALIDPARAM;
-    if(pWaveFormat != NULL && !IsBadReadPtr(pWaveFormat, sizeof(WAVEFORMATEX)))
+    if(pWaveFormat != NULL && EmuIsReadableMemoryRange(pWaveFormat, sizeof(WAVEFORMATEX)))
     {
         const std::lock_guard lock(g_DSoundVoiceRoutingLock);
         XTL::X_CDirectSoundStream* stream = ResolveStream(pThis);
@@ -4259,64 +4261,25 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
     // title keeps writing through old lock pointers long after the call.
     if(pThis == NULL || pThis->EmuDirectSoundBuffer8 == NULL)
     {
-        struct EmuBufferScratch
+        static cxbx::kernel::StablePageBuffers scratch;
+        auto* pMem = scratch.Acquire(pThis, dwBytes);
+        if(ppvAudioPtr1)
         {
-            X_CDirectSoundBuffer* pThis;
-            BYTE* pMem;
-            DWORD dwSize;
-        };
-        static EmuBufferScratch s_Scratch[32] = { 0 };
-
-        BYTE* pMem = NULL;
-        int iFree = -1;
-
-        for(int i = 0; i < 32; i++)
-        {
-            if(s_Scratch[i].pThis == pThis && s_Scratch[i].dwSize >= dwBytes)
-            {
-                pMem = s_Scratch[i].pMem;
-                break;
-            }
-
-            if(iFree < 0 && s_Scratch[i].pThis == NULL)
-                iFree = i;
-        }
-
-        if(pMem == NULL)
-        {
-            // New buffer (or one that grew): allocate generously so repeat
-            // locks reuse the region; the old region (if any) is deliberately
-            // leaked because the title may still write through it. Page
-            // allocations (not the CRT heap) with a trailing PAGE_NOACCESS
-            // guard: an overrunning writer faults AT the write instead of
-            // silently corrupting the host heap.
-            DWORD dwAlloc = (dwBytes < 0x10000) ? 0x10000 : ((dwBytes + 0xFFF) & ~0xFFFu);
-            pMem = (BYTE*)VirtualAlloc(NULL, dwAlloc + 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-
-            if(pMem != NULL)
-            {
-                DWORD dwOld;
-                VirtualProtect(pMem + dwAlloc, 0x1000, PAGE_NOACCESS, &dwOld);
-            }
-
-            if(pMem != NULL && iFree >= 0)
-            {
-                s_Scratch[iFree].pThis = pThis;
-                s_Scratch[iFree].pMem = pMem;
-                s_Scratch[iFree].dwSize = dwAlloc;
-            }
-        }
-
-        if(ppvAudioPtr1 != NULL)
             *ppvAudioPtr1 = pMem;
-        if(pdwAudioBytes1 != NULL)
-            *pdwAudioBytes1 = dwBytes;
-        if(ppvAudioPtr2 != NULL)
-            *ppvAudioPtr2 = NULL;
-        if(pdwAudioBytes2 != NULL)
+        }
+        if(pdwAudioBytes1)
+        {
+            *pdwAudioBytes1 = pMem ? dwBytes : 0;
+        }
+        if(ppvAudioPtr2)
+        {
+            *ppvAudioPtr2 = nullptr;
+        }
+        if(pdwAudioBytes2)
+        {
             *pdwAudioBytes2 = 0;
-
-        return DS_OK;
+        }
+        return pMem ? DS_OK : DSERR_OUTOFMEMORY;
     }
 
     // The Xbox and PC lock semantics line up (offset/bytes -> up to two
@@ -4523,7 +4486,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_GetCaps(
 
     // Xbox DSCAPS reports hardware voice/memory headroom. The host mixes in
     // software, so report generous free resources and no memory pressure.
-    if(pDSCaps != NULL && !IsBadWritePtr(pDSCaps, 16))
+    if(pDSCaps != NULL && EmuIsWritableMemoryRange(pDSCaps, 16))
     {
         DWORD* pCaps = (DWORD*)pDSCaps;
 

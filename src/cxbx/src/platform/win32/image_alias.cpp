@@ -9,7 +9,7 @@ namespace cxbx::kernel
 // replacement at the same address. Windows still owns the converted PE,
 // including its padded sections. Query the mapping because the title can
 // already have overwritten the in-memory PE header.
-bool IsImageAlias(ULONG image, ULONG base, ULONG size)
+bool IsImageAlias(std::uint32_t image, std::uint32_t base, std::uint32_t size)
 {
     if(!ValidImageRequest(image, base, size))
         return false;
@@ -18,7 +18,7 @@ bool IsImageAlias(ULONG image, ULONG base, ULONG size)
            info.Type == MEM_IMAGE && info.AllocationBase == reinterpret_cast<void*>(image);
 }
 
-long AliasImageAllocation(ULONG image, ULONG base, ULONG size, DWORD type, DWORD protect)
+std::int32_t AliasImageAllocation(std::uint32_t image, std::uint32_t base, std::uint32_t size, std::uint32_t type, std::uint32_t protect)
 {
     constexpr long conflict = static_cast<long>(0xC0000018u);
     MEMORY_BASIC_INFORMATION first{};

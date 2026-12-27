@@ -1,5 +1,6 @@
 #define POINTER_64 __ptr64
 #include "framebuffer_dump.h"
+#include "guest_memory_range.h"
 #include "core/detached_thread.h"
 #include "../runtime/runtime_options.h"
 
@@ -43,7 +44,7 @@ void Dump(void*)
             address = reinterpret_cast<ULONG_PTR>(surface);
             index = nextDump++;
             // Guest page protection can change independently of allocation lifetime.
-            copied = ReadProcessMemory(GetCurrentProcess(), surface, pixels.get(), FramebufferBytes, nullptr) != FALSE;
+            copied = EmuReadMemory(surface, pixels.get(), FramebufferBytes);
         }
         if(copied)
         {

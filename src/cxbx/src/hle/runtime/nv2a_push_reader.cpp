@@ -2,6 +2,7 @@
 #include "nv2a_push_reader.h"
 #include "physical_map.h"
 #include "hw/nv2a_pfifo.h"
+#include "host_pages.h"
 #include <cstring>
 
 namespace cxbx::nv2a
@@ -31,14 +32,9 @@ bool PushReader::Read(bool host, ULONG dmaBase, ULONG get, ULONG limit,
     {
         if(!Contains(address))
         {
-            MEMORY_BASIC_INFORMATION info{};
-            size = 0;
-            if(VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) == sizeof(info) &&
-               info.State == MEM_COMMIT && (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0)
-            {
-                base = reinterpret_cast<ULONG>(info.BaseAddress);
-                size = info.RegionSize;
-            }
+            const auto region = kernel::host::QueryRegion(address);
+            base = region.base;
+            size = region.readable ? region.size : 0;
         }
         if(Contains(address))
         {

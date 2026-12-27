@@ -50,6 +50,8 @@ class PageReservation
 
     [[nodiscard]] bool Reserve(std::size_t bytes, void* exact = nullptr,
                                ReservationSource source = ReservationSource::Runtime);
+    // Round a standalone byte count to pages and commit the entire mapping.
+    [[nodiscard]] bool Allocate(std::size_t bytes, std::uint32_t protection);
     [[nodiscard]] bool Release();
     [[nodiscard]] bool Commit(std::size_t offset, std::size_t bytes, std::uint32_t protection);
     [[nodiscard]] bool Decommit(std::size_t offset, std::size_t bytes);

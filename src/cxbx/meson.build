@@ -62,6 +62,8 @@ page_backend = portable_host_only ? 'linux' : 'win32'
 cxbx_virtual_memory = static_library(
   'cxbx_virtual_memory',
   'src/hle/kernel/page_reservation.cpp',
+  'src/hle/kernel/guest_memory_range.cpp',
+  'src/hle/kernel/image_section.cpp',
   'src/hle/kernel/system_memory.cpp',
   'src/platform/' + page_backend + '/host_pages.cpp',
   dependencies : thread_dep,
@@ -316,15 +318,6 @@ cxbx_native_device_dep = declare_dependency(
   include_directories : [cxbx_dxsdk_inc, include_directories('src/hle/d3d8')],
 )
 
-cxbx_guest_memory_range = static_library(
-  'cxbx_guest_memory_range',
-  'src/hle/kernel/guest_memory_range.cpp',
-)
-cxbx_guest_memory_range_dep = declare_dependency(
-  link_with : cxbx_guest_memory_range,
-  include_directories : kernel_inc,
-)
-
 if build_host_asan
   subdir_done()
 endif
@@ -341,7 +334,7 @@ cxbx_dsound_null_host = static_library(
     cxbx_dxsdk_inc,
     cxbx_win32_inc,
   ],
-  dependencies : cxbx_audio_buffers_dep,
+  dependencies : [cxbx_audio_buffers_dep, cxbx_virtual_memory_dep],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
     '-DXBOXKRNL_NO_EXTERN_C',
@@ -351,7 +344,7 @@ cxbx_dsound_null_host = static_library(
 
 cxbx_dsound_null_host_dep = declare_dependency(
   link_with : cxbx_dsound_null_host,
-  dependencies : cxbx_audio_buffers_dep.partial_dependency(links : true),
+  dependencies : [cxbx_audio_buffers_dep.partial_dependency(links : true), cxbx_virtual_memory_dep.partial_dependency(links : true)],
   link_args : '-ldxguid',
 )
 
@@ -519,6 +512,7 @@ cxbx_hle_audio = static_library(
     cxbx_win32_inc,
   ],
   dependencies : [
+    cxbx_virtual_memory_dep,
     cxbx_pcm_dep,
     cxbx_trace_dep,
     cxbx_xbox_adpcm_dep,
@@ -536,6 +530,7 @@ cxbx_hle_audio = static_library(
 cxbx_hle_audio_dep = declare_dependency(
   link_whole : [cxbx_hle_audio, cxbx_apu_output],
   dependencies : [
+    cxbx_virtual_memory_dep.partial_dependency(links : true),
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_pcm_dep.partial_dependency(links : true),
     cxbx_trace_dep.partial_dependency(links : true),
@@ -574,7 +569,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/object_wait.cpp',
   'src/hle/kernel/thread_suspend.cpp',
   'src/hle/kernel/thread_state.cpp',
-  'src/hle/kernel/image_alias.cpp',
+  'src/platform/win32/image_alias.cpp',
   include_directories : [
     cxbx_win32_inc,
     cxbx_krnl_inc,
@@ -582,7 +577,7 @@ cxbx_hle_kernel = static_library(
   ],
   dependencies : [
     cxbx_trace_dep, cxbx_pci_dep, cxbx_console_settings_dep, cxbx_disc_dep,
-    cxbx_thread_registry_dep, cxbx_guest_memory_range_dep, cxbx_virtual_memory_dep,
+    cxbx_thread_registry_dep, cxbx_virtual_memory_dep,
   ],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -795,7 +790,7 @@ cxbx_hle_d3d8 = static_library(
   'src/hle/d3d8/vertical_blank.cpp',
   'src/hle/d3d8/d3d8_conversion.cpp',
   'src/hle/d3d8/host_backend.cpp',
-  dependencies : cxbx_native_device_dep,
+  dependencies : [cxbx_native_device_dep, cxbx_virtual_memory_dep],
   include_directories : cxbx_d3d8_public_inc + [cxbx_vsh_private_inc, openxdk_inc],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -809,6 +804,7 @@ subdir('src/hle/d3d8/vulkan')
 cxbx_hle_d3d8_dep = declare_dependency(
   link_whole : cxbx_hle_d3d8,
   dependencies : [
+    cxbx_virtual_memory_dep.partial_dependency(links : true),
     cxbx_native_device_dep.partial_dependency(links : true),
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_input_dep.partial_dependency(link_args : true, links : true),
@@ -839,6 +835,7 @@ cxbx_hle_runtime = static_library(
   'src/platform/win32/usb_memory.cpp',
   include_directories : openxdk_inc,
   dependencies : [
+    cxbx_virtual_memory_dep,
     cxbx_console_settings_dep,
     cxbx_core_dep,
     cxbx_host_input_dep,
@@ -859,6 +856,7 @@ cxbx_hle_runtime = static_library(
 cxbx_hle_runtime_dep = declare_dependency(
   link_whole : [cxbx_hle_runtime, cxbx_runtime_options],
   dependencies : [
+    cxbx_virtual_memory_dep.partial_dependency(links : true),
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_d3d8_dep.partial_dependency(link_args : true, links : true),
     cxbx_hle_dispatch_dep.partial_dependency(links : true),
