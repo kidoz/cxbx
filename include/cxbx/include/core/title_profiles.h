@@ -23,6 +23,7 @@ struct Profile
     bool lockableArgbTargets = false;
     std::uint8_t inlineIrqlReads = 0;
     bool nativeDsound = false;
+    bool apuVoices = false;
     constexpr bool operator==(const Profile&) const = default;
 };
 
@@ -69,6 +70,7 @@ struct Profile
         .lockableArgbTargets = truckers,
         .inlineIrqlReads = static_cast<std::uint8_t>(soulCalibur ? 5 : shadow ? 7 : 0),
         .nativeDsound = id == 0x4541005Au,
+        .apuVoices = soulCalibur || id == 0x5345000Au, // Jet Set Radio Future
     };
 }
 

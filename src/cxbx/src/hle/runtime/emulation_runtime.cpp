@@ -504,9 +504,9 @@ static void EmuApuAdvanceSelectedVoice()
     const ULONG Channels = (Format & 0x08000000u) != 0 ? 2 : 1;
     const double SamplesPerSecond = 48000.0 * pow(2.0, Pitch / 4096.0);
     // VP CBO and EBO are sample indices, including for stereo PCM.
-    const unsigned __int64 UnitsPerSecond = cxbx::runtime::Current().profile.soulCalibur
-        ? static_cast<unsigned __int64>(SamplesPerSecond)
-        : static_cast<unsigned __int64>(SamplesPerSecond * BytesPerSample * Channels);
+    const unsigned __int64 UnitsPerSecond = cxbx::runtime::Current().profile.apuVoices
+                                                ? static_cast<unsigned __int64>(SamplesPerSecond)
+                                                : static_cast<unsigned __int64>(SamplesPerSecond * BytesPerSample * Channels);
     const unsigned __int64 Numerator =
         UnitsPerSecond * ElapsedMs + g_EmuVoiceRemainder[Voice];
     ULONG Advance = (ULONG)(Numerator / 1000);
@@ -533,7 +533,7 @@ static void EmuApuAdvanceSelectedVoice()
     }
     const auto Step = cxbx::audio::AdvanceVoice(Format, Current, LoopStart, End, Advance);
     OffsetAndLevel = (OffsetAndLevel & 0xFF000000) | Step.offset;
-    if(Step.ended && cxbx::runtime::Current().profile.soulCalibur)
+    if(Step.ended && cxbx::runtime::Current().profile.apuVoices)
     {
         *(ULONG*)(State + 0x54) &= ~cxbx::audio::VoiceActive;
         g_EmuApuVoiceOffPending[Voice >> 5u].fetch_or(1u << (Voice & 31u));
@@ -626,7 +626,7 @@ static void EmuApuWriteFence(ULONG Value)
 void EmuApuWriteRegister32(ULONG Address, ULONG Value)
 {
     ULONG Offset = EmuApuOffset(Address);
-    if(Offset == EmuApuFeMemData && cxbx::runtime::Current().profile.soulCalibur)
+    if(Offset == EmuApuFeMemData && cxbx::runtime::Current().profile.apuVoices)
     {
         EmuApuWriteFence(Value);
     }
@@ -645,7 +645,7 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
         if(State != NULL)
         {
             const ULONG Voice = Value & 0xFFFFu;
-            if(cxbx::runtime::Current().profile.soulCalibur)
+            if(cxbx::runtime::Current().profile.apuVoices)
             {
                 EmuApuConsumeOffPendingVoice(Voice);
                 g_EmuVoiceLastTick[Voice] = cxbx::Milliseconds32();
@@ -12144,10 +12144,12 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     // guest entry can perturb their startup ordering.
     EmuAciStartDmaThread();
     char mute[2]{};
-    g_EmuApuOutput = soulCalibur &&
+    g_EmuApuOutput = cxbx::runtime::Current().profile.apuVoices &&
                      !(cxbx::platform::ReadEnvironment("CXBX_APU_MUTE", mute) == 1 && mute[0] == '1');
     if(g_EmuApuOutput)
+    {
         cxbx::audio::StartApuOutput();
+    }
     EmuApuStartVoiceThread(soulCalibur || EmuIsNestopiaX13(pXbeHeader));
     EmuStartTimerDpcThread();
 

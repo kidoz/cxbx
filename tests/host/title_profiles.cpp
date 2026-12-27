@@ -59,6 +59,10 @@ int main()
     static_assert(burnout.sharedRam && burnout.contiguousAlias && burnout.nativeVblank && burnout.nativeGpu);
     static_assert(whiteOut.sharedRam && !whiteOut.nativeVblank && whiteOut.whiteOut);
     static_assert(soul.sharedRam && soul.contiguousAlias && soul.bakedViewport && soul.soulCalibur);
+    static_assert(soul.apuVoices);
+    constexpr auto jsrf = cxbx::titles::Resolve(0x5345000Au, true);
+    static_assert(jsrf.apuVoices && !jsrf.nativeD3D);
+    static_assert(!cxbx::titles::Resolve(0x5345000Au, false).apuVoices);
     static_assert(Resolve(0x4E4D0003u, false) == Profile{});
     static_assert(underground.nativeD3D && underground.nativeGpu && !underground.contiguousAlias);
     static_assert(Resolve(0x4541005Au, true).nativeDsound);

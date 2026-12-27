@@ -435,7 +435,7 @@ static void EmuApuVoiceThread()
 
 extern "C" void EmuApuStartVoiceThread(bool EnableByDefault)
 {
-    if(cxbx::runtime::Current().profile.soulCalibur)
+    if(cxbx::runtime::Current().profile.apuVoices)
     {
         return;
     }
@@ -595,7 +595,7 @@ extern "C" VOID NTAPI EmuKeInitializeInterrupt(PVOID InterruptObject, PVOID Serv
 // Running the ISR on a separate host thread can race these updates.
 void EmuServiceApuIdleTraps()
 {
-    if(!cxbx::runtime::Current().profile.soulCalibur)
+    if(!cxbx::runtime::Current().profile.apuVoices)
     {
         return;
     }
