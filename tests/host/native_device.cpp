@@ -1864,6 +1864,33 @@ static void TestResourcePublication()
     delete guest;
 }
 
+static void TestNativeBuffers()
+{
+    cxbx::d3d8::NativeBuffers buffers;
+    int hosts[512]{};
+    int guest = 0;
+    const BYTE data[4]{ 1, 2, 3, 4 };
+    buffers.Adopt(&hosts[0], &guest, data, sizeof(data));
+    auto* first = buffers.Find(&hosts[0]);
+    BYTE* lock = first->Lock(1, 0);
+    lock[0] = 42;
+    for(unsigned i = 1; i < std::size(hosts); ++i)
+    {
+        buffers.Adopt(&hosts[i], &hosts[i], data, sizeof(data));
+    }
+    auto* live = buffers.Find(&hosts[0]);
+    Check(live && live->Lock(1, 1) == lock && lock[0] == 42,
+          "guest writes and lock addresses survive more than 256 live buffers");
+    Check(live && !live->Lock(3, 2) && !live->Lock(1, UINT_MAX) && !live->Lock(5, 0),
+          "lock ranges exclude padding and cannot wrap");
+    buffers.Adopt(&hosts[0], &hosts[0], data, sizeof(data));
+    buffers.Forget(&hosts[0], &guest);
+    auto* replacement = buffers.Find(&hosts[0]);
+    Check(replacement && replacement->bytes[1] == 2, "late release preserves a reused host address");
+    buffers.Forget(&hosts[0], &hosts[0]);
+    Check(!buffers.Find(&hosts[0]), "released native buffer drops its backing store");
+}
+
 static void TestGuestBindings()
 {
     int key = 0;
@@ -1940,6 +1967,7 @@ static void TestConcurrentOwnership(Device* device)
 
 int main()
 {
+    TestNativeBuffers();
     TestGuestBindings();
     TestResourcePublication();
     Device* device = NewDevice();

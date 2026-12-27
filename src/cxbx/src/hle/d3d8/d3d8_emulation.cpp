@@ -7012,165 +7012,22 @@ static void EmuRefreshTextureContainerFromLock(
     }
 }
 
-// P8 part 2 slice B: the native byte container for vertex/index buffers,
-// the exact analogue of the texture container. Under the Vulkan backend the
-// CPU-fallback draw paths read the container instead of host Lock(READONLY),
-// and title vertex-buffer locks write it in place. Keyed by the host buffer
-// pointer (vertex and index buffers share the registry); slice C re-keys on
-// the guest resource.
-//
-// The registry is a fixed slot array under EmuSurfaceContainerMutex, NOT a
-// vector: the surface registry converted away from a reallocating vector
-// after multi-threaded churn corrupted the heap, and the buffer paths run on
-// the same guest threads. Containers carry the surface container's slop
-// tail: title writers overrun a locked buffer's nominal size the same way
-// they overrun locked surfaces, and an exactly-sized container turned that
-// into host heap corruption.
-#define EMU_BUFFER_CONTAINER_SLOTS 256
+static cxbx::d3d8::NativeBuffers nativeBuffers;
 
-struct EmuNativeBuffer
+static void EmuNativeBufferAdopt(void* host, void* guest, const BYTE* data, UINT size)
 {
-    void* pHostBuffer = nullptr;
-    // Slice C: the GUEST wrapper pointer when known -- releases resolve by
-    // it, so a recycled host buffer pointer can never alias a live
-    // container.
-    void* pGuestResource = nullptr;
-    std::vector<BYTE> Bytes; // Size payload bytes plus the slop tail
-    UINT Size = 0;
-    bool Used = false;
-    // Monotonic adoption order: the registry-full eviction retires the
-    // oldest (eviction is harmless -- the next lock re-births the buffer).
-    unsigned long ClaimSeq = 0;
-};
-static EmuNativeBuffer g_EmuNativeBuffers[EMU_BUFFER_CONTAINER_SLOTS] = {};
-static unsigned long g_EmuNativeBufferSeq = 0;
-
-// Caller holds EmuSurfaceContainerMutex(). The returned pointer (and its
-// Bytes buffer) stays stable while the mutex is held; hand the guest memory
-// only inside that window.
-static EmuNativeBuffer* EmuNativeBufferFindLocked(void* pHostBuffer)
-{
-    for(auto& slot : g_EmuNativeBuffers)
-    {
-        if(slot.Used && slot.pHostBuffer == pHostBuffer)
-        {
-            return &slot;
-        }
-    }
-    return nullptr;
-}
-
-// Adopts an already-locked host buffer image as the container birth content
-// (the consumer lock paths and the Register fill sites). Self-locking: no
-// caller may hold EmuSurfaceContainerMutex().
-static void EmuNativeBufferAdopt(void* pHostBuffer, const void* pData,
-                                 UINT size)
-{
-    if(pData == nullptr || size == 0)
+    if(data == nullptr || size == 0)
     {
         return;
     }
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    if(EmuNativeBuffer* existing = EmuNativeBufferFindLocked(pHostBuffer))
-    {
-        existing->Bytes.assign(static_cast<const BYTE*>(pData),
-                               static_cast<const BYTE*>(pData) + size);
-        existing->Size = size;
-        existing->Bytes.resize(
-            static_cast<std::size_t>(size) + EMU_SURFACE_CONTAINER_SLOP,
-            EMU_SURFACE_CONTAINER_SLOP_FILL);
-        return;
-    }
-    EmuNativeBuffer* pSlot = nullptr;
-    for(auto& slot : g_EmuNativeBuffers)
-    {
-        if(!slot.Used)
-        {
-            pSlot = &slot;
-            break;
-        }
-    }
-    if(pSlot == nullptr)
-    {
-        // Registry full: retire the oldest container. The retired buffer's
-        // next lock re-births it, so eviction only costs a host pull.
-        pSlot = &g_EmuNativeBuffers[0];
-        for(auto& slot : g_EmuNativeBuffers)
-        {
-            if(slot.ClaimSeq < pSlot->ClaimSeq)
-            {
-                pSlot = &slot;
-            }
-        }
-    }
-    pSlot->Used = true;
-    pSlot->pHostBuffer = pHostBuffer;
-    pSlot->pGuestResource = nullptr;
-    pSlot->Size = size;
-    pSlot->ClaimSeq = ++g_EmuNativeBufferSeq;
-    pSlot->Bytes.assign(static_cast<const BYTE*>(pData),
-                        static_cast<const BYTE*>(pData) + size);
-    pSlot->Bytes.resize(
-        static_cast<std::size_t>(size) + EMU_SURFACE_CONTAINER_SLOP,
-        EMU_SURFACE_CONTAINER_SLOP_FILL);
+    nativeBuffers.Adopt(host, guest, data, size);
 }
 
-// Drops a container when the host buffer dies, so a recycled pointer never
-// resolves to stale bytes. Self-locking.
-static void EmuNativeBufferForget(void* pHostBuffer)
+static void EmuNativeBufferForget(void* host, void* guest)
 {
-    if(pHostBuffer == nullptr)
-    {
-        return;
-    }
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    if(EmuNativeBuffer* existing = EmuNativeBufferFindLocked(pHostBuffer))
-    {
-        existing->Used = false;
-        existing->pHostBuffer = nullptr;
-        existing->pGuestResource = nullptr;
-        existing->Size = 0;
-        existing->Bytes.clear();
-        existing->Bytes.shrink_to_fit();
-    }
-}
-
-// Slice C: attaches the GUEST wrapper identity to a buffer container so
-// releases resolve by it (a recycled host pointer can never alias).
-static void EmuNativeBufferAttachGuest(void* pHostBuffer,
-                                       void* pGuestResource)
-{
-    if(pHostBuffer == nullptr || pGuestResource == nullptr)
-    {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    if(EmuNativeBuffer* existing = EmuNativeBufferFindLocked(pHostBuffer))
-    {
-        existing->pGuestResource = pGuestResource;
-    }
-}
-
-static void EmuNativeBufferForgetGuest(void* pGuestResource)
-{
-    if(pGuestResource == nullptr)
-    {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    for(auto& slot : g_EmuNativeBuffers)
-    {
-        if(slot.Used && slot.pGuestResource == pGuestResource)
-        {
-            slot.Used = false;
-            slot.pHostBuffer = nullptr;
-            slot.pGuestResource = nullptr;
-            slot.Size = 0;
-            slot.Bytes.clear();
-            slot.Bytes.shrink_to_fit();
-            return;
-        }
-    }
+    nativeBuffers.Forget(host, guest);
 }
 
 // Serves a guest vertex-buffer lock from the container: base +
@@ -7181,14 +7038,13 @@ static bool EmuServeNativeBufferLock(void* pHostBuffer, UINT OffsetToLock,
                                      UINT SizeToLock, BYTE** ppbData)
 {
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    EmuNativeBuffer* native = EmuNativeBufferFindLocked(pHostBuffer);
-    if(native == nullptr || OffsetToLock > native->Size ||
-       (SizeToLock != 0 && OffsetToLock + SizeToLock > native->Size))
+    auto* native = nativeBuffers.Find(pHostBuffer);
+    if(native == nullptr)
     {
         return false;
     }
-    *ppbData = native->Bytes.data() + OffsetToLock;
-    return true;
+    *ppbData = native->Lock(OffsetToLock, SizeToLock);
+    return *ppbData != nullptr;
 }
 
 // Serves a CPU-fallback read (VSH draw paths) with the whole container view.
@@ -7196,10 +7052,10 @@ static bool EmuServeNativeBufferLock(void* pHostBuffer, UINT OffsetToLock,
 static UINT EmuServeNativeBufferBytes(void* pHostBuffer, BYTE** ppData)
 {
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    if(EmuNativeBuffer* native = EmuNativeBufferFindLocked(pHostBuffer))
+    if(auto* native = nativeBuffers.Find(pHostBuffer))
     {
-        *ppData = native->Bytes.data();
-        return native->Size;
+        *ppData = native->bytes.data();
+        return native->size;
     }
     return 0;
 }
@@ -10890,10 +10746,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     // Index-buffer locks can still consume the native mirror.
                     if(cxbx::d3d8::HostBackendRenders())
                     {
-                        EmuNativeBufferAdopt(pResource->EmuIndexBuffer8,
-                                             pData, dwSize);
-                        EmuNativeBufferAttachGuest(pResource->EmuIndexBuffer8,
-                                                   pResource);
+                        EmuNativeBufferAdopt(pResource->EmuIndexBuffer8, pResource, pData, dwSize);
                     }
 
                     pResource->EmuIndexBuffer8->Unlock();
@@ -11901,18 +11754,13 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
             if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_VERTEXBUFFER)
             {
                 registeredVertices.Forget(static_cast<X_D3DVertexBuffer*>(pThis));
-                // Resource-lifetime parity for the buffer container: drop it
-                // by the GUEST wrapper identity (slice C) and by the host
-                // pointer, so neither can be recycled into an alias.
-                EmuNativeBufferForgetGuest(pThis);
-                EmuNativeBufferForget(pResource8);
+                EmuNativeBufferForget(pResource8, pThis);
             }
             else if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_INDEXBUFFER)
             {
                 EmuDiscardCreatedIndexBuffer(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
                 registeredIndices.Forget(static_cast<XTL::X_D3DIndexBuffer*>(pThis));
-                EmuNativeBufferForgetGuest(pThis);
-                EmuNativeBufferForget(pResource8);
+                EmuNativeBufferForget(pResource8, pThis);
             }
             EmuDiscardSwizzledTexture(
                 reinterpret_cast<IDirect3DBaseTexture8*>(pResource8));
@@ -14597,7 +14445,7 @@ VOID WINAPI XTL::EmuIDirect3DVertexBuffer8_Lock(
                     if(SUCCEEDED(pVertexBuffer8->Lock(0, 0, &birth,
                                                       D3DLOCK_READONLY)))
                     {
-                        EmuNativeBufferAdopt(pVertexBuffer8, birth,
+                        EmuNativeBufferAdopt(pVertexBuffer8, ppVertexBuffer, birth,
                                              description.Size);
                         pVertexBuffer8->Unlock();
                     }
