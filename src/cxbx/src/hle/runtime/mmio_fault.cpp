@@ -8,6 +8,7 @@
 #include "win32/native_call.h"
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 
 extern "C" bool EmuNv2aPerfEnabledC();
 static std::atomic<ULONG> g_EmuPerfFaults{};
@@ -454,27 +455,52 @@ bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
             return EmulateRegisterMemoryFlags(&fault.registers, Instruction, FaultAddress, MemorySpace::Mmio);
         }
 
-        if(AccessType == 0 && Instruction[0] == 0x83 && (Instruction[1] & 0x38u) == 0x38)
+        // Group 1 immediate operations used by DSOUND and NVNET. The short
+        // form sign-extends its immediate even for a 32-bit MMIO register.
+        if(Instruction[0] == 0x81 || Instruction[0] == 0x83)
         {
-            std::uint32_t Address = 0;
-            std::uint32_t OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
+            const unsigned operation = (Instruction[1] >> 3) & 7;
+            const bool compare = AccessType == 0 && operation == 7;
+            const bool logical = AccessType == 1 && (operation == 1 || operation == 4);
+            std::uint32_t address = 0;
+            std::uint32_t length = 0;
+            if((compare || logical) &&
+               EmuDecodeModRmAddress(&fault.registers, Instruction, &address, &length) &&
+               address == FaultAddress)
             {
-                ULONG Left = EmuReadMmio(FaultAddress, 4);
-                ULONG Right = (ULONG)(LONG)(CHAR)Instruction[OperandLength];
-                const ULONG CompareEip = fault.registers.Eip;
-                EmuSetSubtractFlags(&fault.registers, Left, Right, Left - Right, 0x80000000);
-                fault.registers.Eip += OperandLength + 1;
-
-                if(!cxbx::trace::CompactMmioCompare(CompareEip, FaultAddress, Left, Right))
+                ULONG immediate;
+                if(Instruction[0] == 0x83)
                 {
-                    printf("Emu (0x%X): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
-                           cxbx::trace::HostThreadId(), FaultAddress, Right);
-                    fflush(stdout);
+                    immediate = static_cast<ULONG>(static_cast<std::int8_t>(Instruction[length++]));
                 }
-
+                else
+                {
+                    std::memcpy(&immediate, Instruction + length, sizeof(immediate));
+                    length += sizeof(immediate);
+                }
+                const ULONG value = EmuReadMmio(address, 4);
+                if(compare)
+                {
+                    EmuSetSubtractFlags(&fault.registers, value, immediate, value - immediate, 0x80000000);
+                    if(!cxbx::trace::CompactMmioCompare(fault.registers.Eip, address, value, immediate))
+                    {
+                        printf("Emu (0x%X): Emulated MMIO compare 0x%.08lX with 0x%.08lX.\n",
+                               cxbx::trace::HostThreadId(), FaultAddress, immediate);
+                        fflush(stdout);
+                    }
+                }
+                else
+                {
+                    const ULONG result = operation == 1 ? value | immediate : value & immediate;
+                    EmuWriteMmio(address, 4, result);
+                    EmuSetTestFlags(&fault.registers, result, 0x80000000);
+                    if(EmuMmioTraceEnabled())
+                    {
+                        printf("Emu (0x%X): Emulated MMIO %s 0x%.08lX with 0x%.08lX.\n",
+                               cxbx::trace::HostThreadId(), operation == 1 ? "or" : "and", FaultAddress, immediate);
+                    }
+                }
+                fault.registers.Eip += length;
                 return true;
             }
         }
@@ -664,55 +690,6 @@ bool EmuTryEmulateMmioAccess(cxbx::X86Fault& fault)
                            cxbx::trace::HostThreadId(), FaultAddress, Value);
                     fflush(stdout);
                 }
-
-                return true;
-            }
-        }
-
-        // 0x81 /1 = or r/m32, imm32. Network initialization uses this form
-        // for read-modify-write updates to fixed NVNET registers.
-        if(AccessType == 1 && Instruction[0] == 0x81 &&
-           (Instruction[1] & 0x38u) == 0x08)
-        {
-            std::uint32_t Address = 0;
-            std::uint32_t OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Immediate = *(ULONG*)&Instruction[OperandLength];
-                ULONG Value = EmuReadMmio(FaultAddress, 4) | Immediate;
-                EmuWriteMmio(FaultAddress, 4, Value);
-                EmuSetTestFlags(&fault.registers, Value, 0x80000000);
-                fault.registers.Eip += OperandLength + 4;
-
-                printf("Emu (0x%X): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
-                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
-                fflush(stdout);
-
-                return true;
-            }
-        }
-
-        // 0x83 /1 = or r/m32, sign-extended imm8.
-        if(AccessType == 1 && Instruction[0] == 0x83 &&
-           (Instruction[1] & 0x38u) == 0x08)
-        {
-            std::uint32_t Address = 0;
-            std::uint32_t OperandLength = 0;
-
-            if(EmuDecodeModRmAddress(&fault.registers, Instruction, &Address, &OperandLength) &&
-               Address == FaultAddress)
-            {
-                ULONG Immediate = (ULONG)(LONG)(CHAR)Instruction[OperandLength];
-                ULONG Value = EmuReadMmio(FaultAddress, 4) | Immediate;
-                EmuWriteMmio(FaultAddress, 4, Value);
-                EmuSetTestFlags(&fault.registers, Value, 0x80000000);
-                fault.registers.Eip += OperandLength + 1;
-
-                printf("Emu (0x%X): Emulated MMIO or 0x%.08lX with 0x%.08lX.\n",
-                       cxbx::trace::HostThreadId(), FaultAddress, Immediate);
-                fflush(stdout);
 
                 return true;
             }
