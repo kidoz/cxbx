@@ -7,6 +7,34 @@
 
 namespace cxbx::kernel
 {
+// Iterate every start address where a pattern fits in readable memory.
+// The loader keeps mappings stable during each scan. Never reuse the scan
+// across image changes or guest execution.
+class ReadableImageScan
+{
+  public:
+    ReadableImageScan(std::uintptr_t base, std::uintptr_t end, std::size_t width)
+        : resume_(base), end_(end), width_(width) {}
+
+    [[nodiscard]] std::uintptr_t Next()
+    {
+        if(cursor_ == stop_ && !NextRun())
+        {
+            return 0;
+        }
+        return cursor_++;
+    }
+
+  private:
+    bool NextRun();
+
+    std::uintptr_t cursor_{};
+    std::uintptr_t stop_{};
+    std::uintptr_t resume_;
+    std::uintptr_t end_;
+    std::size_t width_;
+};
+
 // Native callers own the image mapping and serialize changes. Bound each
 // operation to the loader's immutable image extent, even on hosts that
 // merge adjacent mappings. The snapshot must be separate from the image.

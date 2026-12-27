@@ -61,6 +61,37 @@ bool TestSectionReferences()
     return !ChangeSectionReference(count, true, apply) && count == UINT32_MAX && updates == 2;
 }
 
+bool TestImageScan()
+{
+    using namespace cxbx::kernel;
+    constexpr auto size = page::Size;
+    PageReservation pages;
+    std::uint32_t previous{};
+    if(!pages.Allocate(4 * size, page::ReadWrite) ||
+       !pages.Protect(size, size, page::ReadOnly, previous) ||
+       !pages.Protect(2 * size, size, page::NoAccess, previous))
+    {
+        return false;
+    }
+    const auto base = reinterpret_cast<std::uintptr_t>(pages.Base());
+    const auto end = base + 3 * size + 8;
+    // Cross the read-write/read-only boundary. Exclude every window touching
+    // the hole and include both the first and last legal starts after it.
+    ReadableImageScan scan(base + size - 3, end, 7);
+    for(auto address = base + size - 3; address <= base + 2 * size - 7; ++address)
+    {
+        if(scan.Next() != address)
+        {
+            return false;
+        }
+    }
+    ReadableImageScan shortRun(base + 2 * size - 2, end, 8);
+    return scan.Next() == end - 8 && scan.Next() == end - 7 && !scan.Next() && !scan.Next() &&
+           shortRun.Next() == end - 8 && !shortRun.Next() &&
+           !ReadableImageScan(base, end, 0).Next() && !ReadableImageScan(end, base, 1).Next() &&
+           !ReadableImageScan(base, end, end - base + 1).Next();
+}
+
 bool TestImageSections()
 {
     using namespace cxbx::kernel;
@@ -300,6 +331,10 @@ int main()
        IsMappedRange(last - 4, 1, MemoryAccess::Read, wrapped))
     {
         return 3;
+    }
+    if(!TestImageScan())
+    {
+        return 10;
     }
     if(!TestSectionReferences() || !TestImageSections())
     {

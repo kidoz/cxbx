@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "image_section.h"
+#include "guest_memory_range.h"
 #include "host_pages.h"
 
 #include <algorithm>
@@ -19,6 +20,27 @@ std::size_t ImageSpan(const NativeImage& image, std::uintptr_t address, std::siz
     return std::min(bytes, region.Remaining(address));
 }
 } // namespace
+
+bool ReadableImageScan::NextRun()
+{
+    while(resume_ && resume_ < end_ && width_ && width_ <= end_ - resume_)
+    {
+        const auto start = resume_;
+        // Include matches straddling adjacent regions with different protections.
+        const auto bytes = EmuReadablePrefix(reinterpret_cast<const void*>(start), end_ - start);
+        const auto gap = start + bytes;
+        // A short prefix ends at an inaccessible page. Resume at the next
+        // page boundary, even if the previous candidate was unaligned.
+        resume_ = gap + std::min(end_ - gap, page::Size - gap % page::Size);
+        if(bytes >= width_)
+        {
+            cursor_ = start;
+            stop_ = gap - width_ + 1;
+            return true;
+        }
+    }
+    return false;
+}
 
 bool NativeImage::Contains(const void* address, std::size_t bytes) const
 {

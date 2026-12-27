@@ -51,6 +51,7 @@ namespace xboxkrnl
 #include "../d3d8/host_backend.h"
 #include "fs_emulation.h"
 #include "guest_memory_range.h"
+#include "image_section.h"
 #include "host_pages.h"
 #include "fs_content_swap_policy.h"
 #include "win32/exception_dispatch.h"
@@ -14632,14 +14633,9 @@ static uint32 EmuFindUniquePattern(Xbe::Header* pXbeHeader, const uint08* Bytes,
     uint32 End = Base + pXbeHeader->dwSizeofImage;
     uint32 Found = 0;
 
-    for(uint32 Address = Base; Address + Count <= End; Address++)
+    cxbx::kernel::ReadableImageScan scan(Base, End, Count);
+    while(const uint32 Address = scan.Next())
     {
-        if(!EmuIsReadableMemoryRange((void*)Address, Count))
-        {
-            Address += 0xFFF; // skip toward the next page
-            continue;
-        }
-
         if(memcmp((void*)Address, Bytes, Count) == 0)
         {
             if(Found != 0)
@@ -14677,14 +14673,9 @@ static void EmuInstallDsoundApuAccountingPatch(Xbe::Header* pXbeHeader)
 
     uint32 Base = pXbeHeader->dwBaseAddr;
     uint32 End = Base + pXbeHeader->dwSizeofImage;
-    for(uint32 Address = Base; Address + 10 <= End && Patched < 4; Address++)
+    cxbx::kernel::ReadableImageScan scan(Base, End, 10);
+    while(const uint32 Address = scan.Next())
     {
-        if(!EmuIsReadableMemoryRange((void*)Address, 10))
-        {
-            Address += 0xFFF; // skip toward the next page
-            continue;
-        }
-
         const uint08* p = (const uint08*)Address;
         if(p[0] != Head ||
            p[5] != 0x8B || (p[6] != 0x4B && p[6] != 0x4E) || p[7] != 0x08 ||
@@ -14704,7 +14695,10 @@ static void EmuInstallDsoundApuAccountingPatch(Xbe::Header* pXbeHeader)
         EmuWriteBytes(Address, Patch, sizeof(Patch));
         printf("Emu (0x%X): DSOUND APU accounting (0x%.08lX, %s, global 0x%.08lX) redirected to scratch.\n",
                cxbx::trace::HostThreadId(), Address, (p[8] == 0x01) ? "add" : "sub", GlobalAddr);
-        Patched++;
+        if(++Patched == 4)
+        {
+            break;
+        }
     }
 
     if(Patched != 0)
@@ -14735,14 +14729,9 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
 
     uint32 Base = pXbeHeader->dwBaseAddr;
     uint32 End = Base + pXbeHeader->dwSizeofImage;
-    for(uint32 Address = Base; Address + PatternLength <= End; Address++)
+    cxbx::kernel::ReadableImageScan scan(Base, End, PatternLength);
+    while(const uint32 Address = scan.Next())
     {
-        if(!EmuIsReadableMemoryRange((void*)Address, PatternLength))
-        {
-            Address += 0xFFF; // skip toward the next page
-            continue;
-        }
-
         const uint08* p = (const uint08*)Address;
         if(p[0x00] != 0x53 || p[0x01] != 0x55 || p[0x02] != 0x56 ||
            p[0x03] != 0x8B || p[0x04] != 0xF1 || p[0x05] != 0x57 ||
@@ -14796,13 +14785,10 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
             (uint08)(g_EmuDsoundSingletonAddress >> 24),
             0x00
         };
-        for(uint32 Clear = Base; Clear + sizeof(ClearPattern) <= End; Clear++)
+        cxbx::kernel::ReadableImageScan clearScan(Base, End, 9 + sizeof(ClearPattern));
+        while(const uint32 entryAddress = clearScan.Next())
         {
-            if(!EmuIsReadableMemoryRange((void*)Clear, sizeof(ClearPattern)))
-            {
-                Clear += 0xFFF;
-                continue;
-            }
+            const uint32 Clear = entryAddress + 9;
             if(memcmp((const void*)Clear, ClearPattern, sizeof(ClearPattern)) != 0)
                 continue;
 
@@ -14906,14 +14892,9 @@ static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader)
 
     uint32 Base = pXbeHeader->dwBaseAddr;
     uint32 End = Base + pXbeHeader->dwSizeofImage;
-    for(uint32 Address = Base; Address + PatternLength <= End; Address++)
+    cxbx::kernel::ReadableImageScan scan(Base, End, PatternLength);
+    while(const uint32 Address = scan.Next())
     {
-        if(!EmuIsReadableMemoryRange((void*)Address, PatternLength))
-        {
-            Address += 0xFFF; // skip toward the next page
-            continue;
-        }
-
         const uint08* p = (const uint08*)Address;
         if(p[0x00] != 0x33 || p[0x01] != 0xFF || p[0x02] != 0x53 ||
            p[0x03] != 0x39 || p[0x04] != 0xAF ||
@@ -15078,14 +15059,9 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
     uint32 Base = pXbeHeader->dwBaseAddr;
     uint32 End = Base + pXbeHeader->dwSizeofImage;
     bool DeviceGlobalFound = false;
-    for(uint32 Address = Base; Address + 16 <= End; Address++)
+    cxbx::kernel::ReadableImageScan scan(Base, End, 16);
+    while(const uint32 Address = scan.Next())
     {
-        if(!EmuIsReadableMemoryRange((void*)Address, 16))
-        {
-            Address += 0xFFF;
-            continue;
-        }
-
         // For each accepted head, the tail follows the embedded 4-byte global
         // address, optionally after a couple of bytes of LTCG register-arg
         // shuffling (Samurai Shodown V's Swap moves the register argument to
@@ -15118,7 +15094,8 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
             for(uint32 Gap : SwapTailGaps)
             {
                 const uint32 TailOffset = GlobalOffset + 4 + Gap;
-                if(Address + TailOffset + sizeof(SwapPrologueTail5849) > End)
+                if(TailOffset + sizeof(SwapPrologueTail5849) > End - Address ||
+                   !EmuIsReadableMemoryRange((void*)(Address + TailOffset), sizeof(SwapPrologueTail5849)))
                 {
                     continue;
                 }
@@ -15188,14 +15165,9 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
         uint32 LazyAddr = 0;
         bool LazyAmbiguous = false;
 
-        for(uint32 Address = Base; Address + 19 <= End; Address++)
+        cxbx::kernel::ReadableImageScan lazyScan(Base, End, 19);
+        while(const uint32 Address = lazyScan.Next())
         {
-            if(!EmuIsReadableMemoryRange((void*)Address, 19))
-            {
-                Address += 0xFFF;
-                continue;
-            }
-
             if(memcmp((void*)Address, LazyHead, sizeof(LazyHead)) == 0 &&
                memcmp((void*)(Address + 7), LazyMid, sizeof(LazyMid)) == 0 &&
                memcmp((void*)(Address + 17), LazyTail, sizeof(LazyTail)) == 0)
