@@ -13328,7 +13328,12 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_BlockUntilVerticalBlank()
     }
 #endif
 
-    cxbx::d3d8::WaitForHostVerticalBlank();
+    if(cxbx::d3d8::WaitForHostVerticalBlank() != S_OK)
+    {
+        // Guest waits still block when presentation is not synchronized to
+        // the host display. Use the same field boundary as the guest ISR.
+        std::this_thread::sleep_until(cxbx::display::NextField(cxbx::display::Clock::now()));
+    }
 
     EmuSwapFS(); // XBox FS
 
