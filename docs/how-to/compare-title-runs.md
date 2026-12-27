@@ -1057,6 +1057,13 @@ the execution order. It retains the probe, logs and `results.json` in the
 printed directory. Check the adapter, build hashes and sample spread before
 interpreting the medians.
 
+To isolate display pacing on a single build, use `--compare-mailbox`
+in place of `--baseline`. The script alternates FIFO and mailbox, records
+each mode's environment overrides and checks the effective mode in every
+device-ready log line. It stops if the surface falls back to FIFO. Compare
+the frame wait, wall and GPU times together. A shorter wait can reflect
+frames being replaced before display, even if GPU work stays constant.
+
 - The guest measures triangle submission through push-buffer completion.
   Each case warms up for four draws, times 96 draws with the guest performance
   counter, then checks pixels. The two cases use a flat triangle and a

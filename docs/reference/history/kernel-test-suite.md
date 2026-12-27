@@ -40,3 +40,27 @@ when the process succeeds.
 
 The latter six groups still failed on the repeat run. The trace establishes
 where the threads stopped. It does not establish a safe scheduling change.
+
+## Scheduling follow-up on 2026-12-27
+
+All 84 groups passed on native i686 with default FS swapping, with
+`CXBX_FS_SWAP=0` and with `CXBX_SUSPEND_TRACE=1`. Each run finished with
+zero assertion errors. The allocation tests still print expected allocation
+failures. Count the group verdicts and `ERROR(line` diagnostics separately.
+
+- The guest sets the active DPC byte at FS offset `0x58`. The kernel now
+  leaves the callback queued while that byte is set. The portable
+  `deferred` probe checks duplicate insertion, argument preservation,
+  lowering IRQL and removal.
+- A suspended native worker can now park at a safe kernel boundary.
+  Non-alertable single-object Nt waits withdraw from the object during
+  suspension and retain the original deadline. The
+  `kernel_object_concurrency` probe checks that a runnable peer can consume
+  the event through two levels of suspension. The check failed on
+  `64f966dd` and passed after the scheduling changes.
+
+The native handoff approximates single-processor scheduling. After a final
+resume, a parked peer of equal or lower base priority can wait until the
+caller yields, waits or exits, bounded by one millisecond. Alertable waits
+and multiple-object waits still use the host wait directly and check for
+suspension on return.

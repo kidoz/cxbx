@@ -231,6 +231,15 @@ or staging memory and queues the presentation. Intermediate batches and
 readbacks wait for completion immediately. If no batch reaches the queue,
 the caller still observes the pacing deadline.
 
+The presenter defaults to FIFO. Set `CXBX_VK_MAILBOX=1` to request mailbox
+on surfaces that advertise it. The presenter requests three images for
+mailbox, subject to the surface limits, and uses FIFO if the mode query
+fails or mailbox is unavailable. The device-ready log records the requested
+and effective modes on each swapchain creation. Mailbox allows a new frame
+to replace a pending frame before display. It can reduce time spent waiting
+for a swapchain image and increase host work between refreshes. The renderer
+still waits for its completion fence before reusing resources.
+
 The swapchain acquire semaphore blocks the transfer stage that first uses
 the acquired image. A completed color readback stays in mapped staging
 memory. A second request for the same image and extent can copy those
