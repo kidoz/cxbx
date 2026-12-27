@@ -435,6 +435,7 @@ cxbx_platform_win32_inc = [
 
 cxbx_platform_win32 = static_library(
   'cxbx_platform_win32',
+  'src/platform/win32/log_streams.cpp',
   'src/win32/mutex.cpp',
   'src/win32/xbox_controller.cpp',
   'src/win32/xbox_video.cpp',

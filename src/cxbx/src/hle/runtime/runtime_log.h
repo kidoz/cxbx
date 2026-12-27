@@ -1,4 +1,4 @@
 #pragma once
 
 bool EmuGetLogFile(char* path, unsigned long capacity);
-void EmuConfigureLogFile();
+void EmuConfigureLogFile(const char* fallback = nullptr);

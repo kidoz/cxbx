@@ -420,6 +420,23 @@ int main(int argc, char** argv)
             cxbx::platform::GetSharedControllerConfig(copy);
             require(!copy.GetError(), "controller diagnostics leaked into settings");
         }
+        // Keep another writer open, as happens while the launcher and
+        // runtime append to the same batch log.
+        const auto log = root + "session.log";
+        {
+            std::ofstream peer(log, std::ios::app);
+            require(peer.good(), "open shared log");
+            cxbx::frontend::configure_log_file(log.c_str());
+            std::fputs("launcher output\n", stdout);
+            peer << "peer output" << std::endl;
+            std::fputs("launcher diagnostic\n", stderr);
+            const auto bytes = read(log);
+            const std::string text(bytes.begin(), bytes.end());
+            const auto first = text.find("launcher output");
+            const auto second = text.find("peer output");
+            const auto third = text.find("launcher diagnostic");
+            require(first < second && second < third && third != std::string::npos, "shared log append order");
+        }
         check_guest_job();
         check_guest_ownership(root);
         check_disc(root);

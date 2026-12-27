@@ -33,6 +33,7 @@
 // ******************************************************************
 #include "launcher_session.h"
 #include "launch_files.h"
+#include "win32/log_streams.h"
 #include "disc_image.h"
 #include "win32/xbe_to_pe_converter.h"
 #include "core/xbe.h"
@@ -59,18 +60,7 @@ void configure_log_file(const char* szLogFile)
 
     SetEnvironmentVariable("CXBX_LOG_FILE", szLogFile);
 
-    FILE* out = nullptr;
-    if(freopen_s(&out, szLogFile, "a", stdout) == 0)
-    {
-        setvbuf(out, NULL, _IONBF, 0);
-    }
-
-    FILE* err = nullptr;
-    if(freopen_s(&err, szLogFile, "a", stderr) == 0)
-    {
-        setvbuf(err, NULL, _IONBF, 0);
-    }
-
+    platform::RedirectLogStreams(szLogFile, true);
     printf("\n--- cxbx launcher start ---\n");
 }
 
