@@ -241,10 +241,11 @@ these probes exercise 4627 entry points and can use 5849 host tools.
 ```powershell
 uv run python tests/suite/probes/d3d_makespace/build.py --xdk <4627-root> --xdk-tools <5849-root>
 uv run python tests/suite/probes/d3d_rendertarget/build.py --xdk <4627-root> --xdk-tools <5849-root>
+uv run python tests/suite/probes/ds_distance/build.py --xdk <4627-root> --xdk-tools <5849-root>
 ```
 
 For a full gate, set `CXBX_XDK_ROOT` to the 5849 SDK and `CXBX_XDK_4627`
-to the 4627 SDK. The two recipes above then select the 4627 libraries and
+to the 4627 SDK. The recipes above then select the 4627 libraries and
 headers with the default host tools. Explicit `--xdk` and `--xdk-tools`
 arguments take precedence.
 
@@ -332,6 +333,7 @@ after locking the backbuffer.
 | `ds_mixin_buffer` | DSOUND HLE (submix buffers) | buffers created with `DSBCAPS_MIXIN`/`FXIN`: creation, format-less descriptors, reference lifetime |
 | `ds_voice_properties` | DSOUND HLE (voice settings) | Checks default, reassigned and unused mix bins, per-bin and voice volume, 2D and 3D headroom, and pitch. Verifies the effects of `SetFrequency`, `SetHeadroom` and `SetFormat` through `GetVoiceProperties`. |
 | `ds_3d_calculator` | DSOUND HLE (3D calculator) | checks source direction, distance curves, Doppler, change masks and buffer/stream voice properties |
+| `ds_distance` | XDK 4627 DirectSound | Compares distance attenuation on voice activation and explicit commit, then checks immediate listener movement and voice volume. Use `--audio-source process` to isolate the probe. |
 | `ds_tone`    | DSOUND HLE (audio output) | what reaches the speakers: `SetPitch` (octave up/down), mix-bin volume, left/right `SetMixBins`, `SetVolume`, silence with no mix bin, and the same on a stream -- checked from a loopback recording (`[[audio_tone]]`); a 2D voice's 6 dB of headroom in the level |
 | `ds_routing` | DSOUND HLE (output-buffer routing) | a voice routed into a `DSBCAPS_MIXIN` buffer with `SetOutputBuffer` is heard through it: its mix bins, `SetVolume` and `SetPitch` apply to the source, `SetMixBins` after routing adds to the input mix bin, `SetOutputBuffer(NULL)` keeps those, a buffer and a stream -- `GetVoiceProperties` and a loopback recording (`[[audio_tone]]`) |
 | `xact_cue`   | XACT HLE (host audio) | XDK 5849 generated PCM banks; cue lookup, prepare/play/stop, natural autorelease, stop-notification polling, invalid-index rejection, and ownership teardown |
