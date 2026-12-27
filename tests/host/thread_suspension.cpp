@@ -25,7 +25,7 @@ static bool TestHostCounts()
     return state.HostCount == 1 && state.Resume(resume) && state.Resume(resume) && calls == 3;
 }
 
-static bool TestSelfSuspend()
+static bool TestSuspend(bool self)
 {
     constexpr int cycles = 512;
     ThreadSuspension state;
@@ -44,7 +44,16 @@ static bool TestSelfSuspend()
         {
             std::unique_lock lock(mutex);
             ready.release();
-            state.SuspendSelf(lock);
+            if(self)
+            {
+                state.SuspendSelf(lock);
+            }
+            else
+            {
+                state.SuspendOther([]
+                                   { return false; });
+                state.WaitUntilResumed(lock);
+            }
             ++completed;
         }
     };
@@ -53,20 +62,37 @@ static bool TestSelfSuspend()
     {
         ready.acquire();
         const std::lock_guard lock(mutex);
-        valid &= completed == i && state.SelfSuspendPending && state.LogicalCount == 1;
+        valid &= completed == i && state.Parked && state.LogicalCount == 1;
         state.SuspendOther(unexpectedHostCall);
         valid &= state.Resume(unexpectedHostCall) && state.LogicalCount == 1;
         valid &= state.Resume(unexpectedHostCall) && state.LogicalCount == 0;
+
+        state.DeferUntilYield(7);
+        state.ReleaseTurn(9);
+        valid &= state.Pending();
+        state.ReleaseTurn(7);
+        valid &= !state.Pending();
 
         // Suspend again before the notified worker can reacquire the mutex.
         state.SuspendOther(unexpectedHostCall);
         valid &= state.Resume(unexpectedHostCall);
     }
     thread.join();
-    return valid && completed == cycles && !state.SelfSuspendPending && state.LogicalCount == 0;
+    return valid && completed == cycles && !state.Parked && state.LogicalCount == 0;
+}
+
+static bool TestBusyResumer()
+{
+    ThreadSuspension state;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    state.DeferUntilYield(7);
+    // No yield notification. The guest timer tick must let us run again.
+    state.WaitUntilResumed(lock);
+    return !state.Pending() && !state.Parked;
 }
 
 int main()
 {
-    return TestHostCounts() && TestSelfSuspend() ? 0 : 1;
+    return TestHostCounts() && TestSuspend(true) && TestSuspend(false) && TestBusyResumer() ? 0 : 1;
 }

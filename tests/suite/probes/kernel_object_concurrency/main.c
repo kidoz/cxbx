@@ -11,7 +11,7 @@ enum
     iterations = 256,
     workers = 3
 };
-static HANDLE ready, start;
+static HANDLE ready, start, trigger;
 static PVOID held;
 static volatile LONG resumed, finished;
 
@@ -54,6 +54,41 @@ static int resume_each(HANDLE thread)
             return 0;
     }
     return wait_for(thread) && resumed == cycles;
+}
+
+static void NTAPI wait_for_trigger(PKSTART_ROUTINE routine, PVOID context)
+{
+    if(!NtSetEvent(ready, NULL) && wait_for(trigger))
+    {
+        NtSetEvent(ready, NULL);
+    }
+    PsTerminateSystemThread(0);
+}
+
+static int suspend_waiter(void)
+{
+    HANDLE waiter = NULL;
+    ULONG previous = 0;
+    LARGE_INTEGER poll = { 0 };
+    if(NtCreateEvent(&trigger, NULL, SynchronizationEvent, FALSE) ||
+       PsCreateSystemThreadEx(&waiter, 0, 65536, 0, NULL, NULL, NULL, FALSE, FALSE, wait_for_trigger) ||
+       !wait_for(ready) || NtSuspendThread(waiter, &previous) || previous != 0 ||
+       NtSuspendThread(waiter, &previous) || previous != 1)
+    {
+        return 0;
+    }
+    // A suspended waiter must leave the signal for a runnable peer,
+    // including after the first of two matching resumes.
+    for(ULONG count = 2; count; --count)
+    {
+        if(NtSetEvent(trigger, NULL) || NtWaitForSingleObject(trigger, FALSE, &poll) ||
+           NtResumeThread(waiter, &previous) || previous != count)
+        {
+            return 0;
+        }
+    }
+    return !NtSetEvent(trigger, NULL) && wait_for(ready) && wait_for(waiter) &&
+           !NtClose(waiter) && !NtClose(trigger);
 }
 
 static int exercise_aliases(void)
@@ -100,6 +135,12 @@ int main(void)
     if(!ok)
         return xt_end();
     NtClose(alias);
+    ok = suspend_waiter();
+    xt_check_bool("suspend.waiter", 1, ok);
+    if(!ok)
+    {
+        return xt_end();
+    }
     NtClose(ready);
 
     HANDLE event = NULL, threads[workers] = { 0 };

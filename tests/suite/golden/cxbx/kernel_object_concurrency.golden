@@ -6,6 +6,7 @@ CHK suspender PASS
 CHK transfer PASS
 CHK resume.initial PASS
 CHK resume.cycles PASS
+CHK suspend.waiter PASS
 CHK start PASS
 CHK shared PASS
 CHK reference PASS
@@ -13,4 +14,4 @@ CHK workers PASS
 CHK main.aliases PASS
 CHK workers.finished PASS
 CHK cleanup PASS
-#result kernel_object_concurrency verdict=PASS checks=13 fail=0
+#result kernel_object_concurrency verdict=PASS checks=14 fail=0

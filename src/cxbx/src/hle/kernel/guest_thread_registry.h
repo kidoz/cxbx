@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 
 namespace cxbx::kernel
@@ -16,6 +17,15 @@ struct GuestThreadState : ThreadSuspension
 
     std::int32_t BaseIncrement = 0;
     bool LiveGuest;
+    bool Ready = false;
+    enum class WaitState
+    {
+        Idle,
+        Waiting,
+        Interrupted
+    };
+    WaitState Wait = WaitState::Idle;
+    std::unique_ptr<void, void (*)(void*)> WaitInterrupt{ nullptr, nullptr };
 };
 
 // The host adapter resolves handle aliases to the same ID. Hold mutex across
@@ -27,6 +37,7 @@ class GuestThreadRegistry
     std::mutex mutex;
 
     void RegisterLocked(std::uint32_t id, std::uint32_t count);
+    void YieldLocked(std::uint32_t id);
     void RetireLocked(std::uint32_t id);
     GuestThreadState* FindLocked(std::uint32_t id);
     GuestThreadState& ObserveLocked(std::uint32_t id, std::uint32_t hostCount);

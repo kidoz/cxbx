@@ -13,6 +13,10 @@ void EmuTraceSuspendLocked(
     const EmuThreadSuspendState& SuspendState);
 EmuThreadSuspendState&
 EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle);
-bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle);
+void EmuSuspendOtherThread(HANDLE thread, EmuThreadSuspendState& state);
+NTSTATUS EmuWaitForThreadObject(HANDLE object, bool alertable, void* timeout);
+// Host FS only. Call after dropping wait pins and dispatcher locks.
+void EmuWaitForGuestResume();
+void EmuYieldGuestTurn();
 bool EmuResumeThreadState(
     HANDLE ThreadHandle, EmuThreadSuspendState& SuspendState);

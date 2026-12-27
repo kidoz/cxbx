@@ -10,8 +10,17 @@ void GuestThreadRegistry::RegisterLocked(std::uint32_t id, std::uint32_t count)
     entries.try_emplace(id, count, true);
 }
 
+void GuestThreadRegistry::YieldLocked(std::uint32_t id)
+{
+    for(auto& entry : entries)
+    {
+        entry.second.ReleaseTurn(id);
+    }
+}
+
 void GuestThreadRegistry::RetireLocked(std::uint32_t id)
 {
+    YieldLocked(id);
     entries.erase(id);
 }
 

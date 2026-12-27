@@ -52,7 +52,7 @@ void EmuTraceSuspendLocked(
     printf("SUSP| %-10s target=0x%.04lX by=0x%.04lX logical=%u host=%u selfpending=%d\n",
            Operation, TargetThreadId, cxbx::platform::NativeThread::CurrentId(),
            SuspendState.LogicalCount, SuspendState.HostCount,
-           SuspendState.SelfSuspendPending ? 1 : 0);
+           SuspendState.Parked ? 1 : 0);
 
     ULONG Outstanding = 0;
     for(const auto& Entry : g_EmuThreads.EntriesLocked())

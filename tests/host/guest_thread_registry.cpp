@@ -54,5 +54,18 @@ int main()
     {
         return 3;
     }
+    registry.RegisterLocked(id, 0);
+    auto& parked = *registry.FindLocked(id);
+    parked.DeferUntilYield(37);
+    registry.YieldLocked(23);
+    if(!parked.Pending())
+    {
+        return 4;
+    }
+    registry.RetireLocked(37);
+    if(parked.Pending())
+    {
+        return 5;
+    }
     return 0;
 }

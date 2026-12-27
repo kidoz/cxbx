@@ -47,6 +47,7 @@ namespace xboxkrnl
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstdio>
@@ -4470,8 +4471,7 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
     }
     else
     {
-        SuspendState.SuspendOther([handle]
-                                  { return EmuSuspendThreadAtGuestBoundary(handle); });
+        EmuSuspendOtherThread(handle, SuspendState);
         EmuTraceSuspendLocked("Ke-susp", ThreadId, SuspendState);
     }
     Lock.unlock();
@@ -4784,6 +4784,7 @@ extern "C" VOID NTAPI EmuKeLeaveCriticalRegion()
 
     EmuAdjustCurrentThreadKernelApcDisable(1);
 
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 }
 
@@ -5138,6 +5139,11 @@ extern "C" VOID NTAPI EmuIoMarkIrpMustComplete(
 // ******************************************************************
 // * Native guest worker startup
 // ******************************************************************
+// Publish host initialization separately from guest execution. A short
+// guest wait following creation should not pay for constructing the TLS
+// image or committing the host stack.
+static std::condition_variable g_GuestThreadStarted;
+
 static DWORD WINAPI PCSTProxy(PVOID parameter)
 {
     auto* arguments = static_cast<cxbx::kernel::GuestThreadStart*>(parameter);
@@ -5201,6 +5207,15 @@ static DWORD WINAPI PCSTProxy(PVOID parameter)
     EmuGenerateFS(g_pTLS, g_pTLSData, start.tlsBytes);
     printf("EmuKrnl (0x%X): PCSTProxy FS generated.\n", cxbx::trace::HostThreadId());
     fflush(stdout);
+    {
+        std::unique_lock lock(g_EmuThreads.mutex);
+        if(auto* state = g_EmuThreads.FindLocked(cxbx::platform::NativeThread::CurrentId()))
+        {
+            state->Ready = true;
+            g_GuestThreadStarted.notify_all();
+            state->WaitUntilResumed(lock);
+        }
+    }
     cxbx::platform::EnterGuestWorker(start);
 }
 
@@ -5733,6 +5748,7 @@ XBSYSAPI EXPORTNUM(99) NTSTATUS NTAPI xboxkrnl::KeDelayExecutionThread(
     }
 
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
 // ******************************************************************
 // * debug trace
@@ -5753,6 +5769,7 @@ XBSYSAPI EXPORTNUM(99) NTSTATUS NTAPI xboxkrnl::KeDelayExecutionThread(
     // APC_LEVEL on hardware (see NtUserIoApcDispatcher).
     NTSTATUS ret = NativeSync::Delay(Alertable && EmuCanDeliverIoApc(), Interval);
 
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -6104,6 +6121,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
 {
     void* CallerRet = __builtin_return_address(0);
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
     // Rate-limit the entry trace: a title that polls (NFS Underground pumps a
     // two-event WaitAny tens of thousands of times) otherwise floods the log.
@@ -6172,6 +6190,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         // not model: blocking them would introduce a new indefinite hang
         // without implementing their wake mechanism.
         trace.End(cxbx::trace::WaitResult::Fallback, STATUS_SUCCESS);
+        EmuWaitForGuestResume();
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -6183,6 +6202,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForMultipleObjects(
         trace.End(cxbx::trace::WaitResult::Timeout, status);
     else
         trace.End(cxbx::trace::WaitResult::Satisfied, status, WaitType == 1 ? result : MAXDWORD);
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
     return status;
 }
@@ -6251,6 +6271,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     IN xboxkrnl::PLARGE_INTEGER Timeout)
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
     if(EmuSyncTraceEnabled())
     {
         static std::atomic<LONG> SingleCount{};
@@ -6301,6 +6322,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         // HLE does not model yet. Blocking an unknown object would introduce a
         // new indefinite hang without implementing its wake mechanism.
         trace.End(cxbx::trace::WaitResult::Fallback, STATUS_SUCCESS);
+        EmuWaitForGuestResume();
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -6321,6 +6343,7 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
     {
         EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
         trace.End(cxbx::trace::WaitResult::Satisfied, STATUS_SUCCESS, 0);
+        EmuWaitForGuestResume();
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -6344,12 +6367,14 @@ extern "C" NTSTATUS NTAPI EmuKeWaitForSingleObject(
         }
         EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitSatisfied, Started);
         trace.End(cxbx::trace::WaitResult::Paced, STATUS_SUCCESS, 0);
+        EmuWaitForGuestResume();
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
 
     EmuTraceDispatcherWait(cxbx::trace::Event::SyncWaitTimeout, Started);
     trace.End(cxbx::trace::WaitResult::Timeout, STATUS_TIMEOUT);
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
     return STATUS_TIMEOUT;
 }
@@ -8700,8 +8725,7 @@ extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
             }
             else
             {
-                SuspendState.SuspendOther([ThreadHandle]
-                                          { return EmuSuspendThreadAtGuestBoundary(ThreadHandle); });
+                EmuSuspendOtherThread(ThreadHandle, SuspendState);
                 EmuTraceSuspendLocked("Nt-susp", ThreadId, SuspendState);
             }
         }
@@ -8900,9 +8924,11 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
 XBSYSAPI EXPORTNUM(238) VOID NTAPI xboxkrnl::NtYieldExecution()
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
     std::this_thread::yield();
 
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return;
@@ -9053,7 +9079,7 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         std::unique_lock<std::mutex> ThreadLock(g_EmuThreads.mutex);
         DWORD error{};
         const auto created = cxbx::platform::NativeThread::CreateGuest(
-            &PCSTProxy, arguments, CreateSuspended != 0, dwThreadId, error);
+            &PCSTProxy, arguments, false, dwThreadId, error);
         *ThreadHandle = created.handle;
         if(!created.handle)
         {
@@ -9063,11 +9089,20 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
             EmuSwapFS();
             return EmuStatusInsufficientResources;
         }
+        g_EmuThreads.RegisterLocked(dwThreadId, 0);
+        if(CreateSuspended)
         {
-            const ULONG SuspendCount = CreateSuspended ? 1 : 0;
-            g_EmuThreads.RegisterLocked(dwThreadId, SuspendCount);
-            EmuRecordGuestHandle(*ThreadHandle);
+            // Park before the first guest instruction, with no host suspension.
+            g_EmuThreads.FindLocked(dwThreadId)->LogicalCount = 1;
         }
+        EmuRecordGuestHandle(*ThreadHandle);
+        // Bound the handoff if a host loader lock delays worker startup.
+        const auto started = [dwThreadId]
+        {
+            const auto* state = g_EmuThreads.FindLocked(dwThreadId);
+            return !state || state->Ready;
+        };
+        g_GuestThreadStarted.wait_for(ThreadLock, std::chrono::milliseconds(100), started);
         ThreadLock.unlock();
 
         printf("EmuKrnl (0x%X): PsCreateSystemThreadEx start=0x%.08lX ctx1=0x%.08lX "

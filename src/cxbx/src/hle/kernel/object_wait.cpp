@@ -14,6 +14,7 @@ namespace xboxkrnl
 #include "object_handles.h"
 #include "guest_memory_range.h"
 #include "object_wait.h"
+#include "thread_suspend.h"
 #include <intrin.h>
 
 using cxbx::kernel::SyncTrace;
@@ -102,6 +103,7 @@ static NTSTATUS SignalAndWait(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Al
                               xboxkrnl::PLARGE_INTEGER Timeout, SyncOp op, void* caller, ULONG mode)
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
     // Keep signal and wait atomic, with native absolute/relative NT deadlines
     // and distinct timeout, abandoned and APC return statuses.
@@ -115,6 +117,7 @@ static NTSTATUS SignalAndWait(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Al
     const NTSTATUS status = WithWaitHandles<2>(handles, 2, trace, stage, wait);
     trace.End(stage, status);
 
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return status;
@@ -150,6 +153,7 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
     SyncTrace trace(SyncOp::WaitMultiple, _ReturnAddress(), Count, WaitFlags(Alertable, Timeout, WaitMode, WaitType));
     auto stage = SyncStage::Validate;
 
@@ -170,6 +174,7 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     }
 
     trace.End(stage, Status);
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return Status;
@@ -199,7 +204,7 @@ static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID 
     // see NtUserIoApcDispatcher).
     const auto wait = [&](HANDLE* pins)
     {
-        return NativeSync{ pins[0] }.Wait(Alertable && EmuCanDeliverIoApc(), Timeout);
+        return EmuWaitForThreadObject(pins[0], Alertable && EmuCanDeliverIoApc(), Timeout);
     };
     const NTSTATUS ret = WithWaitHandles<1>(&Handle, 1, trace, stage, wait);
     trace.End(stage, ret);
@@ -223,9 +228,11 @@ XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
     IN PVOID Timeout)
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
     static std::atomic<LONG> waitCount{};
     const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount, SyncOp::WaitSingle, 0);
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -241,6 +248,7 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
     IN PLARGE_INTEGER Timeout)
 {
     EmuSwapFS(); // Win2k/XP FS
+    EmuYieldGuestTurn();
 
 // ******************************************************************
 // * debug trace
@@ -260,6 +268,7 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
 
     static std::atomic<LONG> waitCount{};
     const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount, SyncOp::WaitSingleEx, WaitMode);
+    EmuWaitForGuestResume();
     EmuSwapFS(); // Xbox FS
 
     return ret;
