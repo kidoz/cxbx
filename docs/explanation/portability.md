@@ -25,14 +25,19 @@ ranges, page-backed buffers, pitched copies and reservation diagnostics.
 | --- | --- | --- |
 | [Guest threads](../../src/cxbx/src/hle/kernel/guest_thread_registry.h) | Track priority, suspend counts and live guest membership by ID. Reset state on ID reuse. | Resolve aliases, create and join native threads, install guest TLS and stop a running thread at a guest boundary. |
 | [Dispatcher](../../src/cxbx/src/hle/kernel/guest_dispatcher.h) | Coordinate recursive locks, event and timer reset rules, semaphore counts, deadlines, cancellation and atomic wait sets. | Supply guest dispatcher headers, service I/O completion callbacks and pace native display waits. |
-| [Synchronization handles](../../src/cxbx/src/hle/kernel/guest_handle_table.h) | Allocate 32-bit guest IDs, share ownership across aliases, retain private references and transfer or close handles. | Back NT objects with host resources and perform alertable waits. |
+| [Synchronization handles](../../src/cxbx/src/hle/kernel/guest_handle_table.h) | Allocate 32-bit guest IDs, share ownership across aliases, retain private references and transfer or close handles. | Pin native resources during waits. |
+| [Named objects](../../src/cxbx/src/hle/kernel/guest_sync.h) | Check semaphore limits and wait arguments. Resolve case-insensitive names, collisions and open-if aliases. | [Windows](../../src/cxbx/src/platform/win32/native_sync.cpp) uses unnamed kernel objects for guest events, semaphores and mutants. Native waits support atomic signal-and-wait, abandoned mutexes and alertable callbacks. |
+| [File transfers](../../src/cxbx/src/hle/kernel/guest_file_transfer.h) | Interpret trailing separators, synchronous options, completion event flags and 4 KiB scatter/gather segments. | [Windows](../../src/cxbx/src/platform/win32/native_file.cpp) submits native file requests and waits on private events for directory and segmented I/O. Linux uses host streams. |
+| [I/O completion](../../src/cxbx/src/hle/kernel/guest_completion.h) | Publish the status block, signal the event and queue the callback in order. Pass the transfer count for warnings and discard it for errors. | Windows retains native file submission and alertable APC delivery. Linux schedules guest callbacks on the issuing thread. |
+| [RTL strings and locks](../../src/cxbx/src/hle/kernel/guest_rtl.h) | Track counted byte lengths, widen single bytes, replace unrepresentable UTF-16 units with `?` and maintain recursive lock counts. | Each runtime allocates strings from its guest pool. Windows uses recursive mutexes. Linux schedules ownership between guest threads. |
+| [Guest virtual ranges](../../src/cxbx/src/hle/kernel/guest_virtual_range.h) | Compute page-aligned results for partial ranges within a 32-bit address space. | The [Windows adapter](../../src/cxbx/src/platform/win32/native_memory.cpp) preserves NT address selection, status codes and heap creation flags. Linux keeps allocations in the translated guest address space. |
 | [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Query native mappings with `VirtualQuery` on Windows and `/proc/self/maps` on Linux. Keep translated guest addresses in the guest page table. |
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
 | [Software audio](../../src/cxbx/src/core/null_audio.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. RtAudio delivers samples in the Windows runtime. |
 | [Guest storage](../../src/cxbx/src/hle/kernel/guest_drive_layout.cpp) | Prepare title and cache directories and resolve dashboard paths. | Open and retain directory handles and enforce the mapped root during native file access. |
 | [Launcher](../../src/cxbx/src/frontend/launch_files.cpp) | Create staging directories, install a complete runtime copy, append logs and store preferences. | Locate the runtime module and create, monitor and stop the guest process. |
-| [Input](../../src/cxbx/src/core/host_input.cpp) | Track connections and packets, translate controllers, apply keyboard and recorded input, and publish XID reports. | XInput and raw device notifications on Windows. Optional SDL3 gamepads on Linux. |
+| [Input](../../src/cxbx/src/core/host_input.cpp) | Track connections and packets, translate controllers, apply keyboard and recorded input, and publish XID reports. | Windows defaults to XInput with raw device notifications. Both hosts support SDL3 gamepads. |
 | [Direct3D diagnostics](../../include/cxbx/include/core/d3d_diagnostics.h) | Locate Xbox performance counters, manage event nesting and markers, and encode the 32-bit push-buffer description. Both builds use the same bitmap writer. | The native adapter accesses mapped guest data directly. The translated runner reads and writes through Unicorn. |
 | [Video](../../src/cxbx/src/hle/runtime/nv2a_presentation.cpp) | Convert YUY2 pixels, select render targets, pace flips, count fields and encode BMP captures. | Read guest mappings, deliver native interrupts and create the Vulkan surface. |
 
@@ -250,9 +255,24 @@ exercise the DirectSound adapter, stream completion and captured output.
 The [gamepad interface](../../src/cxbx/src/platform/gamepad_backend.h)
 receives serialized requests for discovery, polling and rumble. The SDL3
 adapter keeps existing port assignments when another controller disconnects
-and leaves a configured keyboard port free. Linux tests attach a virtual
-controller and check insertion, stick direction, triggers, rumble and removal.
-Without SDL3 the same report and keyboard paths run with no physical devices.
+and leaves a configured keyboard port free. Both hosts test insertion, stick
+direction, triggers, rumble and removal with a virtual controller. Linux
+builds without SDL3 keep the report and keyboard paths.
+
+Windows keeps XInput as the default. To use the shared SDL3 gamepad backend,
+install a **32-bit static SDL3 SDK** with its CMake package files. Use the
+installation prefix containing `include` and `lib`. For example, in PowerShell
+with SDL3 installed in `D:\sdk\SDL3-x86`, run
+
+```powershell
+meson setup build-sdl --cross-file cross/i686-windows-clang.ini -Dsdl_input=enabled -Dcmake_prefix_path=D:/sdk/SDL3-x86
+meson compile -C build-sdl
+meson test -C build-sdl host-sdl-gamepad host-sdl-keyboard --print-errorlogs
+```
+
+This selects SDL3 for host gamepad discovery, polling and rumble. The
+Windows launcher still uses DirectInput for legacy mappings. The runtime
+retains its legacy port-one fallback when host polling finds no pad.
 
 A [steady clock](../../include/cxbx/include/core/display_clock.h) supplies
 both vertical blank deadlines and field counts. Late callbacks skip elapsed
@@ -260,6 +280,20 @@ fields. Windows still handles guest TLS transitions, the display ISR and the
 window message pump. The Linux presentation tests use a recording backend.
 For a guest-provided framebuffer the Linux runner can also present a streaming
 texture through SDL3. The host can select SDL's Vulkan renderer.
+
+## Runtime settings and clocks
+
+The [environment adapter](../../src/cxbx/src/platform/environment.cpp)
+reads live process settings on Windows, where the generated guest can have
+an older CRT snapshot. Other hosts use the C++ standard library. The title
+profile supplies the default for `CXBX_SUSPEND_LOGICAL`. An explicit `0`
+or `1` overrides it without modifying the process environment.
+
+The [profile clock](../../include/cxbx/include/core/profile_clock.h) supplies
+monotonic nanoseconds for host measurements, wrapping millisecond counters
+for input sequences and the 733,333,333 Hz XAPI performance counter.
+Diagnostic messages use the same host thread ID as the trace recorder.
+Windows keeps native thread IDs for ownership, suspension and APC delivery.
 
 [Kernel timing](../../src/cxbx/src/hle/kernel/guest_clock.h) uses a session
 steady clock for elapsed time, the 3,375,000 Hz counter and the millisecond
@@ -362,8 +396,18 @@ accessing the file table. Requests without an event or APC run synchronously.
 ### Verification and remaining work
 
 The [guest fixtures](../../tests/portable) assemble without an Xbox SDK.
-Each runs twice in one process. The storage test checks file contents and
-every captured pixel. The graphics test binds a Kelvin object, submits
+Each runs twice in one process. The storage test checks file contents,
+flagged completion events and every captured pixel. The
+[synchronization fixture](../../tests/portable/file_sync.s) checks counted
+names, automatic reset, semaphore limits and wait-all. It also checks that
+lookup by name and handle returns the same object and that a pointer can
+reopen the event after the last handle closes. The [RTL fixture](../../tests/portable/rtl.s)
+exercises allocated and truncated conversions, recursive locking and a
+two-byte virtual memory request across a page boundary. The
+[host RTL test](../../tests/host/guest_rtl.cpp) also exercises concurrent heap
+tracking and checks the native adapter on 32-bit Windows.
+
+The graphics test binds a Kelvin object, submits
 an inline triangle through PFIFO and checks every pixel of the scanout,
 including the shared-edge coverage rule. The device test verifies a controller report delivered
 by DMA and compares the captured audio bytes. The kernel and object fixtures
