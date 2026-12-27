@@ -427,6 +427,7 @@ void EmuNvnetWriteRegister32(ULONG Address, ULONG Value)
 static const ULONG EmuApuVpVoiceSelect = 0x000202F8;
 static const ULONG EmuApuVpVoiceOn = 0x00020124;
 static const ULONG EmuApuVpVoiceOff = 0x00020128;
+static const ULONG EmuApuVpVoiceRelease = 0x0002012C;
 static ULONG g_EmuApuSelectedVoice = 0xFFFF;
 static bool g_EmuApuOutput = false;
 static std::atomic<ULONG> g_EmuApuVoiceOffPending[8]{}; // 256-bit set
@@ -691,7 +692,10 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
             }
         }
     }
-    else if(Offset == EmuApuVpVoiceOff && (Value & 0xFFFFu) < 256)
+    // StopEx with DSBSTOPEX_ENVELOPE posts VOICE_RELEASE. Until the
+    // mixer models envelope tails, finish the release immediately and
+    // notify DSOUND through the same idle trap as VOICE_OFF.
+    else if((Offset == EmuApuVpVoiceOff || Offset == EmuApuVpVoiceRelease) && (Value & 0xFFFFu) < 256)
     {
         ULONG Voice = Value & 0xFFFFu;
         if(g_EmuApuOutput)
