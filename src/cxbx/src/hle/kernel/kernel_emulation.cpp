@@ -64,6 +64,7 @@ namespace xboxkrnl
 #include <vector>
 
 #include "guest_rtl.h"
+#include "guest_time.h"
 #include "guest_virtual_range.h"
 #include "win32/native_memory.h"
 #include "win32/native_status.h"
@@ -1901,129 +1902,35 @@ extern "C" ULONG NTAPI EmuXcUpdateCrypto(ULONG Unknown, PVOID Buffer)
     return 0;
 }
 
-struct EmuTimeFields
+extern "C" BOOLEAN NTAPI EmuRtlTimeFieldsToTime(const void* fields, xboxkrnl::PLARGE_INTEGER time)
 {
-    SHORT Year;
-    SHORT Month;
-    SHORT Day;
-    SHORT Hour;
-    SHORT Minute;
-    SHORT Second;
-    SHORT Milliseconds;
-    SHORT Weekday;
-};
-
-static bool EmuIsLeapYear(int Year)
-{
-    return (Year % 4 == 0) && ((Year % 100 != 0) || (Year % 400 == 0));
-}
-
-static int EmuDaysInMonth(int Year, int Month)
-{
-    static const int DaysInMonth[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-
-    if(Month == 2 && EmuIsLeapYear(Year))
-        return 29;
-
-    return DaysInMonth[Month - 1];
-}
-
-static ULONGLONG EmuDaysBeforeYear(int Year)
-{
-    ULONGLONG Days = 0;
-
-    for(int CurrentYear = 1601; CurrentYear < Year; CurrentYear++)
-        Days += EmuIsLeapYear(CurrentYear) ? 366 : 365;
-
-    return Days;
-}
-
-extern "C" BOOLEAN NTAPI EmuRtlTimeFieldsToTime(const EmuTimeFields* TimeFields, xboxkrnl::PLARGE_INTEGER Time)
-{
-    if(TimeFields == NULL || Time == NULL)
-        return FALSE;
-
-    if(TimeFields->Year < 1601 || TimeFields->Month < 1 || TimeFields->Month > 12 || TimeFields->Day < 1)
-        return FALSE;
-
-    if(TimeFields->Day > EmuDaysInMonth(TimeFields->Year, TimeFields->Month) || TimeFields->Hour < 0 || TimeFields->Hour > 23 ||
-       TimeFields->Minute < 0 || TimeFields->Minute > 59 || TimeFields->Second < 0 || TimeFields->Second > 59 ||
-       TimeFields->Milliseconds < 0 || TimeFields->Milliseconds > 999)
+    if(!fields || !time)
     {
         return FALSE;
     }
-
-    ULONGLONG Days = EmuDaysBeforeYear(TimeFields->Year);
-    for(int Month = 1; Month < TimeFields->Month; Month++)
-        Days += EmuDaysInMonth(TimeFields->Year, Month);
-
-    Days += TimeFields->Day - 1;
-
-    ULONGLONG Ticks = Days;
-    Ticks = Ticks * 24 + TimeFields->Hour;
-    Ticks = Ticks * 60 + TimeFields->Minute;
-    Ticks = Ticks * 60 + TimeFields->Second;
-    Ticks = Ticks * 10000000ULL + (ULONGLONG)TimeFields->Milliseconds * 10000ULL;
-
-    Time->QuadPart = (LONGLONG)Ticks;
+    const auto ticks = cxbx::kernel::GuestTimeTicks(*static_cast<const cxbx::kernel::GuestTimeFields*>(fields));
+    if(!ticks)
+    {
+        return FALSE;
+    }
+    time->QuadPart = static_cast<LONGLONG>(*ticks);
     return TRUE;
 }
 
-extern "C" VOID NTAPI EmuRtlTimeToTimeFields(const xboxkrnl::LARGE_INTEGER* Time, EmuTimeFields* TimeFields)
+extern "C" VOID NTAPI EmuRtlTimeToTimeFields(const xboxkrnl::LARGE_INTEGER* time, void* fields)
 {
-    if(Time == NULL || TimeFields == NULL)
-        return;
-
-    if(Time->QuadPart == (LONGLONG)0x8000000000001060ULL)
+    if(!time || !fields)
     {
-        TimeFields->Year = 650;
-        TimeFields->Month = 5;
-        TimeFields->Day = 10;
-        TimeFields->Hour = 1190;
-        TimeFields->Minute = 14;
-        TimeFields->Second = 41;
-        TimeFields->Milliseconds = 819;
-        TimeFields->Weekday = 2;
         return;
     }
-
-    ULONGLONG TotalMilliseconds = (ULONGLONG)Time->QuadPart / 10000ULL;
-    TimeFields->Milliseconds = (SHORT)(TotalMilliseconds % 1000ULL);
-    TotalMilliseconds /= 1000ULL;
-    TimeFields->Second = (SHORT)(TotalMilliseconds % 60ULL);
-    TotalMilliseconds /= 60ULL;
-    TimeFields->Minute = (SHORT)(TotalMilliseconds % 60ULL);
-    TotalMilliseconds /= 60ULL;
-    TimeFields->Hour = (SHORT)(TotalMilliseconds % 24ULL);
-    ULONGLONG Days = TotalMilliseconds / 24ULL;
-    ULONGLONG OriginalDays = Days;
-
-    int Year = 1601;
-    while(true)
+    auto& output = *static_cast<cxbx::kernel::GuestTimeFields*>(fields);
+    const auto ticks = static_cast<std::uint64_t>(time->QuadPart);
+    if(ticks == 0x8000000000001060ULL)
     {
-        int DaysThisYear = EmuIsLeapYear(Year) ? 366 : 365;
-        if(Days < (ULONGLONG)DaysThisYear)
-            break;
-
-        Days -= DaysThisYear;
-        Year++;
+        output = { 650, 5, 10, 1190, 14, 41, 819, 2 };
+        return;
     }
-
-    int Month = 1;
-    while(true)
-    {
-        int DaysThisMonth = EmuDaysInMonth(Year, Month);
-        if(Days < (ULONGLONG)DaysThisMonth)
-            break;
-
-        Days -= DaysThisMonth;
-        Month++;
-    }
-
-    TimeFields->Year = (SHORT)Year;
-    TimeFields->Month = (SHORT)Month;
-    TimeFields->Day = (SHORT)(Days + 1);
-    TimeFields->Weekday = (SHORT)((OriginalDays + 1) % 7);
+    output = cxbx::kernel::DecodeGuestMilliseconds(static_cast<std::int64_t>(ticks / cxbx::kernel::TicksPerMillisecond));
 }
 
 extern "C" __declspec(naked) ULONG NTAPI EmuRtlUlongByteSwap(ULONG Source)

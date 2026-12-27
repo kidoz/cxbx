@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_rtl.h"
+#include "guest_time.h"
 #include "guest_completion.h"
 #include "guest_virtual_range.h"
 #include "core/heap_ownership.h"
@@ -18,6 +19,28 @@ using namespace cxbx::kernel;
 
 namespace
 {
+constexpr bool TestTime()
+{
+    if(GuestTimeTicks({ 1601, 1, 1, 0, 0, 0, 0, 0 }) != 0 ||
+       GuestTimeTicks({ 1900, 2, 29, 0, 0, 0, 0, 0 }) ||
+       GuestTimeTicks({ 2000, 1, 1, 0, 0, 0, 1000, 0 }) ||
+       GuestTimeTicks({ 5684, 1, 24, 2, 8, 0, 0, 0 }) != 0x11e1a30000000000ULL ||
+       GuestTimeTicks({ 31000, 1, 1, 0, 0, 0, 0, 0 }) <= INT64_MAX)
+    {
+        return false;
+    }
+    const auto leap = GuestTimeTicks({ 2000, 2, 29, 23, 59, 59, 999, 0 });
+    if(!leap)
+    {
+        return false;
+    }
+    const auto result = DecodeGuestMilliseconds(static_cast<std::int64_t>(*leap / TicksPerMillisecond));
+    return result.year == 2000 && result.month == 2 && result.day == 29 && result.weekday == 2 &&
+           result.hour == 23 && result.minute == 59 && result.second == 59 && result.milliseconds == 999 &&
+           DecodeGuestMilliseconds(-1).year == 1600 && DecodeGuestMilliseconds(0).weekday == 1;
+}
+static_assert(TestTime());
+
 bool TestOwnership()
 {
     cxbx::HeapOwnership ownership;

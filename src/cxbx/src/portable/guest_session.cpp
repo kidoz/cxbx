@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "guest_session.h"
 #include "guest_rtl.h"
+#include "guest_time.h"
 #include "guest_completion.h"
 #include <vector>
 #include "guest_d3d.h"
@@ -343,34 +344,18 @@ struct Session : GuestCpu
 
     Word TimeFields(const Word* args, bool toTime)
     {
-        using namespace std::chrono;
-        using Fields = std::array<std::int16_t, 8>;
-        constexpr auto epoch = sys_days{ year{ 1601 } / 1 / 1 };
         if(toTime)
         {
-            const auto v = Read<Fields>(args[0]);
-            const auto date = year{ v[0] } / v[1] / v[2];
-            if(!date.ok() || v[0] < 1601 || v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 ||
-               v[3] < 0 || v[3] > 23 || v[4] < 0 || v[4] > 59 || v[5] < 0 || v[5] > 59 || v[6] < 0 || v[6] > 999)
+            const auto ticks = kernel::GuestTimeTicks(Read<kernel::GuestTimeFields>(args[0]));
+            if(!ticks || *ticks > INT64_MAX)
             {
                 return 0;
             }
-            const auto elapsed = duration_cast<milliseconds>(sys_days(date) - epoch + hours(v[3]) + minutes(v[4]) + seconds(v[5])).count() + v[6];
-            if(elapsed > INT64_MAX / 10000)
-            {
-                return 0;
-            }
-            Write(args[1], elapsed * 10000);
+            Write(args[1], *ticks);
             return 1;
         }
-        const auto instant = epoch + milliseconds(Read<std::int64_t>(args[0]) / 10000);
-        const auto day = floor<days>(instant);
-        const year_month_day date{ day };
-        const hh_mm_ss time{ instant - day };
-        Write(args[1], Fields{ static_cast<std::int16_t>(int(date.year())), static_cast<std::int16_t>(unsigned(date.month())),
-                               static_cast<std::int16_t>(unsigned(date.day())), static_cast<std::int16_t>(time.hours().count()),
-                               static_cast<std::int16_t>(time.minutes().count()), static_cast<std::int16_t>(time.seconds().count()),
-                               static_cast<std::int16_t>(time.subseconds().count()), static_cast<std::int16_t>(weekday(day).c_encoding()) });
+        const auto ticks = Read<std::int64_t>(args[0]);
+        Write(args[1], kernel::DecodeGuestMilliseconds(ticks / kernel::TicksPerMillisecond));
         return 0;
     }
 

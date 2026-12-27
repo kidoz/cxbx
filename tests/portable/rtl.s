@@ -1,5 +1,33 @@
 # SPDX-License-Identifier: MIT
 .include "xbe.inc"
+    # 2^31 minutes after the Windows epoch. Converting via signed
+    # 32-bit minutes used to turn this valid timestamp negative.
+    pushl $ticks
+    pushl $fields
+    call *to_time
+    testb %al, %al
+    je failed
+    cmpl $0, ticks
+    jne failed
+    cmpl $0x11e1a300, ticks+4
+    jne failed
+    pushl $decoded
+    pushl $ticks
+    call *from_time
+    movl $fields, %esi
+    movl $decoded, %edi
+    movl $7, %ecx
+    repe cmpsw
+    jne failed
+    movw $13, fields+2
+    pushl $ticks
+    pushl $fields
+    call *to_time
+    testb %al, %al
+    jne failed
+    cmpl $0x11e1a300, ticks+4
+    jne failed
+
     # Counted input contains both a NUL and a byte above ASCII.
     pushl $1
     pushl $source
@@ -133,6 +161,9 @@ failed:
     call *debug
     ud2
 .balign 4
+fields: .short 5684, 1, 24, 2, 8, 0, 0, 0
+ticks: .quad 0
+decoded: .zero 16
 source: .short 3, 3
 .long text
 text: .byte 65, 0, 255, 17
@@ -155,6 +186,8 @@ exit: .long 0x80000031
 allocate: .long 0x800000b8
 release: .long 0x800000c7
 protect: .long 0x800000cc
+to_time: .long 0x80000130
+from_time: .long 0x80000131
 to_wide: .long 0x80000104
 enter: .long 0x80000115
 free_ansi: .long 0x8000011e
