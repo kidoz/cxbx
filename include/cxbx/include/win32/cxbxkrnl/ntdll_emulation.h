@@ -224,19 +224,6 @@ extern "C"
         ULONG Unknown12;
     } RTL_HEAP_DEFINITION, *PRTL_HEAP_DEFINITION;
 
-    // ******************************************************************
-    // * RTL_CRITICAL_SECTION
-    // ******************************************************************
-    typedef struct _RTL_CRITICAL_SECTION
-    {
-        DWORD Unknown[4];    // 0x00
-        LONG LockCount;      // 0x10
-        LONG RecursionCount; // 0x14
-        HANDLE OwningThread; // 0x18
-        HANDLE LockSemaphore;
-        DWORD Reserved;
-    } RTL_CRITICAL_SECTION, *PRTL_CRITICAL_SECTION;
-
 // ******************************************************************
 // * Valid values for the Attributes field
 // ******************************************************************
@@ -463,49 +450,9 @@ extern "C"
         IN PVOID RtlHeapParams OPTIONAL);
 
     // ******************************************************************
-    // * RtlAllocateHeap
-    // ******************************************************************
-    typedef PVOID(NTAPI* FPTR_RtlAllocateHeap)(
-        IN HANDLE hHeap,
-        IN DWORD dwFlags,
-        IN SIZE_T dwBytes);
-
-    // ******************************************************************
-    // * RtlReAllocateHeap
-    // ******************************************************************
-    typedef PVOID(NTAPI* FPTR_RtlReAllocateHeap)(
-        IN HANDLE hHeap,
-        IN DWORD dwFlags,
-        IN PVOID lpMem,
-        IN SIZE_T dwBytes);
-
-    // ******************************************************************
-    // * RtlFreeHeap
-    // ******************************************************************
-    typedef BOOL(NTAPI* FPTR_RtlFreeHeap)(
-        IN HANDLE hHeap,
-        IN DWORD dwFlags,
-        IN PVOID lpMem);
-
-    // ******************************************************************
-    // * RtlSizeHeap
-    // ******************************************************************
-    typedef SIZE_T(NTAPI* FPTR_RtlSizeHeap)(
-        IN HANDLE hHeap,
-        IN DWORD dwFlags,
-        IN PVOID lpMem);
-
-    // ******************************************************************
     // * RtlNtStatusToDosError
     // ******************************************************************
     typedef ULONG(NTAPI* FPTR_RtlNtStatusToDosError)(NTSTATUS Status);
-
-    // ******************************************************************
-    // * RtlInitAnsiString
-    // ******************************************************************
-    typedef VOID(NTAPI* FPTR_RtlInitAnsiString)(
-        IN OUT PANSI_STRING DestinationString,
-        IN PCSZ SourceString);
 
     // ******************************************************************
     // * RtlInitUnicodeString
@@ -513,22 +460,6 @@ extern "C"
     typedef VOID(NTAPI* FPTR_RtlInitUnicodeString)(
         IN OUT PUNICODE_STRING DestinationString,
         IN PCWSTR SourceString);
-
-    // ******************************************************************
-    // * RtlAnsiStringToUnicodeString
-    // ******************************************************************
-    typedef NTSTATUS(NTAPI* FPTR_RtlAnsiStringToUnicodeString)(
-        IN OUT PUNICODE_STRING DestinationString,
-        IN PANSI_STRING SourceString,
-        IN BOOLEAN AllocateDestinationString);
-
-    // ******************************************************************
-    // * RtlUnicodeStringToAnsiString
-    // ******************************************************************
-    typedef NTSTATUS(NTAPI* FPTR_RtlUnicodeStringToAnsiString)(
-        IN OUT PANSI_STRING DestinationString,
-        IN PUNICODE_STRING SourceString,
-        IN BOOLEAN AllocateDestinationString);
 
     // ******************************************************************
     // * NtDelayExecution
@@ -581,24 +512,6 @@ extern "C"
         IN ULONG FreeType);
 
     // ******************************************************************
-    // * RtlInitializeCriticalSection
-    // ******************************************************************
-    typedef VOID(NTAPI* FPTR_RtlInitializeCriticalSection)(
-        IN PRTL_CRITICAL_SECTION CriticalSection);
-
-    // ******************************************************************
-    // * RtlEnterCriticalSection
-    // ******************************************************************
-    typedef VOID(NTAPI* FPTR_RtlEnterCriticalSection)(
-        IN PRTL_CRITICAL_SECTION CriticalSection);
-
-    // ******************************************************************
-    // * RtlLeaveCriticalSection
-    // ******************************************************************
-    typedef VOID(NTAPI* FPTR_RtlLeaveCriticalSection)(
-        IN PRTL_CRITICAL_SECTION CriticalSection);
-
-    // ******************************************************************
     // * NtWaitForSingleObject
     // ******************************************************************
     typedef NTSTATUS(NTAPI* FPTR_NtWaitForSingleObject)(
@@ -633,25 +546,6 @@ extern "C"
         IN HANDLE SemaphoreHandle,
         IN LONG ReleaseCount,
         OUT PLONG PreviousCount OPTIONAL);
-
-    // ******************************************************************
-    // * NtCreateEvent
-    // ******************************************************************
-    typedef NTSTATUS(NTAPI* FPTR_NtCreateEvent)(
-        OUT PHANDLE EventHandle,
-        IN ACCESS_MASK DesiredAccess,
-        IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
-        IN EVENT_TYPE EventType,
-        IN BOOLEAN InitialState);
-
-    // ******************************************************************
-    // * NtCreateEvent
-    // ******************************************************************
-    typedef NTSTATUS(NTAPI* FPTR_NtCreateMutant)(
-        OUT PHANDLE MutantHandle,
-        IN ACCESS_MASK DesiredAccess,
-        IN POBJECT_ATTRIBUTES ObjectAttributes OPTIONAL,
-        IN BOOLEAN InitialOwner);
 
     // ******************************************************************
     // * NtCreateFile
@@ -802,24 +696,14 @@ extern "C"
     // ******************************************************************
     // * Exported API
     // ******************************************************************
-    extern FPTR_RtlInitAnsiString RtlInitAnsiString;
     extern FPTR_RtlInitUnicodeString RtlInitUnicodeString;
-    extern FPTR_RtlAnsiStringToUnicodeString RtlAnsiStringToUnicodeString;
-    extern FPTR_RtlUnicodeStringToAnsiString RtlUnicodeStringToAnsiString;
     extern FPTR_RtlNtStatusToDosError RtlNtStatusToDosError;
-    extern FPTR_RtlInitializeCriticalSection RtlInitializeCriticalSection;
-    extern FPTR_RtlEnterCriticalSection RtlEnterCriticalSection;
-    extern FPTR_RtlLeaveCriticalSection RtlLeaveCriticalSection;
     extern FPTR_NtWaitForSingleObject NtWaitForSingleObject;
     extern FPTR_NtSignalAndWaitForSingleObject NtSignalAndWaitForSingleObject;
     extern FPTR_NtWaitForMultipleObjects NtWaitForMultipleObjects;
     extern FPTR_NtReleaseMutant NtReleaseMutant;
     extern FPTR_NtReleaseSemaphore NtReleaseSemaphore;
     extern FPTR_RtlCreateHeap RtlCreateHeap;
-    extern FPTR_RtlAllocateHeap RtlAllocateHeap;
-    extern FPTR_RtlReAllocateHeap RtlReAllocateHeap;
-    extern FPTR_RtlFreeHeap RtlFreeHeap;
-    extern FPTR_RtlSizeHeap RtlSizeHeap;
     extern FPTR_NtAllocateVirtualMemory NtAllocateVirtualMemory;
     extern FPTR_NtFreeVirtualMemory NtFreeVirtualMemory;
     extern FPTR_NtClearEvent NtClearEvent;
@@ -830,8 +714,6 @@ extern "C"
     extern FPTR_NtQueryDirectoryFile NtQueryDirectoryFile;
     extern FPTR_NtQueryFullAttributesFile NtQueryFullAttributesFile;
     extern FPTR_NtQueryVolumeInformationFile NtQueryVolumeInformationFile;
-    extern FPTR_NtCreateEvent NtCreateEvent;
-    extern FPTR_NtCreateMutant NtCreateMutant;
     using FPTR_NtDeleteFile = NTSTATUS(NTAPI*)(POBJECT_ATTRIBUTES);
     extern FPTR_NtDeleteFile NtDeleteFile;
     extern FPTR_NtCreateFile NtCreateFile;

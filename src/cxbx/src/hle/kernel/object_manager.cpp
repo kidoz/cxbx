@@ -6,6 +6,7 @@ namespace xboxkrnl
 
 #include "emulation_runtime.h"
 #include "win32/native_thread.h"
+#include "win32/native_sync.h"
 #include "fs_emulation.h"
 #include "guest_memory_range.h"
 #include "guest_object_name.h"
@@ -90,7 +91,13 @@ void Collect(void* body, Object& object)
 
     RemoveName(body, object);
     if(object.source)
+    {
+        if(auto* identity = EmuRetainedSyncLocked(object.source))
+        {
+            identity->body = nullptr;
+        }
         EmuCloseHostHandleLocked(object.source);
+    }
     objects.erase(body);
 }
 
@@ -127,13 +134,61 @@ NTSTATUS Reference(void* body, void* type, void** result)
     return STATUS_SUCCESS;
 }
 
+void* SyncType(cxbx::kernel::SyncKind kind)
+{
+    using cxbx::kernel::SyncKind;
+    switch(kind)
+    {
+        case SyncKind::Event: return xboxkrnl::ExEventObjectType;
+        case SyncKind::Mutant: return xboxkrnl::ExMutantObjectType;
+        case SyncKind::Semaphore: return xboxkrnl::ExSemaphoreObjectType;
+    }
+    return nullptr;
+}
+
+// Consume one private source. Only a new body takes ownership of it.
+NTSTATUS ReferenceSource(HANDLE source, void* type, void** result)
+{
+    auto* identity = EmuRetainedSyncLocked(source);
+    if(identity && identity->body)
+    {
+        const auto status = Reference(identity->body, type, result);
+        EmuCloseHostHandleLocked(source);
+        return status;
+    }
+    const auto actual = identity ? SyncType(identity->kind) : type;
+    if((type && type != actual) || (IsThreadType(actual) && !cxbx::platform::NativeThread{ source }.Id()))
+    {
+        EmuCloseHostHandleLocked(source);
+        return TypeMismatch;
+    }
+    try
+    {
+        const auto status = Allocate(actual, 0, result, {}, source);
+        if(status != STATUS_SUCCESS)
+        {
+            EmuCloseHostHandleLocked(source);
+        }
+        else if(identity)
+        {
+            identity->body = *result;
+        }
+        return status;
+    }
+    catch(const std::bad_alloc&)
+    {
+        EmuCloseHostHandleLocked(source);
+        return EmuStatusInsufficientResources;
+    }
+}
+
 NTSTATUS Open(void* body, Object& object, HANDLE* handle)
 {
     // Only objects created without a native source need a stand-in event.
     // Always duplicate the private source, never a guest-owned handle number.
     if(!object.source)
     {
-        object.source = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        object.source = cxbx::platform::NativeSync::Event(true, false).handle;
         if(!object.source)
             return EmuStatusInsufficientResources;
     }
@@ -183,25 +238,8 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE handle, PVOID type
         return Reference(body, type, result);
 
     HANDLE source = nullptr;
-    NTSTATUS status = EmuRetainHostHandleLocked(handle, &source);
-    if(status != STATUS_SUCCESS)
-        return status;
-    if(IsThreadType(type) && !cxbx::platform::NativeThread{ source }.Id())
-        status = TypeMismatch;
-    else
-    {
-        try
-        {
-            status = Allocate(type, 0, result, {}, source);
-        }
-        catch(const std::bad_alloc&)
-        {
-            status = EmuStatusInsufficientResources;
-        }
-    }
-    if(status != STATUS_SUCCESS)
-        EmuCloseHostHandleLocked(source);
-    return status;
+    const auto status = EmuRetainHostHandleLocked(handle, &source);
+    return status == STATUS_SUCCESS ? ReferenceSource(source, type, result) : status;
 }
 
 extern "C" NTSTATUS NTAPI EmuObCreateObject(PVOID type, xboxkrnl::POBJECT_ATTRIBUTES attributes, ULONG size, PVOID* result)
@@ -341,7 +379,7 @@ extern "C" VOID __fastcall EmuObfReferenceObject(PVOID body)
     EmuObReferenceObjectByPointer(body, nullptr);
 }
 
-extern "C" NTSTATUS NTAPI EmuObReferenceObjectByName(xboxkrnl::PSTRING objectName, ULONG, PVOID type, PVOID, PVOID* result)
+extern "C" NTSTATUS NTAPI EmuObReferenceObjectByName(xboxkrnl::PSTRING objectName, ULONG flags, PVOID type, PVOID, PVOID* result)
 {
     if(!result)
         return InvalidParameter;
@@ -354,7 +392,13 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByName(xboxkrnl::PSTRING objectNam
             return InvalidName;
         const std::lock_guard lock(g_EmuGuestHandlesMutex);
         const auto entry = names.find(name);
-        return entry == names.end() ? STATUS_OBJECT_NAME_NOT_FOUND : Reference(entry->second, type, result);
+        if(entry != names.end())
+        {
+            return Reference(entry->second, type, result);
+        }
+        HANDLE source = nullptr;
+        const auto status = EmuRetainNamedSyncLocked(name, flags, &source);
+        return status == STATUS_SUCCESS ? ReferenceSource(source, type, result) : status;
     }
     catch(const std::bad_alloc&)
     {

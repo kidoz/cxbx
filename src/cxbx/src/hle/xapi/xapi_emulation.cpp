@@ -38,7 +38,11 @@
 #define POINTER_64 __ptr64
 
 #include <windows.h>
+#include "core/trace.h"
+#include "core/environment.h"
+#include "core/profile_clock.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -47,19 +51,16 @@
 #include "emulation_runtime.h"
 #include "win32/native_thread.h"
 #include "win32/native_call.h"
+#include "win32/native_memory.h"
+#include "win32/native_status.h"
+#include "core/heap_ownership.h"
 #include "fs_emulation.h"
 #include "core/host_input.h"
 #include "../input/input_swap_clock.h"
 #include "../kernel/file_handles.h"
 #include "../kernel/object_handles.h"
 
-// ******************************************************************
-// * prevent name collisions
-// ******************************************************************
-namespace NtDll
-{
-#include "ntdll_emulation.h"
-};
+using cxbx::platform::NativeHeap;
 
 // ******************************************************************
 // * prevent name collisions
@@ -75,124 +76,20 @@ static bool EmuHeapTraceEnabled()
     static const bool Enabled = []
     {
         char Value[2] = {};
-        return GetEnvironmentVariableA("CXBX_HEAP_TRACE", Value,
-                                       sizeof(Value)) != 0;
+        return cxbx::platform::ReadEnvironment("CXBX_HEAP_TRACE", Value) != 0;
     }();
     return Enabled;
 }
 
-struct EmuTrackedHeapAllocation
-{
-    PVOID Memory;
-    HANDLE Heap;
-};
-
-static SRWLOCK g_EmuHeapAllocationLock = SRWLOCK_INIT;
-static EmuTrackedHeapAllocation g_EmuHeapAllocations[65536] = {};
-static PVOID const EmuHeapAllocationTombstone = reinterpret_cast<PVOID>(1);
-
-static ULONG EmuHeapAllocationHash(PVOID Memory)
-{
-    return (reinterpret_cast<ULONG>(Memory) >> 3) &
-           (static_cast<ULONG>(sizeof(g_EmuHeapAllocations) /
-                               sizeof(g_EmuHeapAllocations[0])) -
-            1);
-}
-
-static void EmuTrackHeapAllocation(HANDLE Heap, PVOID Memory)
-{
-    if(Memory == NULL)
-    {
-        return;
-    }
-
-    AcquireSRWLockExclusive(&g_EmuHeapAllocationLock);
-    const ULONG Capacity = static_cast<ULONG>(sizeof(g_EmuHeapAllocations) /
-                                              sizeof(g_EmuHeapAllocations[0]));
-    ULONG Slot = EmuHeapAllocationHash(Memory);
-    ULONG Tombstone = Capacity;
-    for(ULONG Probe = 0; Probe < Capacity; ++Probe)
-    {
-        EmuTrackedHeapAllocation& Entry = g_EmuHeapAllocations[Slot];
-        if(Entry.Memory == Memory)
-        {
-            Entry.Heap = Heap;
-            ReleaseSRWLockExclusive(&g_EmuHeapAllocationLock);
-            return;
-        }
-        if(Entry.Memory == EmuHeapAllocationTombstone && Tombstone == Capacity)
-        {
-            Tombstone = Slot;
-        }
-        else if(Entry.Memory == NULL)
-        {
-            const ULONG Destination = Tombstone != Capacity ? Tombstone : Slot;
-            g_EmuHeapAllocations[Destination].Memory = Memory;
-            g_EmuHeapAllocations[Destination].Heap = Heap;
-            ReleaseSRWLockExclusive(&g_EmuHeapAllocationLock);
-            return;
-        }
-        Slot = (Slot + 1) & (Capacity - 1);
-    }
-    ReleaseSRWLockExclusive(&g_EmuHeapAllocationLock);
-}
-
-static bool EmuUntrackHeapAllocation(HANDLE Heap, PVOID Memory)
-{
-    if(Memory == NULL)
-    {
-        return true;
-    }
-
-    bool Found = false;
-    AcquireSRWLockExclusive(&g_EmuHeapAllocationLock);
-    const ULONG Capacity = static_cast<ULONG>(sizeof(g_EmuHeapAllocations) /
-                                              sizeof(g_EmuHeapAllocations[0]));
-    ULONG Slot = EmuHeapAllocationHash(Memory);
-    for(ULONG Probe = 0; Probe < Capacity; ++Probe)
-    {
-        EmuTrackedHeapAllocation& Entry = g_EmuHeapAllocations[Slot];
-        if(Entry.Memory == NULL)
-        {
-            break;
-        }
-        if(Entry.Memory == Memory && Entry.Heap == Heap)
-        {
-            Entry.Memory = EmuHeapAllocationTombstone;
-            Entry.Heap = NULL;
-            Found = true;
-            break;
-        }
-        Slot = (Slot + 1) & (Capacity - 1);
-    }
-    ReleaseSRWLockExclusive(&g_EmuHeapAllocationLock);
-    return Found;
-}
-
-static bool EmuHeapOwns(HANDLE Heap, PVOID Memory)
-{
-    if(Memory == NULL)
-    {
-        return false;
-    }
-
-    return cxbx::platform::NativeCallOr(false, [&]
-                                        { return HeapValidate(Heap, 0, Memory) != FALSE; });
-}
-
-static bool EmuProcessHeapOwns(PVOID Memory)
-{
-    return EmuHeapOwns(GetProcessHeap(), Memory);
-}
+static cxbx::HeapOwnership g_HeapOwnership;
 
 static bool EmuXInputInjectionConfigured()
 {
     char buffer[2] = {};
-    return GetEnvironmentVariableA("CXBX_INPUT_STATE", buffer, sizeof(buffer)) != 0 ||
-           GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", buffer, sizeof(buffer)) != 0 ||
-           GetEnvironmentVariableA("CXBX_INPUT_SWAP_SEQUENCE", buffer, sizeof(buffer)) != 0 ||
-           GetEnvironmentVariableA("CXBX_INPUT_STATE_SEQUENCE", buffer,
-                                   sizeof(buffer)) != 0;
+    return cxbx::platform::ReadEnvironment("CXBX_INPUT_STATE", buffer) != 0 ||
+           cxbx::platform::ReadEnvironment("CXBX_INPUT_POLL_SEQUENCE", buffer) != 0 ||
+           cxbx::platform::ReadEnvironment("CXBX_INPUT_SWAP_SEQUENCE", buffer) != 0 ||
+           cxbx::platform::ReadEnvironment("CXBX_INPUT_STATE_SEQUENCE", buffer) != 0;
 }
 
 struct EmuInputConnectionSnapshot
@@ -242,8 +139,7 @@ static void EmuXInputInitializeInjectedConnections()
     }
 
     char buffer[256] = {};
-    const DWORD length = GetEnvironmentVariableA(
-        "CXBX_INPUT_MASK_SEQUENCE", buffer, sizeof(buffer));
+    const DWORD length = cxbx::platform::ReadEnvironment("CXBX_INPUT_MASK_SEQUENCE", buffer);
     if(length != 0 && length < sizeof(buffer))
     {
         char* cursor = buffer;
@@ -321,11 +217,11 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
                                                                             &snapshot.changedMask,
                                                                             snapshot.generations); }, &fault))
     {
-        static LONG s_Warned = 0;
-        if(InterlockedExchange(&s_Warned, 1) == 0)
+        static std::atomic_flag warned{};
+        if(!warned.test_and_set())
         {
             printf("EmuXapi (0x%X): *WARNING* host input query faulted (0x%08lX); reporting no devices.\n",
-                   GetCurrentThreadId(), fault);
+                   cxbx::trace::HostThreadId(), fault);
             fflush(stdout);
         }
     }
@@ -444,17 +340,11 @@ PVOID WINAPI XTL::EmuRtlCreateHeap(
                "   Lock                : 0x%.08X\n"
                "   RtlHeapParams       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Flags, Base, Reserve, Commit, Lock, RtlHeapParams);
+               cxbx::trace::HostThreadId(), Flags, Base, Reserve, Commit, Lock, RtlHeapParams);
     }
 #endif
 
-    NtDll::RTL_HEAP_DEFINITION RtlHeapDefinition;
-
-    ZeroMemory(&RtlHeapDefinition, sizeof(RtlHeapDefinition));
-
-    RtlHeapDefinition.Length = sizeof(RtlHeapDefinition);
-
-    PVOID pRet = NtDll::RtlCreateHeap(Flags, Base, Reserve, Commit, Lock, &RtlHeapDefinition);
+    PVOID pRet = NativeHeap::Create(Flags, Base, Reserve, Commit, Lock);
 
     if(EmuHeapTraceEnabled())
     {
@@ -488,12 +378,12 @@ PVOID WINAPI XTL::EmuRtlAllocateHeap(
                "   dwFlags             : 0x%.08X\n"
                "   dwBytes             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hHeap, dwFlags, dwBytes);
+               cxbx::trace::HostThreadId(), hHeap, dwFlags, dwBytes);
     }
 #endif
 
-    PVOID pRet = NtDll::RtlAllocateHeap(hHeap, dwFlags, dwBytes);
-    EmuTrackHeapAllocation(hHeap, pRet);
+    PVOID pRet = NativeHeap{ hHeap }.Allocate(dwFlags, dwBytes);
+    g_HeapOwnership.Track(hHeap, pRet);
 
     if(EmuHeapTraceEnabled())
     {
@@ -518,15 +408,15 @@ PVOID WINAPI XTL::EmuRtlReAllocateHeap(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    const bool Tracked = EmuUntrackHeapAllocation(hHeap, lpMem);
-    PVOID pRet = NtDll::RtlReAllocateHeap(hHeap, dwFlags, lpMem, dwBytes);
+    const bool Tracked = g_HeapOwnership.Take(hHeap, lpMem);
+    PVOID pRet = NativeHeap{ hHeap }.Resize(dwFlags, lpMem, dwBytes);
     if(pRet != NULL)
     {
-        EmuTrackHeapAllocation(hHeap, pRet);
+        g_HeapOwnership.Track(hHeap, pRet);
     }
     else if(Tracked)
     {
-        EmuTrackHeapAllocation(hHeap, lpMem);
+        g_HeapOwnership.Track(hHeap, lpMem);
     }
 
     if(EmuHeapTraceEnabled())
@@ -563,14 +453,14 @@ BOOL WINAPI XTL::EmuRtlFreeHeap(
                "   dwFlags             : 0x%.08X\n"
                "   lpMem               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hHeap, dwFlags, lpMem);
+               cxbx::trace::HostThreadId(), hHeap, dwFlags, lpMem);
     }
 #endif
 
-    const bool Tracked = EmuUntrackHeapAllocation(hHeap, lpMem);
-    const bool ProcessOwned = !Tracked && EmuProcessHeapOwns(lpMem);
+    const bool Tracked = g_HeapOwnership.Take(hHeap, lpMem);
+    const bool ProcessOwned = !Tracked && NativeHeap::Process().Owns(lpMem);
     const bool Valid = Tracked || ProcessOwned || lpMem == NULL ||
-                       EmuHeapOwns(hHeap, lpMem);
+                       NativeHeap{ hHeap }.Owns(lpMem);
     if(EmuHeapTraceEnabled())
     {
         printf("HEAP| free heap=0x%.08lX flags=0x%.08lX ptr=0x%.08lX valid=%u tracked=%u process=%u\n",
@@ -583,14 +473,14 @@ BOOL WINAPI XTL::EmuRtlFreeHeap(
     BOOL bRet = FALSE;
     if(ProcessOwned)
     {
-        bRet = HeapFree(GetProcessHeap(), dwFlags, lpMem);
+        bRet = NativeHeap::Process().Free(dwFlags, lpMem);
     }
     else if(Valid)
     {
-        bRet = NtDll::RtlFreeHeap(hHeap, dwFlags, lpMem);
+        bRet = NativeHeap{ hHeap }.Free(dwFlags, lpMem);
         if(!bRet && Tracked)
         {
-            EmuTrackHeapAllocation(hHeap, lpMem);
+            g_HeapOwnership.Track(hHeap, lpMem);
         }
     }
 
@@ -620,11 +510,11 @@ SIZE_T WINAPI XTL::EmuRtlSizeHeap(
                "   dwFlags             : 0x%.08X\n"
                "   lpMem               : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hHeap, dwFlags, lpMem);
+               cxbx::trace::HostThreadId(), hHeap, dwFlags, lpMem);
     }
 #endif
 
-    SIZE_T ret = NtDll::RtlSizeHeap(hHeap, dwFlags, lpMem);
+    SIZE_T ret = NativeHeap{ hHeap }.Size(dwFlags, lpMem);
 
     EmuSwapFS(); // XBox FS
 
@@ -649,7 +539,7 @@ VOID WINAPI XTL::EmuXapiUnknownBad1(
                "(\n"
                "   dwUnknown           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), dwUnknown);
+               cxbx::trace::HostThreadId(), dwUnknown);
     }
 #endif
 
@@ -675,40 +565,12 @@ BOOL WINAPI XTL::EmuQueryPerformanceCounter(
                "(\n"
                "   lpPerformanceCount  : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), lpPerformanceCount);
+               cxbx::trace::HostThreadId(), lpPerformanceCount);
     }
 #endif
 
-    static const LONGLONG XboxTscFrequency = 733333333;
-    static LONGLONG HostStart = 0;
-    static LONGLONG HostFrequency = 0;
-    static volatile LONG InitState = 0;
-    LARGE_INTEGER HostCounter;
-
-    if(InterlockedCompareExchange(&InitState, 2, 2) != 2)
-    {
-        if(InterlockedCompareExchange(&InitState, 1, 0) == 0)
-        {
-            LARGE_INTEGER Frequency;
-            QueryPerformanceFrequency(&Frequency);
-            QueryPerformanceCounter(&HostCounter);
-            HostStart = HostCounter.QuadPart;
-            HostFrequency = Frequency.QuadPart;
-            InterlockedExchange(&InitState, 2);
-        }
-        else
-        {
-            while(InterlockedCompareExchange(&InitState, 2, 2) != 2)
-                Sleep(0);
-        }
-    }
-
-    QueryPerformanceCounter(&HostCounter);
-
-    LONGLONG Elapsed = HostCounter.QuadPart - HostStart;
-    LONGLONG Whole = (Elapsed / HostFrequency) * XboxTscFrequency;
-    LONGLONG Part = (Elapsed % HostFrequency) * XboxTscFrequency / HostFrequency;
-    lpPerformanceCount->QuadPart = Whole + Part;
+    static const auto origin = cxbx::ProfileNow();
+    lpPerformanceCount->QuadPart = cxbx::XapiCounter(cxbx::ProfileNow() - origin);
 
     EmuSwapFS(); // XBox FS
 
@@ -732,11 +594,11 @@ BOOL WINAPI XTL::EmuQueryPerformanceFrequency(
                "(\n"
                "   lpFrequency         : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), lpFrequency);
+               cxbx::trace::HostThreadId(), lpFrequency);
     }
 #endif
 
-    lpFrequency->QuadPart = 733333333;
+    lpFrequency->QuadPart = cxbx::XapiFrequency;
 
     EmuSwapFS(); // XBox FS
 
@@ -759,7 +621,7 @@ BOOL WINAPI XTL::EmuXMountUtilityDrive(
                "(\n"
                "   fFormatClean        : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), fFormatClean);
+               cxbx::trace::HostThreadId(), fFormatClean);
         EmuSwapFS(); // XBox FS
     }
 #endif
@@ -786,7 +648,7 @@ VOID WINAPI XTL::EmuXInitDevices(
                "   Unknown1            : 0x%.08X\n"
                "   Unknown2            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), Unknown1, Unknown2);
+               cxbx::trace::HostThreadId(), Unknown1, Unknown2);
     }
 #endif
 
@@ -814,7 +676,7 @@ DWORD WINAPI XTL::EmuXGetDevices(
                "(\n"
                "   DeviceType          : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), DeviceType);
+               cxbx::trace::HostThreadId(), DeviceType);
     }
 #endif
 
@@ -860,7 +722,7 @@ BOOL WINAPI XTL::EmuXGetDeviceChanges(
                "   pdwInsertions       : 0x%.08X\n"
                "   pdwRemovals         : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), DeviceType, pdwInsertions, pdwRemovals);
+               cxbx::trace::HostThreadId(), DeviceType, pdwInsertions, pdwRemovals);
     }
 #endif
 
@@ -927,7 +789,7 @@ HANDLE WINAPI XTL::EmuXInputOpen(
                "   dwSlot              : 0x%.08X\n"
                "   pPollingParameters  : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), DeviceType, dwPort, dwSlot, pPollingParameters);
+               cxbx::trace::HostThreadId(), DeviceType, dwPort, dwSlot, pPollingParameters);
     }
 #endif
 
@@ -965,7 +827,7 @@ VOID WINAPI XTL::EmuXInputClose(
                "(\n"
                "   hDevice             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hDevice);
+               cxbx::trace::HostThreadId(), hDevice);
     }
 #endif
 
@@ -995,7 +857,7 @@ DWORD WINAPI XTL::EmuXInputGetCapabilities(
                "   hDevice             : 0x%.08X\n"
                "   pCapabilities       : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hDevice, pCapabilities);
+               cxbx::trace::HostThreadId(), hDevice, pCapabilities);
     }
 #endif
 
@@ -1073,21 +935,21 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     if(mode == InjectionMode::Unchecked)
     {
         char sequenceText[16384] = {};
-        byPoll = GetEnvironmentVariableA("CXBX_INPUT_POLL_SEQUENCE", nullptr, 0) != 0;
+        byPoll = cxbx::platform::HasEnvironment("CXBX_INPUT_POLL_SEQUENCE");
         char release[2]{};
         releaseAfterPoll = byPoll &&
-                           GetEnvironmentVariableA("CXBX_INPUT_RELEASE_AFTER_POLL", release, sizeof(release)) == 1 &&
+                           cxbx::platform::ReadEnvironment("CXBX_INPUT_RELEASE_AFTER_POLL", release) == 1 &&
                            release[0] == '1';
-        bySwap = !byPoll && GetEnvironmentVariableA("CXBX_INPUT_SWAP_SEQUENCE", nullptr, 0) != 0;
+        bySwap = !byPoll && cxbx::platform::HasEnvironment("CXBX_INPUT_SWAP_SEQUENCE");
         const char* variable = byPoll ? "CXBX_INPUT_POLL_SEQUENCE" : bySwap ? "CXBX_INPUT_SWAP_SEQUENCE"
                                                                             : "CXBX_INPUT_STATE_SEQUENCE";
-        const DWORD sequenceLength = GetEnvironmentVariableA(variable, sequenceText, sizeof(sequenceText));
+        const DWORD sequenceLength = cxbx::platform::ReadEnvironment(variable, sequenceText);
         if(sequenceLength != 0 && sequenceLength < sizeof(sequenceText))
         {
             if(sequence.Parse(sequenceText))
             {
                 mode = InjectionMode::Sequence;
-                sequenceStartTick = GetTickCount();
+                sequenceStartTick = cxbx::Milliseconds32();
                 printf("EmuXapi: %s input injection active (%zu frames)\n",
                        byPoll ? "poll" : bySwap ? "swap"
                                                 : "timed",
@@ -1102,8 +964,7 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
         else
         {
             char stateText[256] = {};
-            const DWORD stateLength = GetEnvironmentVariableA(
-                "CXBX_INPUT_STATE", stateText, sizeof(stateText));
+            const DWORD stateLength = cxbx::platform::ReadEnvironment("CXBX_INPUT_STATE", stateText);
             if(stateLength != 0 && stateLength < sizeof(stateText) &&
                HostInput::ParseInjectedGamepadState(stateText, staticState))
             {
@@ -1129,7 +990,7 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
     if(mode == InjectionMode::Sequence)
     {
         const DWORD position = byPoll ? poll : bySwap ? HostInput::inputSwapClock.Position()
-                                                      : GetTickCount() - sequenceStartTick;
+                                                      : cxbx::Milliseconds32() - sequenceStartTick;
         frame = sequence.FrameIndexAt(position);
         injectedState = sequence.StateAt(position);
         if(frame != lastFrame)
@@ -1186,7 +1047,7 @@ static bool EmuXInputInjectState(XTL::PXINPUT_STATE pState)
 // Keep transitions only, indexed by successful reads on the replay port.
 static void RecordPortZeroState(const XTL::XINPUT_STATE& state)
 {
-    static const bool enabled = GetEnvironmentVariableA("CXBX_RECORD_PAD", nullptr, 0) != 0;
+    static const bool enabled = cxbx::platform::HasEnvironment("CXBX_RECORD_PAD");
     if(!enabled)
     {
         return;
@@ -1240,7 +1101,7 @@ DWORD WINAPI XTL::EmuXInputGetState(
                "   hDevice             : 0x%.08X\n"
                "   pState              : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hDevice, pState);
+               cxbx::trace::HostThreadId(), hDevice, pState);
     }
 #endif
 
@@ -1305,7 +1166,7 @@ DWORD WINAPI XTL::EmuXInputPoll(
                "(\n"
                "   hDevice             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hDevice);
+               cxbx::trace::HostThreadId(), hDevice);
     }
 #endif
 
@@ -1357,7 +1218,7 @@ DWORD WINAPI XTL::EmuXInputSetState(
                "   hDevice             : 0x%.08X\n"
                "   pFeedback           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hDevice, pFeedback);
+               cxbx::trace::HostThreadId(), hDevice, pFeedback);
     }
 #endif
 
@@ -1415,13 +1276,26 @@ HANDLE WINAPI XTL::EmuCreateMutex(
                "   bInitialOwner       : 0x%.08X\n"
                "   lpName              : 0x%.08X (%s)\n"
                ");\n",
-               GetCurrentThreadId(), lpMutexAttributes, bInitialOwner, lpName, lpName);
+               cxbx::trace::HostThreadId(), lpMutexAttributes, bInitialOwner, lpName, lpName);
     }
 #endif
 
-    HANDLE hRet = CreateMutex((SECURITY_ATTRIBUTES*)lpMutexAttributes, bInitialOwner, lpName);
-    if(hRet && EmuPublishSyncHandle(&hRet) != 0)
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    // Guest mutexes stay in the guest namespace and have no host security descriptor.
+    (void)lpMutexAttributes;
+    HANDLE hRet{};
+    const auto status = EmuCreateSyncHandle(&hRet, cxbx::kernel::SyncKind::Mutant, lpName ? lpName : "", 0x80, bInitialOwner, 0);
+    if(status == static_cast<NTSTATUS>(cxbx::kernel::ObjectNameExists))
+    {
+        SetLastError(ERROR_ALREADY_EXISTS);
+    }
+    else if(status != 0)
+    {
+        SetLastError(status == static_cast<NTSTATUS>(cxbx::kernel::WrongObjectType) ? ERROR_INVALID_HANDLE : ERROR_NOT_ENOUGH_MEMORY);
+    }
+    else
+    {
+        SetLastError(ERROR_SUCCESS);
+    }
 
     EmuSwapFS(); // XBox FS
 
@@ -1445,14 +1319,14 @@ BOOL WINAPI XTL::EmuCloseHandle(
                "(\n"
                "   hObject             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hObject);
+               cxbx::trace::HostThreadId(), hObject);
     }
 #endif
 
     const NTSTATUS status = EmuCloseHostHandle(hObject);
     const BOOL bRet = status == 0;
     if(!bRet)
-        SetLastError(NtDll::RtlNtStatusToDosError(status));
+        SetLastError(cxbx::platform::NativeDosError(status));
 
     EmuSwapFS(); // XBox FS
 
@@ -1478,7 +1352,7 @@ BOOL WINAPI XTL::EmuSetThreadPriority(
                "   hThread             : 0x%.08X\n"
                "   nPriority           : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hThread, nPriority);
+               cxbx::trace::HostThreadId(), hThread, nPriority);
     }
 #endif
 
@@ -1508,7 +1382,7 @@ BOOL WINAPI XTL::EmuGetExitCodeThread(
                "   hThread             : 0x%.08X\n"
                "   lpExitCode          : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), hThread, lpExitCode);
+               cxbx::trace::HostThreadId(), hThread, lpExitCode);
     }
 #endif
 
@@ -1531,7 +1405,7 @@ VOID WINAPI XTL::EmuXapiInitProcess()
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        printf("EmuXapi (0x%X): EmuXapiInitProcess();\n", GetCurrentThreadId());
+        printf("EmuXapi (0x%X): EmuXapiInitProcess();\n", cxbx::trace::HostThreadId());
     }
 #endif
 
@@ -1589,7 +1463,7 @@ VOID WINAPI XTL::EmuXapiThreadStartup(
                "   dwDummy1            : 0x%.08X\n"
                "   dwDummy2            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), dwDummy1, dwDummy2);
+               cxbx::trace::HostThreadId(), dwDummy1, dwDummy2);
     }
 #endif
 
@@ -1624,7 +1498,7 @@ XTL::NTSTATUS CDECL XTL::XapiSetupPerTitleDriveLetters(DWORD dwTitleId, LPCWSTR 
                "   dwTitleId           : 0x%.08X\n"
                "   wszTitleName        : 0x%.08X\n"
                ");\n",
-                GetCurrentThreadId(), dwTitleId, wszTitleName);
+                cxbx::trace::HostThreadId(), dwTitleId, wszTitleName);
     }
     #endif
 
@@ -1653,7 +1527,7 @@ VOID WINAPI XTL::EmuXapiBootDash(DWORD UnknownA, DWORD UnknownB, DWORD UnknownC)
                "   UnknownB            : 0x%.08X\n"
                "   UnknownC            : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), UnknownA, UnknownB, UnknownC);
+               cxbx::trace::HostThreadId(), UnknownA, UnknownB, UnknownC);
     }
 #endif
 
@@ -1676,7 +1550,7 @@ HANDLE WINAPI XTL::EmuXCalculateSignatureBegin(DWORD dwFlags)
                "(\n"
                "   dwFlags             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), dwFlags);
+               cxbx::trace::HostThreadId(), dwFlags);
     }
 #endif
 

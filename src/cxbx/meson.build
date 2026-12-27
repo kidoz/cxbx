@@ -437,6 +437,7 @@ cxbx_runtime_win32 = static_library(
   'src/platform/win32/shared_video_config.cpp',
   'src/platform/win32/shared_runtime_storage.cpp',
   'src/platform/win32/ntdll_emulation.cpp',
+  'src/platform/win32/native_memory.cpp',
   dependencies : [cxbx_platform_win32_dep, cxbx_launch_files_dep],
   cpp_args : [
     '-D_CXBXKRNL_INTERNAL',
@@ -597,6 +598,8 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/thread_state.cpp',
   'src/platform/win32/image_alias.cpp',
   'src/platform/win32/native_timer.cpp',
+  'src/platform/win32/native_sync.cpp',
+  'src/platform/win32/native_file.cpp',
   'src/platform/win32/guest_tls/guest_entry.cpp',
   'src/platform/win32/guest_tls/guest_exception.cpp',
   include_directories : [

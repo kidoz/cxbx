@@ -3,14 +3,13 @@ namespace xboxkrnl
 {
 #include <xboxkrnl/xboxkrnl.h>
 }
+#include "core/trace.h"
 #include <map>
 #include <mutex>
 #include <cstdio>
 
-namespace NtDll
-{
-#include "ntdll_emulation.h"
-}
+#include "guest_completion.h"
+#include "win32/native_status.h"
 
 #include "emulation_runtime.h"
 #include "win32/native_thread.h"
@@ -169,7 +168,7 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
                "   IoStatusBlock        : 0x%.08X\n"
                "   Reserved             : 0x%.08X\n"
                ");\n",
-               GetCurrentThreadId(), ApcContext, IoStatusBlock, Reserved);
+               cxbx::trace::HostThreadId(), ApcContext, IoStatusBlock, Reserved);
     }
 #endif
 
@@ -190,17 +189,9 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
         return;
     }
 
-    ULONG dwErrorCode = 0;
-    ULONG dwBytes = 0;
-
-    if(((ULONG)IoStatusBlock->u1.Status & 0xC0000000) == 0xC0000000)
-    {
-        dwErrorCode = NtDll::RtlNtStatusToDosError(IoStatusBlock->u1.Status);
-    }
-    else
-    {
-        dwBytes = (ULONG)IoStatusBlock->Information;
-    }
+    const auto result = cxbx::kernel::CompleteIo(IoStatusBlock->u1.Status, (ULONG)IoStatusBlock->Information, cxbx::platform::NativeDosError);
+    const ULONG dwErrorCode = result.error;
+    const ULONG dwBytes = result.bytes;
 
     const IoCompletionScope completion;
 
@@ -225,7 +216,7 @@ XBSYSAPI EXPORTNUM(232) VOID NTAPI xboxkrnl::NtUserIoApcDispatcher(
     EmuSwapFS(); // Win2k/XP FS
 
 #ifdef _DEBUG_TRACE
-    printf("EmuKrnl (0x%X): NtUserIoApcDispatcher Completed\n", GetCurrentThreadId());
+    printf("EmuKrnl (0x%X): NtUserIoApcDispatcher Completed\n", cxbx::trace::HostThreadId());
 #endif
 
     return;

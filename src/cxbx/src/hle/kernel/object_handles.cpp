@@ -7,10 +7,8 @@
 #include <map>
 #include <mutex>
 
-namespace NtDll
-{
-#include "ntdll_emulation.h"
-}
+#include "win32/native_sync.h"
+using cxbx::platform::NativeSync;
 
 namespace
 {
@@ -25,7 +23,21 @@ struct GuestHandleState
 // Publish duplicates and retire closed handle numbers under the same lock.
 // Directory I/O happens after releasing this lock.
 std::map<HANDLE, GuestHandleState> handles;
-using SyncTable = cxbx::kernel::GuestHandleTable<void>;
+struct SyncResource : EmuSyncIdentity
+{
+    NativeSync native{};
+
+    ~SyncResource()
+    {
+        if(native.handle)
+        {
+            native.Close();
+        }
+    }
+};
+
+using SyncTable = cxbx::kernel::GuestHandleTable<SyncResource>;
+cxbx::kernel::GuestObjectNames<SyncResource> names;
 SyncTable syncHandles;
 constexpr NTSTATUS InvalidHandle = static_cast<NTSTATUS>(0xC0000008);
 
@@ -44,16 +56,46 @@ NTSTATUS PublishLocked(SyncTable::Entry entry, HANDLE* target)
 
 std::mutex g_EmuGuestHandlesMutex;
 
-NTSTATUS EmuPublishSyncHandle(HANDLE* handle)
+NTSTATUS EmuCreateSyncHandle(HANDLE* handle, cxbx::kernel::SyncKind kind, std::string_view name, ULONG flags, LONG initial, LONG typeOrLimit)
 {
-    if(!handle || !*handle)
-        return InvalidHandle;
-    const auto native = std::exchange(*handle, nullptr);
+    using cxbx::kernel::SyncKind;
+    constexpr NTSTATUS invalidParameter = static_cast<NTSTATUS>(0xc000000du);
     try
     {
-        std::shared_ptr<void> owner(native, CloseHandle);
+        auto resource = std::make_shared<SyncResource>();
+        resource->kind = kind;
+        switch(kind)
+        {
+            case SyncKind::Event:
+                if(typeOrLimit != 0 && typeOrLimit != 1)
+                {
+                    return invalidParameter;
+                }
+                resource->native = NativeSync::Event(typeOrLimit == 0, initial != 0);
+                break;
+            case SyncKind::Semaphore:
+                if(!cxbx::kernel::ValidSemaphore(initial, typeOrLimit))
+                {
+                    return invalidParameter;
+                }
+                resource->native = NativeSync::Semaphore(initial, typeOrLimit);
+                break;
+            case SyncKind::Mutant:
+                resource->native = NativeSync::Mutant(initial != 0);
+                break;
+        }
+        if(!resource->native.handle)
+        {
+            return EmuStatusInsufficientResources;
+        }
         const std::lock_guard lock(g_EmuGuestHandlesMutex);
-        return PublishLocked({ std::move(owner) }, handle);
+        const auto status = names.InsertOrOpen(name, flags, resource);
+        if(status && status != cxbx::kernel::ObjectNameExists)
+        {
+            return static_cast<NTSTATUS>(status);
+        }
+        const auto result = PublishLocked({ std::move(resource) }, handle);
+        return result ? result : static_cast<NTSTATUS>(status);
     }
     catch(const std::bad_alloc&)
     {
@@ -61,18 +103,21 @@ NTSTATUS EmuPublishSyncHandle(HANDLE* handle)
     }
 }
 
-std::shared_ptr<void> EmuPinSyncHandle(HANDLE handle)
+std::shared_ptr<void> EmuPinSyncHandle(HANDLE handle, cxbx::kernel::SyncKind kind)
 {
-    if(!handle)
-        return {};
     const std::lock_guard lock(g_EmuGuestHandlesMutex);
-    return syncHandles.Pin(GuestId(handle));
+    const auto resource = syncHandles.Pin(GuestId(handle));
+    if(!resource || resource->kind != kind)
+    {
+        return {};
+    }
+    return { resource, resource->native.handle };
 }
 
 bool EmuSignalGuestEvent(HANDLE handle)
 {
     const auto event = EmuPinSyncHandle(handle);
-    return event && SetEvent(event.get());
+    return event && NativeSync{ event.get() }.Set() == 0;
 }
 
 bool EmuIsUnbufferedFileHandle(HANDLE handle)
@@ -121,17 +166,38 @@ HANDLE EmuWaitSourceLocked(HANDLE handle, std::shared_ptr<void>& owner)
         return handle;
     if(SyncTable::ContainsId(GuestId(handle)))
     {
-        owner = syncHandles.Pin(GuestId(handle));
+        const auto resource = syncHandles.Pin(GuestId(handle));
+        if(!resource)
+        {
+            return nullptr;
+        }
+        owner = std::shared_ptr<void>(resource, resource->native.handle);
         return owner.get();
     }
     const auto found = handles.find(handle);
     return found != handles.end() && found->second.published ? handle : nullptr;
 }
 
+EmuSyncIdentity* EmuRetainedSyncLocked(HANDLE source)
+{
+    const auto* entry = syncHandles.Find(GuestId(source), true);
+    return entry && !entry->published ? entry->resource.get() : nullptr;
+}
+
+NTSTATUS EmuRetainNamedSyncLocked(std::string_view name, ULONG flags, HANDLE* retained)
+{
+    const auto resource = names.Find(name, flags);
+    if(!resource)
+    {
+        return static_cast<NTSTATUS>(0xc0000034u);
+    }
+    return PublishLocked({ resource, nullptr, false }, retained);
+}
+
 void* EmuObjectForHandleLocked(HANDLE handle)
 {
     if(const auto* entry = syncHandles.Find(GuestId(handle)))
-        return entry->object;
+        return entry->resource->body;
     const auto found = handles.find(handle);
     return found == handles.end() ? nullptr : found->second.object;
 }
@@ -145,7 +211,7 @@ NTSTATUS EmuCloseHostHandleLocked(HANDLE handle)
             EmuDropObjectHandleLocked(retired.object);
         return retired.resource ? 0 : InvalidHandle;
     }
-    const NTSTATUS status = NtDll::NtClose(handle);
+    const NTSTATUS status = NativeSync{ handle }.Close();
     if(status == 0)
     {
         const auto retired = handles.extract(handle);
@@ -185,8 +251,7 @@ static NTSTATUS DuplicateLocked(HANDLE source, HANDLE* target, DWORD options, bo
     }
 
     // The guest supplies no desired access mask. Preserve the source rights.
-    const NTSTATUS status = NtDll::NtDuplicateObject(GetCurrentProcess(), source, GetCurrentProcess(),
-                                                     target, 0, 0, options | DUPLICATE_SAME_ACCESS);
+    const NTSTATUS status = NativeSync{ source }.Duplicate(target, options);
     // Capture the source before writing a potentially reused handle number.
     // DUPLICATE_CLOSE_SOURCE closes it even on failure. Pseudo-handles have
     // no table entry, but a successful duplicate is an ordinary guest handle.
@@ -227,7 +292,7 @@ static NTSTATUS DuplicateLocked(HANDLE source, HANDLE* target, DWORD options, bo
     }
     catch(const std::bad_alloc&)
     {
-        NtDll::NtClose(*target);
+        NativeSync{ *target }.Close();
         *target = nullptr;
         return EmuStatusInsufficientResources;
     }

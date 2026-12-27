@@ -8,6 +8,6 @@ void EmuFinishFileIo(xboxkrnl::PIO_STATUS_BLOCK IoStatusBlock, NTSTATUS Status, 
 inline constexpr NTSTATUS EmuStatusObjectNameInvalid = (NTSTATUS)0xC0000033;
 inline constexpr NTSTATUS EmuStatusBufferTooSmall = (NTSTATUS)0xC0000023;
 
-NTSTATUS EmuReadDirectoryEntry(HANDLE FileHandle, NtDll::UNICODE_STRING& NtFileMask,
+NTSTATUS EmuReadDirectoryEntry(HANDLE FileHandle, wchar_t* mask,
                                BOOLEAN restart, xboxkrnl::FILE_DIRECTORY_INFORMATION* FileInformation,
                                ULONG Length, ULONG& written, char (&name)[MAX_PATH * MB_LEN_MAX + 1]);
