@@ -77,6 +77,14 @@ namespace XTL
 
 #include "runtime_resource_ids.gen.h"
 #include "static_buffer_upload.h"
+#include "static_adpcm.h"
+
+static cxbx::dsound::StaticAdpcmBuffers g_StaticAdpcm;
+using cxbx::dsound::CacheStaticBufferFormat;
+using cxbx::dsound::ConfigureAdpcmHostFormat;
+using cxbx::dsound::GetStaticBufferFormat;
+using cxbx::dsound::IsStaticXboxAdpcmBuffer;
+using cxbx::dsound::kStaticBufferWaveFormatCapacity;
 
 #include <clocale>
 
@@ -99,172 +107,11 @@ constexpr DWORD kDsStreamPauseResume = 0;
 constexpr DWORD kDsStreamPausePause = 1;
 constexpr DWORD kDsStreamPauseSynchPlayback = 2;
 constexpr DWORD kDsStreamPauseNoActivate = 3;
-constexpr DWORD kStaticBufferWaveFormatCapacity = 64;
-
 constexpr DWORD kDsoundNotificationLimit = 1024;
 // IDirectSoundBuffer::Play flags of the Xbox, by value; the host has
 // DSBPLAY_LOOPING only.
 constexpr DWORD kXbPlayFromStart = 0x00000002;
 constexpr DWORD kXbPlaySynchPlayback = 0x00000004;
-
-} // namespace
-
-static bool CacheStaticBufferFormat(XTL::X_CDirectSoundBuffer* buffer,
-                                    const WAVEFORMATEX* format)
-{
-    if(buffer == NULL || format == NULL ||
-       !EmuIsReadableMemoryRange(format, sizeof(WAVEFORMATEX)))
-    {
-        return false;
-    }
-
-    const DWORD formatBytes = sizeof(WAVEFORMATEX) + format->cbSize;
-    if(formatBytes > kStaticBufferWaveFormatCapacity ||
-       !EmuIsReadableMemoryRange(format, formatBytes))
-    {
-        return false;
-    }
-
-    std::memcpy(buffer->EmuWaveFormat, format, formatBytes);
-    buffer->EmuWaveFormatBytes = formatBytes;
-    return true;
-}
-
-static bool ConfigureAdpcmHostFormat(const WAVEFORMATEX* guestFormat,
-                                     WAVEFORMATEX& hostFormat)
-{
-    if(guestFormat == NULL || guestFormat->wFormatTag != cxbx::dsound::kWaveFormatXboxAdpcm)
-    {
-        return false;
-    }
-
-    const auto blockBytes = cxbx::audio::XboxAdpcmEncodedBlockBytes(guestFormat->nChannels);
-    if(blockBytes == 0 || guestFormat->nBlockAlign != blockBytes)
-    {
-        return false;
-    }
-
-    hostFormat = {};
-    hostFormat.wFormatTag = WAVE_FORMAT_PCM;
-    hostFormat.nChannels = guestFormat->nChannels;
-    hostFormat.nSamplesPerSec = guestFormat->nSamplesPerSec;
-    hostFormat.wBitsPerSample = 16;
-    hostFormat.nBlockAlign = hostFormat.nChannels * static_cast<WORD>(sizeof(std::int16_t));
-    hostFormat.nAvgBytesPerSec = hostFormat.nSamplesPerSec * hostFormat.nBlockAlign;
-    return true;
-}
-
-namespace
-{
-std::shared_mutex g_StaticXboxAdpcmBufferListLock;
-XTL::X_CDirectSoundBuffer* g_StaticXboxAdpcmBuffers = NULL;
-
-const WAVEFORMATEX* GetStaticBufferFormat(
-    const XTL::X_CDirectSoundBuffer* buffer)
-{
-    if(buffer == NULL ||
-       buffer->EmuWaveFormatBytes < sizeof(WAVEFORMATEX))
-    {
-        return NULL;
-    }
-    return reinterpret_cast<const WAVEFORMATEX*>(buffer->EmuWaveFormat);
-}
-
-bool IsStaticXboxAdpcmBuffer(const XTL::X_CDirectSoundBuffer* buffer)
-{
-    const WAVEFORMATEX* format = GetStaticBufferFormat(buffer);
-    return format != NULL && format->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm;
-}
-
-void RegisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
-{
-    if(buffer == NULL)
-    {
-        return;
-    }
-
-    const std::lock_guard listLock(g_StaticXboxAdpcmBufferListLock);
-    if(!buffer->EmuXboxAdpcmRegistered)
-    {
-        buffer->EmuXboxAdpcmNext = g_StaticXboxAdpcmBuffers;
-        g_StaticXboxAdpcmBuffers = buffer;
-        buffer->EmuXboxAdpcmRegistered = TRUE;
-    }
-}
-
-void UnregisterStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
-{
-    if(buffer == NULL)
-    {
-        return;
-    }
-
-    const std::lock_guard listLock(g_StaticXboxAdpcmBufferListLock);
-    if(!buffer->EmuXboxAdpcmRegistered)
-    {
-        return;
-    }
-    XTL::X_CDirectSoundBuffer** link = &g_StaticXboxAdpcmBuffers;
-    while(*link != NULL && *link != buffer)
-    {
-        link = &(*link)->EmuXboxAdpcmNext;
-    }
-    if(*link == buffer)
-    {
-        *link = buffer->EmuXboxAdpcmNext;
-    }
-    buffer->EmuXboxAdpcmNext = NULL;
-    buffer->EmuXboxAdpcmRegistered = FALSE;
-}
-
-void ReleaseStaticXboxAdpcmState(XTL::X_CDirectSoundBuffer* buffer)
-{
-    if(buffer == NULL)
-    {
-        return;
-    }
-
-    UnregisterStaticXboxAdpcmBuffer(buffer);
-    delete[] buffer->EmuXboxAdpcmBuffer;
-    delete[] buffer->EmuXboxAdpcmDecodedBuffer;
-    buffer->EmuXboxAdpcmBuffer = NULL;
-    buffer->EmuXboxAdpcmDecodedBuffer = NULL;
-    buffer->EmuGuestBufferBytes = 0;
-    buffer->EmuXboxAdpcmPlayStart = 0;
-    buffer->EmuXboxAdpcmPlayBytes = 0;
-    buffer->EmuXboxAdpcmDirty = FALSE;
-}
-
-bool AllocateStaticXboxAdpcmState(
-    DWORD guestBytes, WORD channels,
-    std::unique_ptr<std::uint8_t[]>& encodedBuffer,
-    std::unique_ptr<std::uint8_t[]>& decodedBuffer)
-{
-    const std::size_t decodedBytes =
-        cxbx::audio::XboxAdpcmDecodedBytes(guestBytes, channels);
-    if(decodedBytes == 0 || decodedBytes > MAXDWORD)
-    {
-        return false;
-    }
-
-    encodedBuffer.reset(new(std::nothrow) std::uint8_t[guestBytes]());
-    decodedBuffer.reset(new(std::nothrow) std::uint8_t[decodedBytes]);
-    return encodedBuffer != NULL && decodedBuffer != NULL;
-}
-
-void InstallStaticXboxAdpcmState(
-    XTL::X_CDirectSoundBuffer* buffer, DWORD guestBytes,
-    std::unique_ptr<std::uint8_t[]> encodedBuffer,
-    std::unique_ptr<std::uint8_t[]> decodedBuffer, bool dirty)
-{
-    ReleaseStaticXboxAdpcmState(buffer);
-    buffer->EmuGuestBufferBytes = guestBytes;
-    buffer->EmuXboxAdpcmPlayBytes = guestBytes;
-    buffer->EmuXboxAdpcmBuffer = encodedBuffer.release();
-    buffer->EmuXboxAdpcmDecodedBuffer = decodedBuffer.release();
-    buffer->EmuXboxAdpcmDirty = dirty ? TRUE : FALSE;
-    RegisterStaticXboxAdpcmBuffer(buffer);
-}
 
 using cxbx::audio::UploadPcmRegion;
 
@@ -1091,7 +938,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
     {
         std::unique_ptr<std::uint8_t[]> encodedBuffer;
         std::unique_ptr<std::uint8_t[]> decodedBuffer;
-        if(!AllocateStaticXboxAdpcmState(
+        if(!cxbx::dsound::StaticAdpcmBuffers::Allocate(
                pdsbd->dwBufferBytes, pdsbd->lpwfxFormat->nChannels,
                encodedBuffer, decodedBuffer))
         {
@@ -1100,7 +947,7 @@ HRESULT WINAPI XTL::EmuDirectSoundCreateBuffer(
         }
         else
         {
-            InstallStaticXboxAdpcmState(
+            g_StaticAdpcm.Install(
                 buffer.get(), pdsbd->dwBufferBytes, std::move(encodedBuffer),
                 std::move(decodedBuffer), true);
         }
@@ -2591,7 +2438,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
             return DSERR_BADFORMAT;
         }
 
-        if(!AllocateStaticXboxAdpcmState(
+        if(!cxbx::dsound::StaticAdpcmBuffers::Allocate(
                dwBufferBytes, guestFormat->nChannels, encodedData,
                decodedData))
         {
@@ -2658,11 +2505,11 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
 
     if(guestFormat && guestFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm)
     {
-        InstallStaticXboxAdpcmState(pThis, dwBufferBytes, std::move(encodedData), std::move(decodedData), false);
+        g_StaticAdpcm.Install(pThis, dwBufferBytes, std::move(encodedData), std::move(decodedData), false);
     }
     else
     {
-        ReleaseStaticXboxAdpcmState(pThis);
+        g_StaticAdpcm.Release(pThis);
     }
     const bool pcm = guestFormat && guestFormat->wFormatTag == WAVE_FORMAT_PCM;
     pThis->EmuPcmBank = pcm ? static_cast<const BYTE*>(pvBufferData) : nullptr;
@@ -3120,7 +2967,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFormat(
     }
     if(!retainedXboxAdpcmState)
     {
-        ReleaseStaticXboxAdpcmState(pThis);
+        g_StaticAdpcm.Release(pThis);
     }
 
     // On Xbox the call also resets the mix-bin assignment and the pitch for
@@ -3901,13 +3748,7 @@ VOID WINAPI XTL::EmuDirectSoundDoWork()
 
     {
         const std::lock_guard lock(g_DSoundVoiceRoutingLock);
-        const std::shared_lock listLock(g_StaticXboxAdpcmBufferListLock);
-        X_CDirectSoundBuffer* staticBuffer = g_StaticXboxAdpcmBuffers;
-        while(staticBuffer != NULL)
-        {
-            CommitStaticXboxAdpcmBuffer(staticBuffer);
-            staticBuffer = staticBuffer->EmuXboxAdpcmNext;
-        }
+        g_StaticAdpcm.CommitAll(CommitStaticXboxAdpcmBuffer);
     }
 
     X_DSoundStreamState* state = g_DSoundStreams.PinNext();
@@ -4536,12 +4377,12 @@ ULONG WINAPI XTL::EmuIDirectSoundBuffer8_Release(
             if(uRet == 0)
             {
                 pThis->EmuDirectSoundBuffer8 = NULL;
-                ReleaseStaticXboxAdpcmState(pThis);
+                g_StaticAdpcm.Release(pThis);
             }
         }
         else
         {
-            ReleaseStaticXboxAdpcmState(pThis);
+            g_StaticAdpcm.Release(pThis);
         }
 
         if(uRet == 0)
