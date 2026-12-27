@@ -67,6 +67,20 @@ struct DrawImages
     VkDescriptorImageInfo flat[4];
     VkDescriptorImageInfo cube[4];
     VkDescriptorImageInfo volume[4];
+
+    // Render targets use GENERAL. Route cube and volume views exclusively
+    // to the binding of the matching sampler type.
+    void SetStage(unsigned stage, VkSampler sampler, VkImageView depth, VkImageView overrideView,
+                  VkImageView view, bool isCube, bool isVolume, VkImageView dummy,
+                  VkImageView dummyCube, VkImageView dummyVolume)
+    {
+        const auto target = depth ? depth : overrideView;
+        const auto plain = view && !isCube && !isVolume ? view : dummy;
+        constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        flat[stage] = { sampler, target ? target : plain, target ? VK_IMAGE_LAYOUT_GENERAL : sampled };
+        cube[stage] = { sampler, isCube ? view : dummyCube, sampled };
+        volume[stage] = { sampler, isVolume ? view : dummyVolume, sampled };
+    }
 };
 
 class DrawDescriptors

@@ -29,6 +29,8 @@
 #include "renderer_options.h"
 #include "texture_copy.h"
 #include "draw_resources.h"
+#include "staging_buffer.h"
+#include "texture_cache.h"
 
 namespace cxbx
 {
@@ -54,14 +56,6 @@ constexpr unsigned int kNoTexCoord = 0xFFFFFFFFu;
 constexpr unsigned int kVertexStagingInitial = 256 * 1024;
 // uint16 indices: 512k indices per frame before the draw drops loudly.
 constexpr unsigned int kIndexStagingInitial = 256 * 1024;
-// Keep small 2D working sets resident without multiplying the space
-// reserved for large, cube or volume images. Evicting a live image drains
-// the command buffer. The extra slots hold at most 128 MiB of texels.
-constexpr unsigned int kGeneralTextureSlots = 48;
-constexpr unsigned int kSmallTextureBytes = 64 * 1024;
-constexpr unsigned int kMediumTextureBytes = 256 * 1024;
-constexpr unsigned int kMediumTextureEnd = kGeneralTextureSlots + 256;
-constexpr unsigned int kMaxTextures = kMediumTextureEnd + 1024;
 constexpr unsigned int kCombinerSlotSize = 512;
 constexpr unsigned int kCombinerSlotCount = DrawDescriptors::Capacity;
 // Native NV2A titles can render at twice the scanout size on both axes.
@@ -85,30 +79,6 @@ struct TextureOperation
         return (op & 255u) | ((arg1 & 255u) << 8u) |
                ((arg2 & 255u) << 16u) | ((arg0 & 255u) << 24u);
     }
-};
-
-struct RendererTexture
-{
-    VkImage image = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-    unsigned int width = 0;
-    unsigned int height = 0;
-    unsigned int hostFormat = 0;
-    // 1 for plain 2D entries; 6 with cube=true for cube-map entries (view
-    // type CUBE, faces uploaded face-major); depth>1 with volume=true for
-    // 3D entries (view type 3D, slices uploaded slice-major).
-    unsigned int layers = 1;
-    unsigned int depth = 1;
-    bool cube = false;
-    bool volume = false;
-    bool linearLayout = false;
-    unsigned int paletteKey = 0;
-    void* key = nullptr;
-    unsigned long long lastUse = 0;
-    bool uploaded = false;
-    unsigned lastUploadFrame = ~0u;
-    std::vector<std::uint8_t> source;
 };
 
 struct StencilState
@@ -250,17 +220,11 @@ struct RendererState
     VkFence batchComplete = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
 
-    VkBuffer vertexStaging = VK_NULL_HANDLE;
-    VkDeviceMemory vertexStagingMemory = VK_NULL_HANDLE;
-    void* vertexMapped = nullptr;
-    VkDeviceSize vertexStagingSize = 0;
+    StagingBuffer vertex;
     VkDeviceSize vertexCursor = 0;
     // Index staging for the indexed-draw path (uint16 indices, caller-pulled
     // per draw); the cursor resets with each frame like the vertex ring.
-    VkBuffer indexStaging = VK_NULL_HANDLE;
-    VkDeviceMemory indexStagingMemory = VK_NULL_HANDLE;
-    void* indexMapped = nullptr;
-    VkDeviceSize indexStagingSize = 0;
+    StagingBuffer index;
     VkDeviceSize indexCursor = 0;
 
     VkBuffer readbackStaging = VK_NULL_HANDLE;
@@ -284,10 +248,7 @@ struct RendererState
     // Video uploads must not evict guest textures or change stage bindings.
     RendererTexture overlayTexture;
     unsigned long long textureUseCounter = 0;
-    VkBuffer textureStaging = VK_NULL_HANDLE;
-    VkDeviceMemory textureStagingMemory = VK_NULL_HANDLE;
-    void* textureMapped = nullptr;
-    VkDeviceSize textureStagingSize = 0;
+    StagingBuffer texture;
     bool triedLargerStaging = false;
     // Next free byte in the texture staging ring; resets with each frame
     // (uploads recorded in one frame each own a range until submit).
@@ -1743,69 +1704,6 @@ bool TextureTraceEnabled()
     return enabled;
 }
 
-void ReleaseTextureStaging()
-{
-    if(g_R.textureMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.textureStagingMemory);
-        g_R.textureMapped = nullptr;
-    }
-    if(g_R.textureStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.textureStaging, nullptr);
-        g_R.textureStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.textureStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.textureStagingMemory, nullptr);
-        g_R.textureStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.textureStagingSize = 0;
-}
-
-// Call only after all users of the old buffer have completed. Speculative
-// growth must leave the existing mapping usable on a 32-bit host.
-bool EnsureTextureStaging(VkDeviceSize needed)
-{
-    if(g_R.textureStagingSize >= needed)
-    {
-        return true;
-    }
-    VkBufferCreateInfo bufferInfo = {};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = needed;
-    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    if(vkCreateBuffer(g_R.device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS)
-    {
-        return false;
-    }
-    VkMemoryRequirements requirements = {};
-    vkGetBufferMemoryRequirements(g_R.device, buffer, &requirements);
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    if(!AllocateDeviceMemory(&memory, requirements.size, requirements.memoryTypeBits,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-    {
-        vkDestroyBuffer(g_R.device, buffer, nullptr);
-        return false;
-    }
-    void* mapped = nullptr;
-    if(vkBindBufferMemory(g_R.device, buffer, memory, 0) != VK_SUCCESS ||
-       vkMapMemory(g_R.device, memory, 0, needed, 0, &mapped) != VK_SUCCESS)
-    {
-        vkDestroyBuffer(g_R.device, buffer, nullptr);
-        vkFreeMemory(g_R.device, memory, nullptr);
-        return false;
-    }
-    ReleaseTextureStaging();
-    g_R.textureStaging = buffer;
-    g_R.textureStagingMemory = memory;
-    g_R.textureMapped = mapped;
-    g_R.textureStagingSize = needed;
-    return true;
-}
-
 void DestroyTextureEntry(RendererTexture* texture, bool unbind = true)
 {
     if(g_R.pendingTexture == texture)
@@ -1832,38 +1730,8 @@ void DestroyTextureEntry(RendererTexture* texture, bool unbind = true)
 RendererTexture* AcquireTextureSlot(unsigned int stage, VkDeviceSize levelBytes = 0)
 {
     g_R.stageTexture[stage] = nullptr;
-    unsigned int begin = 0;
-    unsigned int end = kGeneralTextureSlots;
-    if(levelBytes != 0 && levelBytes <= kSmallTextureBytes)
-    {
-        begin = kMediumTextureEnd;
-        end = kMaxTextures;
-    }
-    else if(levelBytes != 0 && levelBytes <= kMediumTextureBytes)
-    {
-        begin = kGeneralTextureSlots;
-        end = kMediumTextureEnd;
-    }
-
-    RendererTexture* oldest = nullptr;
-    for(unsigned int i = begin; i < end; ++i)
-    {
-        auto& candidate = g_R.textures[i];
-        if(candidate.image == VK_NULL_HANDLE)
-        {
-            return &candidate;
-        }
-        bool bound = false;
-        for(const auto* binding : g_R.stageTexture)
-        {
-            bound = bound || binding == &candidate;
-        }
-        if(!bound && (oldest == nullptr || candidate.lastUse < oldest->lastUse))
-        {
-            oldest = &candidate;
-        }
-    }
-    if(oldest != nullptr)
+    auto* oldest = SelectTextureSlot(g_R.textures, g_R.stageTexture, levelBytes);
+    if(oldest && oldest->image != VK_NULL_HANDLE)
     {
         if(!SubmitFrame())
         {
@@ -1966,120 +1834,6 @@ VkSampler SamplerFor(unsigned int stage)
     }
     g_R.caches->samplers[key] = sampler;
     return sampler;
-}
-
-bool EnsureStaging(VkDeviceSize needed)
-{
-    if(g_R.vertexStagingSize >= needed)
-    {
-        return true;
-    }
-    if(g_R.vertexMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.vertexStagingMemory);
-        g_R.vertexMapped = nullptr;
-    }
-    if(g_R.vertexStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.vertexStaging, nullptr);
-        g_R.vertexStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.vertexStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.vertexStagingMemory, nullptr);
-        g_R.vertexStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.vertexStagingSize = 0;
-
-    VkBufferCreateInfo bufferInfo = {};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = needed;
-    bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    if(vkCreateBuffer(g_R.device, &bufferInfo, nullptr, &g_R.vertexStaging) !=
-       VK_SUCCESS)
-    {
-        return false;
-    }
-    VkMemoryRequirements requirements = {};
-    vkGetBufferMemoryRequirements(g_R.device, g_R.vertexStaging,
-                                  &requirements);
-    if(!AllocateDeviceMemory(&g_R.vertexStagingMemory, requirements.size,
-                             requirements.memoryTypeBits,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-    {
-        return false;
-    }
-    if(vkBindBufferMemory(g_R.device, g_R.vertexStaging,
-                          g_R.vertexStagingMemory, 0) != VK_SUCCESS)
-    {
-        return false;
-    }
-    if(vkMapMemory(g_R.device, g_R.vertexStagingMemory, 0, needed, 0,
-                   &g_R.vertexMapped) != VK_SUCCESS)
-    {
-        return false;
-    }
-    g_R.vertexStagingSize = needed;
-    return true;
-}
-
-// Index staging for the indexed-draw path: same host-visible staging model
-// as the vertex ring, but VK_INDEX_BUFFER_USAGE and uint16 entries.
-bool EnsureIndexStaging(VkDeviceSize needed)
-{
-    if(g_R.indexStagingSize >= needed)
-    {
-        return true;
-    }
-    if(g_R.indexMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.indexStagingMemory);
-        g_R.indexMapped = nullptr;
-    }
-    if(g_R.indexStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.indexStaging, nullptr);
-        g_R.indexStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.indexStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.indexStagingMemory, nullptr);
-        g_R.indexStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.indexStagingSize = 0;
-
-    VkBufferCreateInfo bufferInfo = {};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = needed;
-    bufferInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    if(vkCreateBuffer(g_R.device, &bufferInfo, nullptr, &g_R.indexStaging) !=
-       VK_SUCCESS)
-    {
-        return false;
-    }
-    VkMemoryRequirements requirements = {};
-    vkGetBufferMemoryRequirements(g_R.device, g_R.indexStaging,
-                                  &requirements);
-    if(!AllocateDeviceMemory(&g_R.indexStagingMemory, requirements.size,
-                             requirements.memoryTypeBits,
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-    {
-        return false;
-    }
-    if(vkBindBufferMemory(g_R.device, g_R.indexStaging,
-                          g_R.indexStagingMemory, 0) != VK_SUCCESS)
-    {
-        return false;
-    }
-    if(vkMapMemory(g_R.device, g_R.indexStagingMemory, 0, needed, 0,
-                   &g_R.indexMapped) != VK_SUCCESS)
-    {
-        return false;
-    }
-    g_R.indexStagingSize = needed;
-    return true;
 }
 
 } // namespace
@@ -2209,52 +1963,52 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = kVertexStagingInitial;
     bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.vertexStaging) !=
+    if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.vertex.buffer) !=
        VK_SUCCESS)
     {
         RendererShutdown();
         return false;
     }
-    vkGetBufferMemoryRequirements(device, g_R.vertexStaging, &requirements);
-    if(!AllocateDeviceMemory(&g_R.vertexStagingMemory, requirements.size,
+    vkGetBufferMemoryRequirements(device, g_R.vertex.buffer, &requirements);
+    if(!AllocateDeviceMemory(&g_R.vertex.memory, requirements.size,
                              requirements.memoryTypeBits,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
-       vkBindBufferMemory(device, g_R.vertexStaging, g_R.vertexStagingMemory,
+       vkBindBufferMemory(device, g_R.vertex.buffer, g_R.vertex.memory,
                           0) != VK_SUCCESS ||
-       vkMapMemory(device, g_R.vertexStagingMemory, 0, kVertexStagingInitial,
-                   0, &g_R.vertexMapped) != VK_SUCCESS)
+       vkMapMemory(device, g_R.vertex.memory, 0, kVertexStagingInitial,
+                   0, &g_R.vertex.mapped) != VK_SUCCESS)
     {
         printf("VULKAN| renderer vertex staging failed\n");
         RendererShutdown();
         return false;
     }
-    g_R.vertexStagingSize = kVertexStagingInitial;
+    g_R.vertex.size = kVertexStagingInitial;
 
     bufferInfo.size = kIndexStagingInitial;
     bufferInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.indexStaging) !=
+    if(vkCreateBuffer(device, &bufferInfo, nullptr, &g_R.index.buffer) !=
        VK_SUCCESS)
     {
         printf("VULKAN| renderer index staging failed\n");
         RendererShutdown();
         return false;
     }
-    vkGetBufferMemoryRequirements(device, g_R.indexStaging, &requirements);
-    if(!AllocateDeviceMemory(&g_R.indexStagingMemory, requirements.size,
+    vkGetBufferMemoryRequirements(device, g_R.index.buffer, &requirements);
+    if(!AllocateDeviceMemory(&g_R.index.memory, requirements.size,
                              requirements.memoryTypeBits,
                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ||
-       vkBindBufferMemory(device, g_R.indexStaging, g_R.indexStagingMemory,
+       vkBindBufferMemory(device, g_R.index.buffer, g_R.index.memory,
                           0) != VK_SUCCESS ||
-       vkMapMemory(device, g_R.indexStagingMemory, 0, kIndexStagingInitial, 0,
-                   &g_R.indexMapped) != VK_SUCCESS)
+       vkMapMemory(device, g_R.index.memory, 0, kIndexStagingInitial, 0,
+                   &g_R.index.mapped) != VK_SUCCESS)
     {
         printf("VULKAN| renderer index staging failed\n");
         RendererShutdown();
         return false;
     }
-    g_R.indexStagingSize = kIndexStagingInitial;
+    g_R.index.size = kIndexStagingInitial;
 
     const VkDeviceSize readbackSize =
         static_cast<VkDeviceSize>(g_R.width) * g_R.height * kReadbackSamples * 4;
@@ -2436,7 +2190,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         VkDeviceMemory dummyMemory = VK_NULL_HANDLE;
         if(vkCreateImage(device, &imageInfo, nullptr, &dummyImage) ==
                VK_SUCCESS &&
-           EnsureTextureStaging(4))
+           g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 4))
         {
             VkMemoryRequirements requirements = {};
             vkGetImageMemoryRequirements(device, dummyImage, &requirements);
@@ -2446,7 +2200,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                vkBindImageMemory(device, dummyImage, dummyMemory, 0) ==
                    VK_SUCCESS)
             {
-                memset(g_R.textureMapped, 0xFF, 4);
+                memset(g_R.texture.mapped, 0xFF, 4);
                 VkCommandBufferBeginInfo beginInfo = {};
                 beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
                 beginInfo.flags =
@@ -2474,7 +2228,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                     VK_IMAGE_ASPECT_COLOR_BIT;
                 region.imageSubresource.layerCount = 1;
                 region.imageExtent = { 1, 1, 1 };
-                vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging,
+                vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.texture.buffer,
                                        dummyImage,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                        1, &region);
@@ -2536,7 +2290,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         VkDeviceMemory cubeDummyMemory = VK_NULL_HANDLE;
         if(vkCreateImage(device, &imageInfo, nullptr, &cubeDummyImage) ==
                VK_SUCCESS &&
-           EnsureTextureStaging(24))
+           g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 24))
         {
             VkMemoryRequirements cubeRequirements = {};
             vkGetImageMemoryRequirements(device, cubeDummyImage,
@@ -2548,7 +2302,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                vkBindImageMemory(device, cubeDummyImage, cubeDummyMemory, 0) ==
                    VK_SUCCESS)
             {
-                memset(g_R.textureMapped, 0xFF, 24);
+                memset(g_R.texture.mapped, 0xFF, 24);
                 VkCommandBufferBeginInfo cubeBegin = {};
                 cubeBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
                 cubeBegin.flags =
@@ -2578,7 +2332,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                 cubeRegion.imageSubresource.layerCount = 6;
                 cubeRegion.imageExtent = { 1, 1, 1 };
                 vkCmdCopyBufferToImage(g_R.commandBuffer,
-                                       g_R.textureStaging, cubeDummyImage,
+                                       g_R.texture.buffer, cubeDummyImage,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                        1, &cubeRegion);
                 VkImageMemoryBarrier cubeToShader = cubeToDst;
@@ -2641,7 +2395,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
         VkDeviceMemory volumeDummyMemory = VK_NULL_HANDLE;
         if(vkCreateImage(device, &volumeDummyInfo, nullptr,
                          &volumeDummyImage) == VK_SUCCESS &&
-           EnsureTextureStaging(4))
+           g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 4))
         {
             VkMemoryRequirements volumeRequirements = {};
             vkGetImageMemoryRequirements(device, volumeDummyImage,
@@ -2653,7 +2407,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                vkBindImageMemory(device, volumeDummyImage, volumeDummyMemory,
                                  0) == VK_SUCCESS)
             {
-                memset(g_R.textureMapped, 0xFF, 4);
+                memset(g_R.texture.mapped, 0xFF, 4);
                 VkCommandBufferBeginInfo volumeBegin = {};
                 volumeBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
                 volumeBegin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2681,7 +2435,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                 volumeRegion.imageSubresource.layerCount = 1;
                 volumeRegion.imageExtent = { 1, 1, 1 };
                 vkCmdCopyBufferToImage(g_R.commandBuffer,
-                                       g_R.textureStaging, volumeDummyImage,
+                                       g_R.texture.buffer, volumeDummyImage,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                        1, &volumeRegion);
                 VkImageMemoryBarrier volumeToShader = volumeToDst;
@@ -2816,7 +2570,7 @@ void RendererShutdown()
         vkFreeMemory(g_R.device, g_R.dummyVolumeMemory, nullptr);
         g_R.dummyVolumeMemory = VK_NULL_HANDLE;
     }
-    ReleaseTextureStaging();
+    g_R.texture.Release(g_R.device);
     g_R.triedLargerStaging = false;
     g_R.pendingPixels = {};
     for(unsigned int i = 0; i < kMaxTextures; ++i)
@@ -2892,38 +2646,8 @@ void RendererShutdown()
         vkDestroyShaderModule(g_R.device, g_R.fragmentShader, nullptr);
         g_R.fragmentShader = VK_NULL_HANDLE;
     }
-    if(g_R.vertexMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.vertexStagingMemory);
-        g_R.vertexMapped = nullptr;
-    }
-    if(g_R.vertexStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.vertexStaging, nullptr);
-        g_R.vertexStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.vertexStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.vertexStagingMemory, nullptr);
-        g_R.vertexStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.vertexStagingSize = 0;
-    if(g_R.indexMapped != nullptr)
-    {
-        vkUnmapMemory(g_R.device, g_R.indexStagingMemory);
-        g_R.indexMapped = nullptr;
-    }
-    if(g_R.indexStaging != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_R.device, g_R.indexStaging, nullptr);
-        g_R.indexStaging = VK_NULL_HANDLE;
-    }
-    if(g_R.indexStagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_R.device, g_R.indexStagingMemory, nullptr);
-        g_R.indexStagingMemory = VK_NULL_HANDLE;
-    }
-    g_R.indexStagingSize = 0;
+    g_R.vertex.Release(g_R.device);
+    g_R.index.Release(g_R.device);
     if(g_R.readbackMapped != nullptr)
     {
         vkUnmapMemory(g_R.device, g_R.readbackMemory);
@@ -3282,7 +3006,7 @@ static unsigned int TexelCoordinateMask(const void* data, VkDeviceSize bytes,
 static void CopyStagedTexture(const RendererTexture& entry, VkDeviceSize offset)
 {
     RecordTextureCopy(g_R.commandBuffer, entry.image, { entry.width, entry.height, entry.depth },
-                      entry.layers, entry.uploaded, g_R.textureStaging, offset, VK_NULL_HANDLE);
+                      entry.layers, entry.uploaded, g_R.texture.buffer, offset, VK_NULL_HANDLE);
 }
 
 // Cube faces and volume slices are contiguous blocks of pitched rows.
@@ -3294,7 +3018,7 @@ static bool UploadTextureSlices(RendererTexture* entry, unsigned int stage,
     const VkDeviceSize uploadBytes = static_cast<VkDeviceSize>(tightPitch) * rows;
     VkDeviceSize uploadOffset =
         (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
-    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
+    if(uploadOffset + uploadBytes > g_R.texture.size)
     {
         if(!SubmitFrame())
         {
@@ -3304,13 +3028,13 @@ static bool UploadTextureSlices(RendererTexture* entry, unsigned int stage,
         }
         uploadOffset = 0;
         g_R.textureCursor = 0;
-        if(!EnsureTextureStaging(uploadBytes))
+        if(!g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, uploadBytes))
         {
             g_R.stageTexture[stage] = nullptr;
             return false;
         }
     }
-    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
+    char* uploadBase = static_cast<char*>(g_R.texture.mapped) + uploadOffset;
     for(std::size_t row = 0; row < rows; ++row)
     {
         memcpy(uploadBase + row * tightPitch, static_cast<const char*>(pixels) + row * pitch, tightPitch);
@@ -3374,7 +3098,7 @@ static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
         static_cast<VkDeviceSize>(width) * height * bytesPerPixel;
     VkDeviceSize uploadOffset =
         (g_R.textureCursor + 15) & ~static_cast<VkDeviceSize>(15);
-    if(uploadOffset + uploadBytes > g_R.textureStagingSize)
+    if(uploadOffset + uploadBytes > g_R.texture.size)
     {
         if(!SubmitFrame())
         {
@@ -3388,19 +3112,19 @@ static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
         uploadOffset = 0;
         g_R.textureCursor = 0;
         constexpr VkDeviceSize batchBytes = 16ULL * 1024 * 1024;
-        if(!g_R.triedLargerStaging && g_R.textureStagingSize >= batchBytes &&
-           g_R.textureStagingSize < 2 * batchBytes)
+        if(!g_R.triedLargerStaging && g_R.texture.size >= batchBytes &&
+           g_R.texture.size < 2 * batchBytes)
         {
             g_R.triedLargerStaging = true;
-            EnsureTextureStaging(2 * batchBytes);
+            g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 2 * batchBytes);
         }
-        if(!EnsureTextureStaging((std::max)(uploadBytes, batchBytes)))
+        if(!g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, (std::max)(uploadBytes, batchBytes)))
         {
             return false;
         }
     }
     const unsigned tightPitch = width * bytesPerPixel;
-    char* uploadBase = static_cast<char*>(g_R.textureMapped) + uploadOffset;
+    char* uploadBase = static_cast<char*>(g_R.texture.mapped) + uploadOffset;
     const auto copyStart = profile.Start();
     if(linearPalette)
     {
@@ -3501,42 +3225,10 @@ static bool BindDrawDescriptors()
     DrawImages images{};
     for(unsigned int stage = 0; stage < 4; ++stage)
     {
-        RendererTexture* texture = g_R.stageTexture[stage];
-        images.flat[stage].sampler = SamplerFor(stage);
-        // Cube and volume entries route to their own bindings through the
-        // stage masks; the 2D binding never samples them, so it keeps the
-        // 2D dummy (a CUBE/3D view here would mismatch the sampler2D type).
-        images.flat[stage].imageView =
-            g_R.stageDepthView[stage] != VK_NULL_HANDLE
-                ? g_R.stageDepthView[stage]
-            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
-                ? g_R.stageOverrideView[stage]
-                : (texture != nullptr && !texture->cube && !texture->volume
-                       ? texture->view
-                       : g_R.dummyView);
-        images.flat[stage].imageLayout =
-            g_R.stageDepthView[stage] != VK_NULL_HANDLE
-                ? VK_IMAGE_LAYOUT_GENERAL
-            : g_R.stageOverrideView[stage] != VK_NULL_HANDLE
-                ? VK_IMAGE_LAYOUT_GENERAL
-                : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        // Cube samplers: one binding-wide write below covers all four
-        // slots; stages without a bound cube entry sample the white dummy.
-        images.cube[stage].sampler = images.flat[stage].sampler;
-        images.cube[stage].imageView =
-            texture != nullptr && texture->cube
-                ? texture->view
-                : g_R.dummyCubeView;
-        images.cube[stage].imageLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        images.volume[stage].sampler = images.flat[stage].sampler;
-        images.volume[stage].imageView =
-            texture != nullptr && texture->volume
-                ? texture->view
-                : g_R.dummyVolumeView;
-        images.volume[stage].imageLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const auto* texture = g_R.stageTexture[stage];
+        images.SetStage(stage, SamplerFor(stage), g_R.stageDepthView[stage], g_R.stageOverrideView[stage],
+                        texture ? texture->view : VK_NULL_HANDLE, texture && texture->cube, texture && texture->volume,
+                        g_R.dummyView, g_R.dummyCubeView, g_R.dummyVolumeView);
     }
     const VkDescriptorBufferInfo combiner{ g_R.combinerBuffer, 0, kCombinerSlotSize };
     return g_R.descriptors.Bind(g_R.device, g_R.commandBuffer, g_R.pipelineLayout, images,
@@ -3588,7 +3280,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         return false;
     }
     VkDeviceSize offset = g_R.vertexCursor;
-    if(offset + bytes > g_R.vertexStagingSize)
+    if(offset + bytes > g_R.vertex.size)
     {
         // Title-scale vertex blocks (pushbuffer draws) exceed the initial
         // budget: submit the recorded batch first so nothing references the
@@ -3601,9 +3293,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         }
         constexpr VkDeviceSize kVertexStagingMax = 16ull * 1024 * 1024;
         if(bytes > kVertexStagingMax ||
-           !EnsureStaging(bytes < g_R.vertexStagingSize * 2
-                              ? g_R.vertexStagingSize * 2
-                              : bytes))
+           !g_R.vertex.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, bytes < g_R.vertex.size * 2 ? g_R.vertex.size * 2 : bytes))
         {
             printf("VULKAN| renderer: draw exceeds vertex staging (%llu "
                    "bytes); draw dropped\n",
@@ -3611,7 +3301,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             return false;
         }
         offset = g_R.vertexCursor;
-        if(offset + bytes > g_R.vertexStagingSize)
+        if(offset + bytes > g_R.vertex.size)
         {
             offset = 0;
             g_R.vertexCursor = 0;
@@ -3636,7 +3326,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         return false;
     }
     offset = g_R.vertexCursor;
-    memcpy(static_cast<char*>(g_R.vertexMapped) + offset, data,
+    memcpy(static_cast<char*>(g_R.vertex.mapped) + offset, data,
            static_cast<size_t>(bytes));
     g_R.vertexCursor = offset + bytes;
     const RTEntry* current =
@@ -3809,7 +3499,7 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     vkCmdPushConstants(g_R.commandBuffer, g_R.pipelineLayout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        16, 80, stageConstants);
-    vkCmdBindVertexBuffers(g_R.commandBuffer, 0, 1, &g_R.vertexStaging,
+    vkCmdBindVertexBuffers(g_R.commandBuffer, 0, 1, &g_R.vertex.buffer,
                            &offset);
     *outOffset = offset;
     return true;
@@ -3960,7 +3650,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     const VkDeviceSize indexBytes =
         static_cast<VkDeviceSize>(indexCount) * sizeof(std::uint16_t);
     VkDeviceSize indexOffset = g_R.indexCursor;
-    if(indexOffset + indexBytes > g_R.indexStagingSize)
+    if(indexOffset + indexBytes > g_R.index.size)
     {
         // Mirrors the vertex path: submit first so no recorded bind
         // outlives the replaced buffer, then grow.
@@ -3971,9 +3661,9 @@ bool RendererDrawIndexed(unsigned int primitiveType,
         }
         constexpr VkDeviceSize kIndexStagingMax = 16ull * 1024 * 1024;
         const VkDeviceSize grown =
-            indexBytes < g_R.indexStagingSize * 2 ? g_R.indexStagingSize * 2
-                                                  : indexBytes;
-        if(indexBytes > kIndexStagingMax || !EnsureIndexStaging(grown))
+            indexBytes < g_R.index.size * 2 ? g_R.index.size * 2
+                                            : indexBytes;
+        if(indexBytes > kIndexStagingMax || !g_R.index.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, grown))
         {
             printf("VULKAN| renderer: draw exceeds index staging (%llu "
                    "bytes); draw dropped\n",
@@ -3981,7 +3671,7 @@ bool RendererDrawIndexed(unsigned int primitiveType,
             return false;
         }
         indexOffset = g_R.indexCursor;
-        if(indexOffset + indexBytes > g_R.indexStagingSize)
+        if(indexOffset + indexBytes > g_R.index.size)
         {
             g_R.indexCursor = 0;
         }
@@ -3997,10 +3687,10 @@ bool RendererDrawIndexed(unsigned int primitiveType,
         return false;
     }
     indexOffset = g_R.indexCursor;
-    memcpy(static_cast<char*>(g_R.indexMapped) + indexOffset, indexData,
+    memcpy(static_cast<char*>(g_R.index.mapped) + indexOffset, indexData,
            static_cast<size_t>(indexBytes));
     g_R.indexCursor = indexOffset + indexBytes;
-    vkCmdBindIndexBuffer(g_R.commandBuffer, g_R.indexStaging, indexOffset,
+    vkCmdBindIndexBuffer(g_R.commandBuffer, g_R.index.buffer, indexOffset,
                          VK_INDEX_TYPE_UINT16);
     if(profile.enabled)
     {
@@ -4019,34 +3709,6 @@ unsigned int RendererTargetWidth()
 unsigned int RendererTargetHeight()
 {
     return g_R.height;
-}
-
-// Constant-size equality checks let the compiler compare whole vectors on
-// i686. A variable-size CRT memcmp orders bytes individually on that target.
-// Compare every byte, including the tail of small or odd-sized mip levels.
-static bool TextureBytesEqual(const std::uint8_t* cached, const void* pixels, size_t size)
-{
-    const auto* source = static_cast<const std::uint8_t*>(pixels);
-    constexpr size_t block = 64;
-    while(size >= block)
-    {
-        std::uint32_t a[block / 4], b[block / 4];
-        std::memcpy(a, cached, block);
-        std::memcpy(b, source, block);
-        std::uint32_t differences = 0;
-        for(size_t i = 0; i < block / 4; ++i)
-        {
-            differences |= a[i] ^ b[i];
-        }
-        if(differences != 0)
-        {
-            return false;
-        }
-        cached += block;
-        source += block;
-        size -= block;
-    }
-    return size == 0 || std::memcmp(cached, source, size) == 0;
 }
 
 // The slot has already been acquired and drained. Publish handles only after
@@ -5493,13 +5155,13 @@ bool WriteTargetImage(VkImage image, unsigned int writeWidth,
     }
     const VkDeviceSize bytes =
         static_cast<VkDeviceSize>(writeWidth) * writeHeight * 4;
-    if(!EnsureTextureStaging(bytes))
+    if(!g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes))
     {
         return false;
     }
     for(unsigned int row = 0; row < writeHeight; ++row)
     {
-        memcpy(static_cast<char*>(g_R.textureMapped) +
+        memcpy(static_cast<char*>(g_R.texture.mapped) +
                    static_cast<size_t>(row) * writeWidth * 4,
                static_cast<const char*>(source) + static_cast<size_t>(row) * pitch,
                writeWidth * 4);
@@ -5535,7 +5197,7 @@ bool WriteTargetImage(VkImage image, unsigned int writeWidth,
     region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.imageSubresource.layerCount = 1;
     region.imageExtent = { writeWidth, writeHeight, 1 };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, image,
+    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.texture.buffer, image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     VkImageMemoryBarrier toGeneral = toDst;
     toGeneral.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -5705,13 +5367,13 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
         overlay.width = width;
         overlay.height = height;
     }
-    if(!EnsureTextureStaging(bytes) || !OpenFrame())
+    if(!g_R.texture.Ensure(g_R.device, AllocateDeviceMemory, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes) || !OpenFrame())
     {
         return false;
     }
     for(unsigned int row = 0; row < height; ++row)
     {
-        memcpy(static_cast<char*>(g_R.textureMapped) + static_cast<size_t>(row) * width * 4,
+        memcpy(static_cast<char*>(g_R.texture.mapped) + static_cast<size_t>(row) * width * 4,
                static_cast<const char*>(pixels) + static_cast<size_t>(row) * pitch, width * 4);
     }
     g_R.textureCursor = bytes;
@@ -5735,7 +5397,7 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource.layerCount = 1;
     copy.imageExtent = { width, height, 1 };
-    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.textureStaging, overlay.image,
+    vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.texture.buffer, overlay.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 
     VkImageMemoryBarrier barriers[2] = { upload, upload };
