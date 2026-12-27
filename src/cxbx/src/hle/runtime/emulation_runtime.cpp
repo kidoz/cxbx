@@ -12012,16 +12012,18 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         // ******************************************************************
                         if(pFunc != 0 && (BuildVersion == 4134 || BuildVersion == 4361 || BuildVersion == 4627))
                         {
-                            if(BuildVersion == 4134)
-                                XTL::EmuD3DDeferredRenderState = (DWORD*)(*(DWORD*)((uint32)pFunc + 0x2B) - 0x248 + 82 * 4); // TODO: Verify
-                            else if(BuildVersion == 4361)
-                                XTL::EmuD3DDeferredRenderState = (DWORD*)(*(DWORD*)((uint32)pFunc + 0x2B) - 0x200 + 82 * 4);
-                            else if(BuildVersion == 4627)
-                                XTL::EmuD3DDeferredRenderState =
-                                    (DWORD*)(*(DWORD*)((uint32)pFunc + 0x2B) - 0x27C);
-
-                            for(int v = 0; v < 146; v++)
+                            DWORD cullModeAddress;
+                            memcpy(&cullModeAddress, reinterpret_cast<const BYTE*>(pFunc) + 0x2B,
+                                   sizeof(cullModeAddress));
+                            // 4134 and 4361 store CullMode at index 128. Only the
+                            // deferred range [FogEnable, PSTextureModes) belongs to us.
+                            const DWORD offset = BuildVersion == 4627 ? 0x27C : (128 - 82) * sizeof(DWORD);
+                            XTL::EmuD3DDeferredRenderState = reinterpret_cast<DWORD*>(cullModeAddress - offset);
+                            const int stateCount = BuildVersion == 4134 ? 117 - 82 : 146;
+                            for(int v = 0; v < stateCount; ++v)
+                            {
                                 XTL::EmuD3DDeferredRenderState[v] = X_D3DRS_UNK;
+                            }
 
                             printf("Emu (0x%X): 0x%.08X -> EmuD3DDeferredRenderState\n", cxbx::trace::HostThreadId(), reinterpret_cast<std::uintptr_t>(XTL::EmuD3DDeferredRenderState));
                         }
