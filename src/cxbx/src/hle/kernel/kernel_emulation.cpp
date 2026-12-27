@@ -67,6 +67,9 @@ namespace NtDll
 };
 
 #include "emulation_runtime.h"
+#include "win32/native_thread.h"
+#include "win32/guest_entry.h"
+#include "win32/native_call.h"
 #include <psapi.h>
 #include "fs_emulation.h"
 #include "core/trace.h"
@@ -90,6 +93,8 @@ namespace NtDll
 #include "object_wait.h"
 #include "object_manager.h"
 #include "guest_memory_range.h"
+#include "host_pages.h"
+#include "stable_page_buffers.h"
 #include "guest_object_name.h"
 #include "xbe_sections.h"
 #include "display_interrupt.h"
@@ -304,25 +309,11 @@ static bool EmuCopyGuestCString(const char* Source, char* Destination, SIZE_T Ca
     const char* Cursor = Source;
     while(Written + 1 < Capacity)
     {
-        MEMORY_BASIC_INFORMATION MemoryInfo;
-        if(VirtualQuery(Cursor, &MemoryInfo, sizeof(MemoryInfo)) != sizeof(MemoryInfo))
+        const auto RegionBytes = EmuReadableRegionSize(Cursor);
+        if(!RegionBytes)
         {
             return false;
         }
-        if(MemoryInfo.State != MEM_COMMIT ||
-           (MemoryInfo.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        {
-            return false;
-        }
-
-        const ULONG_PTR RegionStart = (ULONG_PTR)Cursor;
-        const ULONG_PTR RegionEnd = (ULONG_PTR)MemoryInfo.BaseAddress + MemoryInfo.RegionSize;
-        if(RegionEnd <= RegionStart)
-        {
-            return false;
-        }
-
-        const SIZE_T RegionBytes = (SIZE_T)(RegionEnd - RegionStart);
         SIZE_T Limit = Capacity - 1 - Written;
         if(RegionBytes < Limit)
         {
@@ -380,13 +371,7 @@ typedef int(__cdecl* EmuGuestExceptionHandler)(PEXCEPTION_RECORD ExceptionRecord
 
 static bool EmuRaiseGuestExceptionRecord(PEXCEPTION_RECORD ExceptionRecord, ULONG GuestEip, ULONG GuestEsp, ULONG GuestEbp)
 {
-    void* Registration = NULL;
-
-    __asm
-        {
-        mov eax, fs:[0]
-        mov Registration, eax
-        }
+    void* Registration = EmuExceptionChain();
 
     EXCEPTION_RECORD LocalExceptionRecord;
     if(ExceptionRecord != NULL)
@@ -2758,10 +2743,10 @@ static EmuIoSpaceMapping* EmuFindIoSpaceMapping(PVOID Address)
     return NULL;
 }
 
-static void EmuTrackIoSpaceMapping(PVOID Address, ULONG Size, ULONG PhysicalAddress, ULONG Protect, bool OwnsAllocation)
+static bool EmuTrackIoSpaceMapping(PVOID Address, ULONG Size, ULONG PhysicalAddress, ULONG Protect, bool OwnsAllocation)
 {
     if(Address == NULL || Size == 0)
-        return;
+        return false;
 
     for(ULONG i = 0; i < sizeof(g_EmuIoSpaceMappings) / sizeof(g_EmuIoSpaceMappings[0]); i++)
     {
@@ -2773,11 +2758,12 @@ static void EmuTrackIoSpaceMapping(PVOID Address, ULONG Size, ULONG PhysicalAddr
         g_EmuIoSpaceMappings[i].PhysicalAddress = PhysicalAddress;
         g_EmuIoSpaceMappings[i].Protect = Protect;
         g_EmuIoSpaceMappings[i].OwnsAllocation = OwnsAllocation;
-        return;
+        return true;
     }
 
     printf("EmuKrnl (0x%lX): MmMapIoSpace mapping table full for physical=0x%.08lX size=0x%.08lX.\n",
            GetCurrentThreadId(), PhysicalAddress, Size);
+    return false;
 }
 
 static void EmuUntrackIoSpaceMapping(EmuIoSpaceMapping* Mapping)
@@ -2818,8 +2804,8 @@ static NTSTATUS EmuProtectVirtualMemory(PVOID BaseAddress, ULONG NumberOfBytes, 
         return STATUS_SUCCESS;
     }
 
-    DWORD PreviousProtect = 0;
-    if(!VirtualProtect(BaseAddress, NumberOfBytes, NewProtect, &PreviousProtect))
+    std::uint32_t PreviousProtect{};
+    if(!cxbx::kernel::host::ProtectPages(BaseAddress, NumberOfBytes, NewProtect, &PreviousProtect))
         return STATUS_UNSUCCESSFUL;
 
     if(OldProtect != NULL)
@@ -2932,6 +2918,8 @@ static cxbx::XboxRamWindow& EmuXboxRamWindow()
     return window;
 }
 
+namespace hostPages = cxbx::kernel::host;
+
 static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
 {
     auto& window = EmuXboxRamWindow();
@@ -2940,8 +2928,8 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
     {
         return nullptr;
     }
-    void* p = VirtualAlloc((void*)(uintptr_t)Base, Size, MEM_COMMIT, PAGE_READWRITE);
-    if(p == NULL)
+    void* p = reinterpret_cast<void*>(Base);
+    if(!hostPages::CommitPages(p, Size, cxbx::kernel::page::ReadWrite))
     {
         // Ran past the launcher's reservation (or it was never made); stop trying.
         window.Exhaust();
@@ -2983,10 +2971,10 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
             {
                 continue;
             }
-            if(void* Block = VirtualAlloc(Candidate, Size, MEM_COMMIT, PAGE_READWRITE))
+            if(hostPages::CommitPages(Candidate, Size, cxbx::kernel::page::ReadWrite))
             {
-                EmuTrackContiguousMemoryAllocation(Block, Size);
-                return Block;
+                EmuTrackContiguousMemoryAllocation(Candidate, Size);
+                return Candidate;
             }
         }
         return nullptr;
@@ -3010,9 +2998,9 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
             {
                 continue;
             }
-            Address = VirtualAlloc(Candidate, Size, MEM_COMMIT, PAGE_READWRITE);
-            if(Address != nullptr)
+            if(hostPages::CommitPages(Candidate, Size, cxbx::kernel::page::ReadWrite))
             {
+                Address = Candidate;
                 break;
             }
         }
@@ -3023,8 +3011,7 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
         // arena is exhausted. Plain new[] only guarantees fundamental
         // alignment on 32-bit Windows, which is insufficient for guest SSE
         // data and the kernel's page-aligned contiguous-memory contract.
-        Address = VirtualAlloc(NULL, Size, MEM_COMMIT | MEM_RESERVE,
-                               PAGE_READWRITE);
+        Address = hostPages::AllocatePages(Size, cxbx::kernel::page::ReadWrite);
     }
     EmuTrackContiguousMemoryAllocation(Address, Size);
     return Address;
@@ -3032,7 +3019,7 @@ static void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
 
 // True for blocks committed inside the shared low Xbox-RAM reservation. They
 // cannot be released individually; only fallback allocations are standalone
-// VirtualAlloc reservations.
+// page reservations.
 static bool EmuIsLowXboxRam(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
@@ -4294,13 +4281,8 @@ extern "C" VOID NTAPI EmuKeBugCheck(ULONG BugCheckCode)
         {
             EmuSwapFS(); // legacy mode: plain toggle
         }
-        // clang-format off
-        if(!g_EmuSeparateIrql)
-        {
-            __asm mov byte ptr fs:[0x24], 0
-        }
+        EmuResetGuestIrql();
         return;
-        // clang-format on
     }
 
     EmuCleanup("Guest called KeBugCheck(0x%.08lX)", BugCheckCode);
@@ -4783,13 +4765,8 @@ static DWORD WINAPI EmuAudioInterruptThread(LPVOID)
             EmuAciSignalAudioInterrupt();
 
             EmuSwapFS(); // Xbox FS
-            __try
-            {
-                Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+            cxbx::platform::TryNativeCall([&]
+                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
             EmuSwapFS(); // Win2k/XP FS
         }
     }
@@ -4826,13 +4803,8 @@ static DWORD WINAPI EmuAciDmaThread(LPVOID)
                 continue;
 
             EmuSwapFS(); // Xbox FS
-            __try
-            {
-                Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+            cxbx::platform::TryNativeCall([&]
+                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
             EmuSwapFS(); // Win2k/XP FS
         }
     }
@@ -4912,13 +4884,8 @@ static DWORD WINAPI EmuTimerDpcThread(LPVOID)
         if(FireDpc != NULL)
         {
             EmuSwapFS(); // Xbox FS: the DPC routine is guest code
-            __try
-            {
-                EmuKeInsertQueueDpc(FireDpc, NULL, NULL);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+            cxbx::platform::TryNativeCall([&]
+                                          { EmuKeInsertQueueDpc(FireDpc, NULL, NULL); });
             EmuSwapFS(); // Win2k/XP FS
         }
     }
@@ -5035,7 +5002,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
             {
                 BYTE* VoiceArray = VoiceArrays[i];
                 if(VoiceArray != NULL &&
-                   !IsBadWritePtr(VoiceArray, VoiceCount * VoiceStructBytes))
+                   EmuIsWritableMemoryRange(VoiceArray, VoiceCount * VoiceStructBytes))
                 {
                     ULONG* Flags = (ULONG*)(VoiceArray + Voice * VoiceStructBytes + 4);
                     *Flags &= ~VoiceActiveBit;
@@ -5043,7 +5010,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
 
                 BYTE* NotifierBase = NotifierBases[i];
                 if(NotifierBase != NULL &&
-                   !IsBadWritePtr(NotifierBase, (VoiceCount * 4 + 2) * 16))
+                   EmuIsWritableMemoryRange(NotifierBase, (VoiceCount * 4 + 2) * 16))
                 {
                     BYTE* Status = NotifierBase + (Voice * 4 + 2 + 3) * 16 + 0xF;
                     if(*Status == 0x80)
@@ -5073,12 +5040,12 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
                 for(int Base = 0; Base < 2; Base++)
                 {
                     BYTE* Apu = Context - (Base == 0 ? 0 : 0x1C);
-                    if(IsBadReadPtr(Apu + 0x88 + Voice * 4, 4))
+                    if(!EmuIsReadableMemoryRange(Apu + 0x88 + Voice * 4, 4))
                         continue;
 
                     BYTE* Client = *(BYTE**)(Apu + 0x88 + Voice * 4);
-                    if(Client == NULL || IsBadWritePtr(Client + 0x12, 2) ||
-                       IsBadReadPtr(Client + 0xC, 2) ||
+                    if(Client == NULL || !EmuIsWritableMemoryRange(Client + 0x12, 2) ||
+                       !EmuIsReadableMemoryRange(Client + 0xC, 2) ||
                        *(USHORT*)(Client + 0xC) != (USHORT)Voice)
                         continue;
 
@@ -5098,7 +5065,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
                     BYTE* Flink = *(BYTE**)(Client + 0x4C);
                     BYTE* Blink = *(BYTE**)(Client + 0x50);
                     if(Flink != NULL && Blink != NULL &&
-                       !IsBadWritePtr(Flink + 4, 4) && !IsBadWritePtr(Blink, 4))
+                       EmuIsWritableMemoryRange(Flink + 4, 4) && EmuIsWritableMemoryRange(Blink, 4))
                     {
                         *(BYTE**)(Blink) = Flink;     // blink->Flink = flink
                         *(BYTE**)(Flink + 4) = Blink; // flink->Blink = blink
@@ -5139,7 +5106,7 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
                 if(Interrupt == NULL || !Interrupt->Connected)
                     continue;
                 ULONG Ctx = (ULONG)Interrupt->ServiceContext;
-                if(Ctx == 0 || IsBadReadPtr((void*)(Ctx + 0x488), 0x18))
+                if(Ctx == 0 || !EmuIsReadableMemoryRange((void*)(Ctx + 0x488), 0x18))
                 {
                     printf("EmuKrnl: APUVOICE level %lu ctx=0x%.08lX (unreadable)\n",
                            EmuAudioInterruptLevels[i], Ctx);
@@ -5165,13 +5132,8 @@ static DWORD WINAPI EmuApuVoiceThread(LPVOID)
 
             Fired++;
             EmuSwapFS(); // Xbox FS
-            __try
-            {
-                Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
-            {
-            }
+            cxbx::platform::TryNativeCall([&]
+                                          { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
             EmuSwapFS(); // Win2k/XP FS
         }
 
@@ -5428,7 +5390,7 @@ extern "C" ULONG NTAPI EmuKeResumeThread(xboxkrnl::PKTHREAD Thread)
         auto& state = EmuThreadSuspendStateForHandleLocked(handle);
         previous = state.LogicalCount;
         EmuResumeThreadState(handle, state);
-        EmuTraceSuspendLocked("Ke-resume", GetThreadId(handle), state);
+        EmuTraceSuspendLocked("Ke-resume", cxbx::platform::NativeThread{ handle }.Id(), state);
     }
     EmuSwapFS();
     return previous;
@@ -5497,7 +5459,7 @@ extern "C" ULONG NTAPI EmuKeSuspendThread(xboxkrnl::PKTHREAD Thread)
         return PreviousCount;
     }
 
-    const DWORD ThreadId = GetThreadId(handle);
+    const DWORD ThreadId = cxbx::platform::NativeThread{ handle }.Id();
     if(ThreadId == GetCurrentThreadId())
     {
         EmuTraceSuspendLocked("Ke-self<", ThreadId, SuspendState);
@@ -5591,11 +5553,11 @@ static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increme
     if(Thread != EmuGetCurrentThread())
     {
         Handle = EmuReferencedThreadHandle(Thread);
-        if(!Handle || GetProcessIdOfThread(Handle) != GetCurrentProcessId())
+        if(!Handle || !cxbx::platform::NativeThread{ Handle }.IsLocal())
             return 0;
     }
 
-    const DWORD Id = GetThreadId(Handle);
+    const DWORD Id = cxbx::platform::NativeThread{ Handle }.Id();
     const std::lock_guard<std::mutex> Lock(g_EmuThreads.mutex);
     auto* state = g_EmuThreads.FindLocked(Id);
     if(!state)
@@ -5614,7 +5576,7 @@ static LONG EmuThreadBasePriority(xboxkrnl::PKTHREAD Thread, const LONG* Increme
         if(cxbx::runtime::Current().profile.singleCpu && Id == GetCurrentThreadId() &&
            (Base == 2 || Previous == 2))
         {
-            SetThreadPriority(GetCurrentThread(), Base == 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
+            cxbx::platform::NativeThread::Current().SetPriority(Base == 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_NORMAL);
         }
     }
     return Previous;
@@ -6172,56 +6134,23 @@ extern "C" VOID NTAPI EmuIoMarkIrpMustComplete(
 }
 
 // ******************************************************************
-// * (Helper) PCSTProxyParam
+// * Native guest worker startup
 // ******************************************************************
-typedef struct _PCSTProxyParam
+static DWORD WINAPI PCSTProxy(PVOID parameter)
 {
-    IN PVOID StartContext1;
-    IN PVOID StartContext2;
-    IN PVOID StartRoutine;
-    IN ULONG TlsDataSize;
-} PCSTProxyParam;
-
-// ******************************************************************
-// * (Helper) PCSTProxy
-// ******************************************************************
-#pragma warning(push)
-#pragma warning(disable : 4731) // disable ebp modification warning
-
-
-static DWORD WINAPI PCSTProxy(
-    IN PVOID Parameter)
-{
-    PCSTProxyParam* iPCSTProxyParam = (PCSTProxyParam*)Parameter;
-
-    uint32 StartContext1 = (uint32)iPCSTProxyParam->StartContext1;
-    uint32 StartContext2 = (uint32)iPCSTProxyParam->StartContext2;
-    uint32 StartRoutine = (uint32)iPCSTProxyParam->StartRoutine;
-    ULONG TlsDataSize = iPCSTProxyParam->TlsDataSize;
-
-    delete iPCSTProxyParam;
+    auto* arguments = static_cast<cxbx::kernel::GuestThreadStart*>(parameter);
+    const auto start = *arguments;
+    delete arguments;
+    const auto StartContext1 = start.first;
+    const auto StartContext2 = start.second;
+    const auto StartRoutine = start.entry;
 
     const auto& profile = cxbx::runtime::Current().profile;
     if(profile.singleCpu)
     {
         // The movie decoder and loader exchange state assuming a single
         // Xbox CPU. Serialize guest threads only, leaving host workers free.
-        // Keep the CPU Windows chose for the first guest instead of forcing
-        // simultaneous title runs to contend for the first system CPU.
-        static const DWORD_PTR GuestCpu = []() -> DWORD_PTR
-        {
-            DWORD_PTR Available = 0;
-            DWORD_PTR System = 0;
-            if(!GetProcessAffinityMask(GetCurrentProcess(), &Available, &System) || !Available)
-                return 0;
-            const DWORD Cpu = GetCurrentProcessorNumber();
-            const DWORD_PTR Mask = Cpu < sizeof(DWORD_PTR) * 8 ? DWORD_PTR{1} << Cpu : 0;
-            return (Mask & Available) ? Mask : Available & (0u - Available);
-        }();
-        if(GuestCpu)
-        {
-            SetThreadAffinityMask(GetCurrentThread(), GuestCpu);
-        }
+        cxbx::platform::NativeThread::PinGuestCpu();
     }
     if(profile.soulCalibur)
     {
@@ -6229,7 +6158,7 @@ static DWORD WINAPI PCSTProxy(
         // guest idle priority needs to apply even before its first call.
         if(StartContext1 == 0x00109E70u)
         {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+            cxbx::platform::NativeThread::Current().SetPriority(THREAD_PRIORITY_IDLE);
         }
     }
 
@@ -6267,69 +6196,19 @@ static DWORD WINAPI PCSTProxy(
         fflush(stdout);
     }
 
-    EmuGenerateFS(g_pTLS, g_pTLSData);
-
-    // Honor the title's PsCreateSystemThreadEx TlsDataSize: on hardware the
-    // kernel carves that many bytes off the top of the new thread's stack,
-    // points Tcb.TlsData at them and leaves fs:[4] at the block end; the
-    // title's own thread prologue then initializes the block itself
-    // (EvolutionX writes a self-pointer, copies its TLS template through
-    // fs:[0x28]->TlsData, and reads variables back via negative indices off
-    // fs:[4] -- both faulted on the NULL this HLE used to leave there). An
-    // XBE TLS directory, when present, already produced a block -- keep it.
-    if(TlsDataSize != 0 &&
-       ((xboxkrnl::KTHREAD*)EmuGetCurrentThread())->TlsData == NULL)
-    {
-        uint08* TlsData = new uint08[TlsDataSize];
-        memset(TlsData, 0, TlsDataSize);
-        EmuSetGuestTlsBlock(TlsData, TlsDataSize);
-    }
-
+    EmuGenerateFS(g_pTLS, g_pTLSData, start.tlsBytes);
     printf("EmuKrnl (0x%X): PCSTProxy FS generated.\n", (uint32)GetCurrentThreadId());
     fflush(stdout);
-
-    void* CallComplete = &&callComplete;
-
-    // ******************************************************************
-    // * use the special calling convention
-    // ******************************************************************
-    __try
-    {
-        printf("EmuKrnl (0x%X): PCSTProxy entering XBE thread routine 0x%.08X.\n",
-               (uint32)GetCurrentThreadId(), StartRoutine);
-        fflush(stdout);
-
-        EmuSwapFS(); // Xbox FS
-
-        __asm
-        {
-            mov         esi, StartRoutine
-            mov         eax, CallComplete
-            push        StartContext2
-            push        StartContext1
-            push        eax
-            lea         ebp, [esp-4]
-            jmp near    esi
-        }
-    }
-    __except(EmuException(GetExceptionInformation()))
-    {
-        printf("Emu: WARNING!! Problem with ExceptionFilter\n");
-    }
-
-callComplete:
-
-    printf("EmuKrnl (0x%X): PCSTProxy returned from XBE thread routine.\n", (uint32)GetCurrentThreadId());
-    fflush(stdout);
-
-    EmuSwapFS(); // Win2k/XP FS
-
-    EmuDiscardThreadApcs();
-    EmuCleanThread();
-
-    return 0;
+    cxbx::platform::EnterGuestWorker(start);
 }
-#pragma warning(pop)
+
+void EmuFinishGuestThread(DWORD status)
+{
+    EmuDiscardThreadApcs();
+    EmuRetireCurrentThread();
+    EmuCleanupFS();
+    cxbx::platform::NativeThread::Exit(status);
+}
 
 using namespace xboxkrnl;
 
@@ -6576,7 +6455,7 @@ extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine)
         printf("EmuKrnl (0x%X): REBOOT stack walk (esp=0x%.08X):\n", GetCurrentThreadId(), GuestEsp);
         for(int i = 0; i < 64; i++)
         {
-            if(IsBadReadPtr(&Stk[i], 4))
+            if(!EmuIsReadableMemoryRange(&Stk[i], 4))
                 break;
             ULONG v = Stk[i];
             if(v >= 0x00010000 && v < 0x00080000) // loaded XBE image range
@@ -6599,7 +6478,7 @@ extern "C" VOID NTAPI EmuHalReturnToFirmware(xboxkrnl::RETURN_FIRMWARE Routine)
                 for(ULONG Cursor = 0x00010000; Cursor < 0x00600000; Cursor += 0x1000)
                 {
                     BYTE Page[0x1000];
-                    if(IsBadReadPtr((void*)Cursor, 0x1000))
+                    if(!EmuIsReadableMemoryRange((void*)Cursor, 0x1000))
                         memset(Page, 0, sizeof(Page));
                     else
                         memcpy(Page, (void*)Cursor, sizeof(Page));
@@ -7124,13 +7003,8 @@ extern "C" xboxkrnl::BOOLEAN NTAPI EmuKeSynchronizeExecution(
         return FALSE;
 
     xboxkrnl::BOOLEAN Result = FALSE;
-    __try
-    {
-        Result = ((EmuSynchronizeRoutine)SynchronizeRoutine)(SynchronizeContext);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { Result = ((EmuSynchronizeRoutine)SynchronizeRoutine)(SynchronizeContext); });
 
     return Result;
 }
@@ -7678,8 +7552,8 @@ extern "C" PVOID NTAPI EmuMmClaimGpuInstanceMemory(
 {
     EmuSwapFS(); // Win2k/XP FS
 
-    static PVOID InstanceMemory = NULL;
-    static xboxkrnl::SIZE_T InstanceMemorySize = 0;
+    static cxbx::kernel::StablePageBuffers buffers;
+    static std::mutex instanceMutex;
     static const xboxkrnl::SIZE_T InstanceMemoryDefaultSize = 0x10000;
     static const xboxkrnl::SIZE_T InstanceMemoryPadding = 0x10000;
 
@@ -7690,16 +7564,10 @@ extern "C" PVOID NTAPI EmuMmClaimGpuInstanceMemory(
     if(NumberOfBytes != (xboxkrnl::SIZE_T)-1 && NumberOfBytes > RequestedSize)
         RequestedSize = NumberOfBytes;
 
-    RequestedSize = (RequestedSize + EmuPageSize - 1) & ~(xboxkrnl::SIZE_T)(EmuPageSize - 1);
-
-    if(InstanceMemory == NULL || InstanceMemorySize < RequestedSize)
+    PVOID InstanceMemory;
     {
-        PVOID NewMemory = VirtualAlloc(NULL, RequestedSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-        if(NewMemory != NULL)
-        {
-            InstanceMemory = NewMemory;
-            InstanceMemorySize = RequestedSize;
-        }
+        const std::lock_guard<std::mutex> lock(instanceMutex);
+        InstanceMemory = buffers.Acquire(nullptr, RequestedSize);
     }
 
     printf("EmuKrnl (0x%lX): MmClaimGpuInstanceMemory bytes=0x%lX padding=0x%lX result=%p.\n",
@@ -7768,15 +7636,14 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
 #endif
 
     PVOID AllocationAddress;
-    ULONG AliasSize = 0;
+    ULONG AllocationSize;
+    bool IsAlias;
     {
         const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
         AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
         const ULONG Host = reinterpret_cast<ULONG>(AllocationAddress);
-        if(EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host))
-        {
-            AliasSize = EmuQueryContiguousMemoryAllocationSize(AllocationAddress);
-        }
+        IsAlias = EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host);
+        AllocationSize = AllocationAddress ? EmuQueryContiguousMemoryAllocationSize(AllocationAddress) : 0;
         EmuUntrackContiguousMemoryAllocation(AllocationAddress);
     }
     if(AllocationAddress == NULL)
@@ -7807,9 +7674,9 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
         fflush(stdout);
     }
 
-    if(AliasSize != 0)
+    if(IsAlias)
     {
-        if(!VirtualFree(AllocationAddress, AliasSize, MEM_DECOMMIT))
+        if(!hostPages::DecommitPages(AllocationAddress, AllocationSize))
         {
             printf("EmuKrnl: failed to decommit alias %p (error=%lu).\n", AllocationAddress, GetLastError());
         }
@@ -7830,7 +7697,7 @@ XBSYSAPI EXPORTNUM(171) VOID NTAPI xboxkrnl::MmFreeContiguousMemory(
     }
     else
     {
-        if(!VirtualFree(AllocationAddress, 0, MEM_RELEASE))
+        if(!hostPages::ReleasePages(AllocationAddress, AllocationSize))
         {
             printf("EmuKrnl (0x%lX): MmFreeContiguousMemory failed to release "
                    "fallback allocation 0x%.08lX (error=%lu).\n",
@@ -7923,8 +7790,7 @@ extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std:
            physical - window.Physical <= window.Size - bytes)
         {
             const auto address = window.VirtualBase + (physical - window.Physical);
-            copied = ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
-                                       dest, bytes, nullptr) != FALSE;
+            copied = EmuReadMemory(reinterpret_cast<const void*>(address), dest, bytes);
             break;
         }
     }
@@ -8050,11 +7916,15 @@ extern "C" PVOID NTAPI EmuMmMapIoSpace(
         }
         else
         {
-            Result = VirtualAlloc(NULL, EmuRoundToPageSize(NumberOfBytes), MEM_COMMIT | MEM_RESERVE, Protect);
+            Result = hostPages::AllocatePages(EmuRoundToPageSize(NumberOfBytes), Protect);
             OwnsAllocation = Result != NULL;
         }
 
-        EmuTrackIoSpaceMapping(Result, NumberOfBytes, PhysicalAddress, Protect, OwnsAllocation);
+        if(!EmuTrackIoSpaceMapping(Result, NumberOfBytes, PhysicalAddress, Protect, OwnsAllocation) && OwnsAllocation)
+        {
+            hostPages::ReleasePages(Result, EmuRoundToPageSize(NumberOfBytes));
+            Result = nullptr;
+        }
     }
 
     printf("EmuKrnl (0x%lX): MmMapIoSpace physical=0x%.08lX bytes=0x%.08lX protect=0x%.08lX result=%p owns=%lu.\n",
@@ -8227,7 +8097,7 @@ extern "C" VOID NTAPI EmuMmUnmapIoSpace(
     if(Mapping != NULL)
     {
         if(Mapping->OwnsAllocation && Mapping->Address != NULL)
-            Freed = VirtualFree(Mapping->Address, 0, MEM_RELEASE) != 0;
+            Freed = hostPages::ReleasePages(Mapping->Address, Mapping->Size);
 
         EmuUntrackIoSpaceMapping(Mapping);
     }
@@ -8265,9 +8135,7 @@ static void EmuRepairHostPeHeader(void)
     if(Header[0] == 'M' && Header[1] == 'Z')
         return;
 
-    DWORD OldProtect;
-    if(!VirtualProtect(Header, sizeof(g_EmuHostPeHeaderStash),
-                       PAGE_EXECUTE_READWRITE, &OldProtect))
+    if(!hostPages::ProtectPages(Header, sizeof(g_EmuHostPeHeaderStash), cxbx::kernel::page::ExecuteReadWrite))
         return;
     memcpy(Header, g_EmuHostPeHeaderStash, sizeof(g_EmuHostPeHeaderStash));
 
@@ -9980,13 +9848,13 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
     {
         const auto elapsed = timer.ElapsedUs();
         const auto* iosb = static_cast<const xboxkrnl::IO_STATUS_BLOCK*>(IoStatusBlock);
-        const bool completed = ret == STATUS_SUCCESS && iosb && !IsBadReadPtr(iosb, sizeof(*iosb));
+        const bool completed = ret == STATUS_SUCCESS && iosb && EmuIsReadableMemoryRange(iosb, sizeof(*iosb));
         const uint32 info = completed ? reinterpret_cast<uint32>(iosb->Information) : 0xFFFFFFFFU;
         // The Xbox ABI selects Status after a synchronous completion.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
         const uint32 ioStatus = completed ? static_cast<uint32>(iosb->u1.Status) : 0xFFFFFFFFU;
 
-        if(ByteOffset != nullptr && !IsBadReadPtr(ByteOffset, sizeof(*ByteOffset)))
+        if(ByteOffset != nullptr && EmuIsReadableMemoryRange(ByteOffset, sizeof(*ByteOffset)))
         {
             printf("FIO| read tid=0x%lX handle=0x%lX off=0x%08lX%08lX len=0x%lX event=0x%lX apc=0x%lX buffer=0x%lX iosb=0x%lX status=0x%08lX io_status=0x%08lX info=0x%lX elapsed_us=%llu\n",
                    GetCurrentThreadId(), reinterpret_cast<uint32>(FileHandle),
@@ -10006,7 +9874,7 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
         }
 
         if(ret == 0x00000103 && EmuFileIoTraceLevel() >= 2 &&
-           iosb != NULL && !IsBadReadPtr(iosb, sizeof(*iosb)))
+           iosb != NULL && EmuIsReadableMemoryRange(iosb, sizeof(*iosb)))
         {
             // Wait on the FILE handle, not the title's event — a
             // synchronization event would be consumed by our wait, but a file
@@ -10164,7 +10032,7 @@ XBSYSAPI EXPORTNUM(224) NTSTATUS NTAPI xboxkrnl::NtResumeThread(
         {
             ret = 0xC0000008;
         }
-        EmuTraceSuspendLocked("Nt-resume", GetThreadId(ThreadHandle),
+        EmuTraceSuspendLocked("Nt-resume", cxbx::platform::NativeThread{ ThreadHandle }.Id(),
                               SuspendState);
 
         if(PreviousSuspendCount != NULL)
@@ -10211,7 +10079,7 @@ extern "C" NTSTATUS NTAPI EmuNtSuspendThread(
         }
         else
         {
-            const DWORD ThreadId = GetThreadId(ThreadHandle);
+            const DWORD ThreadId = cxbx::platform::NativeThread{ ThreadHandle }.Id();
             if(ThreadId == GetCurrentThreadId())
             {
                 EmuTraceSuspendLocked("Nt-self<", ThreadId, SuspendState);
@@ -10373,7 +10241,7 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
     {
         const auto elapsed = timer.ElapsedUs();
         const auto* iosb = static_cast<const xboxkrnl::IO_STATUS_BLOCK*>(IoStatusBlock);
-        const auto info = ret == STATUS_SUCCESS && iosb && !IsBadReadPtr(iosb, sizeof(*iosb))
+        const auto info = ret == STATUS_SUCCESS && iosb && EmuIsReadableMemoryRange(iosb, sizeof(*iosb))
                               ? reinterpret_cast<uint32>(iosb->Information)
                               : 0xFFFFFFFFU;
         printf("FIO| write tid=0x%lX handle=0x%lX len=0x%lX status=0x%08lX info=0x%lX elapsed_us=%llu\n",
@@ -10385,7 +10253,7 @@ XBSYSAPI EXPORTNUM(236) NTSTATUS NTAPI xboxkrnl::NtWriteFile(
         {
             const DWORD start = GetTickCount();
             const DWORD wait = WaitForSingleObject(FileHandle, 2000);
-            if(wait == WAIT_OBJECT_0 && !IsBadReadPtr(iosb, sizeof(*iosb)))
+            if(wait == WAIT_OBJECT_0 && EmuIsReadableMemoryRange(iosb, sizeof(*iosb)))
             {
                 printf("FIO| write-completion tid=0x%lX handle=0x%lX wait=0x%lX status=0x%08lX info=0x%lX waited=%lums\n",
                        GetCurrentThreadId(), static_cast<uint32>(reinterpret_cast<uintptr_t>(FileHandle)),
@@ -10546,43 +10414,30 @@ XBSYSAPI EXPORTNUM(255) NTSTATUS NTAPI xboxkrnl::PsCreateSystemThreadEx(
         }
         DWORD dwThreadId = 0;
         // PCSTProxy owns the parameters only after creation succeeds.
-        auto* iPCSTProxyParam = new(std::nothrow) ::PCSTProxyParam();
-        if(!iPCSTProxyParam)
+        auto* arguments = new(std::nothrow) cxbx::kernel::GuestThreadStart{
+            reinterpret_cast<std::uint32_t>(StartRoutine),
+            reinterpret_cast<std::uint32_t>(StartContext1),
+            reinterpret_cast<std::uint32_t>(StartContext2), TlsDataSize
+        };
+        if(!arguments)
         {
             EmuSwapFS();
             return EmuStatusInsufficientResources;
         }
 
-        iPCSTProxyParam->StartContext1 = StartContext1;
-        iPCSTProxyParam->StartContext2 = StartContext2;
-        iPCSTProxyParam->StartRoutine = StartRoutine;
-        iPCSTProxyParam->TlsDataSize = TlsDataSize;
-
-        // The title sizes KernelStackSize for Xbox-side frames only, but under
-        // emulation the same stack also carries host wrapper frames (Emu*
-        // implementations, VirtualQuery, printf, apc dispatch). A stack that
-        // was adequate on hardware then dies of exhaustion inside host code --
-        // NFS Underground's loader thread ran ~120 KiB deep in its own frames
-        // and faulted at the committed floor during a host-side VirtualQuery.
-        // Reserve a full host-sized stack instead; EmuGenerateFS pre-commits
-        // the whole reservation on first entry to guest code.
         EmuRepairHostPeHeader();
 
-        const SIZE_T GuestThreadStackReserve = 2 * 1024 * 1024;
         // A running child can immediately query or change its own base
         // priority. Publish its state before allowing that lookup.
         std::unique_lock<std::mutex> ThreadLock(g_EmuThreads.mutex);
-        *ThreadHandle = CreateThread(NULL, GuestThreadStackReserve, &PCSTProxy,
-                                     iPCSTProxyParam,
-                                     (CreateSuspended ? CREATE_SUSPENDED : 0) |
-                                         STACK_SIZE_PARAM_IS_A_RESERVATION,
-                                     &dwThreadId);
-
-        if(*ThreadHandle == nullptr)
+        DWORD error{};
+        const auto created = cxbx::platform::NativeThread::CreateGuest(
+            &PCSTProxy, arguments, CreateSuspended != 0, dwThreadId, error);
+        *ThreadHandle = created.handle;
+        if(!created.handle)
         {
-            const DWORD error = GetLastError();
             ThreadLock.unlock();
-            delete iPCSTProxyParam;
+            delete arguments;
             EmuWarning("PsCreateSystemThreadEx: CreateThread failed (%lu)", error);
             EmuSwapFS();
             return EmuStatusInsufficientResources;
@@ -10641,13 +10496,7 @@ XBSYSAPI EXPORTNUM(258) VOID NTAPI xboxkrnl::PsTerminateSystemThread(IN NTSTATUS
     }
 #endif
 
-    EmuDiscardThreadApcs();
-    EmuRetireCurrentThread();
-    ExitThread(ExitStatus);
-
-    EmuSwapFS(); // Xbox FS
-
-    return;
+    EmuFinishGuestThread(ExitStatus);
 }
 
 extern "C" NTSTATUS NTAPI EmuXeLoadSection(PVOID Section)

@@ -1,4 +1,5 @@
 #include "emulation_runtime.h"
+#include "win32/native_call.h"
 #include "fs_emulation.h"
 #include "device_interrupt.h"
 #include "core/detached_thread.h"
@@ -27,13 +28,8 @@ void Service(ULONG level)
     if(!interrupt || !interrupt->Connected || !interrupt->ServiceRoutine)
         return;
     EmuSwapFS();
-    __try
-    {
-        interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+    cxbx::platform::TryNativeCall([&]
+                                  { interrupt->ServiceRoutine(interrupt, interrupt->ServiceContext); });
     EmuSwapFS();
 }
 

@@ -45,6 +45,8 @@
 #include <mutex>
 
 #include "emulation_runtime.h"
+#include "win32/native_thread.h"
+#include "win32/native_call.h"
 #include "fs_emulation.h"
 #include "core/host_input.h"
 #include "../input/input_swap_clock.h"
@@ -174,14 +176,8 @@ static bool EmuHeapOwns(HANDLE Heap, PVOID Memory)
         return false;
     }
 
-    __try
-    {
-        return HeapValidate(Heap, 0, Memory) != FALSE;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        { return HeapValidate(Heap, 0, Memory) != FALSE; });
 }
 
 static bool EmuProcessHeapOwns(PVOID Memory)
@@ -318,20 +314,18 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
     }
 
     EmuInputConnectionSnapshot snapshot = {};
-    __try
-    {
-        XTL::EmuDInputGetConnectionSnapshot(TRUE, consumeChanges ? TRUE : FALSE,
-                                            &snapshot.currentMask,
-                                            &snapshot.changedMask,
-                                            snapshot.generations);
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+    unsigned long fault{};
+    if(!cxbx::platform::TryNativeCall([&]
+                                      { XTL::EmuDInputGetConnectionSnapshot(TRUE, consumeChanges ? TRUE : FALSE,
+                                                                            &snapshot.currentMask,
+                                                                            &snapshot.changedMask,
+                                                                            snapshot.generations); }, &fault))
     {
         static LONG s_Warned = 0;
         if(InterlockedExchange(&s_Warned, 1) == 0)
         {
             printf("EmuXapi (0x%X): *WARNING* host input query faulted (0x%08lX); reporting no devices.\n",
-                   GetCurrentThreadId(), GetExceptionCode());
+                   GetCurrentThreadId(), fault);
             fflush(stdout);
         }
     }
@@ -1272,8 +1266,8 @@ DWORD WINAPI XTL::EmuXInputGetState(
         }
         else if(status == EmuInputHandleStatus::Connected)
         {
-            __try
-            {
+            if(!cxbx::platform::TryNativeCall([&]
+                                              {
                 if(EmuDInputPoll(port, pState))
                 {
                     ret = ERROR_SUCCESS;
@@ -1281,9 +1275,7 @@ DWORD WINAPI XTL::EmuXInputGetState(
                 else
                 {
                     ret = ERROR_DEVICE_NOT_CONNECTED;
-                }
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+                } }))
             {
                 ret = ERROR_DEVICE_NOT_CONNECTED;
             }
@@ -1334,11 +1326,8 @@ DWORD WINAPI XTL::EmuXInputPoll(
     else if(status == EmuInputHandleStatus::Connected)
     {
         XINPUT_STATE state = {};
-        __try
-        {
-            ret = EmuDInputPoll(port, &state) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { ret = EmuDInputPoll(port, &state) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED; }))
         {
             ret = ERROR_DEVICE_NOT_CONNECTED;
         }
@@ -1493,7 +1482,7 @@ BOOL WINAPI XTL::EmuSetThreadPriority(
     }
 #endif
 
-    BOOL bRet = SetThreadPriority(hThread, nPriority);
+    BOOL bRet = cxbx::platform::NativeThread{ hThread }.SetPriority(nPriority);
 
     EmuSwapFS(); // XBox FS
 
@@ -1523,7 +1512,7 @@ BOOL WINAPI XTL::EmuGetExitCodeThread(
     }
 #endif
 
-    BOOL bRet = GetExitCodeThread(hThread, lpExitCode);
+    BOOL bRet = cxbx::platform::NativeThread{ hThread }.ExitCode(lpExitCode);
 
     EmuSwapFS(); // XBox FS
 

@@ -1,119 +1,44 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "thread_suspend.h"
+#include "win32/native_thread.h"
+#include "host_pages.h"
 #include <cstdio>
-
-static bool EmuIsGuestExecutionAddress(ULONG Address)
-{
-    if(Address < 0x00010000 || Address >= 0x80000000)
-    {
-        return false;
-    }
-
-    MEMORY_BASIC_INFORMATION Memory = {};
-    if(VirtualQuery(reinterpret_cast<const void*>(Address), &Memory,
-                    sizeof(Memory)) != sizeof(Memory) ||
-       Memory.State != MEM_COMMIT)
-    {
-        return false;
-    }
-
-    const DWORD Protection = Memory.Protect & 0xFF;
-    if(Protection != PAGE_EXECUTE &&
-       Protection != PAGE_EXECUTE_READ &&
-       Protection != PAGE_EXECUTE_READWRITE &&
-       Protection != PAGE_EXECUTE_WRITECOPY)
-    {
-        return false;
-    }
-
-    // The loaded XBE image is guest code even though it is a real module: the
-    // XBE is converted to a PE and run as the main executable, so every address
-    // in it answers GetModuleFileNameA. Testing "has no module" alone therefore
-    // rejected all ordinary guest code and no suspension could ever take
-    // effect -- the guest saw its suspend counts rise while the target kept
-    // running. Accept the image range first.
-    if(g_pXbeHeader != NULL &&
-       Address >= g_pXbeHeader->dwBaseAddr &&
-       Address < g_pXbeHeader->dwBaseAddr + g_pXbeHeader->dwSizeofImage)
-    {
-        return true;
-    }
-
-    // Guest code also lives in executable anonymous mappings (thunks and
-    // memory the title generates itself). Host modules must still run to a
-    // guest boundary before they can be suspended safely.
-    char ModulePath[MAX_PATH] = {};
-    return GetModuleFileNameA(
-               static_cast<HMODULE>(Memory.AllocationBase),
-               ModulePath, sizeof(ModulePath)) == 0;
-}
+#include <cstdlib>
 
 bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle)
 {
-    // Escape hatch (CXBX_SUSPEND_LOGICAL=1): record every suspension as
-    // logical-only, the pre-boundary-fix behavior. Soul Calibur 2's
-    // self-suspend scheduler wedges black once suspends take real effect --
-    // even with the critical-region deferral below -- and needs this while
-    // the wedge is investigated.
+    // Some titles use self-suspension for scheduling. Keep the existing
+    // opt-in logical-only mode while investigating their scheduling.
+    static const bool logicalOnly = []
     {
-        static int LogicalOnly = -1;
-        if(LogicalOnly < 0)
-        {
-            char Buffer[8] = {};
-            const ::DWORD Length = GetEnvironmentVariableA(
-                "CXBX_SUSPEND_LOGICAL", Buffer, sizeof(Buffer));
-            LogicalOnly = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-        }
-        if(LogicalOnly == 1)
-        {
-            return false;
-        }
-    }
-
-    // Suspending host-side emulator or CRT code can strand a lock forever.
-    // Retry briefly until the target is executing guest code. If no safe
-    // boundary is observed, the caller records a logical-only suspension.
-    if(GetThreadId(ThreadHandle) == GetCurrentThreadId())
+        const auto* value = std::getenv("CXBX_SUSPEND_LOGICAL");
+        return value && value[0] == '1';
+    }();
+    if(logicalOnly)
     {
         return false;
     }
 
-    constexpr ULONG MaximumAttempts = 64;
-    ULONG LastEip = 0;
-    for(ULONG Attempt = 0; Attempt < MaximumAttempts; ++Attempt)
+    const cxbx::platform::NativeThread thread{ ThreadHandle };
+    const auto id = thread.Id();
+    if(!id || !thread.IsLocal())
     {
-        const DWORD HostPreviousCount = SuspendThread(ThreadHandle);
-        if(HostPreviousCount == (DWORD)-1)
-        {
-            return false;
-        }
-
-        CONTEXT Context = {};
-        Context.ContextFlags = CONTEXT_CONTROL;
-        if(GetThreadContext(ThreadHandle, &Context) &&
-           EmuIsGuestExecutionAddress(Context.Eip) &&
-           EmuGetThreadKernelApcDisable(GetThreadId(ThreadHandle)) == 0)
-        {
-            // Guest code AND outside any critical region. On hardware a
-            // suspend is a kernel apc, and apc delivery is deferred while the
-            // target holds KernelApcDisable (KeEnterCriticalRegion /
-            // RtlEnterCriticalSectionAndRegion) -- suspending such a thread
-            // here froze it INSIDE a critical section and wedged every other
-            // thread that needed the lock (Soul Calibur 2's self-suspend
-            // scheduler went permanently black once suspends took real
-            // effect). If no safe window is observed the caller records a
-            // logical-only suspension, which is exactly the deferral the
-            // hardware would perform.
-            return true;
-        }
-        LastEip = Context.Eip;
-
-        if(ResumeThread(ThreadHandle) == (DWORD)-1)
-        {
-            return false;
-        }
-        SwitchToThread();
+        return false;
+    }
+    const auto allowed = [id](std::uint32_t ip)
+    {
+        const auto region = cxbx::kernel::host::QueryRegion(ip);
+        const auto base = g_pXbeHeader ? g_pXbeHeader->dwBaseAddr : 0;
+        const auto size = g_pXbeHeader ? g_pXbeHeader->dwSizeofImage : 0;
+        // A critical region defers kernel APCs, including suspension.
+        return cxbx::kernel::GuestExecutionAddress(ip, base, size, region.executable, region.imageMapping) &&
+               EmuGetThreadKernelApcDisable(id) == 0;
+    };
+    std::uint32_t LastEip{};
+    if(cxbx::kernel::SuspendAtBoundary(thread, allowed, LastEip))
+    {
+        return true;
     }
 
     // Name where the target was parked instead. A thread that is never caught
@@ -122,17 +47,16 @@ bool EmuSuspendThreadAtGuestBoundary(HANDLE ThreadHandle)
     // suspension that the guest cannot observe as taking effect.
     if(EmuSuspendTraceEnabled())
     {
-        MEMORY_BASIC_INFORMATION Memory = {};
+        const auto region = cxbx::kernel::host::QueryRegion(LastEip);
         char ModulePath[MAX_PATH] = "<guest/anonymous>";
-        if(VirtualQuery(reinterpret_cast<const void*>(LastEip), &Memory,
-                        sizeof(Memory)) == sizeof(Memory))
+        if(region.allocationBase)
         {
-            GetModuleFileNameA(static_cast<HMODULE>(Memory.AllocationBase),
+            GetModuleFileNameA(reinterpret_cast<HMODULE>(region.allocationBase),
                                ModulePath, sizeof(ModulePath));
         }
 
         printf("SUSP| no-boundary target=0x%.04lX eip=0x%.08lX in=%s\n",
-               GetThreadId(ThreadHandle), LastEip, ModulePath);
+               id, static_cast<ULONG>(LastEip), ModulePath);
         fflush(stdout);
     }
 
@@ -143,5 +67,5 @@ bool EmuResumeThreadState(
     HANDLE ThreadHandle, EmuThreadSuspendState& SuspendState)
 {
     return SuspendState.Resume([ThreadHandle]
-                               { return ResumeThread(ThreadHandle) != (DWORD)-1; });
+                               { return cxbx::platform::NativeThread{ ThreadHandle }.Resume(); });
 }

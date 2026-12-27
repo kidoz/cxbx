@@ -43,8 +43,13 @@ namespace xboxkrnl
 };
 
 #include "emulation_runtime.h"
+#include "win32/native_thread.h"
+#include "win32/guest_entry.h"
+#include "win32/native_call.h"
 #include "../d3d8/host_backend.h"
 #include "fs_emulation.h"
+#include "guest_memory_range.h"
+#include "host_pages.h"
 #include "fs_content_swap_policy.h"
 #include "seh_chain_policy.h"
 #include "nv2a_logging.h"
@@ -107,6 +112,8 @@ namespace XTL
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <bit>
 #include <clocale>
 #include <cmath>
@@ -115,7 +122,7 @@ namespace XTL
 #include <cstring>
 #include <limits>
 #include <semaphore>
-#include <tlhelp32.h>
+#include <memory>
 #include <vector>
 #ifdef _DEBUG
 #include <crtdbg.h>
@@ -399,14 +406,14 @@ static volatile LONG g_EmuApuVoiceOffPending[8]; // 256-bit set
 static BYTE* EmuApuGetVoiceState(ULONG Voice)
 {
     if(Voice >= 256 || g_EmuDsoundApuContextTable == 0 ||
-       IsBadReadPtr((void*)(g_EmuDsoundApuContextTable + 0x30), sizeof(PVOID)))
+       !EmuIsReadableMemoryRange((void*)(g_EmuDsoundApuContextTable + 0x30), sizeof(PVOID)))
     {
         return NULL;
     }
 
     BYTE* VoiceArray = *(BYTE**)(g_EmuDsoundApuContextTable + 0x30);
     BYTE* State = VoiceArray != NULL ? VoiceArray + Voice * 0x80 : NULL;
-    return State != NULL && !IsBadWritePtr(State, 0x80) ? State : NULL;
+    return State != NULL && EmuIsWritableMemoryRange(State, 0x80) ? State : NULL;
 }
 
 static void EmuApuMirrorVoiceMethod(ULONG Method, ULONG Value)
@@ -1127,19 +1134,7 @@ static bool EmuNv2aIsExecutableGuestAddress(ULONG Address)
         return false;
     }
 
-    MEMORY_BASIC_INFORMATION Memory = {};
-    if(VirtualQuery(reinterpret_cast<const void*>(Address), &Memory,
-                    sizeof(Memory)) != sizeof(Memory) ||
-       Memory.State != MEM_COMMIT ||
-       (Memory.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-    {
-        return false;
-    }
-
-    const DWORD Access = Memory.Protect & 0xFF;
-    return Access == PAGE_EXECUTE || Access == PAGE_EXECUTE_READ ||
-           Access == PAGE_EXECUTE_READWRITE ||
-           Access == PAGE_EXECUTE_WRITECOPY;
+    return cxbx::kernel::host::QueryRegion(Address).executable;
 }
 
 static void EmuNv2aDispatchInsertedCallback(
@@ -1694,8 +1689,8 @@ extern "C" bool EmuNv2aExecutePushBuffer(const DWORD* Buffer, DWORD Size)
         return false;
     }
 
-    __try
-    {
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        {
         const auto ReadWord = [Buffer](std::uint32_t Offset, std::uint32_t& Word)
         {
             memcpy(&Word, reinterpret_cast<const BYTE*>(Buffer) + Offset, sizeof(Word));
@@ -1718,12 +1713,7 @@ extern "C" bool EmuNv2aExecutePushBuffer(const DWORD* Buffer, DWORD Size)
             {
                 EmuNv2aHandlePgraphMethod(Subchannel, Method, Data);
                 return true;
-            });
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+            }); });
 }
 
 ULONG EmuNv2aReadRegister32(ULONG Address)
@@ -1991,8 +1981,8 @@ extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size)
         return false;
     }
 
-    __try
-    {
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        {
         const auto ReadWord = [PhysicalAddress](std::uint32_t Offset, std::uint32_t& Word)
         {
             ULONG RawWord = 0;
@@ -2025,12 +2015,7 @@ extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size)
             {
                 EmuNv2aHandlePgraphMethod(Subchannel, Method, Data);
                 return true;
-            });
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+            }); });
 }
 
 // ******************************************************************
@@ -2155,19 +2140,17 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
 
     for(;;)
     {
-        Sleep(IntervalMs);
+        std::this_thread::sleep_for(std::chrono::milliseconds(IntervalMs));
 
-        DWORD Pid = GetCurrentProcessId();
-        DWORD Self = GetCurrentThreadId();
-        HANDLE Snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if(Snap == INVALID_HANDLE_VALUE)
-            continue; // transient failure must not end the watchdog
+        cxbx::platform::ThreadSnapshot snapshot;
+        if(!snapshot)
+        {
+            continue;
+        }
 
-        THREADENTRY32 Te;
-        Te.dwSize = sizeof(Te);
         printf("WATCHDOG: --- thread EIP snapshot ---\n");
 
-        if(WatchAddress != 0 && !IsBadReadPtr((void*)WatchAddress, WatchBytes))
+        if(WatchAddress != 0 && EmuIsReadableMemoryRange((void*)WatchAddress, WatchBytes))
         {
             printf("WATCHDOG: mem 0x%.08lX:", WatchAddress);
             for(ULONG i = 0; i < WatchBytes; i += 4)
@@ -2180,7 +2163,7 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
                 ULONG Pointee = *(ULONG*)(WatchAddress + WatchDerefOffset);
                 if(Pointee != 0)
                     Pointee += WatchDerefDisp;
-                if(Pointee != 0 && !IsBadReadPtr((void*)Pointee, 0x40))
+                if(Pointee != 0 && EmuIsReadableMemoryRange((void*)Pointee, 0x40))
                 {
                     printf("WATCHDOG: mem2 0x%.08lX:", Pointee);
                     for(ULONG i = 0; i < 0x40; i += 4)
@@ -2193,86 +2176,67 @@ static DWORD WINAPI EmuThreadEipWatchdog(LPVOID)
             // name the owner: OwningThread at +0x18 is an &ETHREAD->Tcb whose
             // host thread id lives at ETHREAD+0x12C.
             ULONG Owner = *(ULONG*)(WatchAddress + 0x18);
-            if(Owner != 0 && !IsBadReadPtr((void*)(Owner + 0x12C), 4))
+            if(Owner != 0 && EmuIsReadableMemoryRange((void*)(Owner + 0x12C), 4))
             {
                 DWORD OwnerTid = *(DWORD*)(Owner + 0x12C);
-                HANDLE OwnerThread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, OwnerTid);
-                DWORD ExitCode = 0;
-                bool Alive = OwnerThread != NULL &&
-                             GetExitCodeThread(OwnerThread, &ExitCode) && ExitCode == STILL_ACTIVE;
-                if(OwnerThread != NULL)
-                    CloseHandle(OwnerThread);
+                const bool Alive = cxbx::platform::NativeThread::Alive(OwnerTid);
                 printf("WATCHDOG: cs owner=0x%.08lX host_tid=0x%lX alive=%d\n",
                        Owner, (unsigned long)OwnerTid, Alive ? 1 : 0);
             }
         }
-        if(Thread32First(Snap, &Te))
+        while(const auto tid = snapshot.Next())
         {
-            do
+            cxbx::platform::ThreadCapture capture(tid);
+            if(!capture)
             {
-                if(Te.th32OwnerProcessID != Pid || Te.th32ThreadID == Self)
-                    continue;
+                continue;
+            }
 
-                HANDLE Th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, Te.th32ThreadID);
-                if(Th == NULL)
-                    continue;
-
-                // Capture context and stack words while suspended, but do NOT
-                // call printf (or anything taking a CRT lock) until the thread
-                // is resumed -- the target may be mid-printf holding the stdio
-                // lock, and blocking on it here would leave the target frozen
-                // forever (watchdog deadlock).
-                CONTEXT Ctx;
-                Ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-                ULONG StackCopy[96];
-                ULONG StackWords = 0;
-                bool GotContext = false;
-
-                SuspendThread(Th);
-                if(GetThreadContext(Th, &Ctx))
+            // Do not call the CRT or allocate while a peer may hold its locks.
+            cxbx::X86ThreadContext Ctx{};
+            ULONG StackCopy[96];
+            ULONG StackWords = 0;
+            const bool GotContext = capture.Begin(Ctx);
+            if(GotContext)
+            {
+                const auto bytes = EmuReadablePrefix(reinterpret_cast<void*>(Ctx.Esp), sizeof(StackCopy));
+                const auto words = bytes / sizeof(ULONG);
+                if(words && EmuReadMemory(reinterpret_cast<void*>(Ctx.Esp), StackCopy, words * sizeof(ULONG)))
                 {
-                    GotContext = true;
-                    while(StackWords < 96 &&
-                          EmuIsReadableRange(Ctx.Esp + StackWords * 4, 4))
+                    StackWords = static_cast<ULONG>(words);
+                }
+            }
+            capture.Finish();
+
+            if(GotContext)
+            {
+                printf("WATCHDOG: tid 0x%lX eip=0x%08X esp=0x%08X eax=0x%08X ecx=0x%08X edx=0x%08X esi=0x%08X edi=0x%08X\n",
+                       tid, (unsigned)Ctx.Eip, (unsigned)Ctx.Esp,
+                       (unsigned)Ctx.Eax, (unsigned)Ctx.Ecx, (unsigned)Ctx.Edx,
+                       (unsigned)Ctx.Esi, (unsigned)Ctx.Edi);
+
+                // Attribute the wait: return addresses into loaded modules
+                // or guest code name who is waiting, not just that the
+                // thread waits in ntdll.
+                char Where[MAX_PATH + 16];
+                ULONG Shown = 0;
+                for(ULONG Slot = 0; Slot < StackWords && Shown < 8; Slot++)
+                {
+                    ULONG SlotValue = StackCopy[Slot];
+                    if(EmuHostAddressToModuleOffset(SlotValue, Where, sizeof(Where)) != NULL)
                     {
-                        StackCopy[StackWords] = *(ULONG*)(Ctx.Esp + StackWords * 4);
-                        StackWords++;
+                        printf("WATCHDOG:   [%02lu] 0x%08lX = %s\n", Slot, SlotValue, Where);
+                        Shown++;
+                    }
+                    else if(SlotValue >= 0x00010000 && SlotValue < 0x10000000 &&
+                            EmuLooksLikeReturnAddress(SlotValue))
+                    {
+                        printf("WATCHDOG:   [%02lu] 0x%08lX = guest return\n", Slot, SlotValue);
+                        Shown++;
                     }
                 }
-                ResumeThread(Th);
-                CloseHandle(Th);
-
-                if(GotContext)
-                {
-                    printf("WATCHDOG: tid 0x%lX eip=0x%08X esp=0x%08X eax=0x%08X ecx=0x%08X edx=0x%08X esi=0x%08X edi=0x%08X\n",
-                           Te.th32ThreadID, (unsigned)Ctx.Eip, (unsigned)Ctx.Esp,
-                           (unsigned)Ctx.Eax, (unsigned)Ctx.Ecx, (unsigned)Ctx.Edx,
-                           (unsigned)Ctx.Esi, (unsigned)Ctx.Edi);
-
-                    // Attribute the wait: return addresses into loaded modules
-                    // or guest code name who is waiting, not just that the
-                    // thread waits in ntdll.
-                    char Where[MAX_PATH + 16];
-                    ULONG Shown = 0;
-                    for(ULONG Slot = 0; Slot < StackWords && Shown < 8; Slot++)
-                    {
-                        ULONG SlotValue = StackCopy[Slot];
-                        if(EmuHostAddressToModuleOffset(SlotValue, Where, sizeof(Where)) != NULL)
-                        {
-                            printf("WATCHDOG:   [%02lu] 0x%08lX = %s\n", Slot, SlotValue, Where);
-                            Shown++;
-                        }
-                        else if(SlotValue >= 0x00010000 && SlotValue < 0x10000000 &&
-                                EmuLooksLikeReturnAddress(SlotValue))
-                        {
-                            printf("WATCHDOG:   [%02lu] 0x%08lX = guest return\n", Slot, SlotValue);
-                            Shown++;
-                        }
-                    }
-                }
-            } while(Thread32Next(Snap, &Te));
+            }
         }
-        CloseHandle(Snap);
         printf("WATCHDOG: --- end ---\n");
         fflush(stdout);
     }
@@ -2287,43 +2251,14 @@ bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size, bool RecordInput)
     if(Address == 0 || Dst == NULL || Size == 0)
         return false;
 
-    // Clamp to what is actually mapped before copying. A vertex attribute (or
-    // any other payload) that sits at the very end of a guest block is a normal
-    // thing for a title to produce -- the last element's stride can reach past
-    // the allocation -- and the read then crosses into an unmapped page. Relying
-    // on the SEH guard alone made that case discard the ENTIRE read, so a
-    // perfectly good vertex was dropped because of trailing padding, and every
-    // occurrence raised a first-chance AV that the vectored handler dumped
-    // (EvolutionX produced one per run out of the NV2A vertex path). Copy the
-    // mapped prefix and zero the remainder instead.
-    ULONG Readable = 0;
-    {
-        ULONG Cursor = Address;
-        const ULONG End = Address + Size;
-        while(Cursor < End && End > Address)
-        {
-            MEMORY_BASIC_INFORMATION Info;
-            if(VirtualQuery((LPCVOID)Cursor, &Info, sizeof(Info)) != sizeof(Info) ||
-               Info.State != MEM_COMMIT ||
-               (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-            {
-                break;
-            }
-
-            const ULONG RegionEnd = (ULONG)Info.BaseAddress + (ULONG)Info.RegionSize;
-            if(RegionEnd <= Cursor)
-                break;
-
-            Cursor = RegionEnd < End ? RegionEnd : End;
-        }
-        Readable = Cursor > Address ? Cursor - Address : 0;
-    }
-
+    // A final vertex stride may extend into unmapped padding. Preserve
+    // valid attributes and fill just the inaccessible tail with zeros.
+    const auto Readable = EmuReadablePrefix(reinterpret_cast<const void*>(Address), Size);
     if(Readable == 0)
         return false;
 
-    __try
-    {
+    return cxbx::platform::NativeCallOr(false, [&]
+                                        {
         memcpy(Dst, (const void*)Address, Readable);
         if(Readable < Size)
             memset((BYTE*)Dst + Readable, 0, Size - Readable);
@@ -2331,12 +2266,7 @@ bool EmuTryReadHost(ULONG Address, void* Dst, ULONG Size, bool RecordInput)
         {
             EmuNv2aCaptureMemory(Address, Dst, Size);
         }
-        return true;
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
+        return true; });
 }
 
 // Resolve a value the guest programmed into the NV2A (pushbuffer/texture pointer)
@@ -2605,10 +2535,7 @@ static bool EmuNv2aReadTextureBytes(ULONG Address, void* Destination, ULONG Size
         EmuNv2aCaptureMemory(Address, Destination, Size);
         return true;
     }
-    SIZE_T Copied = 0;
-    if(ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(Address),
-                         Destination, Size, &Copied) &&
-       Copied == Size)
+    if(EmuReadMemory(reinterpret_cast<const void*>(Address), Destination, Size))
     {
         EmuNv2aCaptureMemory(Address, Destination, Size);
         return true;
@@ -4464,11 +4391,9 @@ static void EmuNv2aCaptureInitialColor()
         return;
     }
     std::vector<BYTE> Initial(Size);
-    SIZE_T Read = 0;
-    if(ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(Host),
-                         Initial.data(), Size, &Read) &&
-       Read == Size && std::all_of(Initial.begin(), Initial.end(), [](BYTE Value)
-                                   { return Value == 0; }))
+    if(EmuReadMemory(reinterpret_cast<const void*>(Host), Initial.data(), Size) &&
+       std::all_of(Initial.begin(), Initial.end(), [](BYTE Value)
+                   { return Value == 0; }))
     {
         EmuNv2aCaptureMemory(Address, Initial.data(), Size);
     }
@@ -4933,8 +4858,8 @@ static void EmuNv2aClearSurface(ULONG Flags)
         }
     }
 
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         if(ColorHost != 0)
         {
             ULONG Mask = 0;
@@ -5022,9 +4947,7 @@ static void EmuNv2aClearSurface(ULONG Flags)
                     }
                 }
             }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         printf("Emu (0x%lX): NV2A clear fault color=0x%.08lX zeta=0x%.08lX.\n",
                GetCurrentThreadId(), ColorHost, ZetaHost);
@@ -5460,7 +5383,7 @@ struct EmuNv2aRasterTarget
     bool DepthWrite;
     const EmuNv2aSampler* Sampler[EmuNv2aTextureStageCount];
     bool BlendEnable;
-    ULONG BlendSFactor, BlendDFactor, BlendEquation;
+    ULONG BlendSFactor, BlendDFactor, BlendEquation, BlendColor;
     bool AlphaTest;
     ULONG AlphaFunc, AlphaRef;
     ULONG CombinerControl;
@@ -5922,7 +5845,7 @@ static void EmuNv2aShadePixel(const EmuNv2aRasterTarget* Target, int X, int Y,
     if(Target->BlendEnable)
     {
         Color = cxbx::nv2a::BlendPixel(Color, *Destination, Target->BlendSFactor,
-                                       Target->BlendDFactor, Target->BlendEquation);
+                                       Target->BlendDFactor, Target->BlendEquation, Target->BlendColor);
     }
     ++Target->ShadedPixels;
     if(Stats)
@@ -7791,8 +7714,8 @@ static ULONG EmuNv2aRasterizeFillGuarded(const EmuNv2aFillChunk& Chunk)
     const ULONG Count = Chunk.Count;
     ULONG Triangles = 0;
 
-    __try
-    {
+    if(!cxbx::platform::TryNativeCall([&]
+                                      {
         switch(BeginOp)
         {
             case 5: // TRIANGLES
@@ -7842,9 +7765,7 @@ static ULONG EmuNv2aRasterizeFillGuarded(const EmuNv2aFillChunk& Chunk)
                 break;
             default:
                 break;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
+        } }))
     {
         printf("Emu (0x%lX): NV2A raster: fault while filling (surf=0x%.08lX).\n",
                GetCurrentThreadId(), (ULONG)Target.Color);
@@ -8334,6 +8255,7 @@ static void EmuNv2aRasterizeDrawArrays(
     Target.BlendSFactor = g_EmuNv2aRenderState.blendSourceFactor;
     Target.BlendDFactor = g_EmuNv2aRenderState.blendDestinationFactor;
     Target.BlendEquation = g_EmuNv2aRenderState.blendEquation;
+    Target.BlendColor = g_EmuNv2aRenderState.blendColor;
     Target.AlphaTest = g_EmuNv2aRenderState.alphaTest;
     Target.AlphaFunc = g_EmuNv2aRenderState.alphaFunc;
     Target.AlphaRef = g_EmuNv2aRenderState.alphaRef;
@@ -11337,24 +11259,17 @@ static bool EmuTryEmulateMmioAccess(LPEXCEPTION_POINTERS e)
 static bool EmuLooksLikeReturnAddress(ULONG Address)
 {
     // The longest recognized encoding reads six bytes before Address.
-    if(Address < 0x00010006 || Address >= 0x10000000)
-        return false;
-    if(IsBadReadPtr((const void*)(Address - 6), 6))
-        return false;
-
-    __try
+    BYTE bytes[6];
+    if(Address < 0x00010006 || Address >= 0x10000000 ||
+       !EmuReadMemory(reinterpret_cast<const void*>(Address - 6), bytes, sizeof(bytes)))
     {
-        const BYTE* p = (const BYTE*)Address;
-        if(p[-5] == 0xE8) return true;                           // call rel32
-        if(p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) return true; // call r/m32, disp32
-        if(p[-3] == 0xFF && (p[-2] & 0x38) == 0x10) return true; // call r/m32, disp8
-        if(p[-2] == 0xFF && (p[-1] & 0x38) == 0x10) return true; // call r/m32 / call reg
+        return false;
     }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-
-    return false;
+    const auto* p = bytes + sizeof(bytes);
+    return p[-5] == 0xE8 ||                             // call rel32
+           (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10) || // call r/m32, disp32
+           (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10) || // call r/m32, disp8
+           (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10);   // call r/m32 / call reg
 }
 
 // The initial (main/render) thread; its unrecoverable faults stay fatal, but a
@@ -11566,8 +11481,8 @@ static BOOL EmuWatchArmPage(EmuWatchPageDef* Page)
         Guard = PAGE_READONLY;
     }
 
-    DWORD Old = 0;
-    if(!VirtualProtect((LPVOID)Page->Base, 0x1000, Guard, &Old))
+    std::uint32_t Old{};
+    if(!cxbx::kernel::host::ProtectPages((LPVOID)Page->Base, 0x1000, Guard, &Old))
     {
         return FALSE;
     }
@@ -11575,7 +11490,7 @@ static BOOL EmuWatchArmPage(EmuWatchPageDef* Page)
     Page->GuardProtect = Guard;
     InterlockedExchange(&Page->Armed, 1);
     printf("Emu (0x%lX): WATCH page 0x%08lX armed (protect 0x%lX -> 0x%lX).\n",
-           GetCurrentThreadId(), Page->Base, Old, Guard);
+           GetCurrentThreadId(), Page->Base, static_cast<ULONG>(Old), Guard);
     fflush(stdout);
     return TRUE;
 }
@@ -11628,13 +11543,13 @@ static const ULONG EmuFlashSize = 0x00F00000;
 
 static void EmuFlashInit(void)
 {
-    // The launcher fenced this range with a PAGE_NOACCESS reservation; release
-    // it so the aperture can be committed as real memory.
-    VirtualFree((PVOID)EmuFlashBase, 0, MEM_RELEASE);
-
-    void* Flash = VirtualAlloc((PVOID)EmuFlashBase, EmuFlashSize,
-                               MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if(Flash == NULL)
+    // Adopt only the launcher's exact reservation. A direct launch can
+    // reserve the same range if it is still free.
+    static cxbx::kernel::PageReservation flashPages;
+    auto* Flash = reinterpret_cast<void*>(EmuFlashBase);
+    if((!flashPages.Reserve(EmuFlashSize, Flash, cxbx::kernel::ReservationSource::Launcher) &&
+        !flashPages.Reserve(EmuFlashSize, Flash)) ||
+       !flashPages.Commit(0, EmuFlashSize, cxbx::kernel::page::ReadWrite))
     {
         printf("Emu (0x%lX): flash aperture 0x%.08lX+0x%lX could not be backed "
                "(0x%lX); BIOS reads will still fault.\n",
@@ -11676,8 +11591,11 @@ static void EmuFlashInit(void)
 
     // Flash is read-only to the guest: a stray write must not silently corrupt
     // the image other code may hash later.
-    DWORD OldProtect;
-    VirtualProtect(Flash, EmuFlashSize, PAGE_READONLY, &OldProtect);
+    std::uint32_t previous{};
+    if(!flashPages.Protect(0, EmuFlashSize, cxbx::kernel::page::ReadOnly, previous))
+    {
+        EmuCleanup("Could not protect flash aperture");
+    }
 
     printf("Emu (0x%lX): flash aperture backed at 0x%.08lX+0x%lX (%s).\n",
            GetCurrentThreadId(), EmuFlashBase, EmuFlashSize,
@@ -11812,8 +11730,7 @@ static bool EmuWatchTryHandleAccessViolation(LPEXCEPTION_POINTERS e)
         return false; // table full; fall through to normal fault reporting
     }
 
-    DWORD Old = 0;
-    if(!VirtualProtect((LPVOID)Page->Base, 0x1000, Page->OpenProtect, &Old))
+    if(!cxbx::kernel::host::ProtectPages((LPVOID)Page->Base, 0x1000, Page->OpenProtect))
     {
         InterlockedExchange(&Slot->Tid, 0);
         return false;
@@ -11876,8 +11793,7 @@ static bool EmuWatchTryHandleSingleStep(LPEXCEPTION_POINTERS e)
         }
     }
 
-    DWORD Old = 0;
-    VirtualProtect((LPVOID)Page->Base, 0x1000, Page->GuardProtect, &Old);
+    cxbx::kernel::host::ProtectPages((LPVOID)Page->Base, 0x1000, Page->GuardProtect);
     InterlockedExchange(&Slot->Tid, 0);
     return true;
 }
@@ -12224,20 +12140,11 @@ static const char* EmuHostAddressToModuleOffset(ULONG Address, char* Buffer, siz
     return Buffer;
 }
 
-// Fault-free readability probe for the vectored dump: dereferencing a bad
-// pointer inside the handler re-enters it, so pointer chains harvested from a
-// crashed context must be validated with VirtualQuery instead of __try.
+// Keep exception-chain reads inside one readable mapping. The query
+// must not dereference a potential chain link in the crashed context.
 static bool EmuIsReadableRange(ULONG Address, ULONG Bytes)
 {
-    MEMORY_BASIC_INFORMATION mbi;
-
-    if(Address == 0)
-        return false;
-    if(VirtualQuery((LPCVOID)Address, &mbi, sizeof(mbi)) != sizeof(mbi))
-        return false;
-    if(mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        return false;
-    return (ULONG)mbi.BaseAddress + mbi.RegionSize >= Address + Bytes;
+    return Address && Bytes && Bytes <= EmuReadableRegionSize(reinterpret_cast<const void*>(Address));
 }
 
 // seh_chain_policy.h's link reader for the handler's chain repair: a record
@@ -12385,7 +12292,7 @@ static void EmuSeparateInlineIrql(const Xbe::Header* Header, ULONG HeaderSize)
         Site[0] = 0xE8;
         memcpy(Site + 1, &Relative, sizeof(Relative));
         memset(Site + 5, 0x90, 3);
-        FlushInstructionCache(GetCurrentProcess(), Site, 8);
+        cxbx::kernel::host::FlushCode(Site, 8);
     }
     g_EmuSeparateIrql = true;
     printf("EmuFS: separated %lu inline IRQL reads from host thread IDs.\n", Expected);
@@ -12776,7 +12683,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
                 for(ULONG Cursor = 0x00010000; Cursor < 0x00600000; Cursor += 0x1000)
                 {
                     BYTE Page[0x1000];
-                    if(IsBadReadPtr((void*)Cursor, 0x1000))
+                    if(!EmuIsReadableMemoryRange((void*)Cursor, 0x1000))
                     {
                         memset(Page, 0, sizeof(Page));
                     }
@@ -12827,8 +12734,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
             ULONG pair[2]{};
             if((frame & 3U) != 0 || frame < Esp || frame >= stackBase ||
                stackBase - frame < sizeof(pair) || !EmuIsReadableRange(frame, sizeof(pair)) ||
-               !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(frame),
-                                  pair, sizeof(pair), nullptr) ||
+               !EmuReadMemory(reinterpret_cast<const void*>(frame), pair, sizeof(pair)) ||
                pair[1] == 0)
             {
                 break;
@@ -12938,11 +12844,8 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
         {
             ULONG SlotAddr = e->ContextRecord->Esp + Slot * 4;
             ULONG Candidate = 0;
-            __try
-            {
-                Candidate = *(ULONG*)SlotAddr;
-            }
-            __except(EXCEPTION_EXECUTE_HANDLER)
+            if(!cxbx::platform::TryNativeCall([&]
+                                              { Candidate = *(ULONG*)SlotAddr; }))
             {
                 break;
             }
@@ -12982,46 +12885,40 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
         printf("Emu (0x%lX): Vectored bytes unavailable (EIP 0x%.08lX unreadable).\n",
                GetCurrentThreadId(), (ULONG)e->ContextRecord->Eip);
     }
-    else
-        __try
-        {
+    else if(!cxbx::platform::TryNativeCall([&]
+                                           {
             BYTE* Instruction = (BYTE*)e->ContextRecord->Eip;
             printf("Emu (0x%lX): Vectored bytes: 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X 0x%.02X\n",
                    GetCurrentThreadId(), Instruction[0], Instruction[1], Instruction[2], Instruction[3],
-                   Instruction[4], Instruction[5], Instruction[6], Instruction[7]);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-            printf("Emu (0x%lX): Vectored bytes unavailable.\n", GetCurrentThreadId());
-        }
+                   Instruction[4], Instruction[5], Instruction[6], Instruction[7]); }))
+    {
+        printf("Emu (0x%lX): Vectored bytes unavailable.\n", GetCurrentThreadId());
+    }
 
     if(!EmuIsReadableRange((ULONG)e->ContextRecord->Esp, 20 * sizeof(DWORD)))
     {
         printf("Emu (0x%lX): Vectored stack unavailable (ESP 0x%.08lX unreadable).\n",
                GetCurrentThreadId(), (ULONG)e->ContextRecord->Esp);
     }
-    else
-        __try
-        {
+    else if(!cxbx::platform::TryNativeCall([&]
+                                           {
             DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
 
             printf("Emu (0x%lX): Vectored stack: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
                    GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
                    Stack[8], Stack[9], Stack[10], Stack[11]);
             printf("Emu (0x%lX): Vectored stack+12: 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX 0x%.08lX\n",
-                   GetCurrentThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-            printf("Emu (0x%lX): Vectored stack unavailable.\n", GetCurrentThreadId());
-        }
+                   GetCurrentThreadId(), Stack[12], Stack[13], Stack[14], Stack[15], Stack[16], Stack[17], Stack[18], Stack[19]); }))
+    {
+        printf("Emu (0x%lX): Vectored stack unavailable.\n", GetCurrentThreadId());
+    }
 
     // Attribute host frames: the faulting EIP plus every stack slot that
     // resolves into a loaded module, so a host-side fault names the DLL and
     // offset that raised it instead of bare addresses. Data pointers into a
     // module's rdata resolve too -- noise, but cheap to ignore when reading.
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         char Where[MAX_PATH + 16];
 
         if(EmuHostAddressToModuleOffset(e->ContextRecord->Eip, Where, sizeof(Where)) != NULL)
@@ -13038,11 +12935,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
             else if(Stack[Slot] >= 0x00011000 && Stack[Slot] < 0x00400000)
                 printf("Emu (0x%lX): Vectored stack[%03lu] 0x%.08lX = guest\n",
                        GetCurrentThreadId(), Slot, Stack[Slot]);
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        } });
 
     // Call-validated backtrace. The raw stack scan above lists every slot that
     // merely resolves into a module, including stale data pointers into rdata
@@ -13052,8 +12945,8 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
     // chain that reached the faulting instruction. Host modules are included
     // (unlike EmuLooksLikeReturnAddress, which is guest-only), so a host-side
     // fault such as the Turok Swap-path 0xC0000005 names its true Cxbx callers.
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         char Where[MAX_PATH + 16];
         DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
         ULONG Frame = 0;
@@ -13080,11 +12973,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
                        GetCurrentThreadId(), Frame, Ret, Where);
                 Frame++;
             }
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        } });
 
     fflush(stdout);
     return false;
@@ -13094,7 +12983,7 @@ static bool EmuDumpVectoredException(LPEXCEPTION_POINTERS e)
 void EmuThreadFaultExit()
 {
     EmuRetireCurrentThread();
-    ExitThread(0);
+    cxbx::platform::NativeThread::Exit(0);
 }
 
 static PVOID g_hEmuVectoredExceptionHandler = NULL;
@@ -13203,10 +13092,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanThread()
     if(EmuIsXboxFS())
         EmuSwapFS(); // Win2k/XP FS
 
-    EmuRetireCurrentThread();
-    EmuCleanupFS();
-
-    TerminateThread(GetCurrentThread(), 0);
+    EmuFinishGuestThread(0);
 }
 
 // ******************************************************************
@@ -13238,9 +13124,7 @@ struct EmuThreadSample
     ULONG GuestHitCount;
 };
 
-static EmuThreadSample g_EmuThreadSamples[64];
-static ULONG g_EmuThreadSampleCount = 0;
-static volatile LONG g_EmuThreadSamplerStarted = 0;
+static std::atomic<bool> g_EmuThreadSamplerStarted{};
 
 // True when Address lands inside a guest section flagged executable. Xbox
 // sections are largely RWX, so memory protection cannot distinguish code from
@@ -13318,21 +13202,15 @@ static const char* EmuThreadSampleSymbol(ULONG Address, char* Buffer, size_t Buf
     return Buffer;
 }
 
-// Suspend one thread, copy its context and EBP chain, resume it. Plain data
-// only -- the SEH walk forbids unwindable objects in this function.
-//
-// The current capture's victim handle is published before each suspension so
-// the watchdog (EmuThreadSamplerWatchdog) can thaw the victim if a Win32
-// call inside this capture blocks forever -- observed on one title, where
-// suspending or context-reading a thread caught mid-transition wedged the
-// sampler thread permanently.
-static HANDLE g_EmuThreadSampleVictim = NULL;
-static volatile LONG g_EmuThreadSampleCaptureSeq = 0;
-static volatile LONG g_EmuThreadSamplerDisabled = 0;
-static DWORD g_EmuThreadSampleVictimTid = 0;
+// Keep the handle alive until both the sampler and its recovery loop
+// have finished with the same capture. Publish before suspending and
+// clear only after resuming, outside the interval when a peer is parked.
+using EmuCapture = std::shared_ptr<cxbx::platform::ThreadCapture>;
+static std::atomic<EmuCapture> g_EmuThreadSampleVictim;
+static std::atomic<bool> g_EmuThreadSamplerDisabled{};
 static DWORD g_EmuThreadSampleSkip[16];
-static volatile LONG g_EmuThreadSampleSkipCount = 0;
-static volatile LONG g_EmuThreadSamplerGeneration = 0;
+static std::atomic<LONG> g_EmuThreadSampleSkipCount{};
+static std::atomic<LONG> g_EmuThreadSamplerGeneration{};
 
 static bool EmuThreadSampleSkipped(DWORD Tid)
 {
@@ -13347,150 +13225,154 @@ static bool EmuThreadSampleSkipped(DWORD Tid)
     return false;
 }
 
-static bool EmuThreadSampleCapture(DWORD Tid, EmuThreadSample* Out)
+static void EmuThreadSampleRead(DWORD Tid, EmuThreadSample* Out, const cxbx::X86ThreadContext& Context)
 {
-    HANDLE Thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT,
-                               FALSE, Tid);
-    if(Thread == NULL)
-        return false;
+    Out->Tid = Tid;
+    Out->Eip = (ULONG)Context.Eip;
+    Out->FrameCount = 0;
+    Out->GuestHitCount = 0;
 
-    InterlockedIncrement(&g_EmuThreadSampleCaptureSeq);
-    g_EmuThreadSampleVictimTid = Tid;
-    g_EmuThreadSampleVictim = Thread;
-    MemoryBarrier();
-
-    if(SuspendThread(Thread) == (DWORD)-1)
+    ULONG Ebp = (ULONG)Context.Ebp;
+    while(Out->FrameCount < sizeof(Out->Frames) / sizeof(Out->Frames[0]))
     {
-        g_EmuThreadSampleVictim = NULL;
-        CloseHandle(Thread);
-        return false;
+        // Optimized code can use EBP as a general register. Probing an
+        // invalid frame with a direct read invokes the guest exception
+        // handler while the sampled thread is still suspended.
+        ULONG Frame[2];
+        if(Ebp < Context.Esp || Ebp - Context.Esp > 0x00100000 ||
+           !EmuReadMemory(reinterpret_cast<const void*>(Ebp), Frame, sizeof(Frame)))
+        {
+            break;
+        }
+        const ULONG NextEbp = Frame[0];
+        const ULONG ReturnAddress = Frame[1];
+
+        if(ReturnAddress == 0)
+            break;
+        Out->Frames[Out->FrameCount++] = ReturnAddress;
+
+        if(NextEbp <= Ebp || (NextEbp - Ebp) > 0x00100000 || (NextEbp & 3) != 0)
+            break;
+        Ebp = NextEbp;
     }
 
-    CONTEXT Context;
-    ZeroMemory(&Context, sizeof(Context));
-    Context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
-    const bool GotContext = GetThreadContext(Thread, &Context) != FALSE;
-
-    if(GotContext)
+    // Stack scan for guest call sites: walk the dwords from ESP upward
+    // and keep verified return addresses. A candidate must point into
+    // executable guest sections AND be preceded by an E8 rel32 CALL
+    // whose target is also guest code -- data dwords that merely fall in
+    // the image range (packed RGB, sizes, ASCII) cannot fake a resolved
+    // call site. Pure memory reads inside the __try, so still lock-safe
+    // with the thread parked; the guard page (or the scan cap) ends the
+    // walk. The LAST distinct hits are kept: scanning upward, the
+    // highest addresses hold the oldest frames -- the guest-side code
+    // this sampler exists to see, above the host wait stubs.
+    __try
     {
-        Out->Tid = Tid;
-        Out->Eip = (ULONG)Context.Eip;
-        Out->FrameCount = 0;
-        Out->GuestHitCount = 0;
-
-        ULONG Ebp = (ULONG)Context.Ebp;
-        while(Out->FrameCount < sizeof(Out->Frames) / sizeof(Out->Frames[0]))
+        ULONG Found[48];
+        ULONG FoundCount = 0;
+        // Walk committed pages only: a guest stack's reservation extends
+        // past its committed pages, and scanning into the uncommitted tail
+        // faults. The fault would be survivable, but the emulator's
+        // vectored handler claims host faults before this frame's __except
+        // and exits the sampler thread.
+        ULONG Scan = Context.Esp & ~0xFFFu;
+        const ULONG ScanEnd = Context.Esp + 0x2000; // 32 KB above ESP
+        while(Scan < ScanEnd)
         {
-            // Optimized code can use EBP as a general register. Probing an
-            // invalid frame with a direct read invokes the guest exception
-            // handler while the sampled thread is still suspended.
-            ULONG Frame[2];
-            if(Ebp < Context.Esp || Ebp - Context.Esp > 0x00100000 ||
-               !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(Ebp),
-                                  Frame, sizeof(Frame), nullptr))
+            MEMORY_BASIC_INFORMATION Info;
+            if(VirtualQuery((LPCVOID)(uintptr_t)Scan, &Info, sizeof(Info)) !=
+                   sizeof(Info) ||
+               Info.State != MEM_COMMIT ||
+               (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
             {
                 break;
             }
-            const ULONG NextEbp = Frame[0];
-            const ULONG ReturnAddress = Frame[1];
-
-            if(ReturnAddress == 0)
+            ULONG ChunkEnd = (ULONG)(uintptr_t)Info.BaseAddress +
+                             (ULONG)Info.RegionSize;
+            if(ChunkEnd > ScanEnd)
+                ChunkEnd = ScanEnd;
+            if(ChunkEnd <= Scan)
                 break;
-            Out->Frames[Out->FrameCount++] = ReturnAddress;
-
-            if(NextEbp <= Ebp || (NextEbp - Ebp) > 0x00100000 || (NextEbp & 3) != 0)
-                break;
-            Ebp = NextEbp;
-        }
-
-        // Stack scan for guest call sites: walk the dwords from ESP upward
-        // and keep verified return addresses. A candidate must point into
-        // executable guest sections AND be preceded by an E8 rel32 CALL
-        // whose target is also guest code -- data dwords that merely fall in
-        // the image range (packed RGB, sizes, ASCII) cannot fake a resolved
-        // call site. Pure memory reads inside the __try, so still lock-safe
-        // with the thread parked; the guard page (or the scan cap) ends the
-        // walk. The LAST distinct hits are kept: scanning upward, the
-        // highest addresses hold the oldest frames -- the guest-side code
-        // this sampler exists to see, above the host wait stubs.
-        __try
-        {
-            ULONG Found[48];
-            ULONG FoundCount = 0;
-            // Walk committed pages only: a guest stack's reservation extends
-            // past its committed pages, and scanning into the uncommitted tail
-            // faults. The fault would be survivable, but the emulator's
-            // vectored handler claims host faults before this frame's __except
-            // and exits the sampler thread.
-            ULONG Scan = Context.Esp & ~0xFFFu;
-            const ULONG ScanEnd = Context.Esp + 0x2000; // 32 KB above ESP
-            while(Scan < ScanEnd)
+            while(Scan + sizeof(ULONG) <= ChunkEnd)
             {
-                MEMORY_BASIC_INFORMATION Info;
-                if(VirtualQuery((LPCVOID)(uintptr_t)Scan, &Info, sizeof(Info)) !=
-                       sizeof(Info) ||
-                   Info.State != MEM_COMMIT ||
-                   (Info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-                {
-                    break;
-                }
-                ULONG ChunkEnd = (ULONG)(uintptr_t)Info.BaseAddress +
-                                 (ULONG)Info.RegionSize;
-                if(ChunkEnd > ScanEnd)
-                    ChunkEnd = ScanEnd;
-                if(ChunkEnd <= Scan)
-                    break;
-                while(Scan + sizeof(ULONG) <= ChunkEnd)
-                {
-                    const ULONG Value = *(const ULONG*)(uintptr_t)Scan;
-                    Scan += sizeof(ULONG);
-                    if(!EmuThreadSampleGuestCodeAddress(Value) ||
-                       Value < g_pXbeHeader->dwBaseAddr + 5)
-                        continue;
-                    if(*(UCHAR*)(Value - 5) != 0xE8)
-                        continue;
-                    const ULONG CallTarget =
-                        Value + (ULONG) * (const LONG*)(Value - 4);
-                    if(!EmuThreadSampleGuestCodeAddress(CallTarget))
-                        continue;
+                const ULONG Value = *(const ULONG*)(uintptr_t)Scan;
+                Scan += sizeof(ULONG);
+                if(!EmuThreadSampleGuestCodeAddress(Value) ||
+                   Value < g_pXbeHeader->dwBaseAddr + 5)
+                    continue;
+                if(*(UCHAR*)(Value - 5) != 0xE8)
+                    continue;
+                const ULONG CallTarget =
+                    Value + (ULONG) * (const LONG*)(Value - 4);
+                if(!EmuThreadSampleGuestCodeAddress(CallTarget))
+                    continue;
 
-                    bool Duplicate = false;
-                    for(ULONG i = 0; i < FoundCount; ++i)
+                bool Duplicate = false;
+                for(ULONG i = 0; i < FoundCount; ++i)
+                {
+                    if(Found[i] == Value)
                     {
-                        if(Found[i] == Value)
-                        {
-                            Duplicate = true;
-                            break;
-                        }
+                        Duplicate = true;
+                        break;
                     }
-                    if(Duplicate)
-                        continue;
-                    if(FoundCount < sizeof(Found) / sizeof(Found[0]))
-                        Found[FoundCount++] = Value;
                 }
+                if(Duplicate)
+                    continue;
+                if(FoundCount < sizeof(Found) / sizeof(Found[0]))
+                    Found[FoundCount++] = Value;
             }
+        }
 
-            const ULONG Keep = FoundCount > 16 ? FoundCount - 16 : 0;
-            for(ULONG i = Keep; i < FoundCount; ++i)
-                Out->GuestHits[Out->GuestHitCount++] = Found[i];
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+        const ULONG Keep = FoundCount > 16 ? FoundCount - 16 : 0;
+        for(ULONG i = Keep; i < FoundCount; ++i)
+            Out->GuestHits[Out->GuestHitCount++] = Found[i];
     }
-
-    ResumeThread(Thread);
-    g_EmuThreadSampleVictim = NULL;
-    CloseHandle(Thread);
-    return GotContext;
+    __except(EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
 }
 
-static void EmuThreadSamplePrint()
+static bool EmuThreadSampleCapture(DWORD tid, EmuThreadSample* out)
 {
-    printf("THREADS| sample threads=%lu\n", g_EmuThreadSampleCount);
-    for(ULONG i = 0; i < g_EmuThreadSampleCount; ++i)
+    EmuCapture capture;
+    try
     {
-        const EmuThreadSample* Sample = &g_EmuThreadSamples[i];
+        capture = std::make_shared<cxbx::platform::ThreadCapture>(tid);
+    }
+    catch(const std::bad_alloc&)
+    {
+        return false;
+    }
+    if(!*capture)
+    {
+        return false;
+    }
+    EmuCapture expected;
+    if(!g_EmuThreadSampleVictim.compare_exchange_strong(expected, capture))
+    {
+        return false;
+    }
+    cxbx::X86ThreadContext context{};
+    bool captured = false;
+    const bool completed = cxbx::platform::TryNativeCall([&]
+                                                         {
+        if(capture->Begin(context))
+        {
+            EmuThreadSampleRead(tid, out, context);
+            captured = true;
+        } });
+    const bool released = capture->Finish();
+    expected = capture;
+    g_EmuThreadSampleVictim.compare_exchange_strong(expected, {});
+    return completed && captured && released;
+}
+
+static void EmuThreadSamplePrint(const EmuThreadSample* samples, ULONG count)
+{
+    printf("THREADS| sample threads=%lu\n", count);
+    for(ULONG i = 0; i < count; ++i)
+    {
+        const EmuThreadSample* Sample = &samples[i];
         char Symbol[96];
         printf("THREADS| tid=0x%.08lX eip=0x%.08lX (%s) frames=%lu guest-hits=%lu\n",
                Sample->Tid, Sample->Eip,
@@ -13506,11 +13388,12 @@ static void EmuThreadSamplePrint()
     fflush(stdout);
 }
 
-static void EmuThreadSampleAll()
+static void EmuThreadSampleAll(LONG generation)
 {
-    g_EmuThreadSampleCount = 0;
-    const DWORD SelfTid = GetCurrentThreadId();
-    const DWORD Pid = GetCurrentProcessId();
+    // A superseded sampler may still return from a native call. Keep its
+    // output separate from the replacement's pass.
+    EmuThreadSample samples[64];
+    ULONG count = 0;
 
     // Bisection knob (CXBX_THREAD_SAMPLE_MAX=<n>): capture at most the first
     // <n> threads of the enumeration. A thread whose capture hangs the
@@ -13525,9 +13408,11 @@ static void EmuThreadSampleAll()
                            : 0;
     }
 
-    HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if(Snapshot == INVALID_HANDLE_VALUE)
+    cxbx::platform::ThreadSnapshot snapshot;
+    if(!snapshot)
+    {
         return;
+    }
 
     // Diagnostic boundary: this line prints AFTER the snapshot and BEFORE the
     // first suspension. A log whose last sampler line is this one means the
@@ -13543,39 +13428,31 @@ static void EmuThreadSampleAll()
     printf("THREADS| pass begin%s\n", s_DebugThreads ? " (per-thread)" : "");
     fflush(stdout);
 
-    THREADENTRY32 Entry;
-    Entry.dwSize = sizeof(Entry);
-    if(Thread32First(Snapshot, &Entry))
+    while(const auto tid = snapshot.Next())
     {
-        do
+        if(generation != g_EmuThreadSamplerGeneration || g_EmuThreadSamplerDisabled)
         {
-            if(Entry.th32OwnerProcessID != Pid || Entry.th32ThreadID == SelfTid)
-                continue;
-            if(s_MaxThreads > 0 &&
-               g_EmuThreadSampleCount >= (ULONG)s_MaxThreads)
-                break;
-            if(g_EmuThreadSampleCount >=
-               sizeof(g_EmuThreadSamples) / sizeof(g_EmuThreadSamples[0]))
-                break;
-            if(EmuThreadSampleSkipped(Entry.th32ThreadID))
-                continue;
-            // Safe to print here: the previous capture has resumed its thread
-            // and this one has not suspended yet.
-            if(s_DebugThreads)
-            {
-                printf("THREADS| capture tid=0x%.08lX\n",
-                       (ULONG)Entry.th32ThreadID);
-                fflush(stdout);
-            }
-            if(EmuThreadSampleCapture(
-                   Entry.th32ThreadID,
-                   &g_EmuThreadSamples[g_EmuThreadSampleCount]))
-                ++g_EmuThreadSampleCount;
-        } while(Thread32Next(Snapshot, &Entry));
+            return;
+        }
+        if((s_MaxThreads > 0 && count >= static_cast<ULONG>(s_MaxThreads)) || count >= std::size(samples))
+        {
+            break;
+        }
+        if(EmuThreadSampleSkipped(tid))
+        {
+            continue;
+        }
+        if(s_DebugThreads)
+        {
+            printf("THREADS| capture tid=0x%.08lX\n", tid);
+            fflush(stdout);
+        }
+        if(EmuThreadSampleCapture(tid, &samples[count]))
+        {
+            ++count;
+        }
     }
-    CloseHandle(Snapshot);
-
-    EmuThreadSamplePrint();
+    EmuThreadSamplePrint(samples, count);
 }
 
 static DWORD WINAPI EmuThreadSamplerThread(LPVOID)
@@ -13595,7 +13472,7 @@ static DWORD WINAPI EmuThreadSamplerThread(LPVOID)
     const LONG MyGeneration = g_EmuThreadSamplerGeneration;
     for(;;)
     {
-        Sleep(IntervalMs);
+        std::this_thread::sleep_for(std::chrono::milliseconds(IntervalMs));
 
         // Each loop thread belongs to a generation; the watchdog bumps the
         // generation when a capture wedges, so this (or any stale) loop exits
@@ -13610,69 +13487,61 @@ static DWORD WINAPI EmuThreadSamplerThread(LPVOID)
 
         // A fault anywhere in the capture must not take the sampler down
         // permanently -- log it once and keep sampling.
-        static volatile LONG Failures = 0;
-        __try
+        static std::atomic<unsigned> failures{};
+        unsigned long fault{};
+        if(!cxbx::platform::TryNativeCall([&]
+                                          { EmuThreadSampleAll(MyGeneration); }, &fault))
         {
-            EmuThreadSampleAll();
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-            if(InterlockedIncrement(&Failures) == 1)
+            if(++failures == 1)
                 printf("THREADS| sampler pass faulted (0x%08lX); continuing.\n",
-                       (ULONG)GetExceptionCode());
+                       (ULONG)fault);
             fflush(stdout);
         }
     }
 }
 
-// The capture watchdog: a Win32 suspension/context call inside a capture can
-// block forever when it catches a thread mid-transition (observed wedging the
-// sampler on one title's thread set). The sampler loop itself cannot be
-// interrupted, but the VICTIM it holds suspended can: the capture publishes
-// the handle, the tid, and a per-capture sequence number; if the same capture
-// is still in flight ~1.5 s later, the watchdog resumes the victim, adds the
-// wedging tid to the skip list, supersedes the wedged loop with a fresh one
-// (the wedged thread stays parked harmlessly in its syscall), and keeps
-// watching. A resume of a not-yet-suspended thread is a no-op, so this is
-// safe whichever call blocked. Sampling gives up after the skip list fills.
+// If a capture stalls, cancel its own suspension and restart sampling
+// without the stalled thread. Object identity disambiguates reused handles.
 static DWORD WINAPI EmuThreadSamplerWatchdog(LPVOID)
 {
-    HANDLE LastVictim = NULL;
-    LONG LastSeq = 0;
+    EmuCapture LastVictim;
     ULONG StuckChecks = 0;
 
     for(;;)
     {
-        Sleep(250);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
 
-        const HANDLE Victim = g_EmuThreadSampleVictim;
-        const LONG Seq = g_EmuThreadSampleCaptureSeq;
-        if(Victim == NULL || Victim != LastVictim || Seq != LastSeq)
+        const auto victim = g_EmuThreadSampleVictim.load();
+        if(!victim || victim != LastVictim)
         {
-            LastVictim = Victim;
-            LastSeq = Seq;
+            LastVictim = victim;
             StuckChecks = 0;
             continue;
         }
-
         if(++StuckChecks < 6)
+        {
             continue;
-
-        const DWORD WedgedTid = g_EmuThreadSampleVictimTid;
-        ResumeThread(Victim);
+        }
+        const DWORD WedgedTid = victim->id;
+        if(!victim->Finish())
+        {
+            continue;
+        }
+        auto expected = victim;
+        g_EmuThreadSampleVictim.compare_exchange_strong(expected, {});
 
         const LONG Count = g_EmuThreadSampleSkipCount;
         if(Count < (LONG)(sizeof(g_EmuThreadSampleSkip) /
                           sizeof(g_EmuThreadSampleSkip[0])))
         {
             g_EmuThreadSampleSkip[Count] = WedgedTid;
-            InterlockedIncrement(&g_EmuThreadSampleSkipCount);
-            printf("THREADS| sampler wedged on tid 0x%.08lX; victim resumed, "
+            ++g_EmuThreadSampleSkipCount;
+            printf("THREADS| sampler wedged on tid 0x%.08lX; capture canceled, "
                    "thread skip-listed, restarting sampler loop.\n",
                    (ULONG)WedgedTid);
             fflush(stdout);
 
-            InterlockedIncrement(&g_EmuThreadSamplerGeneration);
+            ++g_EmuThreadSamplerGeneration;
             if(!cxbx::platform::StartDetachedThread(EmuThreadSamplerThread))
             {
                 EmuWarning("Could not restart the guest thread sampler");
@@ -13681,16 +13550,15 @@ static DWORD WINAPI EmuThreadSamplerWatchdog(LPVOID)
         }
         else
         {
-            InterlockedExchange(&g_EmuThreadSamplerDisabled, 1);
-            InterlockedIncrement(&g_EmuThreadSamplerGeneration);
+            g_EmuThreadSamplerDisabled = true;
+            ++g_EmuThreadSamplerGeneration;
             printf("THREADS| skip list full; sampler giving up.\n");
             fflush(stdout);
             return 0;
         }
 
         // Keep watching the replacement loop.
-        LastVictim = NULL;
-        LastSeq = 0;
+        LastVictim.reset();
         StuckChecks = 0;
     }
 }
@@ -13703,13 +13571,13 @@ static void EmuStartThreadSampler()
     if(GetEnvironmentVariableA("CXBX_THREAD_SAMPLE_MS", Value, sizeof(Value)) == 0)
         return;
 
-    if(InterlockedExchange(&g_EmuThreadSamplerStarted, 1) == 0)
+    if(!g_EmuThreadSamplerStarted.exchange(true))
     {
         if(!cxbx::platform::StartDetachedThread(EmuThreadSamplerThread) ||
            !cxbx::platform::StartDetachedThread(EmuThreadSamplerWatchdog))
         {
             // The sampler must not suspend guests without watchdog recovery.
-            InterlockedExchange(&g_EmuThreadSamplerDisabled, 1);
+            g_EmuThreadSamplerDisabled = true;
             EmuWarning("Could not start the guest thread sampler");
             return;
         }
@@ -13839,8 +13707,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             {
                 ULONG PieceBase = (Cursor + 0xFFFF) & ~0xFFFFul;
                 if(PieceBase < PieceEnd &&
-                   VirtualAlloc((PVOID)PieceBase, PieceEnd - PieceBase,
-                                MEM_RESERVE, PAGE_NOACCESS) == NULL)
+                   cxbx::kernel::host::ReservePages(PieceEnd - PieceBase, reinterpret_cast<void*>(PieceBase),
+                                                    cxbx::kernel::ReservationSource::Runtime) == nullptr)
                     printf("Emu (0x%X): guest-low fence: failed to reserve "
                            "0x%.08lX+0x%lX (0x%lX).\n",
                            GetCurrentThreadId(), PieceBase, PieceEnd - PieceBase,
@@ -13881,13 +13749,9 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     {
         // Commit into the launcher's trap-fence reservation; fall back to a
         // fresh reserve+commit when launched without the fence.
-        PVOID PhysPageZero = VirtualAlloc((LPVOID)0x80000000, 0x10000,
-                                          MEM_COMMIT, PAGE_READWRITE);
-        if(PhysPageZero == NULL)
-            PhysPageZero = VirtualAlloc((LPVOID)0x80000000, 0x10000,
-                                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        const bool PhysPageZero = cxbx::kernel::host::BackGuestPages(reinterpret_cast<void*>(0x80000000u), 0x10000);
         printf("Emu (0x%X): physical page-0 window at 0x80000000 %s.\n",
-               GetCurrentThreadId(), PhysPageZero != NULL ? "mapped" : "unavailable (trap path)");
+               GetCurrentThreadId(), PhysPageZero ? "mapped" : "unavailable (trap path)");
     }
 
     // ******************************************************************
@@ -14437,7 +14301,6 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         Xbe::Header* MemXbeHeader = (Xbe::Header*)0x00010000;
         const uint32 HeaderBase = pXbeHeader->dwBaseAddr;
         const uint32 SectionOffset = pXbeHeader->dwSectionHeadersAddr - HeaderBase;
-        DWORD old_protection = 0;
 
         if(HeaderBase != 0x00010000 || SectionOffset > dwXbeHeaderSize ||
            pXbeHeader->dwSections > (dwXbeHeaderSize - SectionOffset) / sizeof(Xbe::SectionHeader))
@@ -14445,13 +14308,13 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
             EmuCleanup("Invalid XBE section metadata");
         }
 
-        uint08* HeaderShadow = (uint08*)VirtualAlloc(NULL, dwXbeHeaderSize,
-                                                     MEM_RESERVE | MEM_COMMIT,
-                                                     PAGE_READWRITE);
-        if(HeaderShadow == NULL ||
-           !VirtualProtect(MemXbeHeader, 0x1000, PAGE_READWRITE, &old_protection))
+        static cxbx::kernel::PageReservation headerPages;
+        if(!headerPages.Allocate(dwXbeHeaderSize, cxbx::kernel::page::ReadWrite) ||
+           !cxbx::kernel::host::ProtectPages(MemXbeHeader, cxbx::kernel::page::Size, cxbx::kernel::page::ReadWrite))
+        {
             EmuCleanup("Could not restore the guest XBE header view");
-
+        }
+        auto* HeaderShadow = reinterpret_cast<uint08*>(headerPages.Base());
         memcpy(HeaderShadow, pXbeHeader, dwXbeHeaderSize);
         Xbe::SectionHeader* ShadowSections =
             (Xbe::SectionHeader*)(HeaderShadow + SectionOffset);
@@ -14504,22 +14367,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
     EmuRegisterInitialThread();
     EmuStartThreadSampler();
 
-    __try
-    {
-        EmuSwapFS(); // XBox FS
-
-        // _USE_XGMATH Disabled in mesh :[
-        // halo : dword_0_2E2D18
-        //_asm int 3
-
-        Entry();
-
-        EmuSwapFS(); // Win2k/XP FS
-    }
-    __except(EmuException(GetExceptionInformation()))
-    {
-        printf("Emu: WARNING!! Problem with ExceptionFilter\n");
-    }
+    cxbx::platform::EnterGuestMain(Entry);
 
     printf("Emu (0x%X): Initial thread ended.\n", GetCurrentThreadId());
 
@@ -14987,7 +14835,7 @@ struct EmuCallTraceSlot
 };
 
 static EmuCallTraceSlot g_EmuCallTraceSlots[EmuCallTraceMaxSlots] = {};
-static uint08* g_EmuCallTraceStubs = NULL;
+static cxbx::kernel::PageReservation g_EmuCallTraceStubs;
 
 extern "C" void EmuCallTraceReport(ULONG SlotIndex, ULONG CallerAddress)
 {
@@ -15139,10 +14987,10 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
     if(GetEnvironmentVariableA("CXBX_CALL_TRACE", Value, sizeof(Value)) == 0)
         return;
 
-    g_EmuCallTraceStubs = (uint08*)VirtualAlloc(
-        NULL, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if(g_EmuCallTraceStubs == NULL)
+    if(!g_EmuCallTraceStubs.Allocate(cxbx::kernel::page::Size, cxbx::kernel::page::ReadWrite))
+    {
         return;
+    }
 
     ULONG SlotIndex = 0;
     for(char* Token = strtok(Value, ","); Token != NULL && SlotIndex < EmuCallTraceMaxSlots;
@@ -15174,7 +15022,7 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
 
         // Stub: pushad ; push [esp+32] (caller) ; push slot ; call report ;
         //       add esp,8 ; popad ; <displaced bytes> ; jmp back
-        uint08* Stub = g_EmuCallTraceStubs + SlotIndex * 128;
+        uint08* Stub = reinterpret_cast<uint08*>(g_EmuCallTraceStubs.Base()) + SlotIndex * 128;
         ULONG At = 0;
         Stub[At++] = 0x60; // pushad
         Stub[At++] = 0xFF;
@@ -15222,6 +15070,14 @@ static void EmuInstallCallTrace(Xbe::Header* pXbeHeader)
         SlotIndex++;
     }
 
+    // Initialization runs before guest entry. Publish the completed
+    // diagnostics page with execute/read permissions for its lifetime.
+    std::uint32_t previous{};
+    if(!g_EmuCallTraceStubs.Protect(0, g_EmuCallTraceStubs.Size(), cxbx::kernel::page::ExecuteRead, previous) ||
+       !cxbx::kernel::host::FlushCode(g_EmuCallTraceStubs.Base(), g_EmuCallTraceStubs.Size()))
+    {
+        EmuCleanup("Could not finalize call trace memory");
+    }
     fflush(stdout);
 }
 
@@ -15236,7 +15092,7 @@ static uint32 EmuFindUniquePattern(Xbe::Header* pXbeHeader, const uint08* Bytes,
 
     for(uint32 Address = Base; Address + Count <= End; Address++)
     {
-        if(IsBadReadPtr((void*)Address, Count))
+        if(!EmuIsReadableMemoryRange((void*)Address, Count))
         {
             Address += 0xFFF; // skip toward the next page
             continue;
@@ -15281,7 +15137,7 @@ static void EmuInstallDsoundApuAccountingPatch(Xbe::Header* pXbeHeader)
     uint32 End = Base + pXbeHeader->dwSizeofImage;
     for(uint32 Address = Base; Address + 10 <= End && Patched < 4; Address++)
     {
-        if(IsBadReadPtr((void*)Address, 10))
+        if(!EmuIsReadableMemoryRange((void*)Address, 10))
         {
             Address += 0xFFF; // skip toward the next page
             continue;
@@ -15339,7 +15195,7 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
     uint32 End = Base + pXbeHeader->dwSizeofImage;
     for(uint32 Address = Base; Address + PatternLength <= End; Address++)
     {
-        if(IsBadReadPtr((void*)Address, PatternLength))
+        if(!EmuIsReadableMemoryRange((void*)Address, PatternLength))
         {
             Address += 0xFFF; // skip toward the next page
             continue;
@@ -15400,7 +15256,7 @@ static void EmuInstallDsoundApuDestructorPatch(Xbe::Header* pXbeHeader)
         };
         for(uint32 Clear = Base; Clear + sizeof(ClearPattern) <= End; Clear++)
         {
-            if(IsBadReadPtr((void*)Clear, sizeof(ClearPattern)))
+            if(!EmuIsReadableMemoryRange((void*)Clear, sizeof(ClearPattern)))
             {
                 Clear += 0xFFF;
                 continue;
@@ -15435,7 +15291,7 @@ extern "C" void EmuDsoundSingletonKeepAlive()
     static ULONG Remembered = 0;
 
     if(g_EmuDsoundSingletonAddress == 0 ||
-       IsBadWritePtr((void*)g_EmuDsoundSingletonAddress, 4))
+       !EmuIsWritableMemoryRange((void*)g_EmuDsoundSingletonAddress, 4))
         return;
 
     ULONG Current = *(ULONG*)g_EmuDsoundSingletonAddress;
@@ -15445,7 +15301,7 @@ extern "C" void EmuDsoundSingletonKeepAlive()
         return;
     }
 
-    if(Remembered == 0 || IsBadReadPtr((void*)Remembered, 4))
+    if(Remembered == 0 || !EmuIsReadableMemoryRange((void*)Remembered, 4))
         return;
 
     *(ULONG*)g_EmuDsoundSingletonAddress = Remembered;
@@ -15510,7 +15366,7 @@ static void EmuInstallDsoundApuContextReleasePatch(Xbe::Header* pXbeHeader)
     uint32 End = Base + pXbeHeader->dwSizeofImage;
     for(uint32 Address = Base; Address + PatternLength <= End; Address++)
     {
-        if(IsBadReadPtr((void*)Address, PatternLength))
+        if(!EmuIsReadableMemoryRange((void*)Address, PatternLength))
         {
             Address += 0xFFF; // skip toward the next page
             continue;
@@ -15682,7 +15538,7 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
     bool DeviceGlobalFound = false;
     for(uint32 Address = Base; Address + 16 <= End; Address++)
     {
-        if(IsBadReadPtr((void*)Address, 16))
+        if(!EmuIsReadableMemoryRange((void*)Address, 16))
         {
             Address += 0xFFF;
             continue;
@@ -15708,7 +15564,7 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
         static const uint32 SwapTailGaps[] = { 0, 2 };
         bool has5849Layout = false;
         if(*(const uint08*)Address == 0xA1 && End - Address >= 5 + sizeof(viewportLoads5849) &&
-           !IsBadReadPtr((void*)Address, 5 + sizeof(viewportLoads5849)) &&
+           EmuIsReadableMemoryRange((void*)Address, 5 + sizeof(viewportLoads5849)) &&
            memcmp((void*)(Address + 5), viewportLoads5849, sizeof(viewportLoads5849)) == 0)
         {
             GlobalOffset = 1;
@@ -15792,7 +15648,7 @@ static void EmuInstallCdxLaunchBootstrap(Xbe::Header* pXbeHeader, bool nativeGra
 
         for(uint32 Address = Base; Address + 19 <= End; Address++)
         {
-            if(IsBadReadPtr((void*)Address, 19))
+            if(!EmuIsReadableMemoryRange((void*)Address, 19))
             {
                 Address += 0xFFF;
                 continue;
@@ -15887,7 +15743,9 @@ static bool EmuBytesMatch(uint32 Address, const uint08* Bytes, uint32 Count, Xbe
 
 static void EmuWriteBytes(uint32 Address, const uint08* Bytes, uint32 Count)
 {
-    memcpy((void*)Address, Bytes, Count);
+    auto* destination = reinterpret_cast<void*>(Address);
+    memcpy(destination, Bytes, Count);
+    cxbx::kernel::host::FlushCode(destination, Count);
 }
 
 static bool EmuIsNestopiaX13(Xbe::Header* pXbeHeader)
@@ -16636,14 +16494,12 @@ int EmuException(LPEXCEPTION_POINTERS e)
         printf("Emu (0x%X): * * * * * EXCEPTION * * * * *\n", GetCurrentThreadId());
         printf("Emu (0x%X): Recieved Exception [0x%.08X]@0x%.08X\n", GetCurrentThreadId(), e->ExceptionRecord->ExceptionCode, e->ContextRecord->Eip);
         printf("Emu (0x%X): ESP=0x%.08X EBP=0x%.08X\n", GetCurrentThreadId(), e->ContextRecord->Esp, e->ContextRecord->Ebp);
-        __try
-        {
+        if(!cxbx::platform::TryNativeCall([&]
+                                          {
             DWORD* Stack = (DWORD*)e->ContextRecord->Esp;
 
             printf("Emu (0x%X): Stack: 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X 0x%.08X\n",
-                   GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
+                   GetCurrentThreadId(), Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7]); }))
         {
             printf("Emu (0x%X): Stack unavailable.\n", GetCurrentThreadId());
         }

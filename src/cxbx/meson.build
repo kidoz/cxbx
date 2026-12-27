@@ -50,11 +50,13 @@ kernel_inc = include_directories('src/hle/kernel')
 cxbx_thread_registry = static_library(
   'cxbx_thread_registry',
   'src/hle/kernel/guest_thread_registry.cpp',
+  portable_host_only ? [] : ['src/platform/win32/native_thread.cpp'],
+  include_directories : cxbx_public_inc,
   dependencies : thread_dep,
 )
 cxbx_thread_registry_dep = declare_dependency(
   link_with : cxbx_thread_registry,
-  include_directories : kernel_inc,
+  include_directories : [kernel_inc, cxbx_public_inc],
   dependencies : thread_dep,
 )
 
@@ -570,6 +572,7 @@ cxbx_hle_kernel = static_library(
   'src/hle/kernel/thread_suspend.cpp',
   'src/hle/kernel/thread_state.cpp',
   'src/platform/win32/image_alias.cpp',
+  'src/platform/win32/guest_tls/guest_entry.cpp',
   include_directories : [
     cxbx_win32_inc,
     cxbx_krnl_inc,
@@ -589,6 +592,7 @@ cxbx_hle_kernel = static_library(
 cxbx_hle_kernel_dep = declare_dependency(
   link_whole : [cxbx_hle_kernel, cxbx_guest_layout],
   dependencies : [
+    cxbx_thread_registry_dep.partial_dependency(links : true),
     cxbx_guest_tls_win32_dep.partial_dependency(link_args : true, links : true),
     cxbx_pci_dep.partial_dependency(links : true),
     cxbx_console_settings_dep.partial_dependency(links : true),

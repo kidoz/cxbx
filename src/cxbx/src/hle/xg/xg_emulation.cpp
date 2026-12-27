@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "emulation_runtime.h"
+#include "win32/native_call.h"
 #include "fs_emulation.h"
 
 // ******************************************************************
@@ -311,8 +312,8 @@ VOID WINAPI XTL::EmuXGUnswizzleRect(
     // disturbing the MMIO/physical fault path -- abandon the copy and keep the
     // partially unswizzled texture rather than killing the process (one wrong
     // texture beats a dead title, matching Resource_Register's other guards).
-    __try
-    {
+    cxbx::platform::TryNativeCall([&]
+                                  {
         for(DWORD z = 0; z < dwDepth; z++)
         {
             DWORD dwV = 0;
@@ -332,9 +333,5 @@ VOID WINAPI XTL::EmuXGUnswizzleRect(
                 dwV = (dwV - masks.y) & masks.y;
             }
             dwW = (dwW - masks.z) & masks.z;
-        }
-    }
-    __except(EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
+        } });
 }

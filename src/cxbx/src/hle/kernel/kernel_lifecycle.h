@@ -8,3 +8,5 @@
 void EmuInitializeSystemMemory();
 void EmuRegisterInitialThread();
 void EmuRetireCurrentThread();
+// Called from host FS on both normal worker return and explicit termination.
+[[noreturn]] void EmuFinishGuestThread(DWORD status);

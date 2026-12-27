@@ -50,21 +50,28 @@ GuestThreads::GuestThreads(uc_engine* engine, const GuestImage& loaded) : GuestC
     {
         Write(image.tlsIndex, Word{ 0 });
     }
-    Create(image.entry, 0, 0, 0);
+    Create({ image.entry, 0, 0, 0 });
 }
 
-GuestThreads::Task& GuestThreads::Create(Word entry, Word first, Word second, Word tlsSize)
+GuestThreads::Task& GuestThreads::Create(kernel::GuestThreadStart start)
 {
     auto task = std::make_unique<Task>();
     const Word slot = static_cast<Word>(tasks.size());
     const Word stack = StackBase + slot * SlotBytes;
     const Word pcr = stack + StackBytes;
     const Word thread = pcr + 4096;
-    const Word tls = pcr + 8192 + 12;
+    const Word tlsRegion = pcr + 8192;
+    const Word tls = tlsRegion + kernel::GuestTlsLayout::Padding(tlsRegion);
+    const auto layout = kernel::GuestTlsLayout::Plan(static_cast<Word>(image.tls.size()), 0, start.tlsBytes);
+    if(!layout)
+    {
+        throw std::runtime_error("Invalid guest thread TLS size");
+    }
+    const auto tlsPages = (std::size_t(tls - tlsRegion) + layout->bytes + 4095) & ~std::size_t(4095);
     const Word selector = 16 + slot * 8;
     task->pcr = pcr;
     task->completion = std::make_shared<Object>(Object{ Object::Thread, 0, 1, true, slot + 1 });
-    Check(uc_mem_map(cpu, stack, StackBytes + 8192 + ((std::max<std::size_t>(tlsSize, image.tls.size()) + 4107) & ~std::size_t(4095)),
+    Check(uc_mem_map(cpu, stack, StackBytes + 8192 + tlsPages,
                      UC_PROT_READ | UC_PROT_WRITE));
     Write(Gdt + selector, DataSegment(pcr));
     Write(pcr, UINT32_MAX);
@@ -74,22 +81,19 @@ GuestThreads::Task& GuestThreads::Create(Word entry, Word first, Word second, Wo
     Write(pcr + 0x20, pcr + 0x28);
     Write(pcr + 0x28, thread);
     Write(thread + 0x12c, slot + 1);
-    // Extended thread startup indexes backwards from the end of its
-    // requested TLS block. Direct entry uses index zero and a self pointer.
-    if(!image.tls.empty())
+    if(layout->bytes)
     {
-        Check(uc_mem_write(cpu, tls, image.tls.data(), image.tls.size()));
-        Write(tls, tls);
-        Write(pcr + 4, tls + tlsSize);
-        Write(thread + 0x28, tls);
-    }
-    else if(tlsSize)
-    {
-        Write(pcr + 4, tls + tlsSize);
+        std::vector<std::uint8_t> block(layout->bytes);
+        if(!layout->Initialize(block, image.tls, tls))
+        {
+            throw std::runtime_error("Invalid guest thread TLS block");
+        }
+        Check(uc_mem_write(cpu, tls, block.data(), block.size()));
+        Write(pcr + 4, tls + layout->stackOffset);
         Write(thread + 0x28, tls);
     }
     const Word esp = pcr - 16;
-    Write(esp, std::array{ ThreadReturn, first, second });
+    Write(esp, start.Stack(ThreadReturn));
     uc_context* saved{};
     Check(uc_context_alloc(cpu, &saved));
     task->context.reset(saved);
@@ -100,7 +104,7 @@ GuestThreads::Task& GuestThreads::Create(Word entry, Word first, Word second, Wo
     }
     Set(UC_X86_REG_FS, selector);
     Set(UC_X86_REG_ESP, esp);
-    StartTlsCallbacks(slot ? 2 : 1, entry);
+    StartTlsCallbacks(slot ? 2 : 1, start.entry);
     Check(uc_context_save(cpu, saved));
     if(slot)
     {
@@ -122,7 +126,7 @@ Word GuestThreads::CreateThread(const Word* args, bool extended)
     {
         return 0xc000009a;
     }
-    auto& task = Create(entry, args[extended ? 5 : 3], extended ? args[6] : 0, tlsSize);
+    auto& task = Create({ entry, args[extended ? 5 : 3], extended ? args[6] : 0, tlsSize });
     task.suspended = (args[extended ? 7 : 4] & 0xff) != 0;
     Write(args[0], handles.Insert({ task.completion }));
     if(extended && args[4])

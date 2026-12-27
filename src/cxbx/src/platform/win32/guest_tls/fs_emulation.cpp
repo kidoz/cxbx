@@ -52,7 +52,11 @@ namespace xboxkrnl
 #include "emu_stack_precommit.h"
 #include <cstdio>
 #include <cstdlib>
+#include "core/guest_thread_environment.h"
+#include <intrin.h>
 #include <map>
+#include <memory>
+#include <new>
 #include <mutex>
 
 // ******************************************************************
@@ -62,12 +66,144 @@ uint32 EmuAutoSleepRate = -1;
 bool g_bEmuFSUnavailable = false;
 bool g_bEmuFSContentSwap = true;
 bool g_EmuSeparateIrql = false;
-thread_local EmuFsSwapState g_EmuFsSwap = {};
+namespace
+{
+struct NativeEnvironment
+{
+    xboxkrnl::ETHREAD thread{};
+    xboxkrnl::KPCR pcr{};
+    std::unique_ptr<uint08[]> tls;
+    uint16 selector{};
+    unsigned long userPointer{};
+    bool installed{};
+    bool legacyGuest{};
+};
 
-static thread_local xboxkrnl::ETHREAD* g_pEmuCurrentThread = NULL;
-static thread_local uint08* g_pEmuCurrentTLS = NULL;
-static thread_local uint08* g_pEmuCurrentTLSAllocation = NULL;
-static thread_local PVOID g_pEmuHostStackBase = NULL;
+// Destruction is explicit because guest threads may exit through ExitThread.
+// The registered ETHREAD must stay alive until the host FS is restored.
+thread_local NativeEnvironment* environment{};
+thread_local cxbx::kernel::FsRoles roles{};
+thread_local EmuGuestTiming timing{};
+thread_local cxbx::ProfileTime guestStart{};
+thread_local bool swapActive{};
+
+cxbx::kernel::FsSlots ReadSlots()
+{
+    return { __readfsdword(0x1c), __readfsdword(0x20), __readfsdword(0x24),
+             __readfsdword(0x28), __readfsdword(0x04) };
+}
+
+void WriteFsDword(std::uint32_t offsetValue, std::uint32_t wordValue)
+{
+    // Clang's x86 MS ABI provides intrinsic FS reads only.
+    __asm
+    {
+        mov ecx, offsetValue
+        mov eax, wordValue
+        mov fs:[ecx], eax
+    }
+}
+
+void WriteSlots(const cxbx::kernel::FsSlots& slots)
+{
+    WriteFsDword(0x1c, slots.selfPcr);
+    WriteFsDword(0x20, slots.prcb);
+    WriteFsDword(0x24, slots.irqlOrThreadId);
+    WriteFsDword(0x28, slots.currentThread);
+    WriteFsDword(0x04, slots.stackBase);
+}
+
+void ExchangeRoles()
+{
+    const auto live = ReadSlots();
+    const bool leavingGuest = roles.IsGuest(live.selfPcr);
+    if(!leavingGuest && timing.enabled)
+    {
+        guestStart = cxbx::ProfileNow();
+    }
+    const auto next = roles.Exchange(live, g_EmuSeparateIrql);
+    WriteSlots(next);
+    if(leavingGuest && timing.enabled && guestStart)
+    {
+        timing.elapsed += cxbx::ProfileNow() - guestStart;
+        ++timing.returns;
+        guestStart = 0;
+    }
+}
+} // namespace
+
+EmuGuestTiming EmuTakeGuestTiming()
+{
+    const auto previous = timing;
+    timing = { swapActive, 0, 0 };
+    return previous;
+}
+
+void* EmuExceptionChain()
+{
+    return reinterpret_cast<void*>(__readfsdword(0));
+}
+
+void EmuResetGuestIrql()
+{
+    if(!g_EmuSeparateIrql)
+    {
+        __asm mov byte ptr fs : [0x24], 0
+    }
+}
+
+bool EmuIsXboxFS()
+{
+    if(g_bEmuFSUnavailable)
+    {
+        return swapActive ? roles.IsGuest(__readfsdword(0x1c)) : environment && environment->legacyGuest;
+    }
+    return __readfsbyte(0x16) == 1;
+}
+
+// Exception unwinding can bypass a matching switch. Recheck the live role.
+void EmuFsSwapEnsureRole(bool xbox)
+{
+    if(swapActive && roles.IsGuest(__readfsdword(0x1c)) != xbox)
+    {
+        ExchangeRoles();
+    }
+}
+
+void EmuSwapFS()
+{
+    if(g_bEmuFSUnavailable)
+    {
+        if(swapActive)
+        {
+            ExchangeRoles();
+        }
+        else if(environment && environment->installed)
+        {
+            // Legacy mode keeps the KPCR overlay installed. Only the IRQL
+            // byte overlaps the thread ID Windows needs for host calls.
+            environment->legacyGuest = !environment->legacyGuest;
+            WriteFsDword(0x24, environment->legacyGuest ? roles.guest.irqlOrThreadId : roles.host.irqlOrThreadId);
+        }
+        return;
+    }
+    static uint32 interceptions = 0;
+    __asm
+    {
+        mov ax, fs:[0x14]
+        mov fs, ax
+    }
+    if(interceptions++ >= EmuAutoSleepRate)
+    {
+        if(EmuIsXboxFS())
+        {
+            --interceptions;
+            return;
+        }
+        Sleep(1);
+        interceptions = 0;
+    }
+}
 
 // Cross-thread ETHREAD lookup. The suspend path must read a TARGET thread's
 // KernelApcDisable (Tcb+0x68) to know whether it sits inside a critical
@@ -80,7 +216,7 @@ static std::map<DWORD, xboxkrnl::ETHREAD*> g_EmuThreadRegistry;
 static void EmuRegisterCurrentThread()
 {
     const std::lock_guard<std::mutex> Lock(g_EmuThreadRegistryMutex);
-    g_EmuThreadRegistry[GetCurrentThreadId()] = g_pEmuCurrentThread;
+    g_EmuThreadRegistry[GetCurrentThreadId()] = &environment->thread;
 }
 
 static void EmuDeregisterCurrentThread()
@@ -98,62 +234,26 @@ long EmuGetThreadKernelApcDisable(DWORD ThreadId)
     return *(long*)((uint08*)&Entry->second->Tcb + 0x68);
 }
 
-static void EmuSetCurrentThread(uint08* pTLSData, uint08* pTLSAllocation)
+static NativeEnvironment& CurrentEnvironment()
 {
-    if(g_pEmuCurrentThread != NULL)
-        delete g_pEmuCurrentThread;
-
-    g_pEmuCurrentThread = new xboxkrnl::ETHREAD();
-    memset(g_pEmuCurrentThread, 0, sizeof(*g_pEmuCurrentThread));
-
-    g_pEmuCurrentThread->Tcb.TlsData = pTLSData;
-    g_pEmuCurrentThread->UniqueThread = GetCurrentThreadId();
-    g_pEmuCurrentTLS = pTLSData;
-    g_pEmuCurrentTLSAllocation = pTLSAllocation;
-    EmuRegisterCurrentThread();
+    if(!environment)
+    {
+        environment = new NativeEnvironment{};
+        environment->thread.UniqueThread = GetCurrentThreadId();
+        EmuRegisterCurrentThread();
+    }
+    return *environment;
 }
 
 void* EmuGetCurrentThread()
 {
-    if(g_pEmuCurrentThread == NULL)
-        EmuSetCurrentThread(NULL, NULL);
-
-    return &g_pEmuCurrentThread->Tcb;
+    return &CurrentEnvironment().thread.Tcb;
 }
 
 void EmuAdjustCurrentThreadKernelApcDisable(long Delta)
 {
     long* KernelApcDisable = (long*)((uint08*)EmuGetCurrentThread() + 0x68);
     *KernelApcDisable += Delta;
-}
-
-// ******************************************************************
-// * func: EmuSetGuestTlsBlock
-// ******************************************************************
-// * PsCreateSystemThreadEx TLS: on hardware the kernel carves TlsDataSize
-// * bytes off the top of the new thread's stack, points Tcb.TlsData at the
-// * block and leaves KPCR NtTib.StackBase (guest fs:[4]) at the block END.
-// * Titles then reach TLS variables through NEGATIVE indices off fs:[4]
-// * (EvolutionX computes index = -TlsDataSize/4 and reads
-// * [fs:4 + index*4]). Mirror that layout for a host-allocated block.
-// ******************************************************************
-void EmuSetGuestTlsBlock(void* Block, unsigned long Size)
-{
-    if(g_pEmuCurrentThread != NULL)
-        g_pEmuCurrentThread->Tcb.TlsData = Block;
-    g_pEmuCurrentTLS = (uint08*)Block;
-
-    if(g_EmuFsSwap.Active)
-    {
-        // Xbox role's fs:[4]; the swap loads it on the next host->guest swap.
-        g_EmuFsSwap.Xbox[4] = (unsigned long)Block + Size;
-    }
-    else
-    {
-        printf("EmuFS (0x%X): EmuSetGuestTlsBlock without content-swap; "
-               "guest fs:[4] not updated (legacy mode).\n",
-               (uint32)GetCurrentThreadId());
-    }
 }
 
 // ******************************************************************
@@ -187,11 +287,8 @@ void EmuInitFS()
 // ******************************************************************
 // * func: EmuGenerateFS
 // ******************************************************************
-void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData)
+void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
 {
-    NT_TIB* OrgNtTib;
-    xboxkrnl::KPCR* NewPcr;
-
     // While this thread runs guest code its TEB stack fields hold KPCR/TLS
     // content, so the kernel cannot grow the stack on a guard-page fault (the
     // fault surfaces, the guard burns, and a deeper touch dies 0xC0000005
@@ -216,353 +313,128 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData)
         }
     }
 
-    uint08* pNewTLS = NULL;
-    uint08* pNewTLSAllocation = NULL;
-
-    uint16 NewFS = -1, OrgFS = -1;
-
-    // ******************************************************************
-    // * Copy Global TLS to Local
-    // ******************************************************************
+    auto& owner = CurrentEnvironment();
+    if(owner.installed)
     {
-        uint32 dwCopySize = 0;
-        uint32 dwZeroSize = 0;
-
-        if(pTLS != NULL)
-        {
-            if(pTLS->dwDataEndAddr < pTLS->dwDataStartAddr)
-                EmuCleanup("Invalid TLS range: start=0x%.08X end=0x%.08X", pTLS->dwDataStartAddr, pTLS->dwDataEndAddr);
-
-            dwCopySize = pTLS->dwDataEndAddr - pTLS->dwDataStartAddr;
-            dwZeroSize = pTLS->dwSizeofZeroFill;
-
-            if(dwCopySize != 0 && pTLSData == NULL)
-                EmuCleanup("TLS data is missing for non-empty TLS range");
-        }
-
-        printf("EmuFS (0x%X): GenerateFS pTLS=0x%.08X pTLSData=0x%.08X copy=0x%.08X zero=0x%.08X\n",
-               (uint32)GetCurrentThreadId(), (uint32)pTLS, (uint32)pTLSData, dwCopySize, dwZeroSize);
-
-        if(dwCopySize + dwZeroSize != 0)
-        {
-            uint32 dwTLSSize = dwCopySize + dwZeroSize;
-            pNewTLSAllocation = new uint08[dwTLSSize + 0x10];
-            pNewTLS = (uint08*)((((uint32)pNewTLSAllocation + 4 + 0x0F) & ~0x0F) - 4);
-
-            if(dwCopySize != 0)
-                memcpy(pNewTLS, pTLSData, dwCopySize);
-
-            ZeroMemory(pNewTLS + dwCopySize, dwZeroSize);
-
-            *(void**)pNewTLS = pNewTLS;
-        }
+        EmuCleanup("Guest thread environment already installed");
     }
 
-    if(pTLS != NULL && pTLS->dwTLSIndexAddr != 0)
-        *(uint32*)pTLS->dwTLSIndexAddr = 0;
-
-    // ******************************************************************
-    // * Dump Raw TLS data
-    // ******************************************************************
+    if(pTLS && pTLS->dwDataEndAddr < pTLS->dwDataStartAddr)
     {
-#ifdef _DEBUG_TRACE
-        if(pNewTLS == 0)
-        {
-            printf("EmuFS (0x%X): TLS Non-Existant (OK)\n", GetCurrentThreadId());
-        }
-        else
-        {
-            printf("EmuFS (0x%X): TLS Data Dump... \n  0x%.08X: ", GetCurrentThreadId(), pNewTLS);
-
-            uint32 stop = pTLS->dwDataEndAddr - pTLS->dwDataStartAddr + pTLS->dwSizeofZeroFill;
-
-            for(uint32 v = 0; v < stop; v++)
-            {
-                uint08* bByte = (uint08*)pNewTLS + v;
-
-                printf("%.01X", (uint32)*bByte);
-
-                if((v + 1) % 0x10 == 0)
-                    printf("\n  0x%.08X: ", ((uint32)pNewTLS + v));
-            }
-
-            printf("\n");
-        }
-#endif
+        EmuCleanup("Invalid TLS range: start=0x%.08X end=0x%.08X", pTLS->dwDataStartAddr, pTLS->dwDataEndAddr);
     }
-
-    // ******************************************************************
-    // * Obtain "OrgFS"
-    // ******************************************************************
-    __asm
+    const std::uint32_t copy = pTLS ? pTLS->dwDataEndAddr - pTLS->dwDataStartAddr : 0;
+    const std::uint32_t zero = pTLS ? pTLS->dwSizeofZeroFill : 0;
+    if(copy && !pTLSData)
     {
-        // Obtain "OrgFS"
-        mov ax, fs
-        mov OrgFS, ax
-
-                             // Obtain "OrgNtTib"
-        mov eax, fs:[0x18]
-        mov OrgNtTib, eax
+        EmuCleanup("TLS data is missing for non-empty TLS range");
     }
+    printf("EmuFS (0x%X): GenerateFS pTLS=0x%.08X pTLSData=0x%.08X copy=0x%.08X zero=0x%.08X\n",
+           (uint32)GetCurrentThreadId(), (uint32)pTLS, (uint32)pTLSData, copy, zero);
 
-    // ******************************************************************
-    // * Allocate LDT entry
-    // ******************************************************************
+    // Native XBE templates take precedence over a worker's requested size.
+    // Without a template the guest starts with a zeroed block and indexes
+    // backwards from its end through fs:[4].
+    const auto layout = cxbx::kernel::GuestTlsLayout::Plan(copy, zero, copy || zero ? 0 : requested);
+    if(!layout)
     {
-        uint32 dwSize = sizeof(xboxkrnl::KPCR);
-
-        NewPcr = (xboxkrnl::KPCR*)new char[dwSize];
-
-        memset(NewPcr, 0, sizeof(*NewPcr));
-
-        NewFS = EmuAllocateLDT((uint32)NewPcr, (uint32)NewPcr + dwSize);
-
-        if(NewFS == 0)
-        {
-            printf("EmuFS (0x%X): LDT unavailable; running without Xbox FS selector.\n", (uint32)GetCurrentThreadId());
-
-            if(g_pEmuHostStackBase == NULL)
-                g_pEmuHostStackBase = OrgNtTib->StackBase;
-
-            // The guest reads its TLS pointer off fs:[0x04] (NtTib.StackBase, the
-            // same convention as the selector-mode KPCR). Without the content-swap
-            // that clobbers the host TEB's StackBase permanently -- which breaks
-            // host SEH dispatch on this thread (frame validation checks handler
-            // records against the stack bounds), so host __try/__except silently
-            // stops working. With the swap, the TLS pointer lives only in the
-            // Xbox role (slot 4) and the host role keeps the real StackBase.
-            if(!g_bEmuFSContentSwap)
-                OrgNtTib->StackBase = pNewTLS;
-            EmuSetCurrentThread(pNewTLS, pNewTLSAllocation);
-
-            // Without an LDT selector the guest shares the host TEB as its KPCR.
-            // The host TIB (offsets 0x00-0x1C) already lines up, but the fields the
-            // Xbox KPCR keeps just past it do not: a 32-bit TEB has EnvironmentPtr
-            // at 0x1C, the PID at 0x20 and ActiveRpcHandle at 0x28, whereas the KPCR
-            // has SelfPcr/Prcb/PrcbData.CurrentThread. XDK/XAPI thread prologues read
-            // these straight off FS -- `mov eax, fs:[0x20]` (Prcb) then a Prcb-
-            // relative field, `mov eax, fs:[0x28]` (current KTHREAD) -- so the raw
-            // host values fault on the first dereference. Build a persistent KPCR
-            // and overlay each field at its KPCR offset onto the shared TEB so those
-            // prologues see valid pointers. The KPCR is intentionally leaked (one per
-            // Xbox thread, reclaimed at process exit); the overwritten TEB slots are
-            // unused by the titles this HLE runs.
-            memset(NewPcr, 0, sizeof(*NewPcr));
-            memcpy(&NewPcr->NtTib, OrgNtTib, sizeof(NT_TIB));
-            NewPcr->NtTib.Self = &NewPcr->NtTib;
-            NewPcr->SelfPcr = NewPcr;
-            NewPcr->PrcbData.CurrentThread = (xboxkrnl::KTHREAD*)g_pEmuCurrentThread;
-            NewPcr->Prcb = &NewPcr->PrcbData;
-
-            {
-                void* SelfPcr = NewPcr;
-                void* Prcb = &NewPcr->PrcbData;
-                void* CurThread = g_pEmuCurrentThread;
-
-                if(g_bEmuFSContentSwap)
-                {
-                    // Record this thread's host-TEB originals and the Xbox KPCR
-                    // values so EmuSwapFS can exchange the four slots at each
-                    // host<->guest boundary. Per the caller convention EmuGenerateFS
-                    // leaves FS in the HOST role: host code (e.g. D3DInit) runs next
-                    // and reads the real TEB; the caller's explicit "// Xbox FS"
-                    // EmuSwapFS then loads the KPCR before entering the guest. So we
-                    // leave the host values in the slots and start IsXbox=false.
-                    unsigned long h0, h1, h2, h3, h4;
-                    __asm
-                        {
-                        mov eax, fs:[0x1C]
-                        mov h0, eax
-                        mov eax, fs:[0x20]
-                        mov h1, eax
-                        mov eax, fs:[0x24]
-                        mov h2, eax
-                        mov eax, fs:[0x28]
-                        mov h3, eax
-                        mov eax, fs:[0x04]
-                        mov h4, eax
-                        }
-                    g_EmuFsSwap.Host[0] = h0;
-                    g_EmuFsSwap.Host[1] = h1;
-                    g_EmuFsSwap.Host[2] = h2;
-                    g_EmuFsSwap.Host[3] = h3;
-                    g_EmuFsSwap.Host[4] = h4; // the real StackBase
-                    g_EmuFsSwap.Xbox[0] = (unsigned long)SelfPcr;
-                    g_EmuFsSwap.Xbox[1] = (unsigned long)Prcb;
-                    g_EmuFsSwap.Xbox[2] = h2 & 0xFFFFFF00; // KPCR.Irql byte = PASSIVE (0)
-                    g_EmuFsSwap.Xbox[3] = (unsigned long)CurThread;
-                    g_EmuFsSwap.Xbox[4] = (unsigned long)pNewTLS; // guest TLS pointer
-                    g_EmuFsSwap.IsXbox = false;
-                    g_EmuFsSwap.Active = true;
-                }
-                else
-                {
-                    __asm
-                        {
-                        mov eax, SelfPcr
-                        mov fs:[0x1C], eax
-                        mov eax, Prcb
-                        mov fs:[0x20], eax
-                        mov eax, CurThread
-                        mov fs:[0x28], eax
-                                                                                                                   // KPCR.Irql (byte at 0x24). XDK/XAPI code reads it as the
-                                                                                                                   // current IRQL and bug-checks when it looks >= DISPATCH_LEVEL;
-                                                                                                                   // the raw TEB has the thread-id low byte there. Force PASSIVE
-                                                                                                                   // (0) -- only the low byte, to leave the rest of ClientId
-                                                                                                                   // intact.
-                        mov byte ptr fs:[0x24], 0
-                        }
-                }
-            }
-            return;
-        }
+        EmuCleanup("Invalid guest TLS size");
     }
-
-    // ******************************************************************
-    // * Update "OrgFS" with NewFS and (bIsBoxFs = false)
-    // ******************************************************************
+    uint08* block = nullptr;
+    std::uint32_t stackBase = 0;
+    if(layout->bytes)
     {
-        __asm
+        owner.tls.reset(new(std::nothrow) uint08[layout->bytes + 15]);
+        if(!owner.tls)
         {
-            mov ax, NewFS
-            mov bh, 0
-
-            mov fs:[0x14], ax
-            mov fs:[0x16], bh
+            EmuCleanup("Could not allocate guest TLS");
         }
+        block = owner.tls.get() + layout->Padding(reinterpret_cast<std::uintptr_t>(owner.tls.get()));
+        const auto address = reinterpret_cast<std::uint32_t>(block);
+        if(!layout->Initialize({ block, layout->bytes }, { static_cast<const uint08*>(pTLSData), copy }, address))
+        {
+            EmuCleanup("Could not initialize guest TLS");
+        }
+        stackBase = address + layout->stackOffset;
     }
-
-    // ******************************************************************
-    // * Generate TIB
-    // ******************************************************************
+    if(pTLS && pTLS->dwTLSIndexAddr)
     {
-        xboxkrnl::ETHREAD* EThread = new xboxkrnl::ETHREAD();
-
-        EThread->Tcb.TlsData = (void*)pNewTLS;
-        EThread->UniqueThread = GetCurrentThreadId();
-        g_pEmuCurrentThread = EThread;
-        g_pEmuCurrentTLS = pNewTLS;
-        g_pEmuCurrentTLSAllocation = pNewTLSAllocation;
-        EmuRegisterCurrentThread();
-
-        memcpy(&NewPcr->NtTib, OrgNtTib, sizeof(NT_TIB));
-
-        NewPcr->NtTib.Self = &NewPcr->NtTib;
-
-        NewPcr->PrcbData.CurrentThread = (xboxkrnl::KTHREAD*)EThread;
-
-        NewPcr->Prcb = &NewPcr->PrcbData;
+        *reinterpret_cast<uint32*>(pTLS->dwTLSIndexAddr) = 0;
     }
+    owner.thread.Tcb.TlsData = block;
 
-    // ******************************************************************
-    // * Swap into the "NewFS"
-    // ******************************************************************
-    EmuSwapFS();
+    auto& pcr = owner.pcr;
+    auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
+    std::memcpy(&pcr.NtTib, tib, sizeof(NT_TIB));
+    pcr.NtTib.Self = &pcr.NtTib;
+    pcr.NtTib.StackBase = reinterpret_cast<void*>(stackBase);
+    pcr.SelfPcr = &pcr;
+    pcr.Prcb = &pcr.PrcbData;
+    pcr.PrcbData.CurrentThread = &owner.thread.Tcb;
 
-    // ******************************************************************
-    // * Update "NewFS" with OrgFS and (bIsBoxFs = true)
-    // ******************************************************************
+    const auto base = reinterpret_cast<uint32>(&pcr);
+    owner.selector = EmuAllocateLDT(base, base + sizeof(pcr));
+    owner.installed = true;
+    if(!owner.selector)
     {
-        __asm
+        printf("EmuFS (0x%X): LDT unavailable; running without Xbox FS selector.\n", (uint32)GetCurrentThreadId());
+        roles.host = ReadSlots();
+        roles.guest = { base, reinterpret_cast<std::uint32_t>(pcr.Prcb),
+                        roles.host.irqlOrThreadId & 0xffffff00u,
+                        reinterpret_cast<std::uint32_t>(&owner.thread.Tcb), stackBase };
+        // Content swap leaves the host TEB intact until explicit guest entry.
+        // Legacy mode overlays the slots for the lifetime of the guest.
+        swapActive = g_bEmuFSContentSwap;
+        if(!swapActive)
         {
-            mov ax, OrgFS
-            mov bh, 1
-
-            mov fs:[0x14], ax
-            mov fs:[0x16], bh
+            auto overlay = roles.guest;
+            overlay.irqlOrThreadId = roles.host.irqlOrThreadId;
+            WriteSlots(overlay);
         }
-    }
-
-    // ******************************************************************
-    // * Save "TLSPtr" inside NewFS.StackBase
-    // ******************************************************************
-    {
-        __asm
-        {
-            mov eax, pNewTLS
-            mov fs:[0x04], eax
-        }
-    }
-
-    // ******************************************************************
-    // * Swap back into the "OrgFS"
-    // ******************************************************************
-    EmuSwapFS();
-
-// ******************************************************************
-// * Debug output
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    printf("EmuFS (0x%X): OrgFS=%d NewFS=%d pTLS=0x%.08X\n", GetCurrentThreadId(), OrgFS, NewFS, pTLS);
-#endif
-}
-
-// ******************************************************************
-// * func: EmuCleanupFS
-// ******************************************************************
-void EmuCleanupFS()
-{
-    if(g_bEmuFSUnavailable)
-    {
-        NT_TIB* OrgNtTib;
-
-        // Leave the dying thread's TEB holding its real host values and stop
-        // swapping on it.
-        EmuFsSwapEnsureRole(false);
-        g_EmuFsSwap.Active = false;
-
-        __asm
-        {
-            mov eax, fs:[0x18]
-            mov OrgNtTib, eax
-        }
-
-        if(g_pEmuHostStackBase != NULL)
-        {
-            OrgNtTib->StackBase = g_pEmuHostStackBase;
-            g_pEmuHostStackBase = NULL;
-        }
-
-        delete[] g_pEmuCurrentTLSAllocation;
-        g_pEmuCurrentTLSAllocation = NULL;
-        g_pEmuCurrentTLS = NULL;
-
-        EmuDeregisterCurrentThread();
-        delete g_pEmuCurrentThread;
-        g_pEmuCurrentThread = NULL;
         return;
     }
 
-    uint16 wSwapFS = 0;
-
-    __asm
-    {
-        mov ax, fs:[0x14] // FS.ArbitraryUserPointer
-        mov wSwapFS, ax
-    }
-
-    if(wSwapFS == 0) return;
-
-    if(!EmuIsXboxFS())
-        EmuSwapFS(); // Xbox FS
-
-    uint08* pTLSData = NULL;
-
+    // In selector mode each TIB holds the other selector at offset 0x14
+    // and its own guest flag at 0x16. Initialize both without entering guest FS.
+    uint16 hostSelector{};
     __asm
         {
-        mov eax, fs:[0x04]
-        mov pTLSData, eax
+        mov ax, fs
+        mov hostSelector, ax
         }
+    owner.userPointer = __readfsdword(0x14);
+    const auto highByte = owner.userPointer & 0xff000000u;
+    pcr.NtTib.ArbitraryUserPointer = reinterpret_cast<void*>(highByte | 0x10000u | hostSelector);
+    WriteFsDword(0x14, highByte | owner.selector);
+}
 
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(pTLSData != 0)
-        delete[] g_pEmuCurrentTLSAllocation;
-
-    EmuDeallocateLDT(wSwapFS);
-
-    delete g_pEmuCurrentThread;
-    g_pEmuCurrentThread = NULL;
-    g_pEmuCurrentTLS = NULL;
-    g_pEmuCurrentTLSAllocation = NULL;
+void EmuCleanupFS()
+{
+    if(!environment)
+    {
+        return;
+    }
+    if(environment->installed)
+    {
+        if(environment->selector)
+        {
+            WriteFsDword(0x14, environment->userPointer);
+            EmuDeallocateLDT(environment->selector);
+        }
+        else if(swapActive)
+        {
+            EmuFsSwapEnsureRole(false);
+        }
+        else
+        {
+            WriteSlots(roles.host);
+        }
+    }
+    swapActive = false;
+    roles = {};
+    timing = {};
+    guestStart = 0;
+    EmuDeregisterCurrentThread();
+    delete environment;
+    environment = nullptr;
 }

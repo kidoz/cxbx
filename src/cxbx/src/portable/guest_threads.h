@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "core/guest_thread_environment.h"
 #include "guest_cpu.h"
 #include "guest_dispatcher.h"
 #include "guest_handle_table.h"
@@ -135,7 +136,7 @@ class GuestThreads : public GuestCpu
     void UpdateClock(kernel::Deadline now);
 
     Task& Current() { return *tasks[active]; }
-    Task& Create(Word entry, Word first, Word second, Word tlsSize);
+    Task& Create(kernel::GuestThreadStart start);
     Word CreateThread(const Word* args, bool extended);
     std::map<Word, std::shared_ptr<Object>> criticalSections;
     std::map<Word, std::shared_ptr<Object>> dispatcher;

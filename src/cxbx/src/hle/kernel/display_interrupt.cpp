@@ -1,4 +1,5 @@
 #include "emulation_runtime.h"
+#include "win32/native_call.h"
 #include "fs_emulation.h"
 #include "display_interrupt.h"
 #include "core/detached_thread.h"
@@ -76,13 +77,8 @@ static DWORD WINAPI EmuVblankThread(LPVOID)
         EmuNv2aRaiseVblank();
 
         EmuSwapFS(); // Xbox FS
-        __try
-        {
-            Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext);
-        }
-        __except(EXCEPTION_EXECUTE_HANDLER)
-        {
-        }
+        cxbx::platform::TryNativeCall([&]
+                                      { Interrupt->ServiceRoutine(Interrupt, Interrupt->ServiceContext); });
         EmuSwapFS(); // Win2k/XP FS
 
         // The ISR acknowledges vblank out-of-band (legacy port I/O), so clear the

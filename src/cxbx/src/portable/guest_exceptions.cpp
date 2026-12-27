@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_threads.h"
+#include "core/x86_thread_context.h"
 
 #include <array>
 
@@ -7,14 +8,9 @@ namespace cxbx::portable
 {
 namespace
 {
-// Offsets in the guest x86 CONTEXT. Host register layout is independent.
-constexpr std::array Registers{
-    UC_X86_REG_EDI, UC_X86_REG_ESI, UC_X86_REG_EBX, UC_X86_REG_EDX,
-    UC_X86_REG_ECX, UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EIP,
-    UC_X86_REG_CS, UC_X86_REG_EFLAGS, UC_X86_REG_ESP, UC_X86_REG_SS
-};
+// Only integer and control fields are shared with the native adapter.
 constexpr Word ContextOffset = 0x50;
-constexpr Word IntegerOffset = 0x9c;
+constexpr Word IntegerOffset = X86ThreadContext::Offset;
 constexpr Word RecordBytes = ContextOffset + 0x2cc;
 } // namespace
 
@@ -43,12 +39,12 @@ void GuestThreads::PushException(Word code, Word address, Word source)
     Write(context + 0x90, Reg(UC_X86_REG_FS));
     Write(context + 0x94, Reg(UC_X86_REG_ES));
     Write(context + 0x98, Reg(UC_X86_REG_DS));
-    Word offset = context + IntegerOffset;
-    for(const auto reg : Registers)
-    {
-        Write(offset, reg == UC_X86_REG_EIP ? address : Reg(reg));
-        offset += 4;
-    }
+    const X86ThreadContext registers{
+        Reg(UC_X86_REG_EDI), Reg(UC_X86_REG_ESI), Reg(UC_X86_REG_EBX), Reg(UC_X86_REG_EDX),
+        Reg(UC_X86_REG_ECX), Reg(UC_X86_REG_EAX), Reg(UC_X86_REG_EBP), address,
+        Reg(UC_X86_REG_CS), Reg(UC_X86_REG_EFLAGS), Reg(UC_X86_REG_ESP), Reg(UC_X86_REG_SS)
+    };
+    Write(context + IntegerOffset, registers);
     task.handlers.push_back({ record, Read<Word>(task.pcr) });
 }
 
@@ -83,8 +79,8 @@ void GuestThreads::Unwind(const Word* args)
     handler.unwindTarget = target;
     const auto flags = Read<Word>(handler.record + 4);
     Write(handler.record + 4, flags | (args[0] ? 2u : 6u)); // UNWINDING and optional EXIT_UNWIND
-    Write(handler.record + ContextOffset + 0xb0, args[3]);
-    Write(handler.record + ContextOffset + 0xb8, resume);
+    Write(handler.record + ContextOffset + IntegerOffset + offsetof(X86ThreadContext, Eax), args[3]);
+    Write(handler.record + ContextOffset + IntegerOffset + offsetof(X86ThreadContext, Eip), resume);
     InvokeHandler();
 }
 
@@ -148,15 +144,18 @@ void GuestThreads::ReturnFromHandler()
 void GuestThreads::RestoreExceptionContext()
 {
     auto& task = Current();
-    Word offset = task.handlers.back().record + ContextOffset + IntegerOffset;
-    for(const auto reg : Registers)
-    {
-        if(reg != UC_X86_REG_CS && reg != UC_X86_REG_SS)
-        {
-            Set(reg, Read<Word>(offset));
-        }
-        offset += 4;
-    }
+    // Segment selectors remain owned by the translated task.
+    const auto context = Read<X86ThreadContext>(task.handlers.back().record + ContextOffset + IntegerOffset);
+    Set(UC_X86_REG_EDI, context.Edi);
+    Set(UC_X86_REG_ESI, context.Esi);
+    Set(UC_X86_REG_EBX, context.Ebx);
+    Set(UC_X86_REG_EDX, context.Edx);
+    Set(UC_X86_REG_ECX, context.Ecx);
+    Set(UC_X86_REG_EAX, context.Eax);
+    Set(UC_X86_REG_EBP, context.Ebp);
+    Set(UC_X86_REG_EIP, context.Eip);
+    Set(UC_X86_REG_EFLAGS, context.EFlags);
+    Set(UC_X86_REG_ESP, context.Esp);
     task.handlers.pop_back();
 }
 } // namespace cxbx::portable

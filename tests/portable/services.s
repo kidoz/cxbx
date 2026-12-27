@@ -181,6 +181,10 @@ worker:
     movl 0x28(%eax), %esi
     cmpl $0, (%esi)
     jne failed
+    cmpl $0, 60(%esi)
+    jne failed
+    movl $123, (%esi)
+    movl $456, 60(%esi)
     addl $64, %esi
     cmpl %fs:4, %esi
     jne failed
@@ -194,6 +198,11 @@ worker:
 spin:
     cmpl $0, ready
     je spin
+    movl %fs:4, %esi
+    cmpl $123, -64(%esi)
+    jne failed
+    cmpl $456, -4(%esi)
+    jne failed
     movl $1, done
     ret $8
 .balign 4

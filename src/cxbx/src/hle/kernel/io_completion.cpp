@@ -13,6 +13,7 @@ namespace NtDll
 }
 
 #include "emulation_runtime.h"
+#include "win32/native_thread.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
 
@@ -125,9 +126,9 @@ static bool QueueApc(ApcKind kind, HANDLE ThreadHandle, PVOID ApcRoutine,
         ++nextKey;
     }
     const auto key = nextKey++;
-    EmuPendingApcs().emplace(key, GuestApc{ GetThreadId(ThreadHandle), kind,
+    EmuPendingApcs().emplace(key, GuestApc{ cxbx::platform::NativeThread{ ThreadHandle }.Id(), kind,
                                             reinterpret_cast<GuestApcRoutine>(ApcRoutine), ApcArgument1, ApcArgument2, ApcArgument3 });
-    const bool queued = QueueUserAPC(EmuDispatchGuestApc, ThreadHandle, key) != 0;
+    const bool queued = cxbx::platform::NativeThread{ ThreadHandle }.QueueApc(EmuDispatchGuestApc, key);
     if(!queued)
     {
         EmuPendingApcs().erase(key);

@@ -5,6 +5,7 @@ namespace xboxkrnl
 }
 
 #include "emulation_runtime.h"
+#include "win32/native_thread.h"
 #include "fs_emulation.h"
 #include "guest_memory_range.h"
 #include "guest_object_name.h"
@@ -104,7 +105,7 @@ NTSTATUS Allocate(void* type, ULONG size, void** body, std::string name, HANDLE 
     if(thread)
     {
         auto* entry = reinterpret_cast<EmuThreadObjectHeader*>(object.storage.get());
-        entry->Thread.UniqueThread = GetThreadId(source);
+        entry->Thread.UniqueThread = cxbx::platform::NativeThread{ source }.Id();
     }
     void* address = object.storage.get() + sizeof(EmuObjectHeader);
     objects.emplace(address, std::move(object));
@@ -185,7 +186,7 @@ extern "C" NTSTATUS NTAPI EmuObReferenceObjectByHandle(HANDLE handle, PVOID type
     NTSTATUS status = EmuRetainHostHandleLocked(handle, &source);
     if(status != STATUS_SUCCESS)
         return status;
-    if(IsThreadType(type) && !GetThreadId(source))
+    if(IsThreadType(type) && !cxbx::platform::NativeThread{ source }.Id())
         status = TypeMismatch;
     else
     {

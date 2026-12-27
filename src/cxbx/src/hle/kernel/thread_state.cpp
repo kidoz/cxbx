@@ -1,47 +1,27 @@
 // SPDX-License-Identifier: MIT
 #include "thread_suspend.h"
+#include "win32/native_thread.h"
 #include "kernel_lifecycle.h"
 #include <cstdio>
+#include <cstdlib>
 
 cxbx::kernel::GuestThreadRegistry g_EmuThreads;
 
 void EmuRegisterInitialThread()
 {
     const std::lock_guard lock(g_EmuThreads.mutex);
-    g_EmuThreads.RegisterLocked(GetCurrentThreadId(), 0);
+    g_EmuThreads.RegisterLocked(cxbx::platform::NativeThread::CurrentId(), 0);
 }
 
 void EmuRetireCurrentThread()
 {
     const std::lock_guard lock(g_EmuThreads.mutex);
-    g_EmuThreads.RetireLocked(GetCurrentThreadId());
-}
-
-static ULONG EmuProbeThreadSuspendCount(HANDLE ThreadHandle)
-{
-    if(GetThreadId(ThreadHandle) == GetCurrentThreadId())
-    {
-        return 0;
-    }
-
-    DWORD Previous = SuspendThread(ThreadHandle);
-    if(Previous == (DWORD)-1)
-    {
-        return 0;
-    }
-
-    if(ResumeThread(ThreadHandle) == (DWORD)-1)
-    {
-        return 0;
-    }
-    return Previous;
+    g_EmuThreads.RetireLocked(cxbx::platform::NativeThread::CurrentId());
 }
 
 bool EmuIsValidHostThread(HANDLE ThreadHandle)
 {
-    return ThreadHandle != NULL &&
-           ThreadHandle != INVALID_HANDLE_VALUE &&
-           GetThreadId(ThreadHandle) != 0;
+    return cxbx::platform::NativeThread{ ThreadHandle }.Id() != 0;
 }
 
 // Opt-in suspend/resume audit (CXBX_SUSPEND_TRACE=1). A title that uses
@@ -52,17 +32,12 @@ bool EmuIsValidHostThread(HANDLE ThreadHandle)
 // the thread whose count never returns to zero.
 bool EmuSuspendTraceEnabled()
 {
-    static int Enabled = -1;
-
-    if(Enabled < 0)
+    static const bool enabled = []
     {
-        char Buffer[8] = {};
-        const ::DWORD Length =
-            GetEnvironmentVariableA("CXBX_SUSPEND_TRACE", Buffer, sizeof(Buffer));
-        Enabled = (Length > 0 && Buffer[0] == '1') ? 1 : 0;
-    }
-
-    return Enabled == 1;
+        const auto* value = std::getenv("CXBX_SUSPEND_TRACE");
+        return value && value[0] == '1';
+    }();
+    return enabled;
 }
 
 // Callers hold g_EmuThreads.mutex.
@@ -74,7 +49,7 @@ void EmuTraceSuspendLocked(
         return;
 
     printf("SUSP| %-10s target=0x%.04lX by=0x%.04lX logical=%u host=%u selfpending=%d\n",
-           Operation, TargetThreadId, GetCurrentThreadId(),
+           Operation, TargetThreadId, cxbx::platform::NativeThread::CurrentId(),
            SuspendState.LogicalCount, SuspendState.HostCount,
            SuspendState.SelfSuspendPending ? 1 : 0);
 
@@ -98,10 +73,10 @@ void EmuTraceSuspendLocked(
 EmuThreadSuspendState&
 EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle)
 {
-    const DWORD ThreadId = GetThreadId(ThreadHandle);
+    const DWORD ThreadId = cxbx::platform::NativeThread{ ThreadHandle }.Id();
     if(auto* state = g_EmuThreads.FindLocked(ThreadId))
     {
         return *state;
     }
-    return g_EmuThreads.ObserveLocked(ThreadId, EmuProbeThreadSuspendCount(ThreadHandle));
+    return g_EmuThreads.ObserveLocked(ThreadId, cxbx::platform::NativeThread{ ThreadHandle }.SuspendCount());
 }
