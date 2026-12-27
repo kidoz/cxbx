@@ -83,6 +83,7 @@ namespace NtDll
 #include "thread_suspend.h"
 #include "guest_dispatcher.h"
 #include "guest_clock.h"
+#include "guest_sha.h"
 #include <thread>
 #include "kernel_lifecycle.h"
 #include "object_handles.h"
@@ -1396,91 +1397,11 @@ static void EmuStoreLittleEndianUlong(UCHAR* Buffer, ULONG Value)
     Buffer[3] = (UCHAR)(Value >> 24);
 }
 
-struct EmuSha1Context
-{
-    ULONG State[5];
-    ULONGLONG Count;
-    UCHAR Buffer[64];
-};
-
-static ULONG EmuSha1RotateLeft(ULONG Value, ULONG Bits)
-{
-    return (Value << Bits) | (Value >> (32 - Bits));
-}
-
-static void EmuSha1Transform(ULONG State[5], const UCHAR Block[64])
-{
-    ULONG W[80];
-
-    for(int i = 0; i < 16; i++)
-    {
-        W[i] = ((ULONG)Block[i * 4] << 24) |
-               ((ULONG)Block[i * 4 + 1] << 16) |
-               ((ULONG)Block[i * 4 + 2] << 8) |
-               (ULONG)Block[i * 4 + 3];
-    }
-
-    for(int i = 16; i < 80; i++)
-        W[i] = EmuSha1RotateLeft(W[i - 3] ^ W[i - 8] ^ W[i - 14] ^ W[i - 16], 1);
-
-    ULONG A = State[0];
-    ULONG B = State[1];
-    ULONG C = State[2];
-    ULONG D = State[3];
-    ULONG E = State[4];
-
-    for(int i = 0; i < 80; i++)
-    {
-        ULONG F;
-        ULONG K;
-
-        if(i < 20)
-        {
-            F = (B & C) | ((~B) & D);
-            K = 0x5A827999;
-        }
-        else if(i < 40)
-        {
-            F = B ^ C ^ D;
-            K = 0x6ED9EBA1;
-        }
-        else if(i < 60)
-        {
-            F = (B & C) | (B & D) | (C & D);
-            K = 0x8F1BBCDC;
-        }
-        else
-        {
-            F = B ^ C ^ D;
-            K = 0xCA62C1D6;
-        }
-
-        ULONG Temp = EmuSha1RotateLeft(A, 5) + F + E + K + W[i];
-        E = D;
-        D = C;
-        C = EmuSha1RotateLeft(B, 30);
-        B = A;
-        A = Temp;
-    }
-
-    State[0] += A;
-    State[1] += B;
-    State[2] += C;
-    State[3] += D;
-    State[4] += E;
-}
+using cxbx::kernel::sha::EmuSha1Context;
 
 extern "C" VOID NTAPI EmuXcSHAInit(UCHAR* SHAContext)
 {
-    EmuSha1Context* Context = (EmuSha1Context*)SHAContext;
-
-    Context->State[0] = 0x67452301;
-    Context->State[1] = 0xEFCDAB89;
-    Context->State[2] = 0x98BADCFE;
-    Context->State[3] = 0x10325476;
-    Context->State[4] = 0xC3D2E1F0;
-    Context->Count = 0;
-    ZeroMemory(Context->Buffer, sizeof(Context->Buffer));
+    cxbx::kernel::sha::Initialize(reinterpret_cast<EmuSha1Context*>(SHAContext));
 }
 
 extern "C" VOID NTAPI EmuXcSHAUpdate(UCHAR* SHAContext, UCHAR* Input, ULONG InputLength)
@@ -1510,48 +1431,12 @@ extern "C" VOID NTAPI EmuXcSHAUpdate(UCHAR* SHAContext, UCHAR* Input, ULONG Inpu
         return;
     }
 
-    EmuSha1Context* Context = (EmuSha1Context*)SHAContext;
-    ULONG BufferIndex = (ULONG)(Context->Count & 63);
-
-    Context->Count += InputLength;
-
-    for(ULONG i = 0; i < InputLength; i++)
-    {
-        Context->Buffer[BufferIndex++] = Input[i];
-
-        if(BufferIndex == sizeof(Context->Buffer))
-        {
-            EmuSha1Transform(Context->State, Context->Buffer);
-            BufferIndex = 0;
-        }
-    }
+    cxbx::kernel::sha::Update(reinterpret_cast<EmuSha1Context*>(SHAContext), Input, InputLength);
 }
 
 extern "C" VOID NTAPI EmuXcSHAFinal(UCHAR* SHAContext, UCHAR* Digest)
 {
-    EmuSha1Context* Context = (EmuSha1Context*)SHAContext;
-    ULONGLONG BitCount = Context->Count * 8;
-    UCHAR Padding = 0x80;
-    UCHAR Zero = 0;
-
-    EmuXcSHAUpdate(SHAContext, &Padding, 1);
-
-    while((Context->Count & 63) != 56)
-        EmuXcSHAUpdate(SHAContext, &Zero, 1);
-
-    UCHAR LengthBytes[8];
-    for(int i = 0; i < 8; i++)
-        LengthBytes[7 - i] = (UCHAR)(BitCount >> (i * 8));
-
-    EmuXcSHAUpdate(SHAContext, LengthBytes, sizeof(LengthBytes));
-
-    for(int i = 0; i < 5; i++)
-    {
-        Digest[i * 4] = (UCHAR)(Context->State[i] >> 24);
-        Digest[i * 4 + 1] = (UCHAR)(Context->State[i] >> 16);
-        Digest[i * 4 + 2] = (UCHAR)(Context->State[i] >> 8);
-        Digest[i * 4 + 3] = (UCHAR)Context->State[i];
-    }
+    cxbx::kernel::sha::Final(reinterpret_cast<EmuSha1Context*>(SHAContext), Digest);
 }
 
 extern "C" VOID NTAPI EmuXcRC4Key(PUCHAR KeyStruct, ULONG KeyLength, PUCHAR Key)
