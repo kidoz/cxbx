@@ -19,11 +19,18 @@ struct Profile
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
+    bool deferGamepadEnumeration = false;
+    bool nativeDsoundTeardown = false;
+    bool preserveRaceSurface = false;
+    bool suballocatedRing = false;
+    bool earlyFlipQueue = false;
+    bool waitForDiscApc = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
     std::uint8_t inlineIrqlReads = 0;
     bool nativeDsound = false;
     bool apuVoices = false;
+    std::uint32_t contiguousStart = 0x01000000u;
     constexpr bool operator==(const Profile&) const = default;
 };
 
@@ -47,30 +54,55 @@ struct Profile
     // The dashboard builds meshes directly in physical RAM. Its native
     // D3DX release path must own the buffers created by the D3D library.
     const bool dashboard = id == 0xFFFE0000u;
-    const bool alias = whiteOut || burnout3 || soulCalibur;
+    const bool conker = id == 0x4D530051u;
+    const bool crashNitroKart = id == 0x5655001Fu;
+    const bool heroes = id == 0x49470013u;
+    const bool fatalFrame = id == 0x54430004u;
+    const bool mostWanted = id == 0x4541007Bu;
+    const bool underground2 = id == 0x4541005Au;
+    const bool panzer = id == 0x53450007u;
+    const bool silentHill2 = id == 0x4B4E0004u;
+    const bool sonicRiders = id == 0x53450087u;
+    // Keep resources and voice objects with the guest libraries that
+    // created them. These titles submit directly to both GPU and APU.
+    const bool nativeRetail = truckers || conker || crashNitroKart || heroes || fatalFrame ||
+                              mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
+    const bool sevenIrqlReads = shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer;
+    const std::uint8_t irqlReads = soulCalibur ? 5 : sevenIrqlReads ? 7
+                                                 : silentHill2      ? 21
+                                                                    : 0;
+    const bool alias = whiteOut || burnout3 || soulCalibur || nativeRetail;
     // Underground submits commands through native CDevice::KickOff.
     const bool gpu = alias || id == 0x45410047u || dashboard || beyond;
     return {
         // Soul Calibur II's movie decoder writes directly to the physical
         // view of low RAM using MMX stores. It also needs the extra arena.
-        .sharedRam = whiteOut || burnout3 || shadow || dashboard || beyond || soulCalibur,
+        .sharedRam = alias || shadow || dashboard || beyond,
         .contiguousAlias = alias,
         // The dashboard overlays and Beyond Good & Evil's scene matrices
         // already include pixel scaling. Kelvin retains the viewport scale
         // from the preceding vertex program.
         .bakedViewport = alias || dashboard || beyond,
-        .nativeVblank = burnout3 || dashboard,
+        .nativeVblank = burnout3 || dashboard || nativeRetail,
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
         .postProcessScanout = beyond,
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
-        .singleCpu = soulCalibur || truckers || shadow,
+        .deferGamepadEnumeration = heroes,
+        .nativeDsoundTeardown = underground2,
+        .preserveRaceSurface = underground2,
+        .suballocatedRing = conker,
+        .earlyFlipQueue = silentHill2,
+        .waitForDiscApc = silentHill2,
+        .singleCpu = soulCalibur || truckers || shadow || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
-        .inlineIrqlReads = static_cast<std::uint8_t>(soulCalibur ? 5 : shadow ? 7 : 0),
-        .nativeDsound = id == 0x4541005Au,
-        .apuVoices = soulCalibur || id == 0x5345000Au, // Jet Set Radio Future
+        .inlineIrqlReads = irqlReads,
+        .nativeDsound = nativeRetail,
+        .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
+        // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
+        .contiguousStart = fatalFrame ? 0x02540000u : 0x01000000u,
     };
 }
 

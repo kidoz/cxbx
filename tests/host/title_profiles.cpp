@@ -65,7 +65,32 @@ int main()
     static_assert(!cxbx::titles::Resolve(0x5345000Au, false).apuVoices);
     static_assert(Resolve(0x4E4D0003u, false) == Profile{});
     static_assert(underground.nativeD3D && underground.nativeGpu && !underground.contiguousAlias);
-    static_assert(Resolve(0x4541005Au, true).nativeDsound);
+    constexpr auto underground2 = Resolve(0x4541005Au, true);
+    static_assert(underground2.nativeDsound && underground2.nativeDsoundTeardown && underground2.nativeD3D);
+    static_assert(underground2.preserveRaceSurface && !underground.preserveRaceSurface);
+    static_assert(!underground.nativeDsoundTeardown && !underground.suballocatedRing);
+    static_assert(Resolve(0x4D530051u, true).suballocatedRing);
+    static_assert(Resolve(0x54430004u, true).contiguousStart == 0x02540000u);
+    static_assert(Resolve(0x54430004u, false) == Profile{});
+    static_assert(Resolve(0x49470013u, true).deferGamepadEnumeration);
+    static_assert(Resolve(0x4541007Bu, true).inlineIrqlReads == 7);
+    static_assert(Resolve(0x53450087u, true).inlineIrqlReads == 7);
+    constexpr auto silentHill = Resolve(0x4B4E0004u, true);
+    static_assert(silentHill.earlyFlipQueue && silentHill.waitForDiscApc && silentHill.inlineIrqlReads == 21);
+    static_assert(!underground2.earlyFlipQueue && !underground2.deferGamepadEnumeration);
+    static_assert(snkD3D.singleCpu && !snk.singleCpu);
+    constexpr std::uint32_t nativeTitles[] = {
+        0x454D0002u, 0x4D530051u, 0x5655001Fu, 0x49470013u, 0x54430004u,
+        0x4541007Bu, 0x4541005Au, 0x53450007u, 0x4B4E0004u, 0x53450087u
+    };
+    for(const auto title : nativeTitles)
+    {
+        const auto profile = Resolve(title, true);
+        if(!profile.sharedRam || !profile.contiguousAlias || !profile.nativeD3D ||
+           !profile.nativeGpu || !profile.nativeVblank || !profile.nativeDsound ||
+           !profile.apuVoices || Resolve(title, false) != Profile{})
+            return 1;
+    }
     static_assert(snk.snk && !snk.nativeD3D && snkD3D.snk && snkD3D.nativeD3D && !snkD3D.nativeGpu);
     constexpr auto truckers = Resolve(0x454D0002u, true);
     static_assert(soul.inlineIrqlReads == 5);
