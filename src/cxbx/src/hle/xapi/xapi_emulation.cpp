@@ -48,6 +48,7 @@
 #include <mutex>
 
 #include "emulation_runtime.h"
+#include "../runtime/runtime_options.h"
 #include "win32/native_thread.h"
 #include "win32/native_call.h"
 #include "win32/native_memory.h"
@@ -228,6 +229,7 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
 }
 
 XTL::PXPP_DEVICE_TYPE XTL::EmuGamepadDeviceType = nullptr;
+static std::atomic<bool> g_GamepadEnumerationPending{};
 
 static bool EmuIsGamepadType(XTL::PXPP_DEVICE_TYPE type)
 {
@@ -651,11 +653,13 @@ VOID WINAPI XTL::EmuXInitDevices(
     }
 #endif
 
-    // Establish the connected set at initialization. A pad already present
-    // at startup must not look like a hotplug during the first enumeration.
+    // Heroes initializes its player slots on the insertion event after
+    // XInitDevices. Keep the first device query empty while USB starts.
+    const bool defer = cxbx::runtime::Current().profile.deferGamepadEnumeration;
+    g_GamepadEnumerationPending = defer;
     if(EmuGamepadDeviceType != nullptr)
     {
-        const auto snapshot = EmuXInputConnectionSnapshot(false, true);
+        const auto snapshot = defer ? EmuInputConnectionSnapshot{} : EmuXInputConnectionSnapshot(false, true);
         EmuGamepadDeviceType->CurrentConnected = snapshot.currentMask;
         EmuGamepadDeviceType->PreviousConnected = snapshot.currentMask;
         EmuGamepadDeviceType->ChangeConnected = 0;
@@ -691,8 +695,9 @@ DWORD WINAPI XTL::EmuXGetDevices(
 
     if(DeviceType != nullptr && EmuIsGamepadType(DeviceType))
     {
-        const EmuInputConnectionSnapshot snapshot =
-            EmuXInputConnectionSnapshot(true, true);
+        const auto snapshot = g_GamepadEnumerationPending.exchange(false)
+                                  ? EmuInputConnectionSnapshot{}
+                                  : EmuXInputConnectionSnapshot(true, true);
         EmuXInputRefreshDeviceType(DeviceType, snapshot);
         ret = DeviceType->CurrentConnected;
         DeviceType->ChangeConnected = 0;
@@ -744,6 +749,7 @@ BOOL WINAPI XTL::EmuXGetDeviceChanges(
         const EmuInputConnectionSnapshot snapshot =
             EmuXInputConnectionSnapshot(true, true);
         EmuXInputRefreshDeviceType(DeviceType, snapshot);
+        g_GamepadEnumerationPending = false;
         if(DeviceType->ChangeConnected == 0)
         {
             *pdwInsertions = 0;
