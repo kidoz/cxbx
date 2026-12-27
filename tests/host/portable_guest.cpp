@@ -46,7 +46,7 @@ bool Load(const fs::path& path, bool debug)
     const std::uint32_t item = 0x80000008;
     std::memcpy(bytes.data() + 4100, &item, sizeof(item));
     std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
-    const auto image = LoadImage(path);
+    const auto image = LoadGuestImage(path);
     if(image.entry != 0x11000 || image.thunks != 0x11004 || image.bytes.size() != 8192 ||
        image.bytes.back() || image.imports != std::vector<std::uint32_t>{ 8 })
     {
@@ -55,7 +55,7 @@ bool Load(const fs::path& path, bool debug)
     fs::resize_file(path, 4107);
     try
     {
-        LoadImage(path);
+        LoadGuestImage(path);
         return false;
     }
     catch(const std::runtime_error&)

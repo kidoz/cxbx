@@ -34,7 +34,7 @@ T Read(const GuestImage& image, std::uint32_t address)
 }
 } // namespace
 
-GuestImage LoadImage(const std::filesystem::path& file)
+GuestImage LoadGuestImage(const std::filesystem::path& file)
 {
     std::ifstream input(file, std::ios::binary);
     Xbe::Header header{};

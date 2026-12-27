@@ -35,5 +35,5 @@ struct GuestImage
     std::vector<std::uint8_t> tls;
 };
 
-GuestImage LoadImage(const std::filesystem::path& file);
+GuestImage LoadGuestImage(const std::filesystem::path& file);
 } // namespace cxbx::portable

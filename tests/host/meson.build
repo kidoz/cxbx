@@ -92,7 +92,7 @@ portable_tests = {
   # installer detection can otherwise request elevation before main runs.
   'host-guest-rtl' : executable('host_guest_rtl_test', 'guest_rtl.cpp',
     dependencies : thread_dep, include_directories : [kernel_inc, cxbx_public_inc],
-    link_with : host_machine.system() == 'windows' and not build_host_asan ? [cxbx_runtime_win32] : []),
+    link_with : not portable_host_only and not build_host_asan ? [cxbx_runtime_win32] : []),
   'host-guest-file-sync' : executable('host_guest_file_sync_test', 'guest_file_sync.cpp',
     include_directories : kernel_inc),
   'host-guest-interrupt' : executable('host_guest_interrupt_test', 'guest_interrupt.cpp',

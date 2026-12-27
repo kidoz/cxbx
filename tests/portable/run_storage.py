@@ -1,5 +1,6 @@
 """Exercise guest loading, kernel dispatch, scanout and same-process restart."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ def main() -> None:
         ]
         result = subprocess.run(command, capture_output=True, timeout=15, check=False)
         expected = b"PASS portable storage and scanout\n"
-        if result.returncode or result.stdout != expected * 2:
+        if result.returncode or result.stdout != (expected * 2).replace(b"\n", os.linesep.encode()):
             raise RuntimeError(f"Guest execution failed {result!r}")
         if (data / "TDATA/12345678/storage.trace").read_bytes() != expected:
             raise RuntimeError("Guest trace mismatch")

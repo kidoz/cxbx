@@ -37,5 +37,12 @@ option(
   'portable_guest',
   type : 'feature',
   value : 'disabled',
-  description : 'Build the experimental Linux XBE runner using Unicorn.',
+  description : 'Build the experimental translated XBE runner on Linux or 64-bit Windows using Unicorn.',
+)
+
+option(
+  'unicorn_root',
+  type : 'string',
+  value : '',
+  description : 'Optional Unicorn SDK directory containing include/unicorn and lib for the portable guest.',
 )

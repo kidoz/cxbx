@@ -31,9 +31,14 @@ if get_option('build_vulkan_validation')
   subdir_done()
 endif
 
-portable_host_only = host_machine.system() == 'linux' and not build_host_asan
+windows_host = host_machine.system() == 'windows'
+translated_windows = windows_host and host_machine.cpu_family() == 'x86_64' and get_option('portable_guest').enabled()
+if windows_host and get_option('portable_guest').enabled() and (not translated_windows or build_host_asan)
+  error('The translated Windows runner requires a separate x86_64 build without build_host_asan.')
+endif
+portable_host_only = (host_machine.system() == 'linux' and not build_host_asan) or translated_windows
 if portable_host_only
-  message('Building portable libraries and host tests. The full emulator requires Win32.')
+  message('Building portable libraries and host tests without the native x86 runtime.')
   subdir('src/cxbx')
   subdir('tests/host')
   if have_portable_guest

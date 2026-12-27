@@ -1029,7 +1029,7 @@ struct Session : GuestCpu
 
 void Boot(const Launch& launch, GuestMemory::Reboot& state, bool save)
 {
-    auto image = LoadImage(launch.xbe);
+    auto image = LoadGuestImage(launch.xbe);
     uc_engine* engine = nullptr;
     Check(uc_open(UC_ARCH_X86, UC_MODE_32, &engine));
     const std::unique_ptr<uc_engine, decltype(&uc_close)> cpu(engine, uc_close);

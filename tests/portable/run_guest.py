@@ -1,5 +1,6 @@
 """Check the self-test trace on two consecutive boots in the same process."""
 
+import os
 import struct
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def main() -> None:
         output = startup + expected * 2
         if Path(fixture).stem == "reboot":
             output = b"PASS portable reboot cold\nPASS portable reboot warm\n"
-        if result.returncode or result.stdout != output:
+        if result.returncode or result.stdout != output.replace(b"\n", os.linesep.encode()):
             raise RuntimeError(f"Guest execution failed {result!r}")
         if Path(fixture).stem == "devices" and pcm.read_bytes() != bytes.fromhex(
             "004000c000e00020"

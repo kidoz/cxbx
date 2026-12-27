@@ -45,7 +45,7 @@ thread_dep = dependency('threads')
 cxbx_sockets = static_library('cxbx_sockets', 'src/platform/host_sockets.cpp',
   include_directories : cxbx_public_inc)
 cxbx_sockets_dep = declare_dependency(link_with : cxbx_sockets,
-  include_directories : cxbx_public_inc, link_args : portable_host_only ? [] : ['-lws2_32'])
+  include_directories : cxbx_public_inc, link_args : windows_host ? ['-lws2_32'] : [])
 kernel_inc = include_directories('src/hle/kernel')
 cxbx_thread_registry = static_library(
   'cxbx_thread_registry',
@@ -60,7 +60,7 @@ cxbx_thread_registry_dep = declare_dependency(
   dependencies : thread_dep,
 )
 
-page_backend = portable_host_only ? 'linux' : 'win32'
+page_backend = windows_host ? 'win32' : 'linux'
 cxbx_virtual_memory = static_library(
   'cxbx_virtual_memory',
   'src/hle/kernel/page_reservation.cpp',
@@ -161,13 +161,12 @@ cxbx_portable_guest_dep = declare_dependency(link_with : cxbx_portable_guest,
   include_directories : [cxbx_public_inc, include_directories('src/portable')],
   dependencies : cxbx_guest_layout_dep)
 
-gamepad_source = 'src/win32/host_input.cpp'
+gamepad_source = portable_host_only ? 'src/platform/null_gamepad.cpp' : 'src/win32/host_input.cpp'
 gamepad_deps = [thread_dep]
 have_sdl_input = false
-if portable_host_only
+if not windows_host
   sdl_input_dep = dependency('sdl3', method : 'pkg-config', version : '>=3.2.0',
     required : get_option('sdl_input'), allow_fallback : true)
-  gamepad_source = 'src/platform/null_gamepad.cpp'
   have_sdl_input = sdl_input_dep.found()
 elif get_option('sdl_input').enabled()
   # Use a target-architecture SDK. Static linking keeps the launcher and
@@ -314,13 +313,30 @@ cxbx_nv2a_software_dep = declare_dependency(
 )
 
 if portable_host_only
-  unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
-    required : get_option('portable_guest'))
+  unicorn_root = get_option('unicorn_root')
+  if unicorn_root == '' or get_option('portable_guest').disabled()
+    unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
+      required : get_option('portable_guest'))
+  else
+    cpp = meson.get_compiler('cpp')
+    unicorn_root = meson.project_source_root() / unicorn_root
+    unicorn_dep = declare_dependency(
+      compile_args : ['-I' + (unicorn_root / 'include')],
+      dependencies : cpp.find_library('unicorn', dirs : unicorn_root / 'lib'))
+    if not cpp.links('''
+      #include <unicorn/unicorn.h>
+      static_assert(UC_API_MAJOR > 2 || (UC_API_MAJOR == 2 &&
+          (UC_API_MINOR > 1 || (UC_API_MINOR == 1 && UC_API_PATCH >= 4))));
+      int main() { return uc_version(nullptr, nullptr) == 0; }
+      ''', dependencies : unicorn_dep, name : 'Unicorn SDK >= 2.1.4')
+      error('unicorn_root must contain Unicorn 2.1.4 or newer headers and a matching library.')
+    endif
+  endif
   have_portable_guest = unicorn_dep.found()
   if have_portable_guest
     guest_deps = [cxbx_portable_guest_dep, cxbx_console_settings_dep, cxbx_pci_dep, cxbx_nv2a_device_dep,
       cxbx_xid_reports_dep, cxbx_nv2a_pfifo_dep, cxbx_nv2a_software_dep, thread_dep]
-    guest_args = []
+    guest_args = windows_host ? ['-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN'] : []
     if have_sdl_input
       guest_deps += sdl_input_dep
       guest_args += '-DCXBX_SDL_WINDOW'
