@@ -6930,6 +6930,12 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
         }
     }
 
+    // Silent Hill 2 checks for completion in an alertable wait immediately
+    // after submitting a disc read. Let the host queue its completion APC
+    // before returning, preserving STATUS_PENDING and guest APC dispatch.
+    if(ret == STATUS_PENDING && !Event && ApcRoutine && cxbx::runtime::Current().profile.waitForDiscApc)
+        NativeFile{ FileHandle }.Wait(2000);
+
     // A failed read is a prime "dirty disc" trigger for titles — log it even
     // without the opt-in trace. STATUS_PENDING (0x103) is not a failure.
     if(EmuFileIoTraceEnabled() || FAILED(ret))
