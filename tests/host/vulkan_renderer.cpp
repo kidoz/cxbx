@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -1364,6 +1365,30 @@ bool Run(const char* scenario, HWND window)
         }
         vk::RendererSetTexture(0, nullptr, nullptr, 0, 0, 0, 0);
         return Draw(40, 8, Red) && Pixel(16, 16, Green) && Pixel(48, 16, Red);
+    }
+    if(std::strcmp(scenario, "texture_benchmark") == 0)
+    {
+        // One changed 128x128 texture and 63 identical rebinds per frame.
+        // Consume every binding. Read back once after all timed presents.
+        int key = 0;
+        std::vector<std::uint32_t> pixels(128 * 128);
+        for(unsigned frame = 0; frame < 36; ++frame)
+        {
+            std::fill(pixels.begin(), pixels.end(), (frame & 1u) ? Green : Red);
+            for(unsigned draw = 0; draw < 64; ++draw)
+            {
+                if(!vk::RendererSetTexture(0, &key, pixels.data(), 512, 128, 128, 21) ||
+                   !Draw(8, 8, 0xFFFFFFFFu))
+                {
+                    return false;
+                }
+            }
+            if(!vk::PresentFrame(nullptr, 0, 0, 0))
+            {
+                return false;
+            }
+        }
+        return Pixel(16, 16, Green);
     }
     if(std::strcmp(scenario, "descriptors") == 0)
     {

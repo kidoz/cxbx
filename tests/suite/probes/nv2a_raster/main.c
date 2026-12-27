@@ -51,8 +51,18 @@ static uint32_t f2u(float f)
     return u;
 }
 
+#ifdef CXBX_RASTER_BENCH
+#define REPEATS 100
+#else
+#define REPEATS 4
+#endif
+
 int main(void)
 {
+#ifdef CXBX_RASTER_BENCH
+    ULONGLONG start = 0;
+    const ULONGLONG frequency = KeQueryPerformanceFrequency();
+#endif
     xt_begin("v2", "nv2a_raster");
     xt_note("NV2A software rasterizer (flat triangles + clip -> readback)");
     xt_note("requires the target's raster path (Cxbx: CXBX_NV2A_RASTER=1)");
@@ -106,8 +116,14 @@ int main(void)
 
     uint32_t vbAddr = (uint32_t)(uintptr_t)vb;
 
-    for(int rep = 0; rep < 4; rep++)
+    for(int rep = 0; rep < REPEATS; rep++)
     {
+#ifdef CXBX_RASTER_BENCH
+        if(rep == 4)
+        {
+            start = KeQueryPerformanceCounter();
+        }
+#endif
         uint32_t* p = pb_begin();
 
         // Bind the color surface explicitly to the back buffer as a raw pointer
@@ -150,6 +166,10 @@ int main(void)
             ;
         }
     }
+#ifdef CXBX_RASTER_BENCH
+    xt_ev("raster_bench triangle ticks=%llu frequency=%llu draws=%d",
+          KeQueryPerformanceCounter() - start, frequency, REPEATS - 4);
+#endif
 
     // Read the surface back at the triangle centroid and a corner. The centroid
     // must be green (filled); the corner must stay black (outside the triangle).
@@ -172,8 +192,14 @@ int main(void)
     vb[1] = (Vertex){ 4000.0f, -1000.0f, 0.0f, GREEN };
     vb[2] = (Vertex){ -1000.0f, 4000.0f, 0.0f, GREEN };
 
-    for(int rep = 0; rep < 4; rep++)
+    for(int rep = 0; rep < REPEATS; rep++)
     {
+#ifdef CXBX_RASTER_BENCH
+        if(rep == 4)
+        {
+            start = KeQueryPerformanceCounter();
+        }
+#endif
         uint32_t* p = pb_begin();
         p = pb_push1(p, NV097_SET_SURFACE_CLIP_HORIZONTAL,
                      (160u << 16) | 240u);
@@ -203,6 +229,10 @@ int main(void)
             ;
         }
     }
+#ifdef CXBX_RASTER_BENCH
+    xt_ev("raster_bench clip ticks=%llu frequency=%llu draws=%d",
+          KeQueryPerformanceCounter() - start, frequency, REPEATS - 4);
+#endif
 
     uint32_t clip_inside = bb[240u * pitch_px + 320u] | 0xFF000000u;
     uint32_t clip_left = bb[240u * pitch_px + 200u] | 0xFF000000u;

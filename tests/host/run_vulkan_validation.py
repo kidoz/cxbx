@@ -1,7 +1,7 @@
-"""Run renderer regressions with an installed x64 Khronos validation layer.
+"""Run renderer regressions with a matching Khronos validation layer.
 
 This renderer-only host variant does not establish guest ABI/TLS correctness.
-The canonical i686 tests remain in Meson. Build products and logs are retained.
+Use --executable for the canonical Meson i686 renderer test. Build products and logs are retained.
 """
 
 import argparse
@@ -28,6 +28,7 @@ SCENARIOS = (
     "volume",
     "sampling",
     "descriptors",
+    "texture_benchmark",
     "raster",
     "state_block",
     "lifetime",
@@ -38,36 +39,39 @@ SCENARIOS = (
 FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
-def run_validation(layer: Path, output: Path) -> int:
+def run_validation(layer: Path, output: Path, executable: Path | None = None) -> int:
     root = Path(__file__).resolve().parents[2]
     if not (layer / "VkLayer_khronos_validation.json").is_file():
         raise ValueError(
-            "Layer directory must contain the x64 Khronos validation manifest and DLL."
+            "Layer directory must contain the matching Khronos validation manifest and DLL."
         )
     output.mkdir(parents=True, exist_ok=True)
-    build = output / "build"
-    executable = build / "renderer_test.exe"
-    subprocess.run(
-        [
-            "meson",
-            "setup",
-            "--reconfigure",
-            str(build),
-            "-Dbuild_vulkan_validation=true",
-        ],
-        cwd=root,
-        env=dict(os.environ, CC="clang", CXX="clang++"),
-        check=True,
-        timeout=120,
-        creationflags=FLAGS,
-    )
-    subprocess.run(
-        ["meson", "compile", "-C", str(build), "renderer_test"],
-        cwd=root,
-        check=True,
-        timeout=120,
-        creationflags=FLAGS,
-    )
+    if executable is None:
+        build = output / "build"
+        executable = build / "renderer_test.exe"
+        subprocess.run(
+            [
+                "meson",
+                "setup",
+                "--reconfigure",
+                str(build),
+                "-Dbuild_vulkan_validation=true",
+            ],
+            cwd=root,
+            env=dict(os.environ, CC="clang", CXX="clang++"),
+            check=True,
+            timeout=120,
+            creationflags=FLAGS,
+        )
+        subprocess.run(
+            ["meson", "compile", "-C", str(build), "renderer_test"],
+            cwd=root,
+            check=True,
+            timeout=120,
+            creationflags=FLAGS,
+        )
+    else:
+        executable = executable.resolve(strict=True)
     environment = dict(
         os.environ, CXBX_TEST_VULKAN="1", VK_LAYER_PATH=str(layer), VK_LAYER_VALIDATE_SYNC="1"
     )
@@ -108,10 +112,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layer-directory", type=Path, required=True)
     parser.add_argument("--output-directory", type=Path)
+    parser.add_argument(
+        "--executable", type=Path, help="Prebuilt renderer test matching the layer architecture"
+    )
     args = parser.parse_args()
     try:
         output = args.output_directory or Path(tempfile.mkdtemp(prefix="cxbx-vulkan-validation-"))
-        return run_validation(args.layer_directory.resolve(), output.resolve())
+        return run_validation(args.layer_directory.resolve(), output.resolve(), args.executable)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Vulkan validation failed: {error}", file=sys.stderr)
         return 1
