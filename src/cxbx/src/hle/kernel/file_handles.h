@@ -22,8 +22,12 @@ struct EmuDirectoryCursor
 };
 
 std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle);
-NTSTATUS EmuCloseHostHandle(HANDLE handle);
-NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options);
+namespace cxbx::kernel
+{
+class SyncTrace;
+}
+NTSTATUS EmuCloseHostHandle(HANDLE handle, cxbx::kernel::SyncTrace* trace = nullptr);
+NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options, cxbx::kernel::SyncTrace* trace = nullptr);
 
 // Borrowed drive handles and per-open buffering state for the kernel file APIs.
 bool EmuIsUnbufferedFileHandle(HANDLE handle);

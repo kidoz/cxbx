@@ -12337,6 +12337,7 @@ static bool EmuDumpVectoredException(cxbx::X86Fault& fault)
         }
     }
 
+    cxbx::trace::RecordFlight(cxbx::trace::Event::ExceptionEip, fault.registers.Eip);
     cxbx::trace::RecordFlight(cxbx::trace::Event::Exception,
                               static_cast<std::uint32_t>(fault.record.code));
     cxbx::trace::DumpFlightEmergency();
@@ -15958,6 +15959,7 @@ static cxbx::FaultAction EmuHandleEntryFault(const cxbx::X86Fault& fault)
     // * Debugging Information
     // ******************************************************************
     {
+        cxbx::trace::RecordFlight(cxbx::trace::Event::ExceptionEip, fault.registers.Eip);
         cxbx::trace::RecordFlight(cxbx::trace::Event::Exception,
                                   static_cast<std::uint32_t>(fault.record.code));
         cxbx::trace::DumpFlightEmergency();

@@ -133,17 +133,33 @@ static void FinishStreamPacketLocked(std::unique_lock<std::mutex>& lock,
                                   packet.Size);
     }
 
+    using trace::DeliveryPath;
+    const auto delivery = [stream = state->TraceGeneration, id = packet.TraceId](DeliveryPath path, std::uint32_t resource = 0)
+    {
+        if(trace::IsEnabled(trace::Channel::Audio))
+        {
+            trace::RecordDetail(trace::Event::AudioDelivery, stream, id, static_cast<std::uint32_t>(path), resource);
+        }
+    };
     if(state->Callback != NULL && invokeCallbacks)
     {
+        delivery(DeliveryPath::CallbackBegin);
         lock.unlock();
         EmuSwapFS();
         state->Callback(state->CallbackContext, packet.Context, status);
         EmuSwapFS();
+        delivery(DeliveryPath::CallbackReturn);
         lock.lock();
     }
     else if(packet.CompletionEvent != NULL)
     {
-        EmuSignalGuestEvent(packet.CompletionEvent);
+        std::uint32_t identity = 0;
+        const bool sent = EmuSignalGuestEvent(packet.CompletionEvent, &identity);
+        delivery(sent ? DeliveryPath::EventSet : DeliveryPath::EventFailed, identity);
+    }
+    else
+    {
+        delivery(DeliveryPath::NoTarget);
     }
 }
 

@@ -102,6 +102,14 @@ void CheckEventFile(const char* path)
     }
     std::fclose(file);
 
+    using cxbx::trace::Event;
+    if(records.size() < 2 || records.front().event != static_cast<std::uint16_t>(Event::SyncStart) ||
+       records.back().event != static_cast<std::uint16_t>(Event::SyncComplete) ||
+       records.front().threadIndex != 0 || records.back().threadIndex != 0)
+    {
+        Fail("sync coverage markers missing");
+    }
+    std::size_t operands = 0;
     bool d3d = false;
     bool mmio = false;
     bool attached = false;
@@ -120,6 +128,15 @@ void CheckEventFile(const char* path)
     for(std::size_t index = 0; index < records.size(); ++index)
     {
         const cxbx::trace::TraceRecord& item = records[index];
+        if(item.event == static_cast<std::uint16_t>(Event::NtOperand))
+        {
+            if(index + 3 >= records.size() || records[index + 3].localSequence != item.localSequence ||
+               records[index + 3].argument != 77 || item.argument != operands)
+            {
+                Fail("corrupt NT operand group");
+            }
+            ++operands;
+        }
         d3d |= item.event == static_cast<std::uint16_t>(cxbx::trace::Event::D3dBoundary) &&
                item.argument == 0x1234U;
         mmio |= item.event == static_cast<std::uint16_t>(cxbx::trace::Event::MmioAccess) &&
@@ -187,6 +204,10 @@ void CheckEventFile(const char* path)
             item.event ==
                 static_cast<std::uint16_t>(cxbx::trace::Event::SyncWaitTimeout) &&
             item.argument == 16;
+    }
+    if(operands != 1024)
+    {
+        Fail("sync burst was not fully drained");
     }
     if(!d3d || !mmio || !attached || !d3dCall || !d3dWait || !d3dReturn ||
        !nv2aMethod || !singleStep || !mediaUpdate || !mediaPresent || !audioQueued ||
@@ -307,7 +328,7 @@ int Run()
     char eventPath[64]{};
     std::snprintf(eventPath, sizeof(eventPath), "trace_core_test_%d.evt", _getpid());
     std::remove(eventPath);
-    if(_putenv_s("CXBX_TRACE_EVT_FILE", eventPath) != 0 ||
+    if(_putenv_s("CXBX_TRACE", "sync") != 0 || _putenv_s("CXBX_TRACE_EVT_FILE", eventPath) != 0 ||
        _putenv_s("CXBX_TRACE_TRIGGER", "") != 0 || _putenv_s("CXBX_COMPACT_MMIO", "") != 0)
     {
         Fail("could not configure binary trace output");
@@ -379,6 +400,10 @@ int Run()
     cxbx::trace::RecordBinary(cxbx::trace::Event::SyncWaitTimeout, 16);
     cxbx::trace::Flush();
     cxbx::trace::DumpFlightEmergency();
+    for(std::uint32_t i = 0; i < 1024; ++i)
+    {
+        cxbx::trace::RecordDetail(cxbx::trace::Event::NtOperand, i, 0, 0x40000000u, 77);
+    }
     cxbx::trace::Shutdown();
     if(_putenv_s("CXBX_TRACE_EVT_FILE", "") != 0)
     {

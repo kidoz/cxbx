@@ -10,8 +10,6 @@ namespace xboxkrnl
 #include <cctype>
 
 #include "win32/native_sync.h"
-using cxbx::platform::NativeSync;
-
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "io_completion.h"
@@ -19,6 +17,18 @@ using cxbx::platform::NativeSync;
 #include "guest_memory_range.h"
 #include "object_wait.h"
 #include <intrin.h>
+
+using cxbx::kernel::SyncTrace;
+using cxbx::platform::NativeSync;
+using cxbx::trace::SyncOp;
+using cxbx::trace::SyncStage;
+
+// Native NT validates the optional timeout. Do not fetch it a second time
+// from guest memory just to distinguish a poll from a finite deadline.
+static std::uint32_t WaitFlags(BOOLEAN alertable, const void* timeout, ULONG mode, ULONG type = 1)
+{
+    return (type == 1 ? 1u : 0u) | (alertable ? 2u : 0u) | (timeout ? 4u : 0u) | (mode << 8);
+}
 
 // Opt-in guest sync-object audit (CXBX_SYNC_TRACE=1). One line per Nt-level
 // object create/signal/wait with the guest caller, to answer "which handle is
@@ -38,7 +48,7 @@ bool EmuSyncTraceEnabled()
 // Resolve and retain all operands in one transaction. A concurrent close
 // cannot change the wait set, and no lock spans a blocking call or an APC.
 template <std::size_t capacity, class Operation>
-static NTSTATUS WithWaitHandles(const HANDLE* guest, ULONG count, Operation operation)
+static NTSTATUS WithWaitHandles(const HANDLE* guest, ULONG count, SyncTrace& trace, SyncStage& stage, Operation operation)
 {
     if(count == 0 || count > capacity)
         return static_cast<NTSTATUS>(0xC000000D);
@@ -61,36 +71,51 @@ static NTSTATUS WithWaitHandles(const HANDLE* guest, ULONG count, Operation oper
         const std::lock_guard lock(g_EmuGuestHandlesMutex);
         for(ULONG i = 0; i < count; ++i)
         {
-            const HANDLE source = EmuWaitSourceLocked(guest[i], pins.owners[i]);
+            const HANDLE handle = guest[i];
+            std::uint32_t identity = 0;
+            const HANDLE source = EmuWaitSourceLocked(handle, pins.owners[i], identity);
+            trace.Operand(handle, identity);
             if(!source)
+            {
+                stage = SyncStage::Lookup;
                 return static_cast<NTSTATUS>(0xC0000008);
+            }
             if(pins.owners[i])
+            {
                 pins.handles[i] = source;
+            }
             else
             {
                 const NTSTATUS status = NativeSync{ source }.Duplicate(&pins.handles[i]);
                 if(status != 0)
+                {
+                    stage = SyncStage::Pin;
                     return status;
+                }
             }
             ++pins.size;
         }
     }
+    stage = SyncStage::Native;
     return operation(pins.handles);
 }
 
 static NTSTATUS SignalAndWait(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Alertable,
-                              xboxkrnl::PLARGE_INTEGER Timeout)
+                              xboxkrnl::PLARGE_INTEGER Timeout, SyncOp op, void* caller, ULONG mode)
 {
     EmuSwapFS(); // Win2k/XP FS
 
     // Keep signal and wait atomic, with native absolute/relative NT deadlines
     // and distinct timeout, abandoned and APC return statuses.
+    SyncTrace trace(op, caller, 2, WaitFlags(Alertable, Timeout, mode));
+    auto stage = SyncStage::Validate;
     const HANDLE handles[] = { SignalHandle, WaitHandle };
     const auto wait = [&](HANDLE* pins)
     {
         return NativeSync{ pins[0] }.SignalAndWait(pins[1], Alertable && EmuCanDeliverIoApc(), Timeout);
     };
-    const NTSTATUS status = WithWaitHandles<2>(handles, 2, wait);
+    const NTSTATUS status = WithWaitHandles<2>(handles, 2, trace, stage, wait);
+    trace.End(stage, status);
 
     EmuSwapFS(); // Xbox FS
 
@@ -103,7 +128,7 @@ extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObject(
     IN BOOLEAN Alertable,
     IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
 {
-    return SignalAndWait(SignalHandle, WaitHandle, Alertable, Timeout);
+    return SignalAndWait(SignalHandle, WaitHandle, Alertable, Timeout, SyncOp::SignalWait, _ReturnAddress(), 0);
 }
 
 // 0x00E6 - NtSignalAndWaitForSingleObjectEx: as NtSignalAndWaitForSingleObject but
@@ -115,7 +140,7 @@ extern "C" NTSTATUS NTAPI EmuNtSignalAndWaitForSingleObjectEx(
     IN BOOLEAN Alertable,
     IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
 {
-    return SignalAndWait(SignalHandle, WaitHandle, Alertable, Timeout);
+    return SignalAndWait(SignalHandle, WaitHandle, Alertable, Timeout, SyncOp::SignalWaitEx, _ReturnAddress(), WaitMode);
 }
 
 extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
@@ -126,9 +151,9 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
     IN BOOLEAN Alertable,
     IN xboxkrnl::PLARGE_INTEGER Timeout OPTIONAL)
 {
-    (void)WaitMode;
-
     EmuSwapFS(); // Win2k/XP FS
+    SyncTrace trace(SyncOp::WaitMultiple, _ReturnAddress(), Count, WaitFlags(Alertable, Timeout, WaitMode, WaitType));
+    auto stage = SyncStage::Validate;
 
     // Both kernels use WaitAll = 0 and WaitAny = 1. Preserve NT timeout
     // units, the signaled index, and timeout/abandoned/APC statuses.
@@ -142,18 +167,21 @@ extern "C" NTSTATUS NTAPI EmuNtWaitForMultipleObjectsEx(
             {
                 return NativeSync::WaitMultiple(pins, Count, WaitType == 0, Alertable && EmuCanDeliverIoApc(), Timeout);
             };
-            Status = WithWaitHandles<MAXIMUM_WAIT_OBJECTS>(Handles, Count, wait);
+            Status = WithWaitHandles<MAXIMUM_WAIT_OBJECTS>(Handles, Count, trace, stage, wait);
         }
     }
 
+    trace.End(stage, Status);
     EmuSwapFS(); // Xbox FS
 
     return Status;
 }
 
 static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID Timeout,
-                                        void* caller, std::atomic<LONG>& WaitCount)
+                                        void* caller, std::atomic<LONG>& WaitCount, SyncOp op, ULONG mode)
 {
+    SyncTrace trace(op, caller, 1, WaitFlags(Alertable, Timeout, mode));
+    auto stage = SyncStage::Validate;
     LONG TraceCall = 0;
     if(EmuSyncTraceEnabled())
     {
@@ -175,7 +203,8 @@ static NTSTATUS WaitForSingleObjectHost(HANDLE Handle, BOOLEAN Alertable, PVOID 
     {
         return NativeSync{ pins[0] }.Wait(Alertable && EmuCanDeliverIoApc(), Timeout);
     };
-    const NTSTATUS ret = WithWaitHandles<1>(&Handle, 1, wait);
+    const NTSTATUS ret = WithWaitHandles<1>(&Handle, 1, trace, stage, wait);
+    trace.End(stage, ret);
 
     if(TraceCall != 0)
     {
@@ -198,7 +227,7 @@ XBSYSAPI EXPORTNUM(233) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObject(
     EmuSwapFS(); // Win2k/XP FS
 
     static std::atomic<LONG> waitCount{};
-    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
+    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount, SyncOp::WaitSingle, 0);
     EmuSwapFS(); // Xbox FS
 
     return ret;
@@ -232,7 +261,7 @@ XBSYSAPI EXPORTNUM(234) NTSTATUS NTAPI xboxkrnl::NtWaitForSingleObjectEx(
 #endif
 
     static std::atomic<LONG> waitCount{};
-    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount);
+    const NTSTATUS ret = WaitForSingleObjectHost(Handle, Alertable, Timeout, _ReturnAddress(), waitCount, SyncOp::WaitSingleEx, WaitMode);
     EmuSwapFS(); // Xbox FS
 
     return ret;

@@ -620,3 +620,245 @@ argument = "following"
 argument_type = "u32"
 verb = "capture_end"
 formats = ["dec"]
+
+[[value_sets]]
+key = "sync_op"
+enum = "SyncOp"
+
+[[value_sets.values]]
+id = 1
+enum = "EventCreate"
+key = "create_event"
+
+[[value_sets.values]]
+id = 2
+enum = "SemaphoreCreate"
+key = "create_semaphore"
+
+[[value_sets.values]]
+id = 3
+enum = "CreateMutant"
+key = "create_mutant"
+
+[[value_sets.values]]
+id = 4
+enum = "SetEvent"
+key = "set_event"
+
+[[value_sets.values]]
+id = 5
+enum = "ClearEvent"
+key = "clear_event"
+
+[[value_sets.values]]
+id = 6
+enum = "PulseEvent"
+key = "pulse_event"
+
+[[value_sets.values]]
+id = 7
+enum = "ReleaseSemaphore"
+key = "release_semaphore"
+
+[[value_sets.values]]
+id = 8
+enum = "ReleaseMutant"
+key = "release_mutant"
+
+[[value_sets.values]]
+id = 9
+enum = "Duplicate"
+key = "duplicate"
+
+[[value_sets.values]]
+id = 10
+enum = "Close"
+key = "close"
+
+[[value_sets.values]]
+id = 11
+enum = "WaitSingle"
+key = "wait_single"
+
+[[value_sets.values]]
+id = 12
+enum = "WaitSingleEx"
+key = "wait_single_ex"
+
+[[value_sets.values]]
+id = 13
+enum = "WaitMultiple"
+key = "wait_multiple"
+
+[[value_sets.values]]
+id = 14
+enum = "SignalWait"
+key = "signal_wait"
+
+[[value_sets.values]]
+id = 15
+enum = "SignalWaitEx"
+key = "signal_wait_ex"
+
+[[value_sets.values]]
+id = 16
+enum = "InternalSet"
+key = "internal_set"
+
+[[value_sets.values]]
+id = 17
+enum = "OpenObject"
+key = "open_object"
+
+[[value_sets]]
+key = "sync_stage"
+enum = "SyncStage"
+
+[[value_sets.values]]
+id = 1
+enum = "Validate"
+key = "validate"
+
+[[value_sets.values]]
+id = 2
+enum = "Lookup"
+key = "lookup"
+
+[[value_sets.values]]
+id = 3
+enum = "Pin"
+key = "pin"
+
+[[value_sets.values]]
+id = 4
+enum = "Native"
+key = "native"
+
+[[value_sets.values]]
+id = 5
+enum = "Publish"
+key = "publish"
+
+[[value_sets.values]]
+id = 6
+enum = "Retire"
+key = "retire"
+
+[[value_sets]]
+key = "delivery_path"
+enum = "DeliveryPath"
+
+[[value_sets.values]]
+id = 1
+enum = "NoTarget"
+key = "no_target"
+
+[[value_sets.values]]
+id = 2
+enum = "CallbackBegin"
+key = "callback_begin"
+
+[[value_sets.values]]
+id = 3
+enum = "CallbackReturn"
+key = "callback_return"
+
+[[value_sets.values]]
+id = 4
+enum = "EventSet"
+key = "event_set"
+
+[[value_sets.values]]
+id = 5
+enum = "EventFailed"
+key = "event_failed"
+
+[[events]]
+id = 36
+enum = "NtBegin"
+key = "nt_begin"
+channel = "sync"
+argument = "op"
+argument_type = "u32"
+verb = "nt_begin"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["caller", "parameter", "detail"]
+formats = ["sync_op", "hex", "dec", "hex"]
+
+[[events]]
+id = 37
+enum = "NtOperand"
+key = "nt_operand"
+channel = "sync"
+argument = "call"
+argument_type = "u32"
+verb = "nt_operand"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["index", "handle", "resource"]
+formats = ["dec", "dec", "hex", "dec"]
+
+[[events]]
+id = 38
+enum = "NtEnd"
+key = "nt_end"
+channel = "sync"
+argument = "call"
+argument_type = "u32"
+verb = "nt_end"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["stage", "status", "operands"]
+formats = ["dec", "sync_stage", "hex", "dec"]
+
+[[events]]
+id = 39
+enum = "AudioDelivery"
+key = "audio_delivery"
+channel = "audio"
+argument = "stream"
+argument_type = "u32"
+verb = "audio_delivery"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["packet", "path", "resource"]
+formats = ["dec", "dec", "delivery_path", "dec"]
+
+[[events]]
+id = 40
+enum = "SyncStart"
+key = "sync_start"
+channel = "ktrace"
+argument = "version"
+argument_type = "u32"
+verb = "sync_start"
+formats = ["dec"]
+
+[[events]]
+id = 41
+enum = "SyncComplete"
+key = "sync_complete"
+channel = "ktrace"
+argument = "version"
+argument_type = "u32"
+verb = "sync_complete"
+formats = ["dec"]
+
+[[events]]
+id = 42
+enum = "KeChange"
+key = "ke_change"
+channel = "sync"
+argument = "op"
+argument_type = "u32"
+verb = "ke_change"
+continuations = ["Continuation0", "Continuation1", "Continuation2"]
+continuation_arguments = ["caller", "object", "value"]
+formats = ["sync_op", "hex", "hex", "hex"]
+
+[[events]]
+id = 43
+enum = "ExceptionEip"
+key = "exception_eip"
+channel = "exc"
+argument = "eip"
+argument_type = "u32"
+verb = "exception_eip"
+formats = ["hex"]

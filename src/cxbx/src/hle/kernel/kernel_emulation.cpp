@@ -99,8 +99,11 @@ namespace xboxkrnl
 #include "win32/native_sync.h"
 #include "win32/native_file.h"
 #include "guest_file_transfer.h"
+using cxbx::kernel::SyncTrace;
 using cxbx::platform::NativeFile;
 using cxbx::platform::NativeSync;
+using cxbx::trace::SyncOp;
+using cxbx::trace::SyncStage;
 #include "object_wait.h"
 #include "object_manager.h"
 #include "guest_memory_range.h"
@@ -4110,6 +4113,7 @@ extern "C" VOID NTAPI EmuKeInitializeEvent(PVOID Event, ULONG Type, BOOLEAN Stat
     void* CallerRet = __builtin_return_address(0);
     EmuSwapFS(); // Win2k/XP FS
     EmuInitializeDispatcherHeader((xboxkrnl::DISPATCHER_HEADER*)Event, (UCHAR)Type, State ? 1 : 0);
+    SyncTrace::Change(SyncOp::EventCreate, _ReturnAddress(), Event, State);
 
     // The Ke* dispatcher objects are addressed by POINTER, not by handle, so the
     // handle-based SYNC lines above cannot name them. A title that parks on a
@@ -4156,6 +4160,7 @@ extern "C" VOID NTAPI EmuKeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG
     if(Object != NULL && EmuIsWritableMemoryRange(Object, sizeof(*Object)))
     {
         EmuInitializeDispatcherHeader(&Object->Header, 0x05, Count);
+        SyncTrace::Change(SyncOp::SemaphoreCreate, _ReturnAddress(), Semaphore, Count);
         Object->Limit = Limit;
     }
 
@@ -5206,6 +5211,7 @@ extern "C" LONG NTAPI EmuKeSetEvent(PVOID Event, LONG Increment, UCHAR Wait)
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
         PreviousState = g_Dispatcher.Set(*Header);
+        SyncTrace::Change(SyncOp::SetEvent, _ReturnAddress(), Event, PreviousState);
     }
 
     static ULONG s_LogCount = 0;
@@ -5243,6 +5249,7 @@ extern "C" LONG NTAPI EmuKePulseEvent(PVOID Event, LONG Increment, BOOLEAN Wait)
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
         PreviousState = g_Dispatcher.Set(*Header, true);
+        SyncTrace::Change(SyncOp::PulseEvent, _ReturnAddress(), Event, PreviousState);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -5345,6 +5352,7 @@ extern "C" LONG NTAPI EmuKeReleaseSemaphore(PVOID Semaphore, LONG Increment, LON
     if(Object != NULL && EmuIsWritableMemoryRange(Object, sizeof(*Object)))
     {
         PreviousState = g_Dispatcher.Release(Object->Header, Adjustment, Object->Limit);
+        SyncTrace::Change(SyncOp::ReleaseSemaphore, _ReturnAddress(), Semaphore, Adjustment);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -5403,6 +5411,7 @@ extern "C" LONG NTAPI EmuKeResetEvent(PVOID Event)
     if(Header != NULL && EmuIsWritableMemoryRange(Header, sizeof(*Header)))
     {
         PreviousState = g_Dispatcher.Reset(*Header);
+        SyncTrace::Change(SyncOp::ClearEvent, _ReturnAddress(), Event, PreviousState);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -7935,8 +7944,17 @@ XBSYSAPI EXPORTNUM(186) NTSTATUS NTAPI xboxkrnl::NtClearEvent(
 #endif
 
     NTSTATUS ret = EmuStatusInvalidHandle;
-    if(const auto event = EmuPinSyncHandle(EventHandle))
-        ret = NativeSync{ event.get() }.Clear();
+    SyncTrace trace(SyncOp::ClearEvent, _ReturnAddress());
+    std::uint32_t identity = 0;
+    {
+        const auto event = EmuPinSyncHandle(EventHandle, cxbx::kernel::SyncKind::Event, &identity);
+        trace.Operand(EventHandle, identity);
+        if(event)
+        {
+            ret = NativeSync{ event.get() }.Clear();
+        }
+        trace.End(event ? SyncStage::Native : SyncStage::Lookup, ret);
+    }
 
     EmuSwapFS(); // Xbox FS
 
@@ -7974,8 +7992,11 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
 
     NTSTATUS ret = STATUS_SUCCESS;
 
+    SyncTrace trace(SyncOp::Close, _ReturnAddress());
     if(Handle == NULL || Handle == (HANDLE)-1 || Handle == (HANDLE)-2)
     {
+        trace.Operand(Handle, 0);
+        trace.End(SyncStage::Validate, STATUS_SUCCESS);
         EmuSwapFS(); // Xbox FS
         return STATUS_SUCCESS;
     }
@@ -7987,6 +8008,7 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     // These have no host handle to release.
     if(EmuIsGuestObjectHandle(Handle))
     {
+        trace.Operand(Handle, 0);
         printf("EmuKrnl (0x%X): NtClose ignored a guest-object handle 0x%.08X.\n",
                cxbx::trace::HostThreadId(), (uint32)Handle);
 
@@ -7997,7 +8019,7 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
     // ******************************************************************
     else
     {
-        ret = EmuCloseHostHandle(Handle);
+        ret = EmuCloseHostHandle(Handle, &trace);
         if(EmuFileIoTraceEnabled())
         {
             printf("FIO| close tid=0x%X handle=0x%lX status=0x%08lX\n",
@@ -8006,12 +8028,13 @@ XBSYSAPI EXPORTNUM(187) NTSTATUS NTAPI xboxkrnl::NtClose(
         }
     }
 
+    trace.End(SyncStage::Retire, ret);
     EmuSwapFS(); // Xbox FS
 
     return ret;
 }
 
-static NTSTATUS EmuCreateNamedSync(HANDLE* handle, xboxkrnl::POBJECT_ATTRIBUTES attributes,
+static NTSTATUS EmuCreateNamedSync(SyncTrace& trace, HANDLE* handle, xboxkrnl::POBJECT_ATTRIBUTES attributes,
                                    cxbx::kernel::SyncKind kind, LONG initial, LONG typeOrLimit,
                                    char* traceName = nullptr)
 {
@@ -8037,7 +8060,7 @@ static NTSTATUS EmuCreateNamedSync(HANDLE* handle, xboxkrnl::POBJECT_ATTRIBUTES 
         {
             std::snprintf(traceName, cxbx::kernel::GuestFilePathCapacity, "%s", name.c_str());
         }
-        return EmuCreateSyncHandle(handle, kind, name, flags, initial, typeOrLimit);
+        return EmuCreateSyncHandle(handle, kind, name, flags, initial, typeOrLimit, &trace);
     }
     catch(const std::bad_alloc&)
     {
@@ -8057,7 +8080,9 @@ XBSYSAPI EXPORTNUM(189) NTSTATUS NTAPI xboxkrnl::NtCreateEvent(
     EmuSwapFS(); // Win2k/XP FS
 
     char szObjectName[cxbx::kernel::GuestFilePathCapacity]{};
-    const NTSTATUS ret = EmuCreateNamedSync(EventHandle, ObjectAttributes, cxbx::kernel::SyncKind::Event, InitialState, EventType, szObjectName);
+    SyncTrace trace(SyncOp::EventCreate, _ReturnAddress(), InitialState, EventType);
+    const NTSTATUS ret = EmuCreateNamedSync(trace, EventHandle, ObjectAttributes, cxbx::kernel::SyncKind::Event, InitialState, EventType, szObjectName);
+    trace.End(ret == EmuStatusAccessViolation || ret == EmuStatusInvalidParameter ? SyncStage::Validate : SyncStage::Publish, ret);
 
 // ******************************************************************
 // * debug trace
@@ -8471,7 +8496,9 @@ XBSYSAPI EXPORTNUM(192) NTSTATUS NTAPI xboxkrnl::NtCreateMutant(
     }
 #endif
 
-    const NTSTATUS ret = EmuCreateNamedSync(MutantHandle, ObjectAttributes, cxbx::kernel::SyncKind::Mutant, InitialOwner, 0);
+    SyncTrace trace(SyncOp::CreateMutant, _ReturnAddress(), InitialOwner, 0);
+    const NTSTATUS ret = EmuCreateNamedSync(trace, MutantHandle, ObjectAttributes, cxbx::kernel::SyncKind::Mutant, InitialOwner, 0);
+    trace.End(ret == EmuStatusAccessViolation || ret == EmuStatusInvalidParameter ? SyncStage::Validate : SyncStage::Publish, ret);
 
     if(FAILED(ret))
         printf("EmuKrnl (0x%X): NtCreateMutant failed with status 0x%.08X.\n", cxbx::trace::HostThreadId(), (uint32)ret);
@@ -8487,11 +8514,16 @@ extern "C" NTSTATUS NTAPI EmuNtCreateSemaphore(
     IN LONG InitialCount,
     IN LONG MaximumCount)
 {
-    if(SemaphoreHandle == NULL)
-        return 0xC0000008;
-
     EmuSwapFS();
-    const NTSTATUS status = EmuCreateNamedSync(SemaphoreHandle, static_cast<xboxkrnl::POBJECT_ATTRIBUTES>(ObjectAttributes), cxbx::kernel::SyncKind::Semaphore, InitialCount, MaximumCount);
+    SyncTrace trace(SyncOp::SemaphoreCreate, _ReturnAddress(), InitialCount, MaximumCount);
+    if(SemaphoreHandle == NULL)
+    {
+        trace.End(SyncStage::Validate, EmuStatusInvalidHandle);
+        EmuSwapFS();
+        return EmuStatusInvalidHandle;
+    }
+    const NTSTATUS status = EmuCreateNamedSync(trace, SemaphoreHandle, static_cast<xboxkrnl::POBJECT_ATTRIBUTES>(ObjectAttributes), cxbx::kernel::SyncKind::Semaphore, InitialCount, MaximumCount);
+    trace.End(status == EmuStatusAccessViolation || status == EmuStatusInvalidParameter ? SyncStage::Validate : SyncStage::Publish, status);
 
     if(EmuSyncTraceEnabled())
     {
@@ -8634,9 +8666,16 @@ extern "C" NTSTATUS NTAPI EmuNtPulseEvent(
     EmuSwapFS(); // Win2k/XP FS
 
     NTSTATUS status = EmuStatusInvalidHandle;
-    if(const auto event = EmuPinSyncHandle(EventHandle))
+    SyncTrace trace(SyncOp::PulseEvent, _ReturnAddress());
+    std::uint32_t identity = 0;
     {
-        status = NativeSync{ event.get() }.Pulse(PreviousState);
+        const auto event = EmuPinSyncHandle(EventHandle, cxbx::kernel::SyncKind::Event, &identity);
+        trace.Operand(EventHandle, identity);
+        if(event)
+        {
+            status = NativeSync{ event.get() }.Pulse(PreviousState);
+        }
+        trace.End(event ? SyncStage::Native : SyncStage::Lookup, status);
     }
     EmuSwapFS();
     return status;
@@ -8741,7 +8780,9 @@ XBSYSAPI EXPORTNUM(197) NTSTATUS NTAPI xboxkrnl::NtDuplicateObject(
     // ******************************************************************
     // * redirect to Win2k/XP
     // ******************************************************************
-    NTSTATUS ret = EmuDuplicateHostHandle(SourceHandle, TargetHandle, Options);
+    SyncTrace trace(SyncOp::Duplicate, _ReturnAddress(), Options);
+    NTSTATUS ret = EmuDuplicateHostHandle(SourceHandle, TargetHandle, Options, &trace);
+    trace.End(SyncStage::Publish, ret);
 
     if(ret != STATUS_SUCCESS)
         printf("*Warning* Object was not duplicated\n");
@@ -9449,9 +9490,13 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseMutant(
 
     NTSTATUS ret = 0xC0000002;
 
+    SyncTrace trace(SyncOp::ReleaseMutant, _ReturnAddress());
+    std::uint32_t identity = 0;
     {
-        const auto mutant = EmuPinSyncHandle(MutantHandle, cxbx::kernel::SyncKind::Mutant);
+        const auto mutant = EmuPinSyncHandle(MutantHandle, cxbx::kernel::SyncKind::Mutant, &identity);
+        trace.Operand(MutantHandle, identity);
         ret = mutant ? NativeSync{ mutant.get() }.ReleaseMutant(PreviousCount) : EmuStatusInvalidHandle;
+        trace.End(mutant ? SyncStage::Native : SyncStage::Lookup, ret);
     }
     if(EmuSyncTraceEnabled())
     {
@@ -9478,12 +9523,14 @@ extern "C" NTSTATUS NTAPI EmuNtReleaseSemaphore(
 
     NTSTATUS ret = 0xC0000002;
 
-    if(const auto semaphore = EmuPinSyncHandle(SemaphoreHandle, cxbx::kernel::SyncKind::Semaphore))
+    SyncTrace trace(SyncOp::ReleaseSemaphore, _ReturnAddress(), ReleaseCount);
+    std::uint32_t identity = 0;
     {
-        ret = NativeSync{ semaphore.get() }.ReleaseSemaphore(ReleaseCount, PreviousCount);
+        const auto semaphore = EmuPinSyncHandle(SemaphoreHandle, cxbx::kernel::SyncKind::Semaphore, &identity);
+        trace.Operand(SemaphoreHandle, identity);
+        ret = semaphore ? NativeSync{ semaphore.get() }.ReleaseSemaphore(ReleaseCount, PreviousCount) : EmuStatusInvalidHandle;
+        trace.End(semaphore ? SyncStage::Native : SyncStage::Lookup, ret);
     }
-    else
-        ret = EmuStatusInvalidHandle;
     if(EmuSyncTraceEnabled())
     {
         printf("SYNC| release-semaphore tid=0x%X handle=0x%X count=%ld caller=0x%08lX\n",
@@ -9667,8 +9714,17 @@ XBSYSAPI EXPORTNUM(225) NTSTATUS NTAPI xboxkrnl::NtSetEvent(
 #endif
 
     NTSTATUS ret = EmuStatusInvalidHandle;
-    if(const auto event = EmuPinSyncHandle(EventHandle))
-        ret = NativeSync{ event.get() }.Set(PreviousState);
+    SyncTrace trace(SyncOp::SetEvent, _ReturnAddress());
+    std::uint32_t identity = 0;
+    {
+        const auto event = EmuPinSyncHandle(EventHandle, cxbx::kernel::SyncKind::Event, &identity);
+        trace.Operand(EventHandle, identity);
+        if(event)
+        {
+            ret = NativeSync{ event.get() }.Set(PreviousState);
+        }
+        trace.End(event ? SyncStage::Native : SyncStage::Lookup, ret);
+    }
 
     if(EmuSyncTraceEnabled())
     {

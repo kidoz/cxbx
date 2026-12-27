@@ -11,6 +11,8 @@
 #include <cinttypes>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 
 namespace cxbx::trace
 {
@@ -67,9 +69,17 @@ std::atomic<std::uint32_t> g_NextFlightThread{ 0 };
 std::atomic<std::uint32_t> g_UnregisteredBinaryDropped{ 0 };
 std::atomic_flag g_EmergencyDumping = ATOMIC_FLAG_INIT;
 
+// Heavily contended alias and wait loops can fill a normal ring before
+// the first drain. Reserve additional space only for binary sync runs.
+// Keep storage alive through shutdown for producers already in flight.
+constexpr std::size_t kBurstSlots = 8;
+using BurstRing = TraceSpscRing<32768>;
+
 struct BinaryState
 {
     std::FILE* output = nullptr;
+    std::unique_ptr<BurstRing[]> bursts;
+    std::atomic<bool> syncCoverage{ false };
     std::atomic<bool> accepting{ false };
     std::atomic<bool> stopRequested{ false };
     std::atomic<bool> writeFailed{ false };
@@ -379,7 +389,8 @@ TriggerWindow g_Window{};
             }
         }
 
-        const std::uint64_t dropped = slot.binary.TakeDroppedEvents();
+        auto* burst = index < kBurstSlots && g_BinaryState.bursts ? &g_BinaryState.bursts[index] : nullptr;
+        const std::uint64_t dropped = burst ? burst->TakeDroppedEvents() : slot.binary.TakeDroppedEvents();
         if(dropped != 0)
         {
             const TraceRecord marker{
@@ -399,10 +410,12 @@ TriggerWindow g_Window{};
         }
 
         TraceRecord records[kBinaryDrainCapacity]{};
-        std::size_t drained = 0;
-        do
+        // A short batch can also mean the next group did not fit. Drain
+        // the initial backlog, then yield to the other producer slots.
+        auto remaining = burst ? burst->Size() : slot.binary.Size();
+        while(remaining)
         {
-            drained = slot.binary.Pop(records, kBinaryDrainCapacity);
+            const auto drained = burst ? burst->Pop(records, kBinaryDrainCapacity) : slot.binary.Pop(records, kBinaryDrainCapacity);
             if(drained != 0)
             {
                 wrote |= g_Window.Write(records, drained);
@@ -411,7 +424,12 @@ TriggerWindow g_Window{};
                     return wrote;
                 }
             }
-        } while(drained == kBinaryDrainCapacity);
+            if(!drained || drained >= remaining)
+            {
+                break;
+            }
+            remaining -= drained;
+        }
     }
     return wrote;
 }
@@ -501,8 +519,18 @@ void OpenBinaryFile() noexcept
         return;
     }
 
+    if(IsEnabled(Channel::Sync) && !g_BinaryState.bursts)
+    {
+        g_BinaryState.bursts.reset(new(std::nothrow) BurstRing[kBurstSlots]);
+    }
     g_BinaryState.output = output;
     g_Window.Start();
+    g_BinaryState.syncCoverage.store(IsEnabled(Channel::Sync) && !g_Window.Enabled(), std::memory_order_relaxed);
+    if(g_BinaryState.syncCoverage.load(std::memory_order_relaxed))
+    {
+        const TraceRecord start{ 0, 1, static_cast<std::uint16_t>(Event::SyncStart), 0, 1 };
+        static_cast<void>(WriteBinaryRecords(&start, 1));
+    }
     if(g_BinaryState.writeFailed.load(std::memory_order_relaxed))
     {
         std::fclose(output);
@@ -548,6 +576,11 @@ void StopBinarySink() noexcept
     g_CompactPolls.store(false, std::memory_order_release);
     if(g_BinaryState.output != nullptr)
     {
+        if(g_BinaryState.syncCoverage.load(std::memory_order_relaxed) && !g_BinaryState.writeFailed.load(std::memory_order_acquire))
+        {
+            const TraceRecord end{ FlightTick(), 2, static_cast<std::uint16_t>(Event::SyncComplete), 0, 1 };
+            static_cast<void>(WriteBinaryRecords(&end, 1));
+        }
         static_cast<void>(std::fflush(g_BinaryState.output));
         std::fclose(g_BinaryState.output);
         g_BinaryState.output = nullptr;
@@ -694,7 +727,15 @@ void WriteEmergencyRecord(const TraceRecord& record, void*) noexcept
     if(IsBinaryEventEnabled(event) &&
        g_BinaryState.accepting.load(std::memory_order_acquire))
     {
-        static_cast<void>(g_ThreadState.flight->binary.Push(records, argumentCount));
+        const auto index = static_cast<std::size_t>(g_ThreadState.threadIndex - 1);
+        if(index < kBurstSlots && g_BinaryState.bursts)
+        {
+            static_cast<void>(g_BinaryState.bursts[index].Push(records, argumentCount));
+        }
+        else
+        {
+            static_cast<void>(g_ThreadState.flight->binary.Push(records, argumentCount));
+        }
     }
     return static_cast<std::uint32_t>(localSequence);
 }
@@ -868,8 +909,8 @@ void Initialize(std::FILE* output) noexcept
     g_ClockOrigin.store(g_State.startTick, std::memory_order_relaxed);
     g_State.lastFlushTick.store(g_State.startTick, std::memory_order_relaxed);
     g_State.linesSinceFlush.store(0, std::memory_order_relaxed);
-    StartBinarySink();
     EnableConfiguredChannels();
+    StartBinarySink();
     ConfigureFlight();
     g_State.initialized.store(true, std::memory_order_release);
 
@@ -938,6 +979,10 @@ void SetEnabled(Channel channel, bool enabled) noexcept
     }
     else
     {
+        if(channel == Channel::Sync)
+        {
+            g_BinaryState.syncCoverage.store(false, std::memory_order_relaxed);
+        }
         g_TraceMask.fetch_and(~ChannelBit(channel), std::memory_order_relaxed);
     }
 }

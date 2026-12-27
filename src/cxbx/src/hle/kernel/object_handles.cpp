@@ -26,6 +26,7 @@ std::map<HANDLE, GuestHandleState> handles;
 struct SyncResource : EmuSyncIdentity
 {
     NativeSync native{};
+    std::uint32_t traceId = 0;
 
     ~SyncResource()
     {
@@ -39,6 +40,8 @@ struct SyncResource : EmuSyncIdentity
 using SyncTable = cxbx::kernel::GuestHandleTable<SyncResource>;
 cxbx::kernel::GuestObjectNames<SyncResource> names;
 SyncTable syncHandles;
+// Protected by g_EmuGuestHandlesMutex. Never recycle an ID within a run.
+std::uint64_t nextResource = 1;
 constexpr NTSTATUS InvalidHandle = static_cast<NTSTATUS>(0xC0000008);
 
 SyncTable::Id GuestId(HANDLE handle)
@@ -46,17 +49,22 @@ SyncTable::Id GuestId(HANDLE handle)
     return static_cast<SyncTable::Id>(reinterpret_cast<std::uintptr_t>(handle));
 }
 
-NTSTATUS PublishLocked(SyncTable::Entry entry, HANDLE* target)
+NTSTATUS PublishLocked(SyncTable::Entry entry, HANDLE* target, cxbx::kernel::SyncTrace* trace = nullptr)
 {
+    const auto identity = entry.resource->traceId;
     const auto id = syncHandles.Insert(std::move(entry));
     *target = reinterpret_cast<HANDLE>(id);
+    if(trace && id)
+    {
+        trace->Operand(reinterpret_cast<HANDLE>(id), identity);
+    }
     return id ? 0 : EmuStatusInsufficientResources;
 }
 } // namespace
 
 std::mutex g_EmuGuestHandlesMutex;
 
-NTSTATUS EmuCreateSyncHandle(HANDLE* handle, cxbx::kernel::SyncKind kind, std::string_view name, ULONG flags, LONG initial, LONG typeOrLimit)
+NTSTATUS EmuCreateSyncHandle(HANDLE* handle, cxbx::kernel::SyncKind kind, std::string_view name, ULONG flags, LONG initial, LONG typeOrLimit, cxbx::kernel::SyncTrace* trace)
 {
     using cxbx::kernel::SyncKind;
     constexpr NTSTATUS invalidParameter = static_cast<NTSTATUS>(0xc000000du);
@@ -94,7 +102,11 @@ NTSTATUS EmuCreateSyncHandle(HANDLE* handle, cxbx::kernel::SyncKind kind, std::s
         {
             return static_cast<NTSTATUS>(status);
         }
-        const auto result = PublishLocked({ std::move(resource) }, handle);
+        if(!resource->traceId && nextResource <= UINT32_MAX)
+        {
+            resource->traceId = static_cast<std::uint32_t>(nextResource++);
+        }
+        const auto result = PublishLocked({ std::move(resource) }, handle, trace);
         return result ? result : static_cast<NTSTATUS>(status);
     }
     catch(const std::bad_alloc&)
@@ -103,7 +115,7 @@ NTSTATUS EmuCreateSyncHandle(HANDLE* handle, cxbx::kernel::SyncKind kind, std::s
     }
 }
 
-std::shared_ptr<void> EmuPinSyncHandle(HANDLE handle, cxbx::kernel::SyncKind kind)
+std::shared_ptr<void> EmuPinSyncHandle(HANDLE handle, cxbx::kernel::SyncKind kind, std::uint32_t* resourceId)
 {
     const std::lock_guard lock(g_EmuGuestHandlesMutex);
     const auto resource = syncHandles.Pin(GuestId(handle));
@@ -111,13 +123,27 @@ std::shared_ptr<void> EmuPinSyncHandle(HANDLE handle, cxbx::kernel::SyncKind kin
     {
         return {};
     }
+    if(resourceId)
+    {
+        *resourceId = resource->traceId;
+    }
     return { resource, resource->native.handle };
 }
 
-bool EmuSignalGuestEvent(HANDLE handle)
+bool EmuSignalGuestEvent(HANDLE handle, std::uint32_t* resourceId)
 {
-    const auto event = EmuPinSyncHandle(handle);
-    return event && NativeSync{ event.get() }.Set() == 0;
+    using namespace cxbx::kernel;
+    SyncTrace trace(SyncOp::InternalSet, nullptr);
+    std::uint32_t identity = 0;
+    const auto event = EmuPinSyncHandle(handle, SyncKind::Event, &identity);
+    trace.Operand(handle, identity);
+    const auto status = event ? NativeSync{ event.get() }.Set() : InvalidHandle;
+    trace.End(event ? SyncStage::Native : SyncStage::Lookup, status);
+    if(resourceId)
+    {
+        *resourceId = identity;
+    }
+    return status == 0;
 }
 
 bool EmuIsUnbufferedFileHandle(HANDLE handle)
@@ -160,7 +186,7 @@ std::shared_ptr<EmuDirectoryCursor> EmuDirectoryCursorForHandle(HANDLE handle)
     return cursor;
 }
 
-HANDLE EmuWaitSourceLocked(HANDLE handle, std::shared_ptr<void>& owner)
+HANDLE EmuWaitSourceLocked(HANDLE handle, std::shared_ptr<void>& owner, std::uint32_t& resourceId)
 {
     if(handle == GetCurrentProcess() || handle == GetCurrentThread())
         return handle;
@@ -171,6 +197,7 @@ HANDLE EmuWaitSourceLocked(HANDLE handle, std::shared_ptr<void>& owner)
         {
             return nullptr;
         }
+        resourceId = resource->traceId;
         owner = std::shared_ptr<void>(resource, resource->native.handle);
         return owner.get();
     }
@@ -221,15 +248,23 @@ NTSTATUS EmuCloseHostHandleLocked(HANDLE handle)
     return status;
 }
 
-NTSTATUS EmuCloseHostHandle(HANDLE handle)
+NTSTATUS EmuCloseHostHandle(HANDLE handle, cxbx::kernel::SyncTrace* trace)
 {
     const std::lock_guard lock(g_EmuGuestHandlesMutex);
-    if(SyncTable::ContainsId(GuestId(handle)) && !syncHandles.Find(GuestId(handle)))
+    const bool managed = SyncTable::ContainsId(GuestId(handle));
+    const auto* entry = managed ? syncHandles.Find(GuestId(handle)) : nullptr;
+    if(trace)
+    {
+        trace->Operand(handle, entry ? entry->resource->traceId : 0);
+    }
+    if(managed && !entry)
+    {
         return InvalidHandle;
+    }
     return EmuCloseHostHandleLocked(handle);
 }
 
-static NTSTATUS DuplicateLocked(HANDLE source, HANDLE* target, DWORD options, bool publish, void* object)
+static NTSTATUS DuplicateLocked(HANDLE source, HANDLE* target, DWORD options, bool publish, void* object, cxbx::kernel::SyncTrace* trace = nullptr)
 {
     if(SyncTable::ContainsId(GuestId(source)))
     {
@@ -239,7 +274,7 @@ static NTSTATUS DuplicateLocked(HANDLE source, HANDLE* target, DWORD options, bo
             return InvalidHandle;
         try
         {
-            const NTSTATUS status = PublishLocked({ entry->resource, object, publish }, target);
+            const NTSTATUS status = PublishLocked({ entry->resource, object, publish }, target, trace);
             if(status == 0 && object)
                 EmuAddObjectHandleLocked(object);
             return status;
@@ -308,16 +343,31 @@ NTSTATUS EmuRetainHostHandleLocked(HANDLE source, HANDLE* retained)
 
 NTSTATUS EmuOpenObjectHandleLocked(HANDLE source, HANDLE* target, void* object)
 {
-    return DuplicateLocked(source, target, 0, true, object);
+    if(!SyncTable::ContainsId(GuestId(source)))
+    {
+        return DuplicateLocked(source, target, 0, true, object);
+    }
+    using namespace cxbx::kernel;
+    SyncTrace trace(SyncOp::OpenObject, nullptr);
+    const auto status = DuplicateLocked(source, target, 0, true, object, &trace);
+    trace.End(SyncStage::Publish, status);
+    return status;
 }
 
-NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options)
+NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options, cxbx::kernel::SyncTrace* trace)
 {
     const std::lock_guard lock(g_EmuGuestHandlesMutex);
-    if(!SyncTable::ContainsId(GuestId(source)))
+    const bool managed = SyncTable::ContainsId(GuestId(source));
+    const auto* entry = managed ? syncHandles.Find(GuestId(source)) : nullptr;
+    const auto identity = entry ? entry->resource->traceId : 0;
+    if(trace)
+    {
+        trace->Operand(source, identity);
+    }
+    if(!managed)
+    {
         return DuplicateLocked(source, target, options, true, EmuObjectForHandleLocked(source));
-
-    const auto* entry = syncHandles.Find(GuestId(source));
+    }
     if(!entry)
         return InvalidHandle;
     const bool transfer = (options & DUPLICATE_CLOSE_SOURCE) != 0;
@@ -334,7 +384,13 @@ NTSTATUS EmuDuplicateHostHandle(HANDLE source, HANDLE* target, DWORD options)
         if(!id)
             return EmuStatusInsufficientResources;
         if(!transfer && entry->object)
+        {
             EmuAddObjectHandleLocked(entry->object);
+        }
+        if(trace)
+        {
+            trace->Operand(reinterpret_cast<HANDLE>(id), identity);
+        }
         return 0;
     }
     catch(const std::bad_alloc&)
