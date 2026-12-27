@@ -25,7 +25,15 @@ divide:
     divl %ecx
     cmpl $42, %eax
     jne failed
-    cmpl $3, searched
+    movl $0xe0001234, code
+    movl $continuation, address
+    movl $0, skip
+    pushl $record
+    call *raise_exception
+continuation:
+    cmpl $42, %eax
+    jne failed
+    cmpl $4, searched
     jne failed
     movl 8(%esp), %eax
     movl %eax, %fs:0
@@ -51,6 +59,13 @@ handle:
     movl address, %edx
     cmpl %edx, 12(%eax)
     jne failed
+    cmpl $0xe0001234, (%eax)
+    jne context
+    cmpl $1, 16(%eax)
+    jne failed
+    cmpl $777, 20(%eax)
+    jne failed
+context:
     movl 12(%esp), %eax
     cmpl %edx, 0xb8(%eax)
     jne failed
@@ -59,12 +74,15 @@ handle:
     movl $42, 0xb0(%eax)
     xorl %eax, %eax
     ret
+record: .long 0xe0001234, 0, 0, 0, 1, 777
+.zero 56
 code: .long 0x80000003
 address: .long breakpoint
 skip: .long 1
 searched: .long 0
 message: .asciz "PASS portable exceptions\n"
 .org 0x1f00
+raise_exception: .long 0x8000012e
 debug: .long 0x80000008
 exit: .long 0x80000031
 .long 0

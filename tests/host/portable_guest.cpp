@@ -98,5 +98,44 @@ int main()
         return 4;
     }
     const auto moved = files.Duplicate(duplicate, true);
-    return moved && files.Close(duplicate) && !files.Close(moved) ? 0 : 5;
+    if(!moved || !files.Close(duplicate) || files.Close(moved))
+    {
+        return 5;
+    }
+    const auto source = dir.path / "source.bin";
+    std::ofstream(source, std::ios::binary).write("abcdef", 6);
+    GuestFiles overlay(dir.path, dir.path / "data", 42, 0, true);
+    if(overlay.Open("D:\\source.bin", access, 1, handle).status ||
+       overlay.Transfer(handle, bytes, true, {}).information != 4 || overlay.Close(handle) ||
+       fs::file_size(source) != 6 || std::ifstream(source).get() != 'a' ||
+       overlay.Open("d:\\SOURCE.bin", access, 1, handle).status ||
+       overlay.Transfer(handle, half, false, {}).information != 2 || half[0] != 't')
+    {
+        return 6;
+    }
+    std::array<char, 56> info{};
+    if(overlay.Information(handle, 14, half, false, false).status != 0xc0000004 ||
+       overlay.Information(handle, 14, info, false, false).information != 8 || info[0] != 2 ||
+       overlay.Information(handle, 20, info, true, false).status ||
+       overlay.Information(handle, 5, info, false, false).information != 24 || info[8] != 2 ||
+       overlay.Information(handle, 3, info, false, true).information != 24 ||
+       overlay.Close(handle) || fs::file_size(source) != 6)
+    {
+        return 7;
+    }
+    const std::string target = "\\Device\\Harddisk0\\Partition1";
+    if(overlay.Link("\\??\\q:", &target) || overlay.Open("Q:\\alias.bin", access | 0x10000, 2, handle).status ||
+       overlay.Link("Q:", nullptr) || !overlay.Attributes("Q:\\alias.bin", info).status)
+    {
+        return 8;
+    }
+    const auto alias = overlay.Duplicate(handle, false);
+    info[0] = 1;
+    const auto path = "\\Device\\Harddisk0\\Partition1\\alias.bin";
+    if(!alias || overlay.Information(handle, 13, info, true, false).status || overlay.Close(handle) ||
+       overlay.Attributes(path, info).status || overlay.Close(alias) || !overlay.Attributes(path, info).status)
+    {
+        return 9;
+    }
+    return 0;
 }

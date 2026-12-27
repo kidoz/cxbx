@@ -8,7 +8,7 @@
 namespace cxbx::portable
 {
 using Word = std::uint32_t;
-inline constexpr Word Gateway = 0x80010000;
+inline constexpr Word Gateway = 0x90010000;
 inline constexpr Word KernelData = Gateway + 4096;
 inline constexpr Word TickCount = KernelData;
 inline constexpr Word TimeIncrement = KernelData + 4;
@@ -16,7 +16,12 @@ inline constexpr Word Hardware = KernelData + 8;
 inline constexpr Word Version = KernelData + 16;
 inline constexpr Word InterruptTime = KernelData + 24;
 inline constexpr Word SystemTime = KernelData + 32;
+inline constexpr Word LaunchDataPage = KernelData + 40;
+inline constexpr Word ThreadType = KernelData + 64;
+inline constexpr Word ImageFileName = KernelData + 128;
 inline constexpr Word ThreadReturn = Gateway + 0xffc;
+inline constexpr Word ApcReturn = Gateway + 0xff0;
+inline constexpr Word CallbackReturn = Gateway + 0xff4;
 inline constexpr Word HandlerReturn = Gateway + 0xff8;
 inline constexpr Word InvalidHandle = 0xc0000008;
 inline constexpr Word Unsupported = 0xc00000bb;

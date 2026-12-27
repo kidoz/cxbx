@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "guest_memory.h"
 #include "core/nvnet.h"
+#include "hw/nv2a_boot.h"
 #include "../hle/runtime/usb_memory.h"
 #include "../hle/runtime/usb_ohci.h"
 #include "../hle/runtime/contiguous_alias.h"
@@ -105,8 +106,46 @@ GuestMemory::GuestMemory(uc_engine* engine, GuestAudio& output)
     : GuestCpu{ engine }, audioOutput(output), codec(Pcm, this)
 {
     using Device = nv2a::DeviceState;
-    Check(uc_mem_map(cpu, Gpu, Page, UC_PROT_READ));
-    Write(Gpu, Word{ 0x02a000a1 }); // NV_PMC_BOOT_0
+    // Low physical memory is separate from the translated kernel gateways.
+    Check(uc_mem_map(cpu, Cached, 0x100000, UC_PROT_READ | UC_PROT_WRITE));
+    master.values[0] = 0x02a000a1;
+    master.values[0x200 / 4] = 0x1100;
+    for(auto* page : { &master, &fifo, &video, &graphics, &display })
+    {
+        Check(uc_mmio_map(cpu, Gpu + page->base, Page, [](uc_engine*, std::uint64_t offset, unsigned size, void* context) -> std::uint64_t
+                          {
+                const auto& page=*static_cast<Registers*>(context);
+                return Extract(page.values[offset/4],static_cast<Word>(offset),size); }, page, [](uc_engine*, std::uint64_t offset, unsigned size, std::uint64_t value, void* context)
+                          {
+                auto& page=*static_cast<Registers*>(context);
+                const auto at=static_cast<Word>(offset);
+                auto& reg=page.values[at/4];
+                const Word bits=Merge(0,static_cast<Word>(value),at,size);
+                if(page.base==0 && at<4)
+                {
+                    return;
+                }
+                if(page.base==0x8000 && (at&~3u)==0x704)
+                {
+                    if(bits&1)
+                    {
+                        page.values[0x700/4]=0;
+                    }
+                    return;
+                }
+                if((at&~3u)==0x100)
+                {
+                    reg&=~bits;
+                    return;
+                }
+                reg=Merge(reg,static_cast<Word>(value),at,size); }, page));
+    }
+    const auto boot = nv2a::DecodeBootRegisters(0, 0, 0, 0, 0);
+    Check(uc_mem_map(cpu, Gpu + 0x100000, 2 * Page, UC_PROT_READ));
+    Write(Gpu + 0x100200, boot.pfbCfg0);
+    Write(Gpu + 0x100204, boot.pfbCfg1);
+    Write(Gpu + 0x101000, boot.straps);
+    Check(uc_mem_map(cpu, Gpu + 0x681000, Page, UC_PROT_READ | UC_PROT_WRITE));
     Check(uc_mem_map_ptr(cpu, Gpu + Device::RaminBase, Device::RaminSize, UC_PROT_READ | UC_PROT_WRITE,
                          gpu->RaminData()));
     Check(uc_mmio_map(cpu, Usb, Page, ReadUsb, nullptr, WriteUsb, nullptr));
@@ -164,9 +203,129 @@ void GuestMemory::Pcm(void* context, Word descriptor) noexcept
     }
 }
 
-void GuestMemory::Tick()
+namespace
 {
-    codec.Advance();
+void CountPages(GuestCpu cpu, const GuestImage::Section& section, int change)
+{
+    for(const auto counter : { section.head, section.tail })
+    {
+        if(counter)
+        {
+            cpu.Write(counter, static_cast<std::uint16_t>(cpu.Read<std::uint16_t>(counter) + change));
+        }
+    }
+}
+} // namespace
+
+void GuestMemory::InitializeSections(GuestImage& image)
+{
+    for(const auto& section : image.sections)
+    {
+        for(const auto counter : { section.head, section.tail })
+        {
+            if(counter)
+            {
+                Write(counter, std::uint16_t{});
+            }
+        }
+    }
+    for(const auto& section : image.sections)
+    {
+        Write(section.header + 24, section.references);
+        if(section.references)
+        {
+            CountPages(*this, section, 1);
+        }
+        else
+        {
+            const std::vector<std::uint8_t> zeros(section.size);
+            Check(uc_mem_write(cpu, section.address, zeros.data(), zeros.size()));
+        }
+    }
+}
+
+Word GuestMemory::ChangeSection(GuestImage& image, Word header, bool load)
+{
+    // Use the immutable loader ranges and the relocated snapshot. The
+    // running title can change both its headers and its section contents.
+    for(auto& section : image.sections)
+    {
+        if(section.header != header)
+        {
+            continue;
+        }
+        auto& count = section.references;
+        if(load ? count == UINT32_MAX : count == 0)
+        {
+            return InvalidParameter;
+        }
+        if(load ? count == 0 : count == 1)
+        {
+            const std::vector<std::uint8_t> zeros(load ? 0 : section.size);
+            const auto* data = load ? image.bytes.data() + (section.address - GuestImage::Base) : zeros.data();
+            Check(uc_mem_write(cpu, section.address, data, section.size));
+            Check(uc_ctl_remove_cache(cpu, section.address, section.address + section.size));
+            CountPages(*this, section, load ? 1 : -1);
+        }
+        Write(header + 24, load ? ++count : --count);
+        return 0;
+    }
+    return InvalidParameter;
+}
+
+GuestMemory::Reboot GuestMemory::Save(Word displayAddress) const
+{
+    Reboot state;
+    const auto launchPage = Read<Word>(LaunchDataPage);
+    for(const auto& [base, block] : blocks)
+    {
+        for(Word i = 0; i < block.persistent.size();)
+        {
+            if(!block.persistent[i])
+            {
+                ++i;
+                continue;
+            }
+            const auto first = i;
+            while(i < block.persistent.size() && block.persistent[i])
+            {
+                ++i;
+            }
+            const auto begin = base + first * Page;
+            const auto length = (i - first) * Page;
+            const auto* data = block.physical.get() + first * Page;
+            state.regions.push_back({ begin, block.protection, { data, data + length } });
+            if(launchPage - begin < length)
+            {
+                state.launchPage = launchPage;
+            }
+            if(displayAddress - begin < length)
+            {
+                state.display = displayAddress;
+            }
+        }
+    }
+    return state;
+}
+
+void GuestMemory::Restore(const Reboot& state)
+{
+    for(const auto& region : state.regions)
+    {
+        const auto size = static_cast<Word>(region.bytes.size());
+        if(Allocate(region.base, size, region.protection, true, Page, region.base + size) != region.base)
+        {
+            throw std::runtime_error("Cannot restore persistent guest memory");
+        }
+        Check(uc_mem_write(cpu, region.base, region.bytes.data(), size));
+        blocks.at(region.base).persistent.assign(size / Page, true);
+    }
+    Write(LaunchDataPage, state.launchPage);
+}
+
+Word GuestMemory::Tick()
+{
+    Word pending = codec.Advance() ? 1u << 6 : 0;
     if(failure)
     {
         std::rethrow_exception(failure);
@@ -176,8 +335,36 @@ void GuestMemory::Tick()
     if(now - frame >= milliseconds(1))
     {
         frame = now;
-        EmuUsb0SignalInterrupt([] {});
+        EmuUsb0SignalInterrupt([]
+                               { memory->usbInterrupt = true; });
+        if(usbInterrupt)
+        {
+            pending |= 1u << 1;
+            usbInterrupt = false;
+        }
     }
+    if(now - vblank >= microseconds(16667))
+    {
+        vblank = now;
+        if(display.values[0x140 / 4] & 1)
+        {
+            display.values[0x100 / 4] |= 1;
+            if(master.values[0x140 / 4] & 1)
+            {
+                pending |= 1u << 3;
+            }
+        }
+    }
+    auto& intr = master.values[0x100 / 4];
+    intr = 0;
+    for(auto [page, mask] : { std::pair{ &fifo, 0x100u }, std::pair{ &graphics, 0x1000u }, std::pair{ &display, 0x1000000u } })
+    {
+        if(page->values[0x100 / 4] & page->values[0x140 / 4])
+        {
+            intr |= mask;
+        }
+    }
+    return pending;
 }
 
 bool GuestMemory::Transfer(Word address, void* dest, const void* source, Word bytes) const
@@ -285,6 +472,7 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
             std::uint8_t byte{};
             return uc_mem_read(cpu, args[0], &byte, 1) == UC_ERR_OK;
         }
+        case 178:
         case 179:
         case 180:
         case 217:
@@ -295,10 +483,21 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
             {
                 return ordinal == 217 ? InvalidParameter : 0;
             }
-            const auto& [base, block] = *std::prev(it);
+            auto& [base, block] = *std::prev(it);
             if(address - base >= block.size)
             {
                 return ordinal == 217 ? InvalidParameter : 0;
+            }
+            if(ordinal == 178)
+            {
+                const auto offset = address - base;
+                if(!block.physical || !args[1] || args[1] > block.size - offset)
+                {
+                    return InvalidParameter;
+                }
+                block.persistent.resize(block.size / Page);
+                std::fill(block.persistent.begin() + offset / Page, block.persistent.begin() + Align(offset + args[1], Page) / Page, (args[2] & 0xff) != 0);
+                return 0;
             }
             if(ordinal == 217)
             {

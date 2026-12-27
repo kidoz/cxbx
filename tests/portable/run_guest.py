@@ -22,7 +22,10 @@ def main() -> None:
         startup = b""
         if Path(fixture).stem == "devices":
             startup = b"Emu: USB XID input injection active (wButtons=0x0034).\n"
-        if result.returncode or result.stdout != startup + expected * 2:
+        output = startup + expected * 2
+        if Path(fixture).stem == "reboot":
+            output = b"PASS portable reboot cold\nPASS portable reboot warm\n"
+        if result.returncode or result.stdout != output:
             raise RuntimeError(f"Guest execution failed {result!r}")
         if Path(fixture).stem == "devices" and pcm.read_bytes() != bytes.fromhex(
             "004000c000e00020"

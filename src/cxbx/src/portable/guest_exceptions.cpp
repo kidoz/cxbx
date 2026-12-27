@@ -18,7 +18,7 @@ constexpr Word IntegerOffset = 0x9c;
 constexpr Word RecordBytes = ContextOffset + 0x2cc;
 } // namespace
 
-void GuestThreads::Raise(Word code, Word address)
+void GuestThreads::Raise(Word code, Word address, Word source)
 {
     auto& task = Current();
     if(task.exception)
@@ -28,6 +28,15 @@ void GuestThreads::Raise(Word code, Word address)
     const Word record = (Reg(UC_X86_REG_ESP) - RecordBytes) & ~15u;
     const Word context = record + ContextOffset;
     Write(record, std::array<std::uint8_t, RecordBytes>{});
+    if(source)
+    {
+        const auto data = Read<std::array<Word, 20>>(source);
+        if(data[4] > 15)
+        {
+            throw std::runtime_error("Invalid guest exception parameters");
+        }
+        Write(record, data);
+    }
     Write(record, code);
     Write(record + 12, address);
     Write(context, Word{ 0x10007 });
@@ -71,6 +80,10 @@ void GuestThreads::ReturnFromHandler()
         task.frame = Read<Word>(task.frame);
         InvokeHandler();
         return;
+    }
+    if(Read<Word>(task.exception + 4) & 1)
+    {
+        throw std::runtime_error("Noncontinuable guest exception");
     }
     if(Reg(UC_X86_REG_EAX) != 0)
     {

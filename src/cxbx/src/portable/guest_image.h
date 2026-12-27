@@ -11,6 +11,11 @@ namespace cxbx::portable
 struct GuestImage
 {
     static constexpr std::uint32_t Base = 0x10000;
+    struct Section
+    {
+        std::uint32_t header, address, size, head, tail, references;
+    };
+    std::vector<Section> sections;
     std::vector<std::uint8_t> bytes;
     std::uint32_t entry{};
     std::uint32_t title{};

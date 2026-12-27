@@ -82,6 +82,16 @@ GuestImage LoadImage(const std::filesystem::path& file)
             throw std::runtime_error("Invalid or overlapping XBE section");
         }
         ranges.emplace_back(address, address + size);
+        for(auto counter : { section.dwHeadSharedRefCountAddr, section.dwTailSharedRefCountAddr })
+        {
+            if(counter && ((counter & 1) || !Contains(Base, header.dwSizeofHeaders, counter, 2)))
+            {
+                throw std::runtime_error("Invalid XBE section reference counter");
+            }
+        }
+        image.sections.push_back({ header.dwSectionHeadersAddr + i * static_cast<std::uint32_t>(sizeof(section)),
+                                   address, size, section.dwHeadSharedRefCountAddr, section.dwTailSharedRefCountAddr,
+                                   section.dwFlags.bPreload });
         const auto raw = std::min(size, section.dwSizeofRaw);
         if(raw)
         {
@@ -116,7 +126,9 @@ GuestImage LoadImage(const std::filesystem::path& file)
         }
         const auto tls = Read<Xbe::TLS>(image, header.dwTLSAddr);
         const auto size = tls.dwDataEndAddr - tls.dwDataStartAddr;
-        if(!inside(tls.dwDataStartAddr, size) || size > GuestImage::MaxTls ||
+        // XDK images with only zero-filled TLS have no raw data pointer.
+        const bool zeroOnly = !tls.dwDataStartAddr && !size && tls.dwSizeofZeroFill;
+        if((!zeroOnly && !inside(tls.dwDataStartAddr, size)) || size > GuestImage::MaxTls ||
            tls.dwSizeofZeroFill > GuestImage::MaxTls - size ||
            (tls.dwTLSIndexAddr && !inside(tls.dwTLSIndexAddr, 4)))
         {
@@ -129,7 +141,10 @@ GuestImage LoadImage(const std::filesystem::path& file)
         }
         image.tlsIndex = tls.dwTLSIndexAddr;
         image.tls.resize(size + tls.dwSizeofZeroFill);
-        std::copy_n(image.bytes.data() + (tls.dwDataStartAddr - Base), size, image.tls.begin());
+        if(size)
+        {
+            std::copy_n(image.bytes.data() + (tls.dwDataStartAddr - Base), size, image.tls.begin());
+        }
     }
     for(auto at = image.thunks; at <= thunkEnd - 4; at += 4)
     {

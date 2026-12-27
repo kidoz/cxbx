@@ -3,7 +3,7 @@ asm = find_program('as', required : false)
 linker = find_program('ld', required : false)
 if asm.found() and linker.found() and host_machine.cpu_family() == 'x86_64'
   python = import('python').find_installation()
-  foreach name : ['storage', 'threads', 'exceptions', 'devices', 'services']
+  foreach name : ['storage', 'threads', 'exceptions', 'devices', 'services', 'interrupts', 'reboot', 'objects']
     object = custom_target(name + '_object', input : name + '.s', output : name + '.o',
       depend_files : files('xbe.inc'),
       command : [asm, '--32', '-I', meson.current_source_dir(), '@INPUT@', '-o', '@OUTPUT@'])

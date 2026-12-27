@@ -8,7 +8,6 @@
 int main(int argc, char** argv)
 {
     cxbx::portable::Launch launch;
-    bool repeat = false;
     for(int i = 1; i < argc; ++i)
     {
         const std::string_view option(argv[i]);
@@ -24,6 +23,10 @@ int main(int argc, char** argv)
         {
             launch.pcm = argv[++i];
         }
+        else if(option == "--overlay")
+        {
+            launch.overlay = true;
+        }
         else if(option == "--audio")
         {
             launch.audio = true;
@@ -34,7 +37,7 @@ int main(int argc, char** argv)
         }
         else if(option == "--repeat")
         {
-            repeat = true;
+            launch.repeat = true;
         }
         else if(!option.starts_with('-') && launch.xbe.empty())
         {
@@ -48,16 +51,12 @@ int main(int argc, char** argv)
     }
     if(launch.data.empty() || launch.xbe.empty())
     {
-        std::fputs("Usage: cxbx-portable FILE.xbe --data DIR [--window] [--audio] [--pcm FILE.raw] [--capture FILE.bmp] [--repeat]\n", stderr);
+        std::fputs("Usage: cxbx-portable FILE.xbe --data DIR [--overlay] [--window] [--audio] [--pcm FILE.raw] [--capture FILE.bmp] [--repeat]\n", stderr);
         return 2;
     }
     try
     {
         cxbx::portable::Run(launch);
-        if(repeat)
-        {
-            cxbx::portable::Run(launch);
-        }
         return 0;
     }
     catch(const std::exception& error)
