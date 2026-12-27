@@ -35,6 +35,12 @@ template <class Format>
 constexpr TexturePlan<Format> PlanTexture(TextureKind kind, Format converted, std::uint32_t guestFormat,
                                           unsigned levels, bool renderTarget, bool depthStencil, bool lockableArgb)
 {
+    // Zero is a valid swizzled luminance texture, even though the generic
+    // presentation format converter reserves it for an absent surface.
+    if(guestFormat == 0)
+    {
+        converted = Format::D3DFMT_L8;
+    }
     TextureUse use = TextureUse::Managed;
     if(kind == TextureKind::Flat)
     {

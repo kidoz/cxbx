@@ -5919,6 +5919,7 @@ static bool EmuXboxFormatIsSwizzled(DWORD XboxFormat, DWORD* pdwBPP)
         case 0x1A: /* A8L8 */
             *pdwBPP = 2;
             return true;
+        case 0x00: /* L8 */
         case 0x0B: /* P8 */
         case 0x19: /* A8 */
             *pdwBPP = 1;
@@ -7704,7 +7705,7 @@ static auto EmuTexturePlan(cxbx::d3d8::TextureKind kind, DWORD format, UINT leve
                                               (usage & static_cast<DWORD>(D3DUSAGE_RENDERTARGET)) != 0,
                                               (usage & static_cast<DWORD>(D3DUSAGE_DEPTHSTENCIL)) != 0,
                                               kind == cxbx::d3d8::TextureKind::Flat && cxbx::runtime::Current().profile.lockableArgbTargets);
-    if(plan.format != converted)
+    if(format != 0 && plan.format != converted)
     {
         const char* name = converted == D3DFMT_D16 ? "D3DFMT_16" : converted == D3DFMT_P8 ? "D3DFMT_P8"
                                                                                           : "D3DFMT_D24S8";

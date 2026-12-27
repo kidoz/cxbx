@@ -41,6 +41,7 @@ using cxbx::d3d8::TextureKind;
 using cxbx::d3d8::TextureUse;
 
 constexpr auto depthPlan = PlanTexture(TextureKind::Flat, D3DFMT_D16, 0x30, 1, true, true, false);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_UNKNOWN, 0, 1, false, false, false).format == D3DFMT_L8);
 static_assert(depthPlan.use == TextureUse::DepthStencil && depthPlan.format == D3DFMT_D16 &&
               depthPlan.fallback == D3DFMT_X8R8G8B8);
 static_assert(PlanTexture(TextureKind::Flat, D3DFMT_D24S8, 0x2a, 1, false, false, false).format == D3DFMT_X8R8G8B8);
