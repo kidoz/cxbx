@@ -211,11 +211,6 @@ def _check(hr: int, what: str) -> None:
         raise AudioCaptureError(f"{what} failed: HRESULT 0x{code:08X}{detail}")
 
 
-# typeshed only describes the from-address form of WINFUNCTYPE; this is its
-# prototype form (return type, then the argument types).
-_winfunction = cast("Callable[..., Callable[..., object]]", ctypes.WINFUNCTYPE)
-
-
 def _method(
     obj: ctypes.c_void_p, slot: int, *argument_types: type[ctypes._CData]
 ) -> Callable[..., int]:
@@ -227,7 +222,8 @@ def _method(
     address = ctypes.cast(table[slot], ctypes.c_void_p).value
     if address is None:
         raise AudioCaptureError(f"COM object {obj.value:#x} has a null vtable slot {slot}")
-    prototype = _winfunction(ctypes.c_long, ctypes.c_void_p, *argument_types)
+    winfunction = cast("Callable[..., Callable[..., object]]", ctypes.WINFUNCTYPE)
+    prototype = winfunction(ctypes.c_long, ctypes.c_void_p, *argument_types)
     return cast("Callable[..., int]", prototype(address))
 
 
