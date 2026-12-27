@@ -17,9 +17,13 @@ enum WaitTest
     Single,
     Alertable,
     Any,
-    All
+    All,
+    FullAny,
+    FullAll,
+    Atomic
 };
 static enum WaitTest wait_test;
+static HANDLE full_set[64];
 static PVOID held;
 static volatile LONG resumed, finished;
 
@@ -72,6 +76,16 @@ static int wait_for_signal(void)
     {
         return !NtWaitForSingleObject(trigger, wait_test == Alertable, &timeout);
     }
+    if(wait_test == Atomic)
+    {
+        return !NtSignalAndWaitForSingleObjectEx(ready, trigger, KernelMode, FALSE, &timeout);
+    }
+    if(wait_test == FullAny || wait_test == FullAll)
+    {
+        const NTSTATUS result = NtWaitForMultipleObjectsEx(
+            64, full_set, wait_test == FullAny ? WaitAny : WaitAll, KernelMode, FALSE, &timeout);
+        return result == (wait_test == FullAny ? 63 : 0);
+    }
     HANDLE pair[] = { companion, trigger };
     const NTSTATUS result = NtWaitForMultipleObjectsEx(
         2, pair, wait_test == Any ? WaitAny : WaitAll, KernelMode, TRUE, &timeout);
@@ -80,7 +94,7 @@ static int wait_for_signal(void)
 
 static void NTAPI wait_for_trigger(PKSTART_ROUTINE routine, PVOID context)
 {
-    if(!NtSetEvent(ready, NULL) && wait_for_signal())
+    if((wait_test == Atomic || !NtSetEvent(ready, NULL)) && wait_for_signal())
     {
         NtSetEvent(ready, NULL);
     }
@@ -94,9 +108,32 @@ static int suspend_waiter(enum WaitTest test)
     ULONG previous = 0;
     LARGE_INTEGER poll = { 0 };
     if(NtCreateEvent(&companion, NULL, NotificationEvent, test == All) ||
-       NtCreateEvent(&trigger, NULL, SynchronizationEvent, FALSE) ||
-       PsCreateSystemThreadEx(&waiter, 0, 65536, 0, NULL, NULL, NULL, FALSE, FALSE, wait_for_trigger) ||
-       !wait_for(ready) || NtSuspendThread(waiter, &previous) || previous != 0 ||
+       NtCreateEvent(&trigger, NULL, SynchronizationEvent, FALSE))
+    {
+        return 0;
+    }
+    if(test == FullAny || test == FullAll)
+    {
+        for(unsigned i = 0; i < 63; ++i)
+        {
+            if(NtCreateEvent(&full_set[i], NULL, NotificationEvent, test == FullAll))
+            {
+                return 0;
+            }
+        }
+        full_set[63] = trigger;
+    }
+    if(PsCreateSystemThreadEx(&waiter, 0, 65536, 0, NULL, NULL, NULL, FALSE, FALSE, wait_for_trigger) ||
+       !wait_for(ready))
+    {
+        return 0;
+    }
+    // Exercise suspension after entry into the native wait.
+    if(test != Atomic)
+    {
+        Sleep(10);
+    }
+    if(NtSuspendThread(waiter, &previous) || previous != 0 ||
        NtSuspendThread(waiter, &previous) || previous != 1)
     {
         return 0;
@@ -111,8 +148,29 @@ static int suspend_waiter(enum WaitTest test)
             return 0;
         }
     }
-    return !NtSetEvent(trigger, NULL) && wait_for(ready) && wait_for(waiter) &&
-           !NtClose(waiter) && !NtClose(trigger) && !NtClose(companion);
+    if(test == Atomic)
+    {
+        Sleep(10);
+        if(NtWaitForSingleObject(ready, FALSE, &poll) != 0x102)
+        {
+            return 0;
+        }
+    }
+    if(NtSetEvent(trigger, NULL) || !wait_for(ready) || !wait_for(waiter))
+    {
+        return 0;
+    }
+    if(test == FullAny || test == FullAll)
+    {
+        for(unsigned i = 0; i < 63; ++i)
+        {
+            if(NtClose(full_set[i]))
+            {
+                return 0;
+            }
+        }
+    }
+    return !NtClose(waiter) && !NtClose(trigger) && !NtClose(companion);
 }
 
 static volatile NTSTATUS nested_status;
@@ -186,8 +244,9 @@ int main(void)
     if(!ok)
         return xt_end();
     NtClose(alias);
-    const char* names[] = { "suspend.waiter", "suspend.alertable", "suspend.any", "suspend.all" };
-    for(enum WaitTest test = Single; test <= All; ++test)
+    const char* names[] = { "suspend.waiter", "suspend.alertable", "suspend.any", "suspend.all",
+                            "suspend.full_any", "suspend.full_all", "suspend.signal_once" };
+    for(enum WaitTest test = Single; test <= Atomic; ++test)
     {
         ok = suspend_waiter(test);
         xt_check_bool(names[test], 1, ok);

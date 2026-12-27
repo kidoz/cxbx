@@ -64,4 +64,5 @@ resume, a parked peer of equal or lower base priority can wait until the
 caller yields, waits or exits, bounded by one millisecond. The follow-up
 [wait changes](../../explanation/wait-tracing.md#interpreting-a-suspended-wait)
 extend suspension to alertable and multiple-object waits. The concurrency
-probe exercises single, alertable, WaitAny and WaitAll cases.
+probe exercises single, alertable, WaitAny and WaitAll cases, including
+full 64-handle sets and signal-and-wait with a single signal.

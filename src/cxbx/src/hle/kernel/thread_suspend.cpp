@@ -1,6 +1,8 @@
 #include "emulation_runtime.h"
 #include "fs_emulation.h"
 #include "thread_suspend.h"
+#include "guest_clock.h"
+#include <condition_variable>
 #include "win32/native_thread.h"
 #include "win32/native_sync.h"
 #include "host_pages.h"
@@ -80,7 +82,7 @@ void EmuSuspendOtherThread(HANDLE thread, EmuThreadSuspendState& state)
             state.Wait = WaitState::Interrupted;
             return false;
         }
-        if(state.Wait == WaitState::Interrupted)
+        if(state.Wait == WaitState::Interrupted || state.Wait == WaitState::NativeSlice)
         {
             return false;
         }
@@ -161,11 +163,30 @@ const std::atomic_bool* EmuDispatcherSuspension()
     return state && state->LiveGuest ? &state->DispatcherSuspended : nullptr;
 }
 
+// A full wait set and the initial atomic signal-and-wait cannot take a
+// private interrupt event. Suspend returns only after NT has withdrawn the
+// waiter. Re-resolve the entry because a concurrent resume can let it exit.
+static std::condition_variable nativeWithdrawal;
+
+void EmuWaitForNativeWithdrawal(DWORD id, std::unique_lock<std::mutex>& lock)
+{
+    const auto withdrawn = [id]
+    {
+        const auto* state = g_EmuThreads.FindLocked(id);
+        return !state || !state->LogicalCount || state->Wait != WaitState::NativeSlice;
+    };
+    nativeWithdrawal.wait(lock, withdrawn);
+}
+
 static void FinishWaitLocked(EmuThreadSuspendState& state)
 {
     if(state.Wait == WaitState::Interrupted || state.Wait == WaitState::WaitingAll)
     {
         NativeSync{ state.WaitEvent.get() }.Clear();
+    }
+    if(state.Wait == WaitState::NativeSlice)
+    {
+        nativeWithdrawal.notify_all();
     }
     state.Wait = WaitState::Idle;
 }
@@ -184,10 +205,14 @@ void EmuEnterGuestApc()
     EmuWaitForGuestResume();
 }
 
-NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool alertable, void* timeout)
+NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool alertable, void* timeout, HANDLE signal)
 {
     const auto direct = [&]
     {
+        if(signal)
+        {
+            return NativeSync{ signal }.SignalAndWait(objects[0], alertable, timeout);
+        }
         return count == 1 ? NativeSync{ objects[0] }.Wait(alertable, timeout)
                           : NativeSync::WaitMultiple(objects, count, all, alertable, timeout);
     };
@@ -210,20 +235,54 @@ NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool al
         return direct();
     }
     state->WaitUntilResumed(lock);
-    // Never split an atomic wait set or truncate a full 64-object request.
-    if(count >= MAXIMUM_WAIT_OBJECTS)
+    using Clock = std::chrono::steady_clock;
+    const auto start = interval < 0 ? Clock::now() : Clock::time_point{};
+    auto remaining = interval;
+    const auto expired = [&]
     {
-        lock.unlock();
-        return direct();
-    }
-    if(!state->WaitEvent)
+        if(interval < 0)
+        {
+            remaining = interval + std::chrono::duration_cast<cxbx::kernel::NtTicks>(Clock::now() - start).count();
+            return remaining >= 0;
+        }
+        return timeout && interval <= cxbx::kernel::SystemTicks();
+    };
+
+    if(count < MAXIMUM_WAIT_OBJECTS && !state->WaitEvent)
     {
         state->WaitEvent = { NativeSync::Event(true, false).handle, [](void* handle)
                              { NativeSync{ handle }.Close(); } };
-        if(!state->WaitEvent)
+    }
+
+    // Keep all 64 handles in one NT call. For signal-and-wait only the
+    // first interval needs the atomic operation. After that it is an
+    // ordinary interruptible wait, even if suspension spans the deadline.
+    while(signal || count == MAXIMUM_WAIT_OBJECTS || !state->WaitEvent)
+    {
+        constexpr std::int64_t sliceTicks = 80000; // 8 ms
+        auto slice = -sliceTicks;
+        bool finalSlice = false;
+        if(timeout && (interval < 0 ? remaining >= -sliceTicks
+                                    : interval <= cxbx::kernel::SystemTicks() + sliceTicks))
         {
-            lock.unlock();
-            return direct();
+            slice = remaining;
+            finalSlice = true;
+        }
+        state->Wait = WaitState::NativeSlice;
+        lock.unlock();
+        const auto result = signal ? NativeSync{ signal }.SignalAndWait(objects[0], alertable, &slice)
+                                   : NativeSync::WaitMultiple(objects, count, all, alertable, &slice);
+        lock.lock();
+        FinishWaitLocked(*state);
+        if(result != WAIT_TIMEOUT || finalSlice)
+        {
+            return result;
+        }
+        signal = nullptr;
+        state->WaitUntilResumed(lock);
+        if(expired())
+        {
+            return WAIT_TIMEOUT;
         }
     }
     HANDLE handles[MAXIMUM_WAIT_OBJECTS];
@@ -244,9 +303,6 @@ NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool al
     // object. Only object and abandoned indices shift, never APC statuses.
     handles[0] = state->WaitEvent.get();
     std::copy_n(objects, count, handles + 1);
-    using Clock = std::chrono::steady_clock;
-    const auto start = interval < 0 ? Clock::now() : Clock::time_point{};
-    auto remaining = interval;
     for(;;)
     {
         state->Wait = WaitState::WaitingAny;
@@ -261,15 +317,9 @@ NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool al
             return indexed ? result - 1 : result;
         }
         state->WaitUntilResumed(lock);
-        if(interval < 0)
+        if(expired())
         {
-            using Tick = std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;
-            const auto elapsed = std::chrono::duration_cast<Tick>(Clock::now() - start).count();
-            remaining = interval + elapsed;
-            if(remaining >= 0)
-            {
-                return WAIT_TIMEOUT;
-            }
+            return WAIT_TIMEOUT;
         }
     }
 }

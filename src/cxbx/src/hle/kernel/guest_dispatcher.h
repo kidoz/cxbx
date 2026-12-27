@@ -53,7 +53,7 @@ class GuestDispatcher
         WaitMode mode = WaitMode::Any;
         Deadline deadline;
         const std::stop_token& stop;
-        const std::atomic_bool* suspended;
+        const std::atomic_bool* suspended = nullptr;
         int result = WaitTimedOut;
         Request* next = nullptr;
     };

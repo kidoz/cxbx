@@ -14,7 +14,9 @@ void EmuTraceSuspendLocked(
 EmuThreadSuspendState&
 EmuThreadSuspendStateForHandleLocked(HANDLE ThreadHandle);
 void EmuSuspendOtherThread(HANDLE thread, EmuThreadSuspendState& state);
-NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool alertable, void* timeout);
+void EmuWaitForNativeWithdrawal(DWORD id, std::unique_lock<std::mutex>& lock);
+NTSTATUS EmuWaitForThreadObjects(HANDLE* objects, ULONG count, bool all, bool alertable, void* timeout,
+                                 HANDLE signal = nullptr);
 void EmuEnterGuestApc();
 const std::atomic_bool* EmuDispatcherSuspension();
 // Host FS only. Call after dropping wait pins and dispatcher locks.

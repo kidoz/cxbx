@@ -66,6 +66,10 @@ NTSTATUS Suspend(HANDLE handle, PULONG previous, ThreadApi api)
     {
         EmuSuspendOtherThread(handle, state);
         EmuTraceSuspendLocked(api == ThreadApi::Ke ? "Ke-susp" : "Nt-susp", id, state);
+        if(state.Wait == EmuThreadSuspendState::WaitState::NativeSlice)
+        {
+            EmuWaitForNativeWithdrawal(id, lock);
+        }
     }
     return STATUS_SUCCESS;
 }

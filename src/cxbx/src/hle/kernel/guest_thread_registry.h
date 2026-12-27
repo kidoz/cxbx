@@ -24,6 +24,7 @@ struct GuestThreadState : ThreadSuspension
         Idle,
         WaitingAny,
         WaitingAll,
+        NativeSlice,
         Interrupted
     };
     std::atomic_bool DispatcherSuspended{};

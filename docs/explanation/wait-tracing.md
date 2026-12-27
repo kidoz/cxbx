@@ -104,9 +104,12 @@ A guest APC can start its own wait after the interrupted wait releases
 its registration.
 
 The trace shows only the guest operands. At the 64-object host limit
-there is no spare slot. Those requests and atomic signal-and-wait calls
-use a direct host wait and can consume signals before the suspension check
-on return. Raised IRQL, critical regions and logical-only suspension
+there is no spare slot. The scheduler waits on the entire set in intervals
+of up to 8 ms and acknowledges suspension once the host wait has returned.
+Signal-and-wait uses one atomic host operation for the first interval.
+If that expires, only the wait continues with the remaining deadline and
+the usual private event. Scheduling delays can extend suspension latency.
+Raised IRQL, critical regions and logical-only suspension
 profiles also bypass the private event.
 
 ## How correlation works

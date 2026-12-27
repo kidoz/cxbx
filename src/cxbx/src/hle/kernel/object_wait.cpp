@@ -112,7 +112,7 @@ static NTSTATUS SignalAndWait(HANDLE SignalHandle, HANDLE WaitHandle, BOOLEAN Al
     const HANDLE handles[] = { SignalHandle, WaitHandle };
     const auto wait = [&](HANDLE* pins)
     {
-        return NativeSync{ pins[0] }.SignalAndWait(pins[1], Alertable && EmuCanDeliverIoApc(), Timeout);
+        return EmuWaitForThreadObjects(pins + 1, 1, false, Alertable && EmuCanDeliverIoApc(), Timeout, pins[0]);
     };
     const NTSTATUS status = WithWaitHandles<2>(handles, 2, trace, stage, wait);
     trace.End(stage, status);

@@ -10,6 +10,9 @@ CHK suspend.waiter PASS
 CHK suspend.alertable PASS
 CHK suspend.any PASS
 CHK suspend.all PASS
+CHK suspend.full_any PASS
+CHK suspend.full_all PASS
+CHK suspend.signal_once PASS
 CHK apc.any PASS
 CHK apc.all PASS
 CHK start PASS
@@ -19,4 +22,4 @@ CHK workers PASS
 CHK main.aliases PASS
 CHK workers.finished PASS
 CHK cleanup PASS
-#result kernel_object_concurrency verdict=PASS checks=19 fail=0
+#result kernel_object_concurrency verdict=PASS checks=22 fail=0
