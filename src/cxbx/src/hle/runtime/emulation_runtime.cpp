@@ -41,6 +41,7 @@ namespace xboxkrnl
 #include <xboxkrnl/xboxkrnl.h>
 };
 #include "core/environment.h"
+#include "core/framebuffer_bitmap.h"
 #include "core/profile_clock.h"
 
 #include "emulation_runtime.h"
@@ -3240,34 +3241,9 @@ static void EmuNv2aDumpSourceTexture(ULONG Stage)
     char path[MAX_PATH];
     sprintf(path, "%scxbx_tex%lu.bmp", dir, g_EmuNv2aTextureDumpIndex);
 
-    FILE* f = nullptr;
-    if(fopen_s(&f, path, "wb") == 0)
+    if(cxbx::display::WriteBitmap(path, { reinterpret_cast<const unsigned char*>(Pixels), Width * Height * 4u },
+                                  Width, Height, cxbx::display::RowOrder::TopDown))
     {
-        ULONG DataSize = Width * Height * 4;
-        unsigned char fh[14] = { 0 }, ih[40] = { 0 };
-        ULONG fileSize = 54 + DataSize;
-        fh[0] = 'B';
-        fh[1] = 'M';
-        fh[2] = (unsigned char)fileSize;
-        fh[3] = (unsigned char)(fileSize >> 8u);
-        fh[4] = (unsigned char)(fileSize >> 16u);
-        fh[5] = (unsigned char)(fileSize >> 24u);
-        fh[10] = 54;
-        ih[0] = 40;
-        ih[4] = (unsigned char)Width;
-        ih[5] = (unsigned char)(Width >> 8u);
-        const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
-        ih[8] = (unsigned char)nh;
-        ih[9] = (unsigned char)(nh >> 8u);
-        ih[10] = (unsigned char)(nh >> 16u);
-        ih[11] = (unsigned char)(nh >> 24u);
-        ih[12] = 1;
-        ih[14] = 32;
-        fwrite(fh, 1, 14, f);
-        fwrite(ih, 1, 40, f);
-        fwrite(Pixels, 1, DataSize, f);
-        fclose(f);
-
         // Ground-truth sidecars, decodable by tools/nv2a/texdump.py:
         // .argb = format-true ARGB dwords (alpha NOT forced) behind a
         // 24-byte header, .raw = the source bytes exactly as read from
@@ -4037,68 +4013,36 @@ static void EmuNv2aDrawPost(
 static void EmuNv2aDumpDrawBitmap(const char* BmpPath, ULONG SurfaceHost,
                                   int PitchB, int Width, int Height)
 {
-    FILE* f = nullptr;
-    if(fopen_s(&f, BmpPath, "wb") != 0)
-    {
-        printf("NVDRAW| dump open failed (%s)\n", BmpPath);
-        fflush(stdout);
-        return;
-    }
-
-    ULONG DataSize = (ULONG)Width * (ULONG)Height * 4;
-    unsigned char fh[14] = { 0 }, ih[40] = { 0 };
-    ULONG FileSize = 54 + DataSize;
-    fh[0] = 'B';
-    fh[1] = 'M';
-    fh[2] = (unsigned char)FileSize;
-    fh[3] = (unsigned char)(FileSize >> 8u);
-    fh[4] = (unsigned char)(FileSize >> 16u);
-    fh[5] = (unsigned char)(FileSize >> 24u);
-    fh[10] = 54;
-    ih[0] = 40;
-    const ULONG bitmapWidth = static_cast<ULONG>(Width);
-    ih[4] = (unsigned char)bitmapWidth;
-    ih[5] = (unsigned char)(bitmapWidth >> 8u);
-    ih[6] = (unsigned char)(bitmapWidth >> 16u);
-    ih[7] = (unsigned char)(bitmapWidth >> 24u);
-    const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
-    ih[8] = (unsigned char)nh;
-    ih[9] = (unsigned char)(nh >> 8u);
-    ih[10] = (unsigned char)(nh >> 16u);
-    ih[11] = (unsigned char)(nh >> 24u);
-    ih[12] = 1;
-    ih[14] = 32;
-    fwrite(fh, 1, 14, f);
-    fwrite(ih, 1, 40, f);
-
-    // Copy row by row through the guarded reader (the surface pointer came from
-    // guest state) and force opaque alpha so the BMP renders solid.
-    ULONG* Row = new ULONG[Width];
-    bool Ok = true;
-    for(int Y = 0; Y < Height && Ok; Y++)
-    {
-        // Diagnostic readback is output and must never seed pixel replay.
-        Ok = EmuTryReadHost(SurfaceHost + (ULONG)Y * (ULONG)PitchB, Row,
-                            (ULONG)Width * 4, false);
-        if(Ok)
+    std::vector<ULONG> row(Width);
+    bool readable = true;
+    const bool ok = cxbx::display::WriteBitmapRows(
+        BmpPath, Width, Height, cxbx::display::RowOrder::TopDown,
+        [&](std::uint32_t y) -> std::span<const ULONG>
         {
-            for(int X = 0; X < Width; X++)
+            // Diagnostic readback must never seed pixel replay.
+            if(!EmuTryReadHost(SurfaceHost + y * PitchB, row.data(), Width * 4, false))
             {
-                Row[X] |= 0xFF000000;
+                readable = false;
+                return {};
             }
-            fwrite(Row, 1, (size_t)Width * 4, f);
-        }
-    }
-    delete[] Row;
-    fclose(f);
-
-    if(Ok)
+            for(auto& pixel : row)
+            {
+                pixel |= 0xFF000000;
+            }
+            return row;
+        },
+        false);
+    if(ok)
     {
         printf("NVDRAW| dumped %s\n", BmpPath);
     }
-    else
+    else if(!readable)
     {
         printf("NVDRAW| surface read failed (%s)\n", BmpPath);
+    }
+    else
+    {
+        printf("NVDRAW| dump write failed (%s)\n", BmpPath);
     }
     fflush(stdout);
 }
@@ -4290,36 +4234,9 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     char path[MAX_PATH];
     sprintf(path, "%scxbx_fb%lu.bmp", dir, g_EmuNv2aScanoutDumpIndex);
 
-    FILE* f = nullptr;
-    if(WantBmp && fopen_s(&f, path, "wb") == 0)
+    if(WantBmp && cxbx::display::WriteBitmap(path, { reinterpret_cast<const unsigned char*>(Pixels), Width * Height * 4u },
+                                             Width, Height, cxbx::display::RowOrder::TopDown))
     {
-        ULONG DataSize = Width * Height * 4;
-        unsigned char fh[14] = { 0 }, ih[40] = { 0 };
-        ULONG fileSize = 54 + DataSize;
-        fh[0] = 'B';
-        fh[1] = 'M';
-        fh[2] = (unsigned char)fileSize;
-        fh[3] = (unsigned char)(fileSize >> 8u);
-        fh[4] = (unsigned char)(fileSize >> 16u);
-        fh[5] = (unsigned char)(fileSize >> 24u);
-        fh[10] = 54;
-        ih[0] = 40;
-        ih[4] = (unsigned char)Width;
-        ih[5] = (unsigned char)(Width >> 8u);
-        ih[6] = (unsigned char)(Width >> 16u);
-        ih[7] = (unsigned char)(Width >> 24u);
-        const ULONG nh = 0ul - static_cast<ULONG>(Height); // negative height => top-down
-        ih[8] = (unsigned char)nh;
-        ih[9] = (unsigned char)(nh >> 8u);
-        ih[10] = (unsigned char)(nh >> 16u);
-        ih[11] = (unsigned char)(nh >> 24u);
-        ih[12] = 1;
-        ih[14] = 32;
-        fwrite(fh, 1, 14, f);
-        fwrite(ih, 1, 40, f);
-        fwrite(Pixels, 1, DataSize, f);
-        fclose(f);
-
         printf("Emu (0x%X): NV2A scanout dumped %lux%lu pitch=%lu %s phys=0x%.08lX host=0x%.08lX first=0x%.08lX distinct>=2:%s -> %s\n",
                cxbx::trace::HostThreadId(), Width, Height, Pitch, SourceKind,
                PhysicalAddress, Host, FirstColor,

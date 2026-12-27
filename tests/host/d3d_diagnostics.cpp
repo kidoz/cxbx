@@ -77,6 +77,9 @@ bool CheckBitmap()
     }
     ok = ok && !WriteBitmapRows(file, 2, 1, RowOrder::TopDown, row, true) &&
          !WriteBitmapRows(file, UINT32_MAX, 2, RowOrder::TopDown, row, true);
+    // A guarded guest read can fail after earlier rows succeeded.
+    ok = ok && !WriteBitmapRows(file, 1, 2, RowOrder::TopDown, [&](unsigned i)
+                                { return i == 0 ? row(i) : row(i).first(0); }, false);
     std::filesystem::remove(file);
     std::filesystem::remove(dir);
     return ok;
