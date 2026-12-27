@@ -199,6 +199,17 @@ frame, draw index, API, primitive, count and shared state fields. The
 presence, and unmatched tails at the cutoff are ignored. Check the first
 changed state against the first changed image before attributing a defect.
 
+When both runs have complete NV2A captures for the same frame, inspect
+`comparison.graphics.first_divergence` for the first changed record. If
+the captures differ, `graphics.pgraph.first_divergence` can narrow it to a
+replayed checkpoint and its `state_diff`. If the first changed frame is
+known, both captures must target that frame.
+
+For waits, inspect [the NT operation comparison](inspect-host-traces.md#find-a-changed-nt-signal-or-wait).
+It runs automatically when both directories contain binary traces. For
+crashes, look for the flight history finding. It requires a unique matching
+instruction address and exception code on one producer in the last dump.
+
 Use the producer slots from [the trace reports](inspect-host-traces.md).
 The run verdict covers the summary. Separate comparisons report the first
 changed file operation and, when selected, the first changed event on one

@@ -93,6 +93,44 @@ applicable. `0xFFFFFFFF` means there is no individual winner.
 An unmatched begin can reflect a blocked thread, a stopped capture or loss.
 Reproduce the WaitAny and WaitAll cases with the `kernel_wait_multiple` probe.
 
+### Find a changed NT signal or wait
+
+On Windows HLE, capture the same trusted XBE and workload twice. Use a
+known good run as `$reference` and the suspect run as `$candidate`. Set
+both variables to the corresponding directories containing `summary.json`.
+
+```powershell
+python tools/run_title.py $xbe --isolated-data --shots 0 --seconds 8 --trace-preset waits
+python tools/diagnose.py $candidate --baseline $reference
+python tools/diagnose.py $candidate --baseline $reference --json
+```
+
+Check the guest assertions even when the process exits successfully. Read
+`comparison.sync_comparison` for the first changed operation per producer,
+guest return address, source file and suggested check. `changed_wait`
+shows the next aligned wait with a different result, if found. If producer
+roles are ambiguous, inspect the slots and supply `--thread 3 --baseline-thread 2`
+with the actual candidate and reference slot numbers.
+
+In the trace report, follow `nt_begin`, indexed `nt_operand` records and
+`nt_end` by producer slot and entry sequence. The end gives the stage and
+raw NTSTATUS. Compare the resource IDs within one run to follow duplicates
+and handle reuse. Zero means unknown. Signal-and-wait puts the signal
+first. For NT waits, `supplied` includes both polls and timed waits.
+
+Look in `sync.open_waits` and `sync.recent_waits` for up to four candidate
+signal attempts per operand on the first eight operands. Check each
+attempt's status. An observed signal alone cannot identify the thread
+that consumed it. `ke_change` observations use dispatcher addresses only.
+
+Full coverage applies to instrumented operations during a complete sync
+capture. The analyzer tracks up to 8,192 NT operations and 32,768 operands.
+If it reports limited coverage, repeat with a shorter workload, a clean
+exit and no trigger before concluding a call was missing. Older binary
+captures can lack NT events. The optional `--env CXBX_SYNC_TRACE=1` text
+audit records some attempts without their status. See the
+[controlled wait experiment](../explanation/wait-tracing.md).
+
 ## Follow audio packets
 
 Filter `audio_submit` and `audio_finish` by `stream` and `packet`. A stream
@@ -104,6 +142,11 @@ buffer state. The original byte-count events remain available. Treat their
 counts separately from the lifecycle events. The report retains at most
 8,192 unmatched waits and 8,192 unmatched packet records. It counts
 overflow as untracked. Unmatched records alone do not prove a leak.
+
+Follow `audio_delivery` after completion to distinguish callback entry
+and return, event delivery success or failure, and no completion target.
+Check `sync.failed_delivery` and `sync.open_callbacks` in the JSON report.
+A stopped capture can leave a callback open.
 
 ## Inspect a specific moment
 
@@ -230,7 +273,8 @@ python tools/trace_report.py $trace --perfetto window.json --tail --limit 5000
 Open the export in a local Perfetto viewer or Trace Processor. The
 [Chrome JSON format](https://perfetto.dev/docs/getting-started/other-formats)
 export uses one track per slot and one instant per selected event.
-Paired D3D calls and waits also produce duration slices. A start can fall
-outside the selected window. Cross-thread audio completion time stays
-in the arguments. The export includes raw tick and sequence strings and
+Paired D3D calls, waits and NT calls produce duration slices. A start can
+fall outside the selected window. Cross-thread audio flows require a
+unique submission and completion in the window with matching stream,
+packet and byte count. The export includes raw tick and sequence strings and
 capture quality. For a comparison, the export covers the candidate window.

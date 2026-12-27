@@ -94,6 +94,10 @@ CXBX compares one selected producer at a time because draining multiple
 threads can change the order of unrelated events. The first changed argument
 provides a location for a debugger or a smaller conformance probe.
 
+[Tracing a wait back to its signal](wait-tracing.md) shows where this
+comparison can miss a guest failure and how to identify the operation
+responsible for a change in wait behavior.
+
 ## Further development
 
 ### State diffs at the first divergent draw

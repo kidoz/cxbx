@@ -20,6 +20,8 @@ Understand the reasoning behind the emulator's structure and subsystem boundarie
   needed before replacing them.
 - [Title-debugging design](title-debugging.md): evidence collection, replay
   rationale, and future tooling.
+- [Tracing a wait back to its signal](wait-tracing.md) examines a controlled
+  failure and shows how to locate the first changed operation.
 
 For exact contracts, use [reference](../reference/README.md); to perform a task,
 use the [how-to guides](../how-to/README.md).
