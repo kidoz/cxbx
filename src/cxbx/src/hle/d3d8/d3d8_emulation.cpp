@@ -7818,7 +7818,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
         hRet = g_resources.PublishTexture(hRet, native, ppTexture);
         if(FAILED(hRet))
         {
-            printf("*Warning* CreateTexture FAILED\n");
+            printf("*Warning* CreateTexture FAILED %ux%u levels=%u guest=%#x host=%#x hr=%#lx\n",
+                   Width, Height, Levels, Format, PCFormat, static_cast<unsigned long>(hRet));
             EmuSwapFS();
             return hRet;
         }
