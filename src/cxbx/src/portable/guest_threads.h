@@ -4,6 +4,7 @@
 #include "core/guest_thread_environment.h"
 #include "guest_cpu.h"
 #include "guest_dispatcher.h"
+#include "guest_interrupt.h"
 #include "guest_handle_table.h"
 #include "guest_image.h"
 
@@ -116,16 +117,11 @@ class GuestThreads : public GuestCpu
     std::vector<std::uint8_t> synchronizedIrql;
     bool callback{};
     std::uint8_t previousIrql{};
-    struct Timer
-    {
-        kernel::Deadline due;
-        Word period;
-        Word dpc;
-    };
-    std::map<Word, Timer> timers;
+    bool executingDpc{};
+    kernel::TimerQueue<Word, Word> timers;
     kernel::Deadline ExpireTimers(kernel::Deadline now);
-    std::deque<Word> dpcs;
-    std::map<Word, Word> interrupts;
+    kernel::DpcQueue<Word> dpcs;
+    std::array<kernel::InterruptSlot<Word>, kernel::InterruptSlots> interrupts{};
     Word pending{};
     bool DispatchCallback();
     Word InterruptCall(Word ordinal, const Word* args);

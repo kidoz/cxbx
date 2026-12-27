@@ -227,7 +227,7 @@ void GuestThreads::Schedule(kernel::Deadline limit, GuestMemory& memory, GuestIo
             UpdateClock(now);
             return;
         }
-        auto next = interrupts.empty() && !outstanding ? earliest : std::min(earliest, now + std::chrono::milliseconds(1));
+        auto next = std::ranges::none_of(interrupts, &kernel::InterruptSlot<Word>::object) && !outstanding ? earliest : std::min(earliest, now + std::chrono::milliseconds(1));
         for(std::size_t n = 1; n <= tasks.size(); ++n)
         {
             const auto index = (active + n) % tasks.size();
@@ -439,35 +439,26 @@ Word GuestThreads::Critical(Word ordinal, Word address)
 
 kernel::Deadline GuestThreads::ExpireTimers(kernel::Deadline now)
 {
-    auto next = kernel::Deadline::max();
-    for(auto it = timers.begin(); it != timers.end();)
+    for(;;)
     {
-        const auto address = it->first;
-        auto& timer = it->second;
-        if(timer.due <= now)
+        const auto timer = timers.Take(now);
+        if(!timer.timer)
         {
-            auto& object = *dispatcher.at(address);
-            object.count = 1;
-            Write(address + 4, 1u);
-            Notify();
-            if(timer.dpc)
-            {
-                const auto ticks = kernel::SystemTicks();
-                const Word args[]{ timer.dpc, static_cast<Word>(ticks), static_cast<Word>(ticks >> 32) };
-                InterruptCall(119, args);
-            }
-            if(!timer.period)
-            {
-                Write(address + 3, std::uint8_t{ 0 });
-                it = timers.erase(it);
-                continue;
-            }
-            timer.due = now + std::chrono::milliseconds(timer.period);
+            return timers.Next();
         }
-        next = std::min(next, timer.due);
-        ++it;
+        const Word address = timer.timer;
+        auto& object = *dispatcher.at(address);
+        object.count = 1;
+        Write(address + 4, 1u);
+        Write(address + 3, static_cast<std::uint8_t>(timer.period != 0));
+        Notify();
+        if(timer.callback)
+        {
+            const auto ticks = kernel::SystemTicks();
+            const Word args[]{ timer.callback, static_cast<Word>(ticks), static_cast<Word>(ticks >> 32) };
+            InterruptCall(119, args);
+        }
     }
-    return next;
 }
 
 Word GuestThreads::FloatingPoint(Word address, bool save)
@@ -559,18 +550,19 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             return count;
         }
         case 129:
+        case 130:
         case 160:
         case 161:
         {
             const auto address = Current().pcr + 0x24;
             const auto previous = Read<std::uint8_t>(address);
-            const auto requested = static_cast<std::uint8_t>(ordinal == 129 ? 2 : Reg(UC_X86_REG_ECX));
+            const auto requested = static_cast<std::uint8_t>(ordinal == 129 || ordinal == 130 ? kernel::DispatchLevel : Reg(UC_X86_REG_ECX));
             Write(address, requested);
             return previous;
         }
         case 113:
         {
-            timers.erase(args[0]);
+            timers.Cancel(args[0]);
             auto timer = std::make_shared<Object>(Object{ Object::Timer, 0, 1, !args[1] });
             timer->header = args[0];
             dispatcher[args[0]] = timer;
@@ -579,7 +571,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
         }
         case 97:
             Write(args[0] + 3, std::uint8_t{ 0 });
-            return static_cast<Word>(timers.erase(args[0]));
+            return static_cast<Word>(timers.Cancel(args[0]));
         case 149:
         case 150:
         {
@@ -590,9 +582,12 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             }
             const auto due = std::bit_cast<std::int64_t>(args[1] | (std::uint64_t(args[2]) << 32));
             const Word period = ordinal == 150 ? args[3] : 0;
+            if(static_cast<std::int32_t>(period) < 0)
+            {
+                return 0;
+            }
             const Word dpc = args[ordinal == 150 ? 4 : 3];
-            const bool previous = timers.contains(args[0]);
-            timers[args[0]] = { kernel::WaitDeadline(due), period, dpc };
+            const bool previous = timers.Arm(args[0], dpc, kernel::WaitDeadline(due), period);
             it->second->count = 0;
             Write(args[0] + 4, 0u);
             Write(args[0] + 3, std::uint8_t{ 1 });
@@ -627,6 +622,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             Current().alertable = (args[0] & 0xff) == 1 && (args[1] & 0xff);
             Current().wake = kernel::WaitDeadline(Read<std::int64_t>(args[2]));
             return 0;
+        case 121: return executingDpc;
         case 103: return Read<std::uint8_t>(Current().pcr + 0x24);
         case 104: return Read<Word>(Current().pcr + 0x28);
         case 125:
@@ -655,7 +651,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
             {
                 Write(args[0] + 16, args[2]);
             }
-            timers.erase(args[0]);
+            timers.Cancel(args[0]);
             dispatcher[args[0]] = std::move(object);
             return 0;
         }

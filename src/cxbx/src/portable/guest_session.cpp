@@ -75,12 +75,14 @@ unsigned ArgumentBytes(Word ordinal)
         case 112: return 12; // KeInitializeSemaphore
         case 113: return 8;  // KeInitializeTimerEx
         case 119: return 12; // KeInsertQueueDpc
+        case 121: return 0;  // KeIsExecutingDpc
         case 124: return 4;  // KeQueryBasePriorityThread
         case 125: return 0;  // KeQueryInterruptTime
         case 126: return 0;  // KeQueryPerformanceCounter
         case 127: return 0;  // KeQueryPerformanceFrequency
         case 128: return 4;  // KeQuerySystemTime
         case 129: return 0;  // KeRaiseIrqlToDpcLevel
+        case 130: return 0;  // KeRaiseIrqlToSynchLevel
         case 132: return 16; // KeReleaseSemaphore
         case 137: return 4;  // KeRemoveQueueDpc
         case 138: return 4;  // KeResetEvent
@@ -584,15 +586,15 @@ struct Session : GuestCpu
             case 365: smbus.EnableSecureTrayEject(); return 0;
             case 366: return smbus.Write(hw::ConsoleSmbus::Smc, 0x1b, false, static_cast<std::uint8_t>(args[0])) ? 0 : 0xc0000185;
             case 44:
-                if(args[0] > 0x1a)
+                if(!kernel::InterruptVector(args[0]))
                 {
                     return 0;
                 }
                 if(args[1])
                 {
-                    Write(args[1], static_cast<std::uint8_t>(0x1a - args[0]));
+                    Write(args[1], kernel::InterruptIrql(args[0]));
                 }
-                return 0x30 + args[0];
+                return kernel::InterruptVector(args[0]);
             case 46:
             {
                 if(!args[3])

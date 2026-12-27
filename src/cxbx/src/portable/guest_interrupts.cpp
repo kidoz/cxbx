@@ -12,19 +12,19 @@ Word GuestThreads::InterruptCall(Word ordinal, const Word* args)
     switch(ordinal)
     {
         case 107: // KDPC
+            dpcs.Remove(object);
             Write(object, std::array{ 0x13u, 0u, 0u, args[1], args[2], 0u, 0u });
             return 0;
         case 119:
-            if(!Read<Word>(object + 12) || Read<std::uint8_t>(object + 2))
+            if(!Read<Word>(object + 12) || Read<std::uint8_t>(object + 2) || !dpcs.Insert(object))
             {
                 return 0;
             }
             Write(object + 2, std::uint8_t{ 1 });
             Write(object + 20, std::array{ args[1], args[2] });
-            dpcs.push_back(object);
             return 1;
         case 137:
-            if(std::erase(dpcs, object))
+            if(dpcs.Remove(object))
             {
                 Write(object + 2, std::uint8_t{ 0 });
                 return 1;
@@ -32,10 +32,14 @@ Word GuestThreads::InterruptCall(Word ordinal, const Word* args)
             return 0;
         case 109: // KINTERRUPT
         {
+            for(auto& slot : interrupts)
+            {
+                slot.Disconnect(object);
+            }
             std::array<Word, 28> data{};
             data[0] = args[1];
             data[1] = args[2];
-            data[2] = args[3] - 0x30;
+            data[2] = kernel::BusLevel(args[3]);
             data[3] = args[4] & 0xff;
             data[4] = ((args[6] & 0xff) << 8) | ((args[5] & 0xff) << 16);
             Write(object, data);
@@ -51,20 +55,15 @@ Word GuestThreads::InterruptCall(Word ordinal, const Word* args)
             }
             if(ordinal == 98)
             {
-                if(!Read<Word>(object) || !interrupts.emplace(level, object).second)
+                if(!Read<Word>(object) || !interrupts[level].Connect(object))
                 {
                     return 0;
                 }
                 pending &= ~(1u << level);
             }
-            else
+            else if(!interrupts[level].Disconnect(object))
             {
-                const auto it = interrupts.find(level);
-                if(it == interrupts.end() || it->second != object)
-                {
-                    return 0;
-                }
-                interrupts.erase(it);
+                return 0;
             }
             Write(object + 16, static_cast<std::uint8_t>(ordinal == 98));
             return 1;
@@ -79,10 +78,15 @@ bool GuestThreads::DispatchCallback()
 {
     previousIrql = Read<std::uint8_t>(Current().pcr + 0x24);
     const Word stack = Reg(UC_X86_REG_ESP);
-    for(const auto& [level, object] : interrupts)
+    for(Word level = 0; level < interrupts.size(); ++level)
     {
+        const auto object = interrupts[level].object;
+        if(!object || !(pending & (1u << level)))
+        {
+            continue;
+        }
         const auto irql = Read<std::uint8_t>(object + 12);
-        if((pending & (1u << level)) && irql > previousIrql)
+        if(irql > previousIrql)
         {
             pending &= ~(1u << level);
             Write(object + 20, Read<Word>(object + 20) + 1);
@@ -94,10 +98,9 @@ bool GuestThreads::DispatchCallback()
             return true;
         }
     }
-    if(!dpcs.empty() && previousIrql < 2)
+    if(const Word object = dpcs.Take(previousIrql, executingDpc))
     {
-        const Word object = dpcs.front();
-        dpcs.pop_front();
+        executingDpc = true;
         Write(object + 2, std::uint8_t{ 0 });
         Write(Current().pcr + 0x24, std::uint8_t{ 2 });
         Write(stack - 20, std::array{ CallbackReturn, object, Read<Word>(object + 16), Read<Word>(object + 20), Read<Word>(object + 24) });
@@ -116,6 +119,7 @@ void GuestThreads::ReturnFromCallback()
         throw std::runtime_error("Unexpected interrupt return");
     }
     callback = false;
+    executingDpc = false;
     Write(Current().pcr + 0x24, previousIrql);
     Check(uc_context_restore(cpu, Current().context.get()));
 }
