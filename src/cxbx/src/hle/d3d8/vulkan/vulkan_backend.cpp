@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -43,6 +44,20 @@ constexpr const char* kRequiredInstanceExtensions[] = {
     VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
 };
 
+// External scanout has no dependencies on the previous upload. Each
+// slot owns everything the copy submission can still read or signal.
+struct UploadFrame
+{
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+    void* stagingMapped = nullptr;
+    VkDeviceSize stagingSize = 0;
+    VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
+    VkFence uploadComplete = VK_NULL_HANDLE;
+    bool uploadPending = false;
+};
+
 // The presenter keeps the whole Vulkan object graph alive between frames.
 // Calls are externally synchronized by the caller: Initialize happens before
 // any present-path thread runs, and present-path frames arrive serialized.
@@ -64,14 +79,8 @@ struct PresenterState
     VkExtent2D extent = {};
     std::vector<VkImage> swapchainImages;
     VkCommandPool commandPool = VK_NULL_HANDLE;
-    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-    VkBuffer stagingBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-    void* stagingMapped = nullptr;
-    VkDeviceSize stagingSize = 0;
-    VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
-    VkFence uploadComplete = VK_NULL_HANDLE;
-    bool uploadPending = false;
+    std::array<UploadFrame, 2> uploads{};
+    std::size_t nextUpload = 0;
     std::vector<VkSemaphore> readyToPresent;
 };
 
@@ -263,6 +272,26 @@ unsigned int FindMemoryType(unsigned int typeBits,
     return UINT32_MAX;
 }
 
+void ReleaseStaging(UploadFrame& frame)
+{
+    if(frame.stagingMapped != nullptr)
+    {
+        vkUnmapMemory(g_Presenter.device, frame.stagingMemory);
+        frame.stagingMapped = nullptr;
+    }
+    if(frame.stagingBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(g_Presenter.device, frame.stagingBuffer, nullptr);
+        frame.stagingBuffer = VK_NULL_HANDLE;
+    }
+    if(frame.stagingMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(g_Presenter.device, frame.stagingMemory, nullptr);
+        frame.stagingMemory = VK_NULL_HANDLE;
+    }
+    frame.stagingSize = 0;
+}
+
 // Releases the per-frame object graph (swapchain, command objects, staging,
 // semaphores). Called between swapchain recreations and at shutdown.
 void DestroyFrameObjects()
@@ -274,12 +303,18 @@ void DestroyFrameObjects()
         return;
     }
     vkDeviceWaitIdle(g_Presenter.device);
-    g_Presenter.uploadPending = false;
-    if(g_Presenter.acquireSemaphore != VK_NULL_HANDLE)
+    for(auto& frame : g_Presenter.uploads)
     {
-        vkDestroySemaphore(g_Presenter.device, g_Presenter.acquireSemaphore,
-                           nullptr);
-        g_Presenter.acquireSemaphore = VK_NULL_HANDLE;
+        if(frame.acquireSemaphore)
+        {
+            vkDestroySemaphore(g_Presenter.device, frame.acquireSemaphore, nullptr);
+        }
+        if(frame.uploadComplete)
+        {
+            vkDestroyFence(g_Presenter.device, frame.uploadComplete, nullptr);
+        }
+        ReleaseStaging(frame);
+        frame = {};
     }
     for(const auto ready : g_Presenter.readyToPresent)
     {
@@ -287,33 +322,11 @@ void DestroyFrameObjects()
             vkDestroySemaphore(g_Presenter.device, ready, nullptr);
     }
     g_Presenter.readyToPresent.clear();
-    if(g_Presenter.uploadComplete)
-    {
-        vkDestroyFence(g_Presenter.device, g_Presenter.uploadComplete, nullptr);
-        g_Presenter.uploadComplete = VK_NULL_HANDLE;
-    }
-    if(g_Presenter.stagingMapped != nullptr)
-    {
-        vkUnmapMemory(g_Presenter.device, g_Presenter.stagingMemory);
-        g_Presenter.stagingMapped = nullptr;
-    }
-    if(g_Presenter.stagingBuffer != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_Presenter.device, g_Presenter.stagingBuffer, nullptr);
-        g_Presenter.stagingBuffer = VK_NULL_HANDLE;
-    }
-    if(g_Presenter.stagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_Presenter.device, g_Presenter.stagingMemory, nullptr);
-        g_Presenter.stagingMemory = VK_NULL_HANDLE;
-    }
-    g_Presenter.stagingSize = 0;
     if(g_Presenter.commandPool != VK_NULL_HANDLE)
     {
         vkDestroyCommandPool(g_Presenter.device, g_Presenter.commandPool,
                              nullptr);
         g_Presenter.commandPool = VK_NULL_HANDLE;
-        g_Presenter.commandBuffer = VK_NULL_HANDLE;
     }
     if(g_Presenter.swapchain != VK_NULL_HANDLE)
     {
@@ -322,7 +335,6 @@ void DestroyFrameObjects()
         g_Presenter.swapchain = VK_NULL_HANDLE;
     }
     g_Presenter.swapchainImages.clear();
-    g_Presenter.stagingMapped = nullptr;
 }
 
 bool CreateFrameObjects()
@@ -435,23 +447,19 @@ bool CreateFrameObjects()
     commandInfo.commandPool = g_Presenter.commandPool;
     commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     commandInfo.commandBufferCount = 1;
-    if(vkAllocateCommandBuffers(g_Presenter.device, &commandInfo,
-                                &g_Presenter.commandBuffer) != VK_SUCCESS)
-    {
-        printf("VULKAN| command buffer allocation failed\n");
-        return false;
-    }
-
     VkSemaphoreCreateInfo semaphoreInfo = {};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     VkFenceCreateInfo fenceInfo{};
     fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if(vkCreateSemaphore(g_Presenter.device, &semaphoreInfo, nullptr,
-                         &g_Presenter.acquireSemaphore) != VK_SUCCESS ||
-       vkCreateFence(g_Presenter.device, &fenceInfo, nullptr, &g_Presenter.uploadComplete) != VK_SUCCESS)
+    for(auto& frame : g_Presenter.uploads)
     {
-        printf("VULKAN| upload synchronization creation failed\n");
-        return false;
+        if(vkAllocateCommandBuffers(g_Presenter.device, &commandInfo, &frame.commandBuffer) != VK_SUCCESS ||
+           vkCreateSemaphore(g_Presenter.device, &semaphoreInfo, nullptr, &frame.acquireSemaphore) != VK_SUCCESS ||
+           vkCreateFence(g_Presenter.device, &fenceInfo, nullptr, &frame.uploadComplete) != VK_SUCCESS)
+        {
+            printf("VULKAN| upload resource creation failed\n");
+            return false;
+        }
     }
 
     // The upload fence covers the staging buffer and command buffer. The
@@ -480,28 +488,13 @@ bool CreateFrameObjects()
 
 // Allocates (or grows) the host-visible upload buffer used to hand frame
 // pixels to the copy queue.
-bool EnsureStagingCapacity(VkDeviceSize needed)
+bool EnsureStagingCapacity(UploadFrame& frame, VkDeviceSize needed)
 {
-    if(g_Presenter.stagingSize >= needed)
+    if(frame.stagingSize >= needed)
     {
         return true;
     }
-    if(g_Presenter.stagingMapped != nullptr)
-    {
-        vkUnmapMemory(g_Presenter.device, g_Presenter.stagingMemory);
-        g_Presenter.stagingMapped = nullptr;
-    }
-    if(g_Presenter.stagingBuffer != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(g_Presenter.device, g_Presenter.stagingBuffer, nullptr);
-        g_Presenter.stagingBuffer = VK_NULL_HANDLE;
-    }
-    if(g_Presenter.stagingMemory != VK_NULL_HANDLE)
-    {
-        vkFreeMemory(g_Presenter.device, g_Presenter.stagingMemory, nullptr);
-        g_Presenter.stagingMemory = VK_NULL_HANDLE;
-    }
-    g_Presenter.stagingSize = 0;
+    ReleaseStaging(frame);
 
     VkBufferCreateInfo bufferInfo = {};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -509,14 +502,14 @@ bool EnsureStagingCapacity(VkDeviceSize needed)
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if(vkCreateBuffer(g_Presenter.device, &bufferInfo, nullptr,
-                      &g_Presenter.stagingBuffer) != VK_SUCCESS)
+                      &frame.stagingBuffer) != VK_SUCCESS)
     {
         printf("VULKAN| staging buffer creation failed\n");
         return false;
     }
 
     VkMemoryRequirements requirements = {};
-    vkGetBufferMemoryRequirements(g_Presenter.device, g_Presenter.stagingBuffer,
+    vkGetBufferMemoryRequirements(g_Presenter.device, frame.stagingBuffer,
                                   &requirements);
     const unsigned int memoryType = FindMemoryType(
         requirements.memoryTypeBits,
@@ -532,24 +525,24 @@ bool EnsureStagingCapacity(VkDeviceSize needed)
     allocateInfo.allocationSize = requirements.size;
     allocateInfo.memoryTypeIndex = memoryType;
     if(vkAllocateMemory(g_Presenter.device, &allocateInfo, nullptr,
-                        &g_Presenter.stagingMemory) != VK_SUCCESS)
+                        &frame.stagingMemory) != VK_SUCCESS)
     {
         printf("VULKAN| staging memory allocation failed\n");
         return false;
     }
-    if(vkBindBufferMemory(g_Presenter.device, g_Presenter.stagingBuffer,
-                          g_Presenter.stagingMemory, 0) != VK_SUCCESS)
+    if(vkBindBufferMemory(g_Presenter.device, frame.stagingBuffer,
+                          frame.stagingMemory, 0) != VK_SUCCESS)
     {
         printf("VULKAN| staging buffer bind failed\n");
         return false;
     }
-    if(vkMapMemory(g_Presenter.device, g_Presenter.stagingMemory, 0, needed, 0,
-                   &g_Presenter.stagingMapped) != VK_SUCCESS)
+    if(vkMapMemory(g_Presenter.device, frame.stagingMemory, 0, needed, 0,
+                   &frame.stagingMapped) != VK_SUCCESS)
     {
         printf("VULKAN| staging memory map failed\n");
         return false;
     }
-    g_Presenter.stagingSize = needed;
+    frame.stagingSize = needed;
     return true;
 }
 
@@ -855,21 +848,21 @@ void CopyScanout(const void* pixels, unsigned width, unsigned height, unsigned p
     }
 }
 
-static bool FinishUpload()
+static bool FinishUpload(UploadFrame& frame)
 {
-    if(!g_Presenter.uploadPending)
+    if(!frame.uploadPending)
     {
         return true;
     }
     const auto waitStart = profile.Start();
-    if(vkWaitForFences(g_Presenter.device, 1, &g_Presenter.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-       vkResetFences(g_Presenter.device, 1, &g_Presenter.uploadComplete) != VK_SUCCESS)
+    if(vkWaitForFences(g_Presenter.device, 1, &frame.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
+       vkResetFences(g_Presenter.device, 1, &frame.uploadComplete) != VK_SUCCESS)
     {
         return false;
     }
 
     profile.Stop(profile.costs.wait, waitStart);
-    g_Presenter.uploadPending = false;
+    frame.uploadPending = false;
     return true;
 }
 
@@ -883,9 +876,10 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         return false;
     }
 
-    // Both paths share the acquire semaphore. Retire its previous wait
-    // before acquiring again, including when switching presentation paths.
-    if(!FinishUpload() || !RendererFinishPresentation())
+    // Retire only the slot being reused. The render path borrows this
+    // slot's acquire semaphore and retires it with the renderer fence.
+    auto& frame = g_Presenter.uploads[g_Presenter.nextUpload];
+    if(!FinishUpload(frame) || !RendererFinishPresentation())
     {
         g_Presenter.valid = false;
         return false;
@@ -949,7 +943,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         }
         acquired = vkAcquireNextImageKHR(g_Presenter.device,
                                          g_Presenter.swapchain, UINT64_MAX,
-                                         g_Presenter.acquireSemaphore,
+                                         frame.acquireSemaphore,
                                          VK_NULL_HANDLE, &imageIndex);
         if(acquired == VK_ERROR_OUT_OF_DATE_KHR && !recreated)
         {
@@ -975,7 +969,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         if(!RendererCopyToSwapchain(g_Presenter.swapchainImages[imageIndex],
                                     g_Presenter.extent.width,
                                     g_Presenter.extent.height,
-                                    g_Presenter.acquireSemaphore, g_Presenter.readyToPresent[imageIndex], pacing))
+                                    frame.acquireSemaphore, g_Presenter.readyToPresent[imageIndex], pacing))
         {
             g_Presenter.valid = false;
             return false;
@@ -1025,13 +1019,13 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     const auto copyWidth = g_Presenter.extent.width;
     const auto copyHeight = g_Presenter.extent.height;
     const VkDeviceSize needed = static_cast<VkDeviceSize>(copyWidth) * copyHeight * 4;
-    if(needed > SIZE_MAX || !EnsureStagingCapacity(needed))
+    if(needed > SIZE_MAX || !EnsureStagingCapacity(frame, needed))
     {
         g_Presenter.valid = false;
         return false;
     }
     const auto copyStart = profile.Start();
-    CopyScanout(pixels, width, height, pitch, static_cast<std::uint32_t*>(g_Presenter.stagingMapped),
+    CopyScanout(pixels, width, height, pitch, static_cast<std::uint32_t*>(frame.stagingMapped),
                 copyWidth, copyHeight);
     FrameProfile::Duration copyTime{};
     profile.Stop(copyTime, copyStart);
@@ -1039,15 +1033,15 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     VkCommandBufferBeginInfo beginInfo = {};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_Presenter.commandBuffer, 0);
-    if(vkBeginCommandBuffer(g_Presenter.commandBuffer, &beginInfo) != VK_SUCCESS)
+    vkResetCommandBuffer(frame.commandBuffer, 0);
+    if(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo) != VK_SUCCESS)
     {
         printf("VULKAN| vkBeginCommandBuffer failed\n");
         g_Presenter.valid = false;
         return false;
     }
 
-    profile.BeginSubmission(g_Presenter.commandBuffer);
+    profile.BeginSubmission(frame.commandBuffer);
 
     // The acquired image's layout is discardable, so the source layout is
     // recorded as UNDEFINED (discard) whatever the presentation engine left.
@@ -1065,7 +1059,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     toTransfer.subresourceRange.layerCount = 1;
     // The layout transition must also wait for acquisition at the transfer
     // stage, even when discarding the previous image contents.
-    vkCmdPipelineBarrier(g_Presenter.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(frame.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toTransfer);
 
@@ -1079,7 +1073,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     region.imageSubresource.layerCount = 1;
     region.imageOffset = { 0, 0, 0 };
     region.imageExtent = { copyWidth, copyHeight, 1 };
-    vkCmdCopyBufferToImage(g_Presenter.commandBuffer, g_Presenter.stagingBuffer,
+    vkCmdCopyBufferToImage(frame.commandBuffer, frame.stagingBuffer,
                            g_Presenter.swapchainImages[imageIndex],
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
@@ -1088,11 +1082,11 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     toPresent.dstAccessMask = 0;
     toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier(g_Presenter.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(frame.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toPresent);
-    profile.EndSubmission(g_Presenter.commandBuffer);
-    if(vkEndCommandBuffer(g_Presenter.commandBuffer) != VK_SUCCESS)
+    profile.EndSubmission(frame.commandBuffer);
+    if(vkEndCommandBuffer(frame.commandBuffer) != VK_SUCCESS)
     {
         printf("VULKAN| vkEndCommandBuffer failed\n");
         g_Presenter.valid = false;
@@ -1103,13 +1097,13 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     VkSubmitInfo submitInfo = {};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.waitSemaphoreCount = 1;
-    submitInfo.pWaitSemaphores = &g_Presenter.acquireSemaphore;
+    submitInfo.pWaitSemaphores = &frame.acquireSemaphore;
     submitInfo.pWaitDstStageMask = &waitStage;
     submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &g_Presenter.commandBuffer;
+    submitInfo.pCommandBuffers = &frame.commandBuffer;
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = &g_Presenter.readyToPresent[imageIndex];
-    if(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, g_Presenter.uploadComplete) !=
+    if(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, frame.uploadComplete) !=
        VK_SUCCESS)
     {
         printf("VULKAN| vkQueueSubmit failed\n");
@@ -1147,8 +1141,9 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     }
 
     profile.Stop(profile.costs.present, presentStart);
-    g_Presenter.uploadPending = true;
-    if(profile.enabled && !FinishUpload())
+    frame.uploadPending = true;
+    g_Presenter.nextUpload = (g_Presenter.nextUpload + 1) % g_Presenter.uploads.size();
+    if(profile.enabled && !FinishUpload(frame))
     {
         g_Presenter.valid = false;
         return false;

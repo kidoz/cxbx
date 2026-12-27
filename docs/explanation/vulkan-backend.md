@@ -288,9 +288,13 @@ coordinates. It compares all logical color rows with the scanout before
 omitting the duplicate draw. A pixel difference, a different pass or
 active GPU capture keeps the normal draw path.
 
-For raw scanout, a fence marks completion of the upload command buffer.
-The next presentation waits for that fence before reusing staging memory. Each
-swapchain image has its own presentation semaphore, reused only after
+Raw scanout rotates through two upload slots. Each owns a mapped staging
+buffer, command buffer, acquire semaphore and completion fence. A third
+upload waits for the first slot before overwriting it. Profiling waits
+after each upload to collect timestamps. The render path still retires
+its previous batch before reusing its shared target and draw resources.
+Both paths use a separate presentation semaphore per swapchain image,
+reused only after
 reacquiring the image. Swapchain teardown still waits for the device.
 See [Vulkan semaphore reuse](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html).
 

@@ -1585,7 +1585,15 @@ bool Run(const char* scenario, HWND window)
                 return false;
             }
         }
-        // Leave the last submitted batch for shutdown to retire.
+        // Wrap the upload ring twice without a readback, then shut down
+        // with both slots submitted.
+        for(unsigned i = 0; i < 6; ++i)
+        {
+            if(!vk::PresentExternalFrame(raw, 2, 2, 8))
+            {
+                return false;
+            }
+        }
         return true;
     }
     if(std::strcmp(scenario, "present") == 0)
