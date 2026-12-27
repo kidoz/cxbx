@@ -287,19 +287,37 @@ cxbx_vsh_host_dep = declare_dependency(
   include_directories : [cxbx_public_inc, cxbx_vsh_private_inc],
 )
 
+cxbx_nv2a_software = static_library(
+  'cxbx_nv2a_software',
+  'src/hw/nv2a/nv2a_software.cpp',
+  include_directories : cxbx_public_inc,
+)
+cxbx_nv2a_software_dep = declare_dependency(
+  link_with : cxbx_nv2a_software,
+  dependencies : [cxbx_nv2a_pgraph_state_dep, cxbx_vsh_host_dep.partial_dependency(links : true)],
+  include_directories : cxbx_public_inc,
+)
+
 if portable_host_only
   unicorn_dep = dependency('unicorn', method : 'pkg-config', version : '>=2.1.4',
     required : get_option('portable_guest'))
   have_portable_guest = unicorn_dep.found()
   if have_portable_guest
     guest_deps = [cxbx_portable_guest_dep, cxbx_console_settings_dep, cxbx_pci_dep, cxbx_nv2a_device_dep,
-      cxbx_xid_reports_dep, cxbx_nv2a_pfifo_dep, cxbx_nv2a_pgraph_state_dep, thread_dep]
+      cxbx_xid_reports_dep, cxbx_nv2a_pfifo_dep, cxbx_nv2a_software_dep, thread_dep]
     guest_args = []
     if have_sdl_input
       guest_deps += sdl_input_dep
       guest_args += '-DCXBX_SDL_WINDOW'
     endif
+    d3d_signatures = custom_target('portable_d3d_signatures',
+      input : files('src/hle/dispatch/D3D8.1.0.4627.inl', 'src/hle/dispatch/D3D8.1.0.5849.inl',
+        'src/hle/dispatch/D3D8D.1.0.5849.inl', 'src/hle/dispatch/D3D8I.1.0.5849.inl'),
+      output : 'portable_d3d.inc',
+      depend_files : files('../../tools/oovpa/scan_oovpa.py'),
+      command : [import('python').find_installation(), files('../../tools/oovpa/portable_d3d.py'), '@OUTPUT@', '@INPUT@'])
     portable_runner = executable('cxbx-portable',
+      'src/portable/guest_d3d.cpp', d3d_signatures,
       'src/hle/runtime/usb_ohci.cpp', 'src/portable/guest_memory.cpp', 'src/portable/guest_gpu.cpp', 'src/portable/guest_audio.cpp',
       'src/portable/guest_threads.cpp', 'src/portable/guest_objects.cpp', 'src/portable/guest_exceptions.cpp', 'src/portable/guest_interrupts.cpp',
       'src/portable/guest_session.cpp', 'src/portable/guest_io.cpp', 'src/portable/guest_window.cpp', 'src/portable/main.cpp',

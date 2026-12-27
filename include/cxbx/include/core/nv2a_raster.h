@@ -506,10 +506,8 @@ inline constexpr std::uint32_t BlendSourceAlpha(
 
 namespace detail
 {
-// The blend factor for one channel (all normalized 0..1). SRC/DST_COLOR use the
-// channel's own value; SRC/DST_ALPHA use the alpha; the CONSTANT_* factors are
-// approximated as ONE (blend color is rarely used by titles).
-inline constexpr float BlendFactor(std::uint32_t factor, float src, float dst, float sourceAlpha, float destinationAlpha) noexcept
+// All channels and the blend constant are normalized to [0,1].
+inline constexpr float BlendFactor(std::uint32_t factor, float src, float dst, float sourceAlpha, float destinationAlpha, float constant, float constantAlpha) noexcept
 {
     switch(factor)
     {
@@ -523,6 +521,10 @@ inline constexpr float BlendFactor(std::uint32_t factor, float src, float dst, f
         case 0x0305: return 1.0f - destinationAlpha; // ONE_MINUS_DST_ALPHA
         case 0x0306: return dst;                     // DST_COLOR
         case 0x0307: return 1.0f - dst;              // ONE_MINUS_DST_COLOR
+        case 0x8001: return constant;
+        case 0x8002: return 1.0f - constant;
+        case 0x8003: return constantAlpha;
+        case 0x8004: return 1.0f - constantAlpha;
         case 0x0308:
         {
             return sourceAlpha < 1.0f - destinationAlpha ? sourceAlpha : 1.0f - destinationAlpha;
@@ -557,7 +559,7 @@ inline constexpr std::uint32_t BlendChannel(std::uint32_t equation, float src, f
 
 inline constexpr std::uint32_t BlendPixel(
     std::uint32_t source, std::uint32_t destination, std::uint32_t sourceFactor,
-    std::uint32_t destinationFactor, std::uint32_t equation) noexcept
+    std::uint32_t destinationFactor, std::uint32_t equation, std::uint32_t blendColor = 0) noexcept
 {
     if(sourceFactor == 0x0302 && destinationFactor == 0x0303 && equation == 0x8006)
     {
@@ -571,8 +573,10 @@ inline constexpr std::uint32_t BlendPixel(
     {
         const float src = ((source >> shift) & 0xFFu) / 255.0f;
         const float dst = ((destination >> shift) & 0xFFu) / 255.0f;
-        const float sf = detail::BlendFactor(sourceFactor, src, dst, sourceAlpha, destinationAlpha);
-        const float df = detail::BlendFactor(destinationFactor, src, dst, sourceAlpha, destinationAlpha);
+        const float constant = ((blendColor >> shift) & 0xffu) / 255.0f;
+        const float constantAlpha = (blendColor >> 24) / 255.0f;
+        const float sf = detail::BlendFactor(sourceFactor, src, dst, sourceAlpha, destinationAlpha, constant, constantAlpha);
+        const float df = detail::BlendFactor(destinationFactor, src, dst, sourceAlpha, destinationAlpha, constant, constantAlpha);
         output |= detail::BlendChannel(equation, src * sf, dst * df) << shift;
     }
     return output;

@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <map>
+#include <span>
 #include <vector>
 #include <memory>
 
@@ -25,6 +26,16 @@ class GuestMemory : public GuestCpu
 
     Word Call(Word ordinal, const Word* args);
     Word Tick();
+    bool HasPushbuffer() const { return gpu->submitted; }
+    std::optional<Word> TakeScanout();
+    void SubmitKelvin(Word method, Word value) { gpu->SubmitKelvin(method, value); }
+    void Display(Word address) { gpu->scanout = address; }
+    struct Allocation
+    {
+        Word base{};
+        std::span<std::uint8_t> bytes;
+    };
+    Allocation PhysicalBlock(Word address) const;
     void InitializeSections(GuestImage& image);
     Word ChangeSection(GuestImage& image, Word header, bool load);
     struct Reboot

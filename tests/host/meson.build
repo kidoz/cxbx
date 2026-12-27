@@ -14,6 +14,8 @@ portable_tests = {
     include_directories : cxbx_public_inc),
   'host-nv2a-raster' : executable('host_nv2a_raster_test', 'nv2a_raster.cpp',
     include_directories : cxbx_public_inc),
+  'host-nv2a-software' : executable('host_nv2a_software_test', 'nv2a_software.cpp',
+    dependencies : cxbx_nv2a_software_dep),
   'host-nv2a-capture' : executable('host_nv2a_capture_test', 'nv2a_capture.cpp',
     dependencies : [cxbx_nv2a_capture_dep, cxbx_launch_files_dep]),
   'host-psh-translate' : executable('host_psh_translate_test', 'psh_translate.cpp',

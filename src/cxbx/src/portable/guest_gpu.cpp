@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "guest_gpu.h"
+#include "guest_memory.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include "hw/nv2a_boot.h"
 #include "hw/nv2a_pfifo.h"
 
@@ -22,12 +26,15 @@ Word Mask(unsigned bytes)
 }
 } // namespace
 
-GuestGpu::GuestGpu(uc_engine* engine) : GuestCpu{ engine }, registers(nv2a::DeviceState::RaminBase / 4)
+GuestGpu::GuestGpu(uc_engine* engine, GuestMemory& ram) : GuestCpu{ engine }, memory(ram), renderer([this](Word instance, Word offset)
+                                                                                                    { return Map(instance, offset); }),
+                                                          registers(nv2a::DeviceState::RaminBase / 4)
 {
     using Device = nv2a::DeviceState;
     const auto boot = nv2a::DecodeBootRegisters(0, 0, 0, 0, 0);
     Reg32(0) = 0x02a000a1;
     Reg32(0x200) = 0x1100;
+    Reg32(PushEnable) = Reg32(DmaPush) = 1;
     Reg32(0x100200) = boot.pfbCfg0;
     Reg32(0x100204) = boot.pfbCfg1;
     Reg32(0x101000) = boot.straps;
@@ -60,7 +67,17 @@ GuestGpu::GuestGpu(uc_engine* engine) : GuestCpu{ engine }, registers(nv2a::Devi
     {
         auto& gpu = *static_cast<GuestGpu*>(context);
         const auto address = static_cast<Word>(offset);
-        const auto value = (address & ~3u) == Interrupt ? gpu.Pending() : gpu.Reg32(address);
+        Word value = gpu.Reg32(address);
+        switch(address & ~3u)
+        {
+            case Interrupt: value = gpu.Pending(); break;
+            case 0x2400:
+            case 0x3214: value |= 0x10; break;
+            case 0x400700: value = 0; break;
+            case 0x400720: value |= 1; break;
+            case 0x600808: value = gpu.Reg32(address)++; break;
+            case 0x100200: value |= 3; break;
+        }
         return (value >> ((address & 3) * 8)) & Mask(size);
     };
     const auto writeRegister = [](uc_engine*, std::uint64_t offset, unsigned size, std::uint64_t value, void* context)
@@ -109,6 +126,10 @@ bool GuestGpu::Tick(std::chrono::steady_clock::time_point now)
 
 void GuestGpu::Store(Word offset, Word value, Word mask)
 {
+    if(trace && (offset >= 0x2000 && offset < 0x4000) && traceCount++ < 1200)
+    {
+        std::fprintf(stderr, "gpu %x = %x\n", offset, value);
+    }
     auto& reg = Reg32(offset);
     value &= mask;
     switch(offset)
@@ -131,6 +152,10 @@ void GuestGpu::Store(Word offset, Word value, Word mask)
             return;
         default: reg = (reg & ~mask) | value; break;
     }
+    if(offset == Display + 0x800)
+    {
+        scanout = reg & (Ram - 1);
+    }
     if((offset == Put || offset == PushEnable || offset == DmaPush) && (Reg32(PushEnable) & 1) && (Reg32(DmaPush) & 0x1001) == 1)
     {
         Push();
@@ -143,13 +168,33 @@ void GuestGpu::Push()
     const auto dma = device.DecodeDmaObject((Reg32(Instance) & 0xffff) << 4);
     PfifoPusherState state{ Reg32(Get), Reg32(DmaState), Reg32(Count), Reg32(Return) };
     auto error = PfifoPusherError::None;
+    const auto ring = memory.PhysicalBlock(Reg32(Put));
+    if(!ring.bytes.empty())
+    {
+        submitted = true;
+        state.get = PfifoRingStart(state.get, ring.base, static_cast<Word>(ring.bytes.size()));
+    }
+    if(trace && traceCount++ < 1200 && state.get != Reg32(Put))
+    {
+        std::fprintf(stderr, "push %x %x ring %x dma %x limit %x\n", state.get, Reg32(Put), ring.base, dma ? dma->LegacyPusherAddress() : 0, dma ? dma->limit : 0);
+    }
     // A circular command list must yield even if the guest never writes GET.
     for(Word budget = 65536; state.get != Reg32(Put) && budget; --budget)
     {
         Word word{};
-        if(!dma || !IsPfifoDmaWordInRange(state.get, dma->limit) ||
-           std::uint64_t(dma->LegacyPusherAddress()) + state.get + 4 > Ram ||
-           uc_mem_read(cpu, Cached + dma->LegacyPusherAddress() + state.get, &word, 4) != UC_ERR_OK)
+        if(!ring.bytes.empty())
+        {
+            const Word relative = state.get - ring.base;
+            if(relative > ring.bytes.size() - 4)
+            {
+                error = PfifoPusherError::Protection;
+                break;
+            }
+            std::memcpy(&word, ring.bytes.data() + relative, 4);
+        }
+        else if(!dma || !IsPfifoDmaWordInRange(state.get, dma->limit) ||
+                std::uint64_t(dma->LegacyPusherAddress()) + state.get + 4 > Ram ||
+                uc_mem_read(cpu, Cached + dma->LegacyPusherAddress() + state.get, &word, 4) != UC_ERR_OK)
         {
             error = PfifoPusherError::Protection;
             break;
@@ -167,6 +212,10 @@ void GuestGpu::Push()
     }
     if(error != PfifoPusherError::None)
     {
+        if(trace && traceCount++ < 1200)
+        {
+            std::fprintf(stderr, "push error %u at %x\n", unsigned(error), state.get);
+        }
         state.methodState = ApplyPfifoPusherError(state.methodState, error);
         Reg32(DmaPush) |= 0x1000;
         Reg32(Fifo + Interrupt) |= 0x1000;
@@ -175,6 +224,33 @@ void GuestGpu::Push()
     Reg32(DmaState) = state.methodState;
     Reg32(Count) = state.dataCount;
     Reg32(Return) = state.subroutine;
+}
+
+std::span<std::uint8_t> GuestGpu::Map(Word instance, Word offset) const
+{
+    // Some guest drivers submit a CPU alias instead of a DMA-relative offset.
+    Word limit = Ram;
+    if(offset >= Cached && offset < Cached + Ram)
+    {
+        offset -= Cached;
+    }
+    else if(instance)
+    {
+        const auto dma = device.DecodeDmaObject(instance);
+        if(!dma || offset > dma->limit || std::uint64_t(dma->AdjustedAddress()) + offset >= Ram)
+        {
+            return {};
+        }
+        limit = std::min<std::uint64_t>(Ram, std::uint64_t(dma->limit) - offset + 1);
+        offset += dma->AdjustedAddress();
+    }
+    const auto block = memory.PhysicalBlock(offset);
+    if(block.bytes.empty())
+    {
+        return {};
+    }
+    const auto tail = block.bytes.subspan(offset - block.base);
+    return tail.first(std::min<std::size_t>(limit, tail.size()));
 }
 
 void GuestGpu::DmaWrite(Word instance, Word offset, const void* source, Word size)
@@ -193,6 +269,10 @@ void GuestGpu::DmaWrite(Word instance, Word offset, const void* source, Word siz
 
 void GuestGpu::Method(Word channel, Word method, Word data)
 {
+    if(trace && traceCount++ < 1200)
+    {
+        std::fprintf(stderr, "method %x %x %x %x\n", channel, classes[channel], method, data);
+    }
     if(!method || (method >= 0x180 && method < 0x200))
     {
         const auto object = device.LookupRamht(data, Reg32(Ramht), Reg32(Channel) & 31);
@@ -217,15 +297,37 @@ void GuestGpu::Method(Word channel, Word method, Word data)
     {
         if(data)
         {
+            // The guest interrupt handler checks NSOURCE and the trapped
+            // method before acknowledging a software notification.
+            Reg32(Graphics + 0x108) = 0x40;
+            Reg32(Graphics + 0x704) = ((Reg32(Channel) & 31) << 20) | (channel << 16) | method;
+            Reg32(Graphics + 0x708) = data;
             Reg32(Graphics + Interrupt) |= 0x100000;
         }
         return;
     }
     Reg32(Graphics + method) = data;
+    if(classes[channel] == 0x62)
+    {
+        blit.SetSurfacesMethod(method, data);
+    }
+    else if(classes[channel] == 0x9f && blit.SetBlitMethod(method, data))
+    {
+        const Word rowBytes = (data & 0xffff) * 4, height = data >> 16;
+        const auto src = nv2a::ResolveBlitSpan(blit.source, 0, rowBytes, height);
+        const auto dst = nv2a::ResolveBlitSpan(blit.destination, 0, rowBytes, height);
+        const auto input = Map(blit.source.dma, src.address);
+        const auto output = Map(blit.destination.dma, dst.address);
+        if(src.size && dst.size && src.size <= input.size() && dst.size <= output.size())
+        {
+            static_cast<void>(nv2a::CopyBlitRows(input, output, blit.source.pitch, blit.destination.pitch, rowBytes, height));
+        }
+    }
     if(classes[channel] != 0x97)
     {
         return;
     }
+    renderer.Method(method, data);
     const auto step = nv2a::ApplyPgraphSemaphoreMethod(semaphore, method, data);
     if(step.kind == nv2a::PgraphSemaphoreStepKind::Release)
     {

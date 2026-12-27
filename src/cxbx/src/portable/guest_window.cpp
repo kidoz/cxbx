@@ -3,6 +3,8 @@
 #include "core/framebuffer_bitmap.h"
 
 #include <stdexcept>
+#include <cstdio>
+#include <cstdlib>
 #ifdef CXBX_SDL_WINDOW
 #include <SDL3/SDL.h>
 #endif
@@ -27,6 +29,10 @@ GuestWindow::GuestWindow(bool show)
     }
     if(renderer)
     {
+        if(std::getenv("CXBX_PORTABLE_TRACE"))
+        {
+            std::fprintf(stderr, "Portable renderer %s\n", SDL_GetRendererName(renderer));
+        }
         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, Width, Height);
     }
     if(!texture)

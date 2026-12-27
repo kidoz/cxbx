@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "guest_memory.h"
 #include "core/nvnet.h"
+#include "core/section_reference.h"
 #include "../hle/runtime/usb_memory.h"
 #include "../hle/runtime/usb_ohci.h"
 #include "../hle/runtime/contiguous_alias.h"
@@ -106,7 +107,7 @@ GuestMemory::GuestMemory(uc_engine* engine, GuestAudio& output)
     : GuestCpu{ engine }, audioOutput(output), codec(Pcm, this)
 {
     Check(uc_mem_map(cpu, Cached, 0x100000, UC_PROT_READ | UC_PROT_WRITE));
-    gpu = std::make_unique<GuestGpu>(engine);
+    gpu = std::make_unique<GuestGpu>(engine, *this);
     const auto readApu = [](uc_engine*, std::uint64_t offset, unsigned size, void* context) -> std::uint64_t
     {
         auto& self = *static_cast<GuestMemory*>(context);
@@ -233,20 +234,20 @@ Word GuestMemory::ChangeSection(GuestImage& image, Word header, bool load)
         {
             continue;
         }
-        auto& count = section.references;
-        if(load ? count == UINT32_MAX : count == 0)
-        {
-            return InvalidParameter;
-        }
-        if(load ? count == 0 : count == 1)
+        const auto update = [&]
         {
             const std::vector<std::uint8_t> zeros(load ? 0 : section.size);
             const auto* data = load ? image.bytes.data() + (section.address - GuestImage::Base) : zeros.data();
             Check(uc_mem_write(cpu, section.address, data, section.size));
             Check(uc_ctl_remove_cache(cpu, section.address, section.address + section.size));
             CountPages(*this, section, load ? 1 : -1);
+            return true;
+        };
+        if(!kernel::ChangeSectionReference(section.references, load, update))
+        {
+            return InvalidParameter;
         }
-        Write(header + 24, load ? ++count : --count);
+        Write(header + 24, section.references);
         return 0;
     }
     return InvalidParameter;
@@ -300,6 +301,30 @@ void GuestMemory::Restore(const Reboot& state)
         blocks.at(region.base).persistent.assign(size / Page, true);
     }
     Write(LaunchDataPage, state.launchPage);
+}
+
+GuestMemory::Allocation GuestMemory::PhysicalBlock(Word address) const
+{
+    if(address < Ram)
+    {
+        const auto upper = blocks.upper_bound(Cached + address);
+        if(upper != blocks.begin())
+        {
+            const auto& [base, block] = *std::prev(upper);
+            if(block.physical && Cached + address - base < block.size)
+            {
+                return { base - Cached, { block.physical.get(), block.size } };
+            }
+        }
+    }
+    return {};
+}
+
+std::optional<Word> GuestMemory::TakeScanout()
+{
+    const auto value = gpu->scanout;
+    gpu->scanout.reset();
+    return value;
 }
 
 Word GuestMemory::Tick()

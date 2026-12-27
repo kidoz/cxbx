@@ -63,6 +63,19 @@ GuestImage LoadImage(const std::filesystem::path& file)
     image.title = certificate.dwTitleId;
     image.version = certificate.dwVersion;
 
+    if(header.dwLibraryVersions)
+    {
+        if(header.dwLibraryVersions > header.dwSizeofHeaders / sizeof(Xbe::LibraryVersion) ||
+           !Contains(Base, header.dwSizeofHeaders, header.dwLibraryVersionsAddr, header.dwLibraryVersions * sizeof(Xbe::LibraryVersion)))
+        {
+            throw std::runtime_error("Invalid XBE library table");
+        }
+        for(std::uint32_t i = 0; i < header.dwLibraryVersions; ++i)
+        {
+            image.libraries.push_back(Read<GuestImage::Library>(image, header.dwLibraryVersionsAddr + i * sizeof(Xbe::LibraryVersion)));
+        }
+    }
+
     const auto retailEntry = header.dwEntryAddr ^ XOR_EP_RETAIL;
     const bool retail = Contains(Base, header.dwSizeofImage, retailEntry, 1);
     image.entry = retail ? retailEntry : header.dwEntryAddr ^ XOR_EP_DEBUG;
@@ -101,6 +114,7 @@ GuestImage LoadImage(const std::filesystem::path& file)
                 throw std::runtime_error("Truncated XBE section");
             }
         }
+        image.sections.back().codeBytes = section.dwFlags.bExecutable ? raw : 0;
         if(section.dwFlags.bExecutable && Contains(address, raw, image.entry, 1))
         {
             executable = true;

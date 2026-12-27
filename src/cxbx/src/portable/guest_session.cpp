@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_session.h"
+#include "guest_d3d.h"
 #include "guest_files.h"
 #include "guest_io.h"
 #include "guest_image.h"
@@ -241,6 +242,7 @@ struct Session : GuestCpu
     GuestThreads& threads;
     GuestMemory& memory;
     GuestImage& image;
+    GuestD3d& d3d;
     pci::ConfigSpaceBus bus{};
     bool exited = false;
     Word savedDisplay{};
@@ -884,7 +886,7 @@ struct Session : GuestCpu
             quantum = interrupt = 0;
             const auto result = uc_emu_start(cpu, Reg(UC_X86_REG_EIP), 0, 0, 0);
             instructions += quantum + 1;
-            if(instructions > 50000000)
+            if(instructions > (memory.HasPushbuffer() ? 250000000u : 50000000u))
             {
                 std::fprintf(stderr, "Guest EIP 0x%08x\n", Reg(UC_X86_REG_EIP));
                 throw std::runtime_error("Guest instruction limit reached");
@@ -915,7 +917,10 @@ struct Session : GuestCpu
                 }
                 if(eip >= Gateway && eip < Gateway + 4096)
                 {
-                    KernelCall(eip);
+                    if(!d3d.Dispatch(eip))
+                    {
+                        KernelCall(eip);
+                    }
                 }
                 else if(quantum < 50000)
                 {
@@ -925,6 +930,16 @@ struct Session : GuestCpu
             if(!exited)
             {
                 threads.Schedule(limit, memory, io);
+                if(const auto address = memory.TakeScanout(); address && (launch.window || !launch.capture.empty()))
+                {
+                    constexpr Word size = GuestWindow::Width * GuestWindow::Height * 4;
+                    const auto block = memory.PhysicalBlock(*address);
+                    const auto offset = *address - block.base;
+                    if(offset < block.bytes.size() && size <= block.bytes.size() - offset)
+                    {
+                        window.Present(block.bytes.subspan(offset, size), launch.capture);
+                    }
+                }
             }
         }
     }
@@ -972,7 +987,8 @@ void Boot(const Launch& launch, GuestMemory::Reboot& state, bool save)
     GuestMemory memory(engine, output);
     memory.InitializeSections(image);
     GuestIo io(engine, files, threads);
-    Session session{ { engine }, io, window, launch, threads, memory, image };
+    GuestD3d d3d(engine, memory, image);
+    Session session{ { engine }, io, window, launch, threads, memory, image, d3d };
     memory.Restore(state);
     session.savedDisplay = state.display;
     session.Execute();

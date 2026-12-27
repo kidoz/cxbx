@@ -14,7 +14,14 @@ struct GuestImage
     struct Section
     {
         std::uint32_t header, address, size, head, tail, references;
+        std::uint32_t codeBytes{};
     };
+    struct Library
+    {
+        char name[8];
+        std::uint16_t major, minor, build;
+    };
+    std::vector<Library> libraries;
     std::vector<Section> sections;
     std::vector<std::uint8_t> bytes;
     std::uint32_t entry{};
