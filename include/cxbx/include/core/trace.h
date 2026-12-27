@@ -31,6 +31,9 @@ inline std::atomic<bool> g_FlightEnabled{ true };
     return g_FlightEnabled.load(std::memory_order_relaxed);
 }
 
+// Numeric OS identifiers keep legacy diagnostic lines correlated with flight records.
+[[nodiscard]] std::uint32_t HostThreadId() noexcept;
+[[nodiscard]] std::uint32_t HostProcessId() noexcept;
 void Initialize(std::FILE* output) noexcept;
 void Shutdown() noexcept;
 void Flush() noexcept;

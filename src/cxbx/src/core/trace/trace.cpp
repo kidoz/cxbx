@@ -100,7 +100,7 @@ void AttachFlightThread() noexcept
     {
         g_ThreadState.flight = &g_FlightThreads[index];
         g_ThreadState.threadIndex = static_cast<std::uint16_t>(index + 1);
-        g_ThreadState.flight->osThreadId.store(TraceOsThreadId(), std::memory_order_release);
+        g_ThreadState.flight->osThreadId.store(HostThreadId(), std::memory_order_release);
     }
     else
     {
@@ -822,7 +822,7 @@ void Emit(Channel channel, const char* verb, const char* format, std::va_list ar
     const char* separator = safeVerb[0] == '\0' ? "" : " ";
     const int lineLength = std::snprintf(
         line, sizeof(line), "%s| %s%stick=%" PRIu64 " tid=0x%08" PRIX32 " lseq=%" PRIu64 " %s\n",
-        info.prefix, safeVerb, separator, tick, TraceOsThreadId(), localSequence, payload);
+        info.prefix, safeVerb, separator, tick, HostThreadId(), localSequence, payload);
     if(lineLength <= 0)
     {
         return;

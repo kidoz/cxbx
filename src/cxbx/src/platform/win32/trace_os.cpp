@@ -1,5 +1,6 @@
 // Win32 services used by the platform-neutral trace core.
 #include "trace_os.h"
+#include "core/trace.h"
 
 #ifndef POINTER_64
 #define POINTER_64 __ptr64
@@ -31,7 +32,12 @@ DWORD WINAPI BackgroundThreadEntry(void*) noexcept
 
 } // namespace
 
-std::uint32_t TraceOsThreadId() noexcept
+std::uint32_t HostProcessId() noexcept
+{
+    return static_cast<std::uint32_t>(GetCurrentProcessId());
+}
+
+std::uint32_t HostThreadId() noexcept
 {
     return static_cast<std::uint32_t>(GetCurrentThreadId());
 }

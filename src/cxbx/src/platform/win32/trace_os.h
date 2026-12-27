@@ -10,7 +10,6 @@ namespace cxbx::trace
 
 using TraceOsThreadRoutine = void (*)(void* context) noexcept;
 
-[[nodiscard]] std::uint32_t TraceOsThreadId() noexcept;
 [[nodiscard]] std::uint64_t TraceOsNowTicks() noexcept;
 [[nodiscard]] std::uint64_t TraceOsTickFrequency() noexcept;
 [[nodiscard]] bool TraceOsEnvironmentExists(const char* name) noexcept;

@@ -434,6 +434,7 @@ cxbx_runtime_win32_dep = declare_dependency(
 
 cxbx_guest_tls_win32 = static_library(
   'cxbx_guest_tls_win32',
+  'src/core/profile_clock.cpp',
   'src/platform/win32/guest_tls/fs_emulation.cpp',
   'src/platform/win32/guest_tls/ldt_emulation.cpp',
   include_directories : [
