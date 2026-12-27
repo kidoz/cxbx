@@ -131,6 +131,33 @@ struct Session : GuestCpu
         return plan.status;
     }
 
+    template <class Destination, class Source>
+    Word ConvertBuffer(const Word* args)
+    {
+        const auto bytes = kernel::RtlBufferBytes(sizeof(Destination) == 2, args[4], args[1]);
+        if(args[2])
+        {
+            Write(args[2], bytes);
+        }
+        if(!args[0] || !args[3])
+        {
+            return 0;
+        }
+
+        // Guest byte counts are 32-bit. Bound host scratch space independently.
+        std::array<Source, 256> input{};
+        std::array<Destination, 256> output{};
+        const auto count = bytes / sizeof(Destination);
+        for(std::size_t i = 0; i < count; i += input.size())
+        {
+            const auto chunk = (std::min)(input.size(), count - i);
+            Check(uc_mem_read(cpu, args[3] + i * sizeof(Source), input.data(), chunk * sizeof(Source)));
+            kernel::ConvertRtlUnits(output.data(), input.data(), chunk);
+            Check(uc_mem_write(cpu, args[0] + i * sizeof(Destination), output.data(), chunk * sizeof(Destination)));
+        }
+        return 0;
+    }
+
     Word TimeFields(const Word* args, bool toTime)
     {
         if(toTime)
@@ -621,6 +648,16 @@ struct Session : GuestCpu
                 }
                 return 0;
             }
+            case 299: return ConvertBuffer<std::uint16_t, char>(args);
+            case 310: return ConvertBuffer<char, std::uint16_t>(args);
+            case 300:
+            case 311:
+                if(!args[0])
+                {
+                    return 0xc000000d;
+                }
+                Write(args[0], kernel::RtlRequiredBytes(ordinal == 300, args[2]));
+                return 0;
             case 301: return kernel::GuestDosError(args[0]);
             case 302:
                 threads.Raise(Read<Word>(args[0]), Reg(UC_X86_REG_EIP), args[0]);

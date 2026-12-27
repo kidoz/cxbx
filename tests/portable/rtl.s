@@ -28,6 +28,67 @@
     cmpl $0x11e1a300, ticks+4
     jne failed
 
+    # Raw buffers have no terminator. Leave odd trailing bytes untouched.
+    pushl $3
+    pushl $text
+    pushl $converted
+    call *wide_size
+    testl %eax, %eax
+    jne failed
+    cmpl $6, converted
+    jne failed
+    pushl $3
+    pushl $text
+    pushl $converted
+    pushl $5
+    pushl $raw
+    call *wide_n
+    testl %eax, %eax
+    jne failed
+    cmpl $4, converted
+    jne failed
+    cmpl $65, raw
+    jne failed
+    cmpl $0x55555555, raw+4
+    jne failed
+    pushl $7
+    pushl $non_ascii
+    pushl $converted
+    call *byte_size
+    testl %eax, %eax
+    jne failed
+    cmpl $3, converted
+    jne failed
+    pushl $7
+    pushl $non_ascii
+    pushl $0
+    pushl $4
+    pushl $raw+4
+    call *byte_n
+    testl %eax, %eax
+    jne failed
+    cmpl $0x553f00ff, raw+4
+    jne failed
+    pushl $0
+    pushl $0
+    pushl $0
+    call *byte_size
+    cmpl $0xc000000d, %eax
+    jne failed
+
+    # Reject an oversized ANSI source before reading its data or changing
+    # the output descriptor. The source is parameter two.
+    pushl $0
+    pushl $oversized
+    pushl $wide
+    call *to_wide
+    cmpl $0xc00000f0, %eax
+    jne failed
+    cmpl $0, wide
+    jne failed
+    cmpl $0, wide+4
+    jne failed
+
     # Counted input contains both a NUL and a byte above ASCII.
     pushl $1
     pushl $source
@@ -164,6 +225,8 @@ failed:
 fields: .short 5684, 1, 24, 2, 8, 0, 0, 0
 ticks: .quad 0
 decoded: .zero 16
+oversized: .short 65534, 65535
+.long text
 source: .short 3, 3
 .long text
 text: .byte 65, 0, 255, 17
@@ -171,6 +234,9 @@ units: .short 65, 66, 0
 .balign 4
 short_string: .short 0, 2
 .long small_buffer
+converted: .long 0
+raw: .long 0x55555555, 0x55555555
+non_ascii: .short 255, 0, 256, 65
 small_buffer: .long 0x55555555
 wide: .quad 0
 narrow: .quad 0
@@ -198,5 +264,9 @@ leave: .long 0x80000126
 dos_error: .long 0x8000012d
 try_enter: .long 0x80000132
 to_bytes: .long 0x80000134
+wide_n: .long 0x8000012b
+wide_size: .long 0x8000012c
+byte_n: .long 0x80000136
+byte_size: .long 0x80000137
 .long 0
 .org 0x2000

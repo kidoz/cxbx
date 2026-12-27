@@ -225,12 +225,16 @@ inline constexpr auto KernelImports = []
     add(290, Stdcall, 8);  // RtlInitUnicodeString
     add(291, Stdcall, 4);  // RtlInitializeCriticalSection
     add(294, Stdcall, 4);  // RtlLeaveCriticalSection
+    add(299, Stdcall, 20); // RtlMultiByteToUnicodeN
+    add(300, Stdcall, 12); // RtlMultiByteToUnicodeSize
     add(301, Stdcall, 4);  // RtlNtStatusToDosError
     add(302, Stdcall, 4);  // RtlRaiseException
     add(304, Stdcall, 8);  // RtlTimeFieldsToTime
     add(305, Stdcall, 8);  // RtlTimeToTimeFields
     add(306, Stdcall, 4);  // RtlTryEnterCriticalSection
     add(308, Stdcall, 12); // RtlUnicodeStringToAnsiString
+    add(310, Stdcall, 20); // RtlUnicodeToMultiByteN
+    add(311, Stdcall, 12); // RtlUnicodeToMultiByteSize
     add(312, Stdcall, 16); // RtlUnwind
     add(319, Stdcall, 12); // RtlWalkFrameChain
     add(322, Data, Hardware);

@@ -101,7 +101,10 @@ bool TestStrings()
 {
     static_assert(InitRtlString(1, 0xffff, true).capacity == 65534);
     static_assert(InitRtlString(0, 0, false).capacity == 0);
-    static_assert(PlanRtlConversion(true, 32767, 0, true).status == 0xc000000d);
+    static_assert(PlanRtlConversion(true, 32767, 0, true).status == 0xc00000f0u);
+    static_assert(PlanRtlConversion(true, 65534, 0, false).status == 0xc00000f0u);
+    static_assert(RtlBufferBytes(true, UINT32_MAX, UINT32_MAX) == UINT32_MAX - 1);
+    static_assert(RtlBufferBytes(false, 7, 4) == 3);
     static_assert(PlanRtlConversion(true, 32766, 0, true).capacity == 65534);
     static_assert(!PlanRtlConversion(true, 2, 5, false).write);
     static_assert(PlanRtlConversion(false, 8, 3, false).length == 2);

@@ -60,7 +60,9 @@ constexpr RtlConversion PlanRtlConversion(bool toWide, std::uint16_t bytes, std:
     const auto length = toWide ? bytes * 2u : bytes / 2u;
     if(length > RtlStringLimit(toWide))
     {
-        return { 0xc000000d, 0, capacity, false };
+        // The source (argument two) cannot be represented as a counted
+        // Unicode string including space for its terminator.
+        return { 0xc00000f0u, 0, capacity, false };
     }
     const auto required = static_cast<std::uint16_t>(length + (toWide ? 2 : 1));
     if(allocate || capacity >= required)
@@ -88,10 +90,20 @@ constexpr char NarrowUnit(std::uint16_t value)
     return value <= 0xff ? static_cast<char>(value) : '?';
 }
 
-template <class Destination, class Source>
-void ConvertRtlString(Destination* out, const Source* in, std::uint16_t bytes)
+// The N routines convert complete units only and never append a terminator.
+constexpr std::uint32_t RtlBufferBytes(bool toWide, std::uint32_t sourceBytes, std::uint32_t capacity)
 {
-    const auto count = bytes / sizeof(Destination);
+    return toWide ? (std::min)(sourceBytes, capacity / 2) * 2 : (std::min)(sourceBytes / 2, capacity);
+}
+
+constexpr std::uint32_t RtlRequiredBytes(bool toWide, std::uint32_t sourceBytes)
+{
+    return toWide ? sourceBytes * 2 : sourceBytes / 2;
+}
+
+template <class Destination, class Source>
+constexpr void ConvertRtlUnits(Destination* out, const Source* in, std::size_t count)
+{
     for(std::size_t i = 0; i < count; ++i)
     {
         if constexpr(sizeof(Destination) == 2)
@@ -103,6 +115,13 @@ void ConvertRtlString(Destination* out, const Source* in, std::uint16_t bytes)
             out[i] = NarrowUnit(in[i]);
         }
     }
+}
+
+template <class Destination, class Source>
+void ConvertRtlString(Destination* out, const Source* in, std::uint16_t bytes)
+{
+    const auto count = bytes / sizeof(Destination);
+    ConvertRtlUnits(out, in, count);
     out[count] = 0;
 }
 } // namespace cxbx::kernel
