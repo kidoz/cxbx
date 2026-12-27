@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "guest_io.h"
+#include "guest_completion.h"
+#include "guest_file_transfer.h"
 #include "guest_files.h"
 #include "guest_threads.h"
 
@@ -11,29 +13,6 @@
 
 namespace cxbx::portable
 {
-Word GuestIo::DosError(Word status)
-{
-    switch(status)
-    {
-        case 0: return 0;
-        case 0x102: return 1460;
-        case 0x8000001a: return 18;
-        case 0xc0000008: return 6;
-        case 0xc000000d: return 87;
-        case 0xc0000011: return 38;
-        case 0xc0000017: return 8;
-        case 0xc0000022: return 5;
-        case 0xc0000023: return 122;
-        case 0xc0000034: return 2;
-        case 0xc0000035: return 183;
-        case 0xc000003a: return 3;
-        case 0xc0000043: return 32;
-        case 0xc00000bb: return 50;
-        case 0xc0000185: return 1117;
-        default: return 317;
-    }
-}
-
 std::string GuestIo::String(Word descriptor)
 {
     if(!descriptor)
@@ -84,20 +63,12 @@ Word GuestIo::Open(const Word* args, bool create)
 
 Word GuestIo::Complete(const Word* args, Word status, Word count, std::size_t owner)
 {
-    Write(args[4], IoResult{ status, count });
-    if(args[1])
-    {
-        const Word signal[]{ args[1], 0 };
-        if(const auto error = threads.Call(225, signal))
-        {
-            return error;
-        }
-    }
-    if(args[2])
-    {
-        threads.QueueIo(owner, args[2], args[3], args[4]);
-    }
-    return status;
+    return kernel::FinishFileIo(status, args[1], args[2] != 0, [&]
+                                { Write(args[4], IoResult{ status, count }); }, [&](Word event)
+                                {
+            const Word signal[]{event, 0};
+            return threads.Call(225, signal); }, [&]
+                                { threads.QueueIo(owner, args[2], args[3], args[4]); });
 }
 
 Word GuestIo::Transfer(const Word* args, bool write, bool segmented)
@@ -120,10 +91,12 @@ Word GuestIo::Transfer(const Word* args, bool write, bool segmented)
     request.bytes.resize(args[6]);
     request.owner = threads.ActiveIndex();
     request.write = write;
-    request.stride = segmented ? 4096 : args[6];
-    for(Word pos = 0; pos < args[6]; pos += request.stride)
+    request.segmented = segmented;
+    const kernel::FileSegments segments{ args[6], segmented };
+    request.addresses.reserve(segments.Count());
+    for(Word index = 0; index < segments.Count(); ++index)
     {
-        request.addresses.push_back(segmented ? Read<Word>(args[5] + pos / 4096 * 4) : args[5]);
+        request.addresses.push_back(segmented ? Read<Word>(args[5] + index * sizeof(Word)) : args[5]);
     }
     if(write)
     {
@@ -131,11 +104,11 @@ Word GuestIo::Transfer(const Word* args, bool write, bool segmented)
     }
     // Only the scheduler accesses guest memory. A single host operation
     // may run between kernel calls while other guest threads make progress.
-    if((args[1] || args[2]) && files.Asynchronous(args[0]))
+    if((kernel::FileEvent(args[1]) || args[2]) && files.Asynchronous(args[0]))
     {
-        if(args[1])
+        if(kernel::FileEvent(args[1]))
         {
-            const Word event[]{ args[1] };
+            const Word event[]{ kernel::FileEvent(args[1]) };
             if(const auto status = threads.Call(186, event))
             {
                 return status;
@@ -157,10 +130,11 @@ Word GuestIo::Transfer(const Word* args, bool write, bool segmented)
 
 void GuestIo::Copy(Request& request, Word length)
 {
-    for(Word pos = 0; pos < length; pos += request.stride)
+    const kernel::FileSegments segments{ length, request.segmented };
+    for(Word index = 0; index < segments.Count(); ++index)
     {
-        const auto size = std::min(request.stride, length - pos);
-        const auto address = request.addresses[pos / request.stride];
+        const auto [pos, size] = segments[index];
+        const auto address = request.addresses[index];
         auto* buffer = request.bytes.data() + pos;
         Check(request.write ? uc_mem_read(cpu, address, buffer, size) : uc_mem_write(cpu, address, buffer, size));
     }
@@ -266,9 +240,14 @@ Word GuestIo::Call(Word ordinal, const Word* args)
         case 237: return Transfer(args, true, true);
         case 232:
         {
+            if(!args[0])
+            {
+                return 0;
+            }
             const auto result = Read<IoResult>(args[1]);
+            const auto completion = kernel::CompleteIo(result.status, result.information, kernel::GuestDosError);
             const auto stack = Reg(UC_X86_REG_ESP) - 16;
-            Write(stack, std::array{ Reg(UC_X86_REG_EIP), DosError(result.status), result.information, args[1] });
+            Write(stack, std::array{ Reg(UC_X86_REG_EIP), completion.error, completion.bytes, args[1] });
             Set(UC_X86_REG_ESP, stack);
             Set(UC_X86_REG_EIP, args[0]);
             return 0;

@@ -20,7 +20,6 @@ class GuestIo : public GuestCpu
   public:
     GuestIo(uc_engine* engine, GuestFiles& storage, GuestThreads& scheduler)
         : GuestCpu{ engine }, files(storage), threads(scheduler) {}
-    static Word DosError(Word status);
     bool Poll(bool wait = false);
     Word Call(Word ordinal, const Word* args);
 
@@ -32,7 +31,7 @@ class GuestIo : public GuestCpu
         std::array<Word, 5> args{};
         std::vector<char> bytes;
         std::vector<Word> addresses;
-        Word stride{};
+        bool segmented{};
         std::size_t owner{};
         bool write{};
     };

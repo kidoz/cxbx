@@ -5,6 +5,7 @@
 #include "guest_cpu.h"
 #include "guest_dispatcher.h"
 #include "guest_interrupt.h"
+#include "guest_sync.h"
 #include "guest_handle_table.h"
 #include "guest_image.h"
 
@@ -143,9 +144,8 @@ class GuestThreads : public GuestCpu
     };
     Word nextObject = 0x61000000;
     std::map<Word, Reference> references;
-    std::map<std::string, std::weak_ptr<Object>> names;
+    kernel::GuestObjectNames<Object> names;
     std::vector<std::weak_ptr<Object>> handleTimers;
-    std::shared_ptr<Object> FindName(const std::string& name, Word flags);
     static Word ObjectType(const Object& object);
     Word TimerCall(Word ordinal, const Word* args);
     Word CompletionCall(Word ordinal, const Word* args);

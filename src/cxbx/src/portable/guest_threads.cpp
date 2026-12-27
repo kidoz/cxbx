@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_threads.h"
+#include "guest_rtl.h"
 #include "guest_memory.h"
 #include "guest_io.h"
 
@@ -285,7 +286,7 @@ void GuestThreads::SyncLock(const Object& object)
 {
     if(object.critical)
     {
-        Write(object.critical + 16, std::array{ object.recursion - 1, object.recursion, object.owner });
+        Write(object.critical + 16, kernel::CriticalState(object.recursion, object.owner));
     }
 }
 
@@ -835,7 +836,7 @@ Word GuestThreads::Call(Word ordinal, const Word* args)
         {
             const bool multiple = ordinal == 235 || ordinal == 158;
             const Word count = multiple ? args[0] : 1;
-            if(!count || count > 64 || (multiple && args[2] > 1))
+            if(!kernel::ValidWaitSet(count, multiple ? args[2] : 1))
             {
                 return InvalidParameter;
             }

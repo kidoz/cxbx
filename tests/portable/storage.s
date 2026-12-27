@@ -94,7 +94,10 @@
     pushl $status
     pushl $42
     pushl $completed
-    pushl event
+    # The low completion-port flag must not change which event gets reset and signaled.
+    movl event, %eax
+    orl $1, %eax
+    pushl %eax
     pushl handle
     call *read
     cmpl $0x103, %eax

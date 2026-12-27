@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "guest_session.h"
+#include "guest_rtl.h"
+#include "guest_completion.h"
+#include <vector>
 #include "guest_d3d.h"
 #include "guest_files.h"
 #include "guest_io.h"
@@ -175,13 +178,17 @@ unsigned ArgumentBytes(Word ordinal)
         case 255: return 40; // PsCreateSystemThreadEx
         case 256: return 4;  // PsQueryStatistics
         case 258: return 4;  // PsTerminateSystemThread
+        case 260: return 12; // RtlAnsiStringToUnicodeString
         case 264: return 16; // RtlAssert
         case 268: return 12; // RtlCompareMemory
         case 269: return 12; // RtlCompareMemoryUlong
         case 277: return 4;  // RtlEnterCriticalSection
         case 279: return 12; // RtlEqualString
         case 285: return 12; // RtlFillMemoryUlong
+        case 286: return 4;  // RtlFreeAnsiString
+        case 287: return 4;  // RtlFreeUnicodeString
         case 289: return 8;  // RtlInitAnsiString
+        case 290: return 8;  // RtlInitUnicodeString
         case 291: return 4;  // RtlInitializeCriticalSection
         case 294: return 4;  // RtlLeaveCriticalSection
         case 301: return 4;  // RtlNtStatusToDosError
@@ -189,6 +196,7 @@ unsigned ArgumentBytes(Word ordinal)
         case 304: return 8;  // RtlTimeFieldsToTime
         case 305: return 8;  // RtlTimeToTimeFields
         case 306: return 4;  // RtlTryEnterCriticalSection
+        case 308: return 12; // RtlUnicodeStringToAnsiString
         case 312: return 16; // RtlUnwind
         case 319: return 12; // RtlWalkFrameChain
         case 327: return 4;  // XeLoadSection
@@ -278,6 +286,59 @@ struct Session : GuestCpu
         Write(stack, std::array{ ShutdownReturn, registration });
         Set(UC_X86_REG_ESP, stack);
         Set(UC_X86_REG_EIP, Read<Word>(registration));
+    }
+
+    template <class Destination, class Source>
+    Word ConvertString(const Word* args)
+    {
+        constexpr Word invalid = 0xc000000d;
+        if(!args[0] || !args[1])
+        {
+            return invalid;
+        }
+        const auto source = Read<kernel::RtlString>(args[1]);
+        if(!source.buffer && source.length)
+        {
+            return invalid;
+        }
+        const bool allocate = (args[2] & 0xff) != 0;
+        auto out = allocate ? kernel::RtlString{} : Read<kernel::RtlString>(args[0]);
+        const auto plan = kernel::PlanRtlConversion(sizeof(Destination) == 2, source.length, out.capacity, allocate);
+        if(!plan.write)
+        {
+            if(plan.status == 0x80000005u)
+            {
+                Write(args[0], plan.length);
+            }
+            return plan.status;
+        }
+        const auto count = plan.length / sizeof(Destination);
+        std::vector<Source> input(count);
+        if(count)
+        {
+            Check(uc_mem_read(cpu, source.buffer, input.data(), count * sizeof(Source)));
+        }
+        std::vector<Destination> output(count + 1);
+        kernel::ConvertRtlString(output.data(), input.data(), plan.length);
+        if(allocate)
+        {
+            const Word pool[]{ plan.capacity, 0 };
+            out.buffer = memory.Call(15, pool);
+            if(!out.buffer)
+            {
+                Write(args[0], kernel::RtlString{});
+                return 0xc0000017;
+            }
+        }
+        if(!out.buffer)
+        {
+            return invalid;
+        }
+        Check(uc_mem_write(cpu, out.buffer, output.data(), output.size() * sizeof(Destination)));
+        out.length = plan.length;
+        out.capacity = plan.capacity;
+        Write(args[0], out);
+        return plan.status;
     }
 
     Word TimeFields(const Word* args, bool toTime)
@@ -753,21 +814,40 @@ struct Session : GuestCpu
             case 304:
             case 305: return TimeFields(args, ordinal == 304);
             case 340: return Hmac(args);
-            case 289:
-            {
-                Word length = 0;
-                if(args[1])
+            case 260: return ConvertString<std::uint16_t, char>(args);
+            case 308: return ConvertString<char, std::uint16_t>(args);
+            case 286:
+            case 287:
+                if(args[0])
                 {
-                    while(length < 65534 && Read<char>(args[1] + length))
+                    const auto value = Read<kernel::RtlString>(args[0]);
+                    if(value.buffer)
                     {
-                        ++length;
+                        memory.Call(17, &value.buffer);
+                    }
+                    Write(args[0], kernel::RtlString{});
+                }
+                return 0;
+            case 289:
+            case 290:
+            {
+                const bool wide = ordinal == 290;
+                Word bytes = 0;
+                if(args[0] && args[1])
+                {
+                    while(bytes < kernel::RtlStringLimit(wide) &&
+                          (wide ? Read<std::uint16_t>(args[1] + bytes) : Read<char>(args[1] + bytes)))
+                    {
+                        bytes += wide ? 2 : 1;
                     }
                 }
-                const Word capacity = args[1] ? length + 1 : 0;
-                Write(args[0], std::array{ length | (capacity << 16), args[1] });
+                if(args[0])
+                {
+                    Write(args[0], kernel::InitRtlString(args[1], bytes, wide));
+                }
                 return 0;
             }
-            case 301: return GuestIo::DosError(args[0]);
+            case 301: return kernel::GuestDosError(args[0]);
             case 302:
                 threads.Raise(Read<Word>(args[0]), Reg(UC_X86_REG_EIP), args[0]);
                 return 0;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "guest_memory.h"
+#include "guest_virtual_range.h"
 #include "core/nvnet.h"
 #include "core/section_reference.h"
 #include "../hle/runtime/usb_memory.h"
@@ -695,8 +696,9 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
             const auto status = Protect(address, size, args[2], args[3]);
             if(!status)
             {
-                Write(args[0], address & ~(Page - 1));
-                Write(args[1], Align((address % Page) + size, Page));
+                const auto range = kernel::CoverGuestPages(address, size);
+                Write(args[0], range.base);
+                Write(args[1], range.size);
             }
             return status;
         }
@@ -775,7 +777,7 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
             const Word requested = Read<Word>(args[0]);
             const Word size = Read<Word>(args[2]);
             if(!size || size > Ram || Permissions(args[4]) < 0 || args[1] || (args[3] != 0x3000 && args[3] != 0x1000 && args[3] != 0x2000) ||
-               (requested && (requested < VirtualBase || requested > VirtualLimit - size || requested % Page)))
+               (requested && (requested < VirtualBase || requested > VirtualLimit - size || (args[3] != 0x1000 && requested % Page))))
             {
                 return InvalidParameter;
             }
@@ -784,7 +786,9 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
                 const auto status = Protect(requested, size, args[4], 0, Operation::Commit);
                 if(!status)
                 {
-                    Write(args[2], Align(size, Page));
+                    const auto range = kernel::CoverGuestPages(requested, size);
+                    Write(args[0], range.base);
+                    Write(args[2], range.size);
                 }
                 return status;
             }
@@ -821,8 +825,9 @@ Word GuestMemory::Call(Word ordinal, const Word* args)
                 const auto status = Protect(base, size, 1, 0, Operation::Decommit);
                 if(!status)
                 {
-                    Write(args[0], base & ~(Page - 1));
-                    Write(args[1], Align(base % Page + size, Page));
+                    const auto range = kernel::CoverGuestPages(base, size);
+                    Write(args[0], range.base);
+                    Write(args[1], range.size);
                 }
                 return status;
             }

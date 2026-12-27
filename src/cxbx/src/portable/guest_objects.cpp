@@ -55,32 +55,9 @@ Word GuestThreads::ReferenceObject(const std::shared_ptr<Object>& object, Word t
     return 0;
 }
 
-std::shared_ptr<GuestThreads::Object> GuestThreads::FindName(const std::string& name, Word flags)
-{
-    if(!(flags & 0x40)) // OBJ_CASE_INSENSITIVE
-    {
-        const auto found = names.find(name);
-        return found == names.end() ? nullptr : found->second.lock();
-    }
-    const auto upper = [](char c)
-    { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : int(c); };
-    for(const auto& [key, weak] : names)
-    {
-        if(std::equal(key.begin(), key.end(), name.begin(), name.end(), [&](char a, char b)
-                      { return upper(a) == upper(b); }))
-        {
-            if(auto object = weak.lock())
-            {
-                return object;
-            }
-        }
-    }
-    return {};
-}
-
 Word GuestThreads::ReferenceName(const std::string& name, Word out, Word type, Word flags)
 {
-    const auto object = FindName(name, flags);
+    const auto object = names.Find(name, flags);
     return object ? ReferenceObject(object, type, out) : 0xc0000034;
 }
 
@@ -106,7 +83,7 @@ Word GuestThreads::CreateObject(Word ordinal, const Word* args, const std::strin
         case 191: object = std::make_shared<Object>(Object{ Object::Completion }); break;
         case 192: object = std::make_shared<Object>(Object{ Object::Mutant, 1 }); break;
         case 193:
-            if(!args[3] || args[3] > INT32_MAX || args[2] > args[3])
+            if(!kernel::ValidSemaphore(args[2], args[3]))
             {
                 return InvalidParameter;
             }
@@ -114,28 +91,10 @@ Word GuestThreads::CreateObject(Word ordinal, const Word* args, const std::strin
             break;
         default: return InvalidParameter;
     }
-    bool opened = false;
-    if(!name.empty())
+    const auto status = names.InsertOrOpen(name, flags, object);
+    if(status && status != kernel::ObjectNameExists)
     {
-        std::erase_if(names, [](const auto& entry)
-                      { return entry.second.expired(); });
-        if(auto existing = FindName(name, flags))
-        {
-            if(!(flags & 0x80)) // OBJ_OPENIF
-            {
-                return 0xc0000035;
-            }
-            if(existing->kind != object->kind)
-            {
-                return 0xc0000024;
-            }
-            object = existing;
-            opened = true;
-        }
-        else
-        {
-            names[name] = object;
-        }
+        return status;
     }
     const auto handle = handles.Insert({ object });
     if(!handle)
@@ -143,9 +102,9 @@ Word GuestThreads::CreateObject(Word ordinal, const Word* args, const std::strin
         return 0xc000009a;
     }
     Write(args[0], handle);
-    if(opened)
+    if(status == kernel::ObjectNameExists)
     {
-        return 0x40000000; // STATUS_OBJECT_NAME_EXISTS
+        return status;
     }
     if(ordinal == 192)
     {

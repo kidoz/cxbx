@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "guest_files.h"
 #include "guest_file_path.h"
+#include "guest_file_transfer.h"
+#include <string_view>
 
 #include <algorithm>
 #include <array>
@@ -232,6 +234,8 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
     {
         return { InvalidParameter };
     }
+    const std::string_view path{ name ? name : "" };
+    options = kernel::FileOptions(options, path.ends_with('\\') || path.ends_with('/'));
     const bool directory = (options & 1) != 0;
     const bool removable = (access & 0x10000) != 0;
     if(!writable && !directory && disposition != 1)
@@ -276,7 +280,7 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
         handle = handles.Insert({ file });
         return handle ? IoResult{ 0, exists ? 1u : 2u } : IoResult{ 0xc000009au };
     }
-    file->asynchronous = (options & 0x30) == 0;
+    file->asynchronous = !kernel::SynchronousFile(options);
     file->readable = (access & 0x90000001u) != 0;
     file->writable = writable;
     auto mode = std::ios::binary | std::ios::in;
