@@ -119,6 +119,16 @@ second, intervals 5,550–5,749 averaged 60.00 FPS with a 17.39 ms 95th
 percentile and a 33.40 ms 99th percentile. These checks cover one arena
 and do not establish a sustained rate in other modes.
 
+On 2026-12-27 the [quick Practice check](../../tools/soul_calibur_quick_practice.controller.toml)
+showed floorboards disappearing for one frame at a time. Four of the 48
+consecutive frames from 2,800 through 2,847 exposed the machinery below.
+After separating Vulkan combiner draws on vertically supersampled targets,
+the boards stayed visible in all 48 frames of a repeat on the RTX 5070 Ti.
+The same run averaged 59.88 FPS over intervals 2,650–3,649, with 1.74 ms
+mean GPU time. With this fix Talim beat Inferno at 2:21.01 and reached
+the ending and ranking. The window had no drawable area for about 37
+seconds during Stages 3 and 4, so those visuals were only partly checked.
+
 In the castle fight against Taki, [Vulkan intervals](title-run.md#frame-performance)
 3,600 through 4,099 had median times of 20.81 and 19.71 ms in two runs
 with mapped vertex streams and face culling. Their 95th percentiles were

@@ -270,6 +270,25 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // A clipped supersampled scene can be shorter than twice the
+        // display height. Both opaque draws must survive the readback.
+        constexpr unsigned clippedHeight = 825;
+        if(!vk::RendererSetRenderTarget(&key, Width, clippedHeight, nullptr, &key))
+        {
+            return false;
+        }
+        vk::RendererSetViewport({ .width = Width, .height = clippedHeight });
+        vk::RendererClear(1, Green, 1, 0);
+        BindTintShader();
+        const float white[] = { 1, 1, 1, 1 };
+        vk::RendererSetPixelShaderConstant(7, white);
+        constexpr unsigned row = (clippedHeight - 8) * Width;
+        if(!Draw(8, clippedHeight - 16, Red) || !Draw(24, clippedHeight - 16, Blue) ||
+           !vk::RendererReadTarget(read.data(), Width * 4) ||
+           read[row + 16] != Red || read[row + 32] != Blue || read[row + 48] != Green)
+        {
+            return false;
+        }
         // Reuse the key for a 2x2 supersampled scene. Exercise both the
         // far quadrant and the last pixel of the readback staging buffer.
         vk::RendererSetRenderTarget(&key, Width * 2, Height * 2, nullptr, &key);

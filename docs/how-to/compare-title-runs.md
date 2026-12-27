@@ -242,6 +242,20 @@ still cover the whole run. An animation shift can trigger a visual
 difference even when timing improves. Review the saved frames and verify
 the scene before interpreting the numbers.
 
+To check for intermittent missing textures, use the quick Practice command
+above with consecutive captures. Replace its three `--visual-frame` options
+with `@frames` and define the arguments in PowerShell first.
+
+```powershell
+$frames = foreach ($number in 2800..2847) { '--visual-frame'; "$number" }
+```
+
+In the saved presenter frames, watch the boards between the fighters and
+the edges of their clothing. A missing board can expose the machinery
+underneath for a single frame. Compare that frame with both neighbors.
+The gears and idle poses move normally, so a change in the frame checksum
+alone cannot identify this problem.
+
 For an attack check, use the [combo recording](../../tools/soul_calibur_combo.controller.toml)
 in the same command with `--seconds 128` and capture frames 5,630 and
 5,650 instead. It appends 14 transitions after the idle benchmark.
