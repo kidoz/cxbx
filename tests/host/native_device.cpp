@@ -6,6 +6,7 @@
 #include "resource_registry.h"
 #include "resource_bindings.h"
 #include "indexed_draw.h"
+#include "texture_creation.h"
 
 #include <array>
 #include <barrier>
@@ -34,6 +35,22 @@ using cxbx::d3d8::native::DeviceState;
 using cxbx::d3d8::native::DisplayMode;
 using cxbx::d3d8::native::ReportedCaps;
 using cxbx::d3d8::native::SetSurfaceBackendTarget;
+
+using cxbx::d3d8::PlanTexture;
+using cxbx::d3d8::TextureKind;
+using cxbx::d3d8::TextureUse;
+
+constexpr auto depthPlan = PlanTexture(TextureKind::Flat, D3DFMT_D16, 0x30, 1, true, true, false);
+static_assert(depthPlan.use == TextureUse::DepthStencil && depthPlan.format == D3DFMT_D16 &&
+              depthPlan.fallback == D3DFMT_X8R8G8B8);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_D24S8, 0x2a, 1, false, false, false).format == D3DFMT_X8R8G8B8);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_P8, 0xb, 1, false, false, false).format == D3DFMT_P8);
+static_assert(PlanTexture(TextureKind::Volume, D3DFMT_P8, 0xb, 1, true, false, false).format == D3DFMT_X8R8G8B8);
+static_assert(PlanTexture(TextureKind::Cube, D3DFMT_YUY2, 0x24, 1, false, false, false).unsupported);
+static_assert(PlanTexture(TextureKind::Volume, D3DFMT_YUY2, 0x24, 1, false, false, false).overlay);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_A8R8G8B8, 6, 1, true, false, true).use == TextureUse::Managed);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_A8R8G8B8, 6, 2, true, false, true).use == TextureUse::RenderTarget);
+static_assert(PlanTexture(TextureKind::Flat, D3DFMT_A8, 0x1b, 1, true, false, false).use == TextureUse::Managed);
 
 int g_failures = 0;
 

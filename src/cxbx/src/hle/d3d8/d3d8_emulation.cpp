@@ -66,6 +66,7 @@ namespace xboxkrnl
 #include "resource_registry.h"
 #include "resource_bindings.h"
 #include "indexed_draw.h"
+#include "texture_creation.h"
 #include "core/d3d_fixed_function.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
@@ -8044,6 +8045,23 @@ XTL::X_D3DResource* WINAPI XTL::EmuIDirect3DDevice8_CreateTexture2(
     return SUCCEEDED(result) ? pTexture : nullptr;
 }
 
+static auto EmuTexturePlan(cxbx::d3d8::TextureKind kind, DWORD format, UINT levels, DWORD usage)
+{
+    using namespace XTL;
+    const auto converted = EmuXB2PC_D3DFormat(format);
+    const auto plan = cxbx::d3d8::PlanTexture(kind, converted, format, levels,
+                                              (usage & static_cast<DWORD>(D3DUSAGE_RENDERTARGET)) != 0,
+                                              (usage & static_cast<DWORD>(D3DUSAGE_DEPTHSTENCIL)) != 0,
+                                              kind == cxbx::d3d8::TextureKind::Flat && cxbx::runtime::Current().profile.lockableArgbTargets);
+    if(plan.format != converted)
+    {
+        const char* name = converted == D3DFMT_D16 ? "D3DFMT_16" : converted == D3DFMT_P8 ? "D3DFMT_P8"
+                                                                                          : "D3DFMT_D24S8";
+        printf("*Warning* %s is an unsupported texture format!\n", name);
+    }
+    return plan;
+}
+
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_CreateTexture
 // ******************************************************************
@@ -8084,65 +8102,28 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
     }
 #endif
 
-    // Convert Format (Xbox->PC)
-    D3DFORMAT PCFormat = EmuXB2PC_D3DFormat(Format);
-
-    // On Xbox any surface can back a render target or depth buffer -- there is
-    // no separate render-target resource class. A title that renders to a
-    // texture (Turok Evolution's world passes create 512x512 RENDERTARGET
-    // colour and DEPTHSTENCIL depth textures) hands that intent in through
-    // Usage. Historically this wrapper discarded it, forced D3DPOOL_MANAGED,
-    // and rewrote depth formats to X8R8G8B8; the resulting surface then failed
-    // SetRenderTarget's host usage check and the world pass silently painted
-    // the back buffer instead. Honour the usage for these resources: create
-    // them with the matching host usage in D3DPOOL_DEFAULT and keep the real
-    // depth format, so GetSurfaceLevel hands SetRenderTarget a surface the host
-    // runtime accepts. Ordinary textures are untouched.
-    // Runtime kill-switch for A/B diagnosis: CXBX_NO_RT_TEXTURES falls back to
-    // the historical managed/usage-0/depth->X8R8G8B8 behavior so a regression
-    // can be bisected without a rebuild.
-    static int s_RenderResourceGate = -1;
-    if(s_RenderResourceGate < 0)
-        s_RenderResourceGate = EmuD3DEnvironmentEnabled("CXBX_NO_RT_TEXTURES") ? 0 : 1;
-    // LIN_AL8 is uploaded through LockRect. A host render target would
-    // reject the lock and the guest would lose access to its byte plane.
-    // Big Mutha Truckers fills its one-level swizzled ARGB targets by CPU.
-    // Keep those lockable without changing depth or other color formats.
-    const bool cpuUpload = Format == 0x06 && Levels == 1 && cxbx::runtime::Current().profile.lockableArgbTargets;
-    const bool bWantRenderTarget = s_RenderResourceGate && Format != 0x1B && !cpuUpload &&
-                                   (Usage & static_cast<DWORD>(D3DUSAGE_RENDERTARGET)) != 0;
-    const bool bWantDepthStencil = s_RenderResourceGate &&
-                                   (Usage & static_cast<DWORD>(D3DUSAGE_DEPTHSTENCIL)) != 0;
-    const bool bRenderResource = bWantRenderTarget || bWantDepthStencil;
-
-    // TODO: HACK: Devices that don't support this should somehow emulate it!
-    if(PCFormat == D3DFMT_D16 && !bRenderResource)
+    // Honour render/depth usage unless the compatibility switch disables it.
+    static const bool allowTargets = !EmuD3DEnvironmentEnabled("CXBX_NO_RT_TEXTURES");
+    const auto plan = EmuTexturePlan(cxbx::d3d8::TextureKind::Flat, Format, Levels, allowTargets ? Usage : 0);
+    const bool bWantDepthStencil = plan.use == cxbx::d3d8::TextureUse::DepthStencil;
+    const bool bRenderResource = plan.use != cxbx::d3d8::TextureUse::Managed;
+    const auto PCFormat = plan.format;
+    if(plan.overlay)
     {
-        printf("*Warning* D3DFMT_16 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_D24S8 && !bRenderResource)
-    {
-        printf("*Warning* D3DFMT_D24S8 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_YUY2)
-    {
-        // cache the overlay size
         g_dwOverlayW = Width;
         g_dwOverlayH = Height;
     }
 
     HRESULT hRet;
 
-    if(PCFormat != D3DFMT_YUY2)
+    if(!plan.overlay)
     {
         EmuAdjustPower2(&Width, &Height);
 
         IDirect3DTexture8* native = nullptr;
-        const DWORD HostUsage = bWantDepthStencil   ? D3DUSAGE_DEPTHSTENCIL
-                                : bWantRenderTarget ? D3DUSAGE_RENDERTARGET
-                                                    : 0;
+        const DWORD HostUsage = bWantDepthStencil ? D3DUSAGE_DEPTHSTENCIL
+                                : bRenderResource ? D3DUSAGE_RENDERTARGET
+                                                  : 0;
         const D3DPOOL HostPool = bRenderResource ? D3DPOOL_DEFAULT
                                                  : D3DPOOL_MANAGED;
 
@@ -8170,7 +8151,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateTexture(
                        bWantDepthStencil ? "depth-stencil" : "render-target",
                        Width, Height, PCFormat, hRet);
 
-            const D3DFORMAT FallbackFormat = bWantDepthStencil ? D3DFMT_X8R8G8B8 : PCFormat;
+            const D3DFORMAT FallbackFormat = plan.fallback;
             native = nullptr;
             if(!cxbx::platform::TryNativeCall([&]
                                               { hRet = g_pD3DDevice8->CreateTexture(
@@ -8325,35 +8306,17 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateVolumeTexture(
     }
 #endif
 
-    // Convert Format (Xbox->PC)
-    D3DFORMAT PCFormat = EmuXB2PC_D3DFormat(Format);
-
-    // TODO: HACK: Devices that don't support this should somehow emulate it!
-    if(PCFormat == D3DFMT_D16)
+    const auto plan = EmuTexturePlan(cxbx::d3d8::TextureKind::Volume, Format, Levels, Usage);
+    const auto PCFormat = plan.format;
+    if(plan.overlay)
     {
-        printf("*Warning* D3DFMT_16 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_P8)
-    {
-        printf("*Warning* D3DFMT_P8 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_D24S8)
-    {
-        printf("*Warning* D3DFMT_D24S8 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_YUY2)
-    {
-        // cache the overlay size
         g_dwOverlayW = Width;
         g_dwOverlayH = Height;
     }
 
     HRESULT hRet;
 
-    if(PCFormat != D3DFMT_YUY2)
+    if(!plan.overlay)
     {
         EmuAdjustPower2(&Width, &Height);
 
@@ -8422,26 +8385,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CreateCubeTexture(
     }
 #endif
 
-    // Convert Format (Xbox->PC)
-    D3DFORMAT PCFormat = EmuXB2PC_D3DFormat(Format);
-
-    // TODO: HACK: Devices that don't support this should somehow emulate it!
-    if(PCFormat == D3DFMT_D16)
-    {
-        printf("*Warning* D3DFMT_16 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_P8)
-    {
-        printf("*Warning* D3DFMT_P8 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_D24S8)
-    {
-        printf("*Warning* D3DFMT_D24S8 is an unsupported texture format!\n");
-        PCFormat = D3DFMT_X8R8G8B8;
-    }
-    else if(PCFormat == D3DFMT_YUY2)
+    const auto plan = EmuTexturePlan(cxbx::d3d8::TextureKind::Cube, Format, Levels, Usage);
+    const auto PCFormat = plan.format;
+    if(plan.unsupported)
     {
         EmuCleanup("YUV not supported for cube textures");
     }
