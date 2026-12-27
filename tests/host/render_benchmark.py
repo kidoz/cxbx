@@ -82,8 +82,12 @@ def samples(log: str, gpu: str) -> dict[str, float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
-    parser.add_argument(
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument(
         "--baseline", type=Path, help="Directory holding matching EXE, DLL and renderer test"
+    )
+    comparison.add_argument(
+        "--compare-mailbox", action="store_true", help="Pair FIFO and mailbox on the same build"
     )
     parser.add_argument("--runs", type=int, default=5)
     args = parser.parse_args()
@@ -94,11 +98,18 @@ def main() -> None:
     print(f"Artifacts in {work}", file=sys.stderr)
     probe = build_probe(work)
     variants = {"current": (build / "src/cxbx", build / "tests/host")}
+    if args.compare_mailbox:
+        current = variants["current"]
+        variants = {"fifo": current, "mailbox": current}
     if args.baseline:
         base = args.baseline.resolve()
         variants["baseline"] = (base, base)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CXBX_", "VK_"))}
     env.update(ENV)
+    overrides = {
+        name: {"CXBX_VK_MAILBOX": str(int(name == "mailbox"))} if args.compare_mailbox else {}
+        for name in variants
+    }
     data: dict[str, list[dict[str, float]]] = {name: [] for name in variants}
     hashes = {}
     adapters = set()
@@ -108,6 +119,7 @@ def main() -> None:
             order.reverse()
         for name in order:
             native, host = variants[name]
+            env.update(overrides[name])
             exe, renderer = native / "cxbx.exe", host / "host_vulkan_renderer_test.exe"
             folder = work / f"{index}-{name}"
             folder.mkdir()
@@ -135,6 +147,12 @@ def main() -> None:
                 creationflags=FLAGS,
             )
             gpu = (folder / "gpu.log").read_text(errors="replace")
+            if args.compare_mailbox:
+                ready = [line for line in gpu.splitlines() if "VULKAN| device ready:" in line]
+                if not ready or any(f"present={name}" not in line for line in ready):
+                    raise ValueError(
+                        f"Could not verify {name} presentation in {folder / 'gpu.log'}"
+                    )
             adapters.add(next(line for line in gpu.splitlines() if "VULKAN| adapter:" in line))
             data[name].append(samples(log.read_text(errors="replace"), gpu))
     if len(adapters) != 1:
@@ -151,6 +169,7 @@ def main() -> None:
         "platform": platform.platform(),
         "cpu": platform.processor(),
         "environment": ENV,
+        "overrides": overrides,
         "adapter": adapters.pop(),
         "sha256": hashes,
         "runs": data,

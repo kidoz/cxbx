@@ -27,6 +27,7 @@
 #define VK_NO_PROTOTYPES
 #include <volk.h>
 #include "frame_profile.h"
+#include "renderer_options.h"
 
 namespace cxbx
 {
@@ -354,16 +355,28 @@ bool CreateFrameObjects()
     const VkSurfaceFormatKHR surfaceFormat = formats[0];
     delete[] formats;
 
+    // Retain FIFO pacing unless the caller requests mailbox and this
+    // surface advertises it. Recheck support when rebuilding the swapchain.
+    const bool requestMailbox = Enabled("CXBX_VK_MAILBOX");
+    bool mailbox = false;
     unsigned int presentModeCount = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(g_Presenter.physicalDevice,
-                                              g_Presenter.surface,
-                                              &presentModeCount, nullptr);
+    if(vkGetPhysicalDeviceSurfacePresentModesKHR(g_Presenter.physicalDevice, g_Presenter.surface,
+                                                 &presentModeCount, nullptr) == VK_SUCCESS &&
+       requestMailbox && presentModeCount)
+    {
+        std::vector<VkPresentModeKHR> modes(presentModeCount);
+        if(vkGetPhysicalDeviceSurfacePresentModesKHR(g_Presenter.physicalDevice, g_Presenter.surface,
+                                                     &presentModeCount, modes.data()) == VK_SUCCESS)
+        {
+            modes.resize(presentModeCount);
+            mailbox = std::ranges::find(modes, VK_PRESENT_MODE_MAILBOX_KHR) != modes.end();
+        }
+    }
 
     VkSwapchainCreateInfoKHR swapchainInfo = {};
     swapchainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     swapchainInfo.surface = g_Presenter.surface;
-    swapchainInfo.minImageCount =
-        capabilities.minImageCount < 2 ? 2 : capabilities.minImageCount;
+    swapchainInfo.minImageCount = (std::max)(capabilities.minImageCount, mailbox ? 3u : 2u);
     if(capabilities.maxImageCount != 0 &&
        swapchainInfo.minImageCount > capabilities.maxImageCount)
     {
@@ -378,9 +391,7 @@ bool CreateFrameObjects()
     swapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     swapchainInfo.preTransform = capabilities.currentTransform;
     swapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    // FIFO is the one present mode every implementation must support; it
-    // also matches the guest's 60 Hz present pacing.
-    swapchainInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    swapchainInfo.presentMode = mailbox ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
     swapchainInfo.clipped = VK_TRUE;
 
     if(vkCreateSwapchainKHR(g_Presenter.device, &swapchainInfo, nullptr,
@@ -457,11 +468,11 @@ bool CreateFrameObjects()
     }
 
     printf("VULKAN| device ready: %u swapchain image(s), format=%d, "
-           "extent=%ux%u, present modes=%u, queue family=%u\n",
+           "extent=%ux%u, present modes=%u, queue family=%u, requested=%s, present=%s\n",
            imageCount, static_cast<int>(surfaceFormat.format),
            capabilities.currentExtent.width,
            capabilities.currentExtent.height, presentModeCount,
-           g_Presenter.queueFamily);
+           g_Presenter.queueFamily, requestMailbox ? "mailbox" : "fifo", mailbox ? "mailbox" : "fifo");
     return true;
 }
 
