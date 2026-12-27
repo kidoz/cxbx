@@ -1,3 +1,4 @@
+#include "core/nv2a_combiner.h"
 #include "hw/nv2a_pgraph_combiner_state.h"
 
 #include <cstdio>
@@ -30,10 +31,46 @@ bool Expect(bool condition, const char* message) noexcept
     return false;
 }
 
+bool TestCombiner()
+{
+    using namespace cxbx::nv2a;
+    PgraphCombinerState state{};
+    const CombinerTextures textures{ 0x80402010, 0x80104020, 0, 0 };
+    if(!ExpectEqual(EvaluateCombiner(PrepareCombiner(state), false, 0x12345678, 0, textures),
+                    0x12345678, "no stages or sampler"))
+    {
+        return false;
+    }
+    state.control = 1;
+    auto& first = state.stages[0];
+    first = { 0x18200000, 0x08200000, 0xC00, 0xC00, 0, 0 };
+    const auto snapshot = PrepareCombiner(state);
+    state.control = 0x1003;
+    state.stages[1] = { 0x1C190000, 0x0C202009, 0xC00, 0xC00, 0, 0 };
+    state.stages[2] = { 0x1C110000, 0x0C200000, 0xC00, 0xC00, 0x80000000, 0 };
+    const auto add = PrepareCombiner(state);
+    if(!Expect(snapshot.mode == CombinerMode::Texture && add.mode == CombinerMode::AddTextures, "combiner modes") ||
+       !ExpectEqual(EvaluateCombiner(snapshot, true, 0, 0, textures), textures[0], "texture snapshot") ||
+       !ExpectEqual(EvaluateCombiner(add, true, 0, 0, textures), 0x20506030, "stage two factor"))
+    {
+        return false;
+    }
+    state.control = 1;
+    first.colorIcw = 0x01200000;
+    first.alphaIcw = 0x11200000;
+    first.factor0 = 0x7f123456;
+    const auto generic = PrepareCombiner(state);
+    return Expect(generic.mode == CombinerMode::Generic, "generic mode") &&
+           ExpectEqual(EvaluateCombiner(generic, true, 0, 0, textures), first.factor0, "factor RGB and alpha");
+}
 } // namespace
 
 int main() noexcept
 {
+    if(!TestCombiner())
+    {
+        return 1;
+    }
     using cxbx::nv2a::PgraphCombinerMethod;
     using cxbx::nv2a::PgraphCombinerState;
 
