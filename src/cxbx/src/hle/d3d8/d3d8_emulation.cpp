@@ -68,6 +68,8 @@ namespace xboxkrnl
 #include "indexed_draw.h"
 #include "texture_creation.h"
 #include "frame_profile.h"
+#include "surface_locks.h"
+#include "yuy2_textures.h"
 #include "core/d3d_fixed_function.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_pixel_shader.h"
@@ -703,113 +705,22 @@ static void EmuSafeHostTextureLevelUnlock(XTL::IDirect3DTexture8* pTexture8)
                                   { pTexture8->UnlockRect(0); });
 }
 
-// Outstanding served locks: the guest holds a pointer into container memory
-// with no UnlockRect wrapper to observe, so commits run at the shared flush
-// points instead.
-struct EmuSurfaceContainerLock
-{
-    XTL::X_D3DResource* pResource = nullptr;
-    XTL::IDirect3DSurface8* pSurface8 = nullptr;
-    bool Writable = false;
-    // Set while a commit is copying this slot's rows: a registry-full steal
-    // must not retire (and thereby unprotect) a claim whose buffer the copy
-    // is still reading.
-    bool Committing = false;
-    // Monotonic claim order: the registry-full steal retires the oldest.
-    unsigned long ClaimSeq = 0;
-};
-static EmuSurfaceContainerLock g_EmuSurfaceContainerLocks[8] = {};
-static unsigned long g_EmuSurfaceContainerLockSeq = 0;
-
-// Lock-slot array helpers. The _Locked forms require the caller to hold
-// EmuSurfaceContainerMutex(); the plain forms take it themselves. Slot
-// addresses are stable (fixed array), so a pointer handed out alongside the
-// mutex stays valid, but its claim must only be dropped under the mutex.
-static EmuSurfaceContainerLock* EmuFindSurfaceContainerLockLocked(
-    XTL::X_D3DResource* pResource)
-{
-    for(unsigned v = 0;
-        v < sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0]);
-        v++)
-    {
-        if(g_EmuSurfaceContainerLocks[v].pResource == pResource)
-        {
-            return &g_EmuSurfaceContainerLocks[v];
-        }
-    }
-    return nullptr;
-}
+using SurfaceLocks = cxbx::d3d8::SurfaceLocks<XTL::X_D3DResource, XTL::IDirect3DSurface8>;
+using EmuSurfaceContainerLock = SurfaceLocks::Slot;
+static SurfaceLocks g_SurfaceLocks;
 
 static EmuSurfaceContainerLock* EmuFindSurfaceContainerLock(
     XTL::X_D3DResource* pResource)
 {
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    return EmuFindSurfaceContainerLockLocked(pResource);
-}
-
-static EmuSurfaceContainerLock* EmuFindFreeSurfaceContainerLockLocked()
-{
-    EmuSurfaceContainerLock* pRetired = nullptr;
-    for(unsigned v = 0;
-        v < sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0]);
-        v++)
-    {
-        EmuSurfaceContainerLock& slot = g_EmuSurfaceContainerLocks[v];
-        if(slot.pResource == NULL)
-        {
-            slot.ClaimSeq = ++g_EmuSurfaceContainerLockSeq;
-            return &slot;
-        }
-        // Steal candidate: the oldest claim no commit is copying. A slot
-        // mid-commit keeps its claim; the retired content was already
-        // best-effort (the same retirement policy as the tiled-lock
-        // registry).
-        if(!slot.Committing &&
-           (pRetired == nullptr || slot.ClaimSeq < pRetired->ClaimSeq))
-        {
-            pRetired = &slot;
-        }
-    }
-    if(pRetired == nullptr)
-    {
-        // Every slot is mid-commit: hand out slot 0 to preserve liveness.
-        pRetired = &g_EmuSurfaceContainerLocks[0];
-    }
-    pRetired->ClaimSeq = ++g_EmuSurfaceContainerLockSeq;
-    return pRetired;
-}
-
-static void EmuReleaseSurfaceContainerLockSlotLocked(
-    EmuSurfaceContainerLock* pSlot)
-{
-    pSlot->pResource = NULL;
-    pSlot->pSurface8 = nullptr;
-    pSlot->Writable = false;
-    pSlot->Committing = false;
+    return g_SurfaceLocks.Find(pResource);
 }
 
 static void EmuReleaseSurfaceContainerLockSlot(
     EmuSurfaceContainerLock* pSlot)
 {
     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-    EmuReleaseSurfaceContainerLockSlotLocked(pSlot);
-}
-
-// True when any outstanding served lock still hands out this surface's
-// container buffer; the caller holds EmuSurfaceContainerMutex().
-static bool EmuSurfaceSlotServedLocked(
-    XTL::IDirect3DSurface8* pHostSurface)
-{
-    for(unsigned v = 0;
-        v < sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0]);
-        v++)
-    {
-        if(g_EmuSurfaceContainerLocks[v].pSurface8 == pHostSurface)
-        {
-            return true;
-        }
-    }
-    return false;
+    *pSlot = {};
 }
 
 // Drops a container entry by GUEST surface pointer (slice C: releases
@@ -823,7 +734,7 @@ static void EmuNativeSurfaceForget(XTL::X_D3DResource* pGuestSurface)
     for(auto& slot : g_EmuNativeSurfaces)
     {
         if(slot.Used && slot.pGuestResource == pGuestSurface &&
-           !EmuSurfaceSlotServedLocked(slot.pHostSurface))
+           !g_SurfaceLocks.Served(slot.pHostSurface))
         {
             slot.Used = false;
             slot.pHostSurface = nullptr;
@@ -986,23 +897,11 @@ static void EmuCommitSurfaceContainerLock(XTL::X_D3DResource* pResource)
 
 static void EmuCommitSurfaceContainerLocks()
 {
-    EmuSurfaceContainerLock* pending[sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0])];
+    SurfaceLocks::Pending pending{};
     unsigned count = 0;
     {
-        // Snapshot the occupied slots under the mutex (slot addresses are
-        // stable); the commits themselves copy rows and call the host, so
-        // they run with the registry mutex released.
-        std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
-        for(unsigned v = 0;
-            v < sizeof(g_EmuSurfaceContainerLocks) / sizeof(g_EmuSurfaceContainerLocks[0]);
-            v++)
-        {
-            if(g_EmuSurfaceContainerLocks[v].pResource != NULL &&
-               !g_EmuSurfaceContainerLocks[v].Committing)
-            {
-                pending[count++] = &g_EmuSurfaceContainerLocks[v];
-            }
-        }
+        const std::lock_guard lock(EmuSurfaceContainerMutex());
+        count = g_SurfaceLocks.Snapshot(pending);
     }
     for(unsigned v = 0; v < count; v++)
     {
@@ -1039,7 +938,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
     // so EmuSafeHostSurfaceUnlock can run outside the registry
     // mutex -- the guard destructor must then be a no-op on return.
     std::unique_lock<std::mutex> lock(EmuSurfaceContainerMutex());
-    EmuSurfaceContainerLock* pOpen = EmuFindSurfaceContainerLockLocked(pResource);
+    EmuSurfaceContainerLock* pOpen = g_SurfaceLocks.Find(pResource);
     if(pOpen != nullptr)
     {
         EmuNativeSurface* pServed = EmuNativeSurfaceFind(pSurface8);
@@ -1099,7 +998,7 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         {
             for(auto& slot : g_EmuNativeSurfaces)
             {
-                if(!EmuSurfaceSlotServedLocked(slot.pHostSurface))
+                if(!g_SurfaceLocks.Served(slot.pHostSurface))
                 {
                     pNative = &slot;
                     break;
@@ -1229,17 +1128,14 @@ static HRESULT EmuServeSurfaceContainerFromLock(
         return D3DERR_INVALIDCALL;
     }
 
-    EmuSurfaceContainerLock* pSlot = EmuFindFreeSurfaceContainerLockLocked();
-    // Claim the open-lock entry before releasing the mutex so the container
-    // slot this serve hands out is referenced (evict/forget-proof) from now
-    // on. An occupied slot is evicted by dropping its entry (a 16-slots-deep
-    // eviction means heavy churn; the stale content was already best-effort)
-    // -- committing it here would deadlock on the registry mutex and would
-    // release the freshly claimed entry.
-    pSlot->pResource = pResource;
-    pSlot->pSurface8 = pSurface8;
-    pSlot->Writable = writable;
-    pSlot->Committing = false;
+    // A copy in progress still owns its buffer. Refuse the new serve when
+    // every slot is busy, so a finishing copy cannot retire a newer claim.
+    if(!g_SurfaceLocks.Claim(pResource, pSurface8, writable))
+    {
+        // The caller falls back to the original host lock and its bits.
+        *pNative = {};
+        return D3DERR_INVALIDCALL;
+    }
     lock.unlock();
 
     // Release the host lock and hand the guest the container memory.
@@ -1263,21 +1159,9 @@ static HRESULT EmuServeSurfaceContainerFromLock(
     return D3D_OK;
 }
 
-#define EMU_YUY2_TEXTURE_SLOTS 16
-
-struct EmuYuy2TextureInfo
-{
-    XTL::X_D3DResource* pHandle;
-    uint08* pPixels;
-    DWORD Width;
-    DWORD Height;
-    DWORD Pitch;
-    ULONG RefCount;
-    DWORD DataSize; // Pitch * Height (start of the canary tail)
-    DWORD ContentHash;
-    bool HashValid;
-    bool OwnsPixels;
-};
+using Yuy2Textures = cxbx::d3d8::Yuy2Textures<XTL::X_D3DResource>;
+using EmuYuy2TextureInfo = Yuy2Textures::Entry;
+static Yuy2Textures g_Yuy2Textures;
 
 // The video decoder writes frames into pPixels through LockRect; a decoder
 // that assumes Xbox pitch/size padding writes PAST Pitch*Height and, on a
@@ -1290,19 +1174,6 @@ struct EmuYuy2TextureInfo
 
 extern "C" BYTE* EmuResolvePhysicalHostSpan(ULONG Address, ULONG Size); // emulation_runtime.cpp
 static bool EmuD3DTexTraceEnabled();
-
-static EmuYuy2TextureInfo g_Yuy2Textures[EMU_YUY2_TEXTURE_SLOTS] = {};
-
-static EmuYuy2TextureInfo* EmuFindYuy2Texture(const XTL::X_D3DResource* pHandle)
-{
-    for(int i = 0; i < EMU_YUY2_TEXTURE_SLOTS; i++)
-    {
-        if(g_Yuy2Textures[i].pHandle == pHandle)
-            return &g_Yuy2Textures[i];
-    }
-
-    return NULL;
-}
 
 static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
                                       uint08* pPixels,
@@ -1384,20 +1255,8 @@ static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
         fflush(stdout);
     }
 
-    EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture(pHandle);
-    if(pInfo == NULL)
-    {
-        for(int i = 0; i < EMU_YUY2_TEXTURE_SLOTS; ++i)
-        {
-            if(g_Yuy2Textures[i].pHandle == NULL)
-            {
-                pInfo = &g_Yuy2Textures[i];
-                break;
-            }
-        }
-    }
-
-    if(pInfo == NULL)
+    auto* pInfo = g_Yuy2Textures.FindOrFree(pHandle);
+    if(!pInfo)
     {
         return E_OUTOFMEMORY;
     }
@@ -1425,12 +1284,8 @@ static HRESULT EmuRegisterYuy2Texture(XTL::X_D3DResource* pHandle,
 
 static XTL::X_D3DTexture* EmuCreateYuy2Texture(DWORD Width, DWORD Height)
 {
-    for(int i = 0; i < EMU_YUY2_TEXTURE_SLOTS; i++)
+    if(auto* pInfo = g_Yuy2Textures.Find(nullptr))
     {
-        EmuYuy2TextureInfo* pInfo = &g_Yuy2Textures[i];
-        if(pInfo->pHandle != NULL)
-            continue;
-
         DWORD Pitch = Width * 2;
         DWORD DataSize = (DWORD)((size_t)Pitch * Height);
         uint08* pPixels = new uint08[(size_t)DataSize + EMU_YUY2_TAIL_SLOP];
@@ -2572,13 +2427,13 @@ static bool EmuReadTextureBinding(XTL::X_D3DResource* resource,
 static EmuYuy2TextureInfo* EmuResolveYuy2Texture(
     XTL::X_D3DResource* pResource, cxbx::d3d::RecordedTextureDescriptor* descriptor = nullptr)
 {
-    EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture(pResource);
+    EmuYuy2TextureInfo* pInfo = g_Yuy2Textures.Find(pResource);
     if(pInfo == NULL && pResource != NULL &&
        (reinterpret_cast<uintptr_t>(pResource) & 0x80000000u) == 0)
     {
         if(EmuVerifyResourceIsRegistered(pResource) && descriptor)
             *descriptor = EmuCaptureRecordedTextureDescriptor(pResource);
-        pInfo = EmuFindYuy2Texture(pResource);
+        pInfo = g_Yuy2Textures.Find(pResource);
     }
 
     return pInfo;
@@ -8938,7 +8793,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     if(pGuestKey != nullptr)
     {
         if(EmuYuy2TextureInfo* pYuy2 =
-               EmuFindYuy2Texture(reinterpret_cast<XTL::X_D3DResource*>(
+               g_Yuy2Textures.Find(reinterpret_cast<XTL::X_D3DResource*>(
                    pGuestKey)))
         {
             if(!EmuVulkanStageYuy2Upload(Stage, pYuy2, pGuestKey))
@@ -11837,7 +11692,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_AddRef(
 
     ULONG uRet = 0;
 
-    EmuYuy2TextureInfo* pYuy2 = EmuFindYuy2Texture(pThis);
+    EmuYuy2TextureInfo* pYuy2 = g_Yuy2Textures.Find(pThis);
     if(pYuy2 != NULL)
     {
         uRet = ++pYuy2->RefCount;
@@ -11896,7 +11751,7 @@ ULONG WINAPI XTL::EmuIDirect3DResource8_Release(
 
     ULONG uRet = 0;
 
-    EmuYuy2TextureInfo* pYuy2 = EmuFindYuy2Texture(pThis);
+    EmuYuy2TextureInfo* pYuy2 = g_Yuy2Textures.Find(pThis);
     if(pYuy2 != NULL)
     {
         if(pYuy2->RefCount != 0)
@@ -12057,14 +11912,14 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
                 {
                     std::lock_guard<std::mutex> lock(EmuSurfaceContainerMutex());
                     if(EmuSurfaceContainerLock* pOpen =
-                           EmuFindSurfaceContainerLockLocked(pThis))
+                           g_SurfaceLocks.Find(pThis))
                     {
                         // A slot mid-commit releases itself when its copy
                         // ends; clearing it here could drop whichever claim
                         // took the slot over in the meantime.
                         if(!pOpen->Committing)
                         {
-                            EmuReleaseSurfaceContainerLockSlotLocked(pOpen);
+                            *pOpen = {};
                         }
                     }
                 }
@@ -12258,7 +12113,7 @@ static XTL::X_D3DResource* EmuResolveAliasedResource(XTL::X_D3DResource* pThis)
     // host-surface path -- the movie decoder then never received its real
     // write pointer and the intro stayed a solid green (zeroed YUY2). Honor
     // the registry identity first; translate only unknown aliases.
-    if(EmuFindYuy2Texture(pThis) != NULL)
+    if(g_Yuy2Textures.Find(pThis) != NULL)
         return pThis;
 
     // Physically-aliased pointers (Xbox D3D's CPU-visible AGP convention)
@@ -12862,7 +12717,7 @@ XTL::X_D3DResource* WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel2(
     X_D3DSurface* pSurfaceLevel;
 
     // In a special situation, we are actually returning a memory ptr with high bit set
-    if(EmuFindYuy2Texture(pThis) != NULL)
+    if(g_Yuy2Textures.Find(pThis) != NULL)
     {
         EmuIDirect3DResource8_AddRef(pThis);
         return pThis;
@@ -13355,7 +13210,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_UpdateOverlay(
     EmuCommitSurfaceContainerLocks();
     // Keep the converted frame for Swap. The title may clear the
     // backbuffer between UpdateOverlay and presentation.
-    EmuYuy2TextureInfo* pInfo = EmuFindYuy2Texture((X_D3DResource*)pSurface);
+    EmuYuy2TextureInfo* pInfo = g_Yuy2Textures.Find((X_D3DResource*)pSurface);
 
     // XMV decodes 29.97/30 fps video ahead of its DirectSound master clock.
     // The Xbox overlay consumes those frames at video cadence; accepting

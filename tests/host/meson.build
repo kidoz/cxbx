@@ -76,6 +76,8 @@ portable_tests = {
   'host-title-profiles' : executable('host_title_profiles_test', 'title_profiles.cpp',
     dependencies : cxbx_runtime_options_dep),
   'host-usb-gamepad' : executable('host_usb_gamepad', 'usb_gamepad.cpp', include_directories : cxbx_public_inc),
+  'host-surface-locks' : executable('host_surface_locks_test', 'surface_locks.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/d3d8')),
   'host-nv2a-presentation' : executable('host_presentation_test', 'nv2a_presentation.cpp',
     include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
     dependencies : cxbx_nv2a_presentation_dep),
