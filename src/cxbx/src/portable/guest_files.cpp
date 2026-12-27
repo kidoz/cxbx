@@ -283,19 +283,24 @@ IoResult GuestFiles::Open(const char* name, std::uint32_t access, std::uint32_t 
     file->asynchronous = !kernel::SynchronousFile(options);
     file->readable = (access & 0x90000001u) != 0;
     file->writable = writable;
-    auto mode = std::ios::binary | std::ios::in;
-    if(writable)
+    // Metadata-only opens use the path directly. On Windows an open
+    // std::fstream would block deletion through an independent guest open.
+    if(file->readable || file->writable)
     {
-        mode |= std::ios::out;
-    }
-    if(truncate || !exists)
-    {
-        mode |= std::ios::trunc;
-    }
-    file->stream.open(target, mode);
-    if(!file->stream)
-    {
-        return { AccessDenied };
+        auto mode = std::ios::binary | std::ios::in;
+        if(writable)
+        {
+            mode |= std::ios::out;
+        }
+        if(truncate || !exists)
+        {
+            mode |= std::ios::trunc;
+        }
+        file->stream.open(target, mode);
+        if(!file->stream)
+        {
+            return { AccessDenied };
+        }
     }
     handle = handles.Insert({ file });
     if(!handle)
@@ -588,7 +593,7 @@ std::optional<std::string> GuestFiles::LinkTarget(std::uint32_t handle) const
 IoResult GuestFiles::Flush(std::uint32_t handle)
 {
     const auto file = handles.Pin(handle);
-    if(!file || !file->stream.is_open())
+    if(!file || file->directory || !file->target.empty())
     {
         return { InvalidHandle };
     }

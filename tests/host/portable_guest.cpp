@@ -137,5 +137,24 @@ int main()
     {
         return 9;
     }
+
+    // An independent DELETE-only open may outlive deletion through another
+    // handle. It can query metadata but must never acquire a host data stream.
+    constexpr auto filename = "T:\\test.bin";
+    std::uint32_t metadata{};
+    if(files.Open(filename, 0x110000, 1, metadata).status ||
+       files.Information(metadata, 5, info, false, false).status ||
+       files.Transfer(metadata, half, false, {}).status != 0xc0000022 ||
+       files.Flush(metadata).status != 0xc0000022 ||
+       files.Open(filename, 0x110000, 1, handle).status)
+    {
+        return 10;
+    }
+    info[0] = 1;
+    if(files.Information(handle, 13, info, true, false).status ||
+       files.Close(handle) || !files.Attributes(filename, info).status || files.Close(metadata))
+    {
+        return 11;
+    }
     return 0;
 }
