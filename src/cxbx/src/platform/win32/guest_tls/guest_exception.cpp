@@ -2,6 +2,7 @@
 #define POINTER_64 __ptr64
 #include "win32/guest_entry.h"
 #include "fs_emulation.h"
+#include "guest_memory_range.h"
 #include <cstring>
 
 // The x86 kernel entry points use the live guest stack. Capture the caller
@@ -9,6 +10,12 @@
 namespace
 {
 using GuestHandler = int(__cdecl*)(PEXCEPTION_RECORD, void*, PCONTEXT, void*);
+
+struct Registration
+{
+    Registration* next;
+    GuestHandler handler;
+};
 
 // These kernel calls all pop one 32-bit argument. Request the frame in
 // each export explicitly so an optimized build still materializes it.
@@ -22,11 +29,6 @@ void RaiseRecord(EXCEPTION_RECORD record, const void* frameAddress)
     std::memcpy(&context.Eip, frameWords + 1, sizeof(context.Eip));
     context.Esp = reinterpret_cast<std::uint32_t>(frameAddress) + 12;
     record.ExceptionAddress = reinterpret_cast<void*>(context.Eip);
-    struct Registration
-    {
-        Registration* next;
-        GuestHandler handler;
-    };
     auto* frame = static_cast<Registration*>(EmuExceptionChain());
     while(frame && frame != reinterpret_cast<Registration*>(UINTPTR_MAX))
     {
@@ -223,8 +225,58 @@ extern "C" __declspec(naked) ULONG NTAPI EmuRtlWalkFrameChain(PVOID* Callers, UL
 
 extern "C" VOID NTAPI EmuRtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
 {
-    EmuSwapFS(); // Win2k/XP FS
-    EmuSwapFS(); // Xbox FS
+    // The guest CRT uses a targeted unwind for thread exit. Run each
+    // intervening finally block so it can signal its join semaphore.
+    const auto target = reinterpret_cast<std::uintptr_t>(TargetFrame);
+    auto* entry = static_cast<Registration*>(EmuExceptionChain());
+    const auto first = reinterpret_cast<std::uintptr_t>(entry);
+    const auto stack = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+    if(!entry || first <= stack || first >= target || target > UINTPTR_MAX - sizeof(Registration) ||
+       (first | target) % alignof(Registration) != 0)
+        return;
+
+    EmuSwapFS();
+    const bool readable = EmuIsReadableMemoryRange(entry, target - first + sizeof(Registration)) &&
+                          (!ExceptionRecord || EmuIsReadableMemoryRange(ExceptionRecord, sizeof(*ExceptionRecord)));
+    EmuSwapFS();
+    if(!readable)
+        return;
+
+    // Check that the target belongs to this stack before dispatching.
+    for(auto* frame = entry; frame != TargetFrame; frame = frame->next)
+    {
+        const auto address = reinterpret_cast<std::uintptr_t>(frame);
+        const auto next = reinterpret_cast<std::uintptr_t>(frame->next);
+        if(next < address + sizeof(Registration) || next > target || next % alignof(Registration))
+            return;
+    }
+    CONTEXT context{};
+    context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    context.Eip = reinterpret_cast<DWORD>(TargetIp);
+    context.Eax = reinterpret_cast<DWORD>(ReturnValue);
+    std::memcpy(&context.Ebp, __builtin_frame_address(0), sizeof(context.Ebp));
+    context.Esp = static_cast<DWORD>(stack + 24); // saved EBP, return address and four arguments
+    EXCEPTION_RECORD record{};
+    if(ExceptionRecord)
+        record = *ExceptionRecord;
+    else
+    {
+        record.ExceptionCode = 0xc0000027; // STATUS_UNWIND
+        record.ExceptionAddress = TargetIp;
+    }
+    record.ExceptionFlags |= 2; // EXCEPTION_UNWINDING
+    while(entry != TargetFrame)
+    {
+        auto* next = entry->next;
+        if(entry->handler && entry->handler(&record, entry, &context, nullptr) != ExceptionContinueSearch)
+            return;
+        __asm
+            {
+            mov eax, next
+            mov fs:[0], eax
+            }
+        entry = next;
+    }
 }
 
 extern "C" VOID NTAPI EmuRtlRaiseException(PEXCEPTION_RECORD record)
