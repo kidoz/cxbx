@@ -16,6 +16,7 @@ struct Profile
     bool nativeGpu = false;
     bool nativeD3D = false;
     bool postProcessScanout = false;
+    bool paddedScene = false;
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
@@ -33,11 +34,13 @@ struct Profile
     bool nativeSwapNotification = false;
     bool waitForDiscApc = false;
     bool completeDiscReadAhead = false;
+    bool forzaCache = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
     bool streamFlushIrql = false;
     std::uint8_t inlineIrqlReads = 0;
     bool nativeDsound = false;
+    bool nativeXact = false;
     bool apuVoices = false;
     std::uint32_t contiguousStart = 0x01000000u;
     constexpr bool operator==(const Profile&) const = default;
@@ -72,7 +75,8 @@ struct Profile
     const bool ssx = id == 0x4541003Cu;
     const bool thing = id == 0x5655000Du;
     const bool taoFeng = id == 0x4D530014u;
-    const bool nativeGames = taoFeng || darkAlliance || demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
+    const bool forza = id == 0x4D53006Eu;
+    const bool nativeGames = forza || taoFeng || darkAlliance || demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -91,6 +95,7 @@ struct Profile
     const bool sevenIrqlReads = darkAlliance || moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
                                 underground2 || heroes || panzer || sandsOfTime || ultimate;
     const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
+                                                   : forza                        ? 12
                                                    : taoFeng                      ? 8
                                                    : sevenIrqlReads               ? 7
                                                    : (silentHill2 || dino || ssx) ? 21
@@ -110,7 +115,8 @@ struct Profile
         .nativeVblank = burnout3 || dashboard || nativeRetail,
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
-        .postProcessScanout = beyond,
+        .postProcessScanout = beyond || forza,
+        .paddedScene = forza,
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
@@ -126,21 +132,24 @@ struct Profile
         .preserveRaceSurface = underground2,
         .skipBloomComposite = conker,
         .suballocatedRing = conker,
-        .directMapContiguous = conker || taoFeng,
-        .lowVirtualHeap = conker,
+        .directMapContiguous = conker || forza || taoFeng,
+        // Forza indexes a page bitmap with a signed address shift.
+        .lowVirtualHeap = conker || forza,
         .earlyFlipQueue = silentHill2,
         .nativeSwapNotification = ghoulies,
         .waitForDiscApc = silentHill2,
-        .completeDiscReadAhead = taoFeng,
-        .singleCpu = taoFeng || ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
+        .completeDiscReadAhead = taoFeng || forza,
+        .forzaCache = forza,
+        .singleCpu = forza || taoFeng || ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
-        .streamFlushIrql = taoFeng,
+        .streamFlushIrql = taoFeng || forza,
         .inlineIrqlReads = irqlReads,
         .nativeDsound = nativeRetail,
+        .nativeXact = forza,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
         // SSX 3 needs room below 64 MiB for its 44.5 MiB course heap and GPU buffers.
-        .contiguousStart = fatalFrame ? 0x02540000u : ssx ? 0x00880000u
+        .contiguousStart = fatalFrame ? 0x02540000u : (ssx || forza) ? 0x00880000u
                                                           : 0x01000000u,
     };
 }

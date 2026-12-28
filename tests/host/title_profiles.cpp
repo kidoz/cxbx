@@ -44,7 +44,15 @@ bool CheckWaterfrontParticles()
 int main()
 {
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto forza = Resolve(0x4D53006Eu, true);
+    static_assert(forza.nativeGpu && forza.nativeD3D && forza.postProcessScanout && forza.paddedScene && forza.nativeVblank);
+    static_assert(forza.nativeHeap && forza.lowVirtualHeap && forza.directMapContiguous && forza.contiguousAlias);
+    static_assert(forza.nativeDsound && forza.nativeXact && forza.apuVoices && forza.mirrorDspState);
+    static_assert(forza.singleCpu && forza.inlineIrqlReads == 12 && forza.streamFlushIrql);
+    static_assert(forza.forzaCache && forza.completeDiscReadAhead && forza.contiguousStart == 0x00880000u);
+    static_assert(Resolve(0x4D53006Eu, false) == Profile{});
     constexpr auto taoFeng = Resolve(0x4D530014u, true);
+    static_assert(!taoFeng.nativeXact && !taoFeng.forzaCache);
     static_assert(taoFeng.nativeGpu && taoFeng.nativeD3D && taoFeng.nativeVblank);
     static_assert(taoFeng.nativeDsound && taoFeng.apuVoices && taoFeng.mirrorDspState);
     static_assert(taoFeng.sharedRam && taoFeng.contiguousAlias && taoFeng.nativeHeap);

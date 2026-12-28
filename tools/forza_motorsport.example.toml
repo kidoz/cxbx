@@ -1,0 +1,69 @@
+# Copy beside games/ and run with tools/compatibility.py.
+# Use the game executable. default.xbe runs the disc launcher.
+[[scenario]]
+name = "forza-motorsport-arcade"
+title_id = "4D53006E"
+xbe = "games/Forza Motorsport/Forza.xbe"
+review_goal = "Verify text, a new profile, Arcade, the starting grid, speed, steering, pause and resume."
+profile = "raw"
+seconds = 108
+shots = 43
+repeat = 1
+expect = "deadline"
+record_pad = true
+audio_source = "process"
+audio = { min_active_seconds = 20 }
+checkpoints = ["separated 12 inline IRQL reads", "timed input injection active", "timed input frame=47 "]
+input = [
+    # Start, create a profile and accept the suggested event and car.
+    [0, 0],
+    [1650, 16],
+    [2050, 0],
+    [3300, 0, 255],
+    [3700, 0],
+    [4950, 0, 255],
+    [5350, 0],
+    [6600, 0, 255],
+    [7000, 0],
+    [8250, 0, 255],
+    [8650, 0],
+    [9900, 0, 255],
+    [10300, 0],
+    [11550, 0, 255],
+    [11950, 0],
+    [13200, 0, 255],
+    [13600, 0],
+    [14850, 0, 255],
+    [15250, 0],
+    [16500, 0, 255],
+    [16900, 0],
+    [18150, 0, 255],
+    [18550, 0],
+    [19800, 0, 255],
+    [20200, 0],
+    [21450, 0, 255],
+    [21850, 0],
+    [23100, 0, 255],
+    [23500, 0],
+    [24750, 0, 255],
+    [25150, 0],
+    [26400, 0, 255],
+    [26800, 0],
+    [28050, 0, 255],
+    [28450, 0],
+    [29700, 0, 255],
+    [30100, 0],
+    # Hold the right trigger and steer in both directions.
+    [31000, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0],
+    [52500, 0, 0, 0, 0, 0, 0, 0, 0, 255, -12000],
+    [53200, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0],
+    [57000, 0, 0, 0, 0, 0, 0, 0, 0, 255, 10000],
+    [57700, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0],
+    [59500, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0],
+    # Pause, resume and accelerate again.
+    [71000, 16],
+    [71400, 0],
+    [76000, 16],
+    [76400, 0],
+    [78000, 0, 0, 0, 0, 0, 0, 0, 0, 255],
+]

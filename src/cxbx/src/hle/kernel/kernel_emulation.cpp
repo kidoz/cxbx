@@ -6921,9 +6921,9 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
             xboxkrnl::PIO_STATUS_BLOCK IoStatus =
                 static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock);
             ret = IoStatus->u1.Status;
-            // Tao Feng queues another 128 KiB archive block after a short final
-            // read. It treats an EOF completion as a disc error even though
-            // the consumer already has every byte in the archive.
+            // These streaming readers queue another 128 KiB block after a
+            // short final read. They treat an EOF completion as a disc error
+            // even though the consumer already has every byte in the file.
             if(ret == EmuStatusEndOfFile && IoStatus->Information == nullptr &&
                Length == 128 * 1024 && ByteOffset && ByteOffset->QuadPart > 0 &&
                cxbx::runtime::Current().profile.completeDiscReadAhead)
