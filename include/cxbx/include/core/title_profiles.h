@@ -19,6 +19,7 @@ struct Profile
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
+    bool pentiumThreeQuery = false;
     bool nativeHeap = false;
     bool mirrorDspState = false;
     bool deferGamepadEnumeration = false;
@@ -29,6 +30,7 @@ struct Profile
     bool directMapContiguous = false;
     bool lowVirtualHeap = false;
     bool earlyFlipQueue = false;
+    bool nativeSwapNotification = false;
     bool waitForDiscApc = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
@@ -59,6 +61,12 @@ struct Profile
     // The dashboard builds meshes directly in physical RAM. Its native
     // D3DX release path must own the buffers created by the D3D library.
     const bool dashboard = id == 0xFFFE0000u;
+    const bool dino = id == 0x43430003u;
+    const bool ghoulies = id == 0x4D530053u;
+    const bool moto = id == 0x54510016u;
+    const bool ssx = id == 0x4541003Cu;
+    const bool thing = id == 0x5655000Du;
+    const bool nativeGames = dino || ghoulies || moto || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -71,12 +79,13 @@ struct Profile
     const bool sonicRiders = id == 0x53450087u;
     // Keep resources and voice objects with the guest libraries that
     // created them. These titles submit directly to both GPU and APU.
-    const bool nativeRetail = truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
+    const bool nativeRetail = nativeGames || truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
                               mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
-    const bool sevenIrqlReads = shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer || ultimate;
-    const std::uint8_t irqlReads = soulCalibur ? 5 : sevenIrqlReads ? 7
-                                                 : silentHill2      ? 21
-                                                                    : 0;
+    const bool sevenIrqlReads = moto || shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer || ultimate;
+    const std::uint8_t irqlReads = (soulCalibur || thing) ? 5 : (conker || ghoulies)       ? 10
+                                                            : sevenIrqlReads               ? 7
+                                                            : (silentHill2 || dino || ssx) ? 21
+                                                                                           : 0;
     const bool alias = whiteOut || burnout3 || soulCalibur || nativeRetail;
     // Underground submits commands through native CDevice::KickOff.
     const bool gpu = alias || id == 0x45410047u || dashboard || beyond;
@@ -96,11 +105,12 @@ struct Profile
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
+        .pentiumThreeQuery = moto,
         // These XAPI builds destroy heaps through the guest RTL. The
         // guest walks the heap's segment and virtual allocation lists.
-        .nativeHeap = whiteOut || panzer || ultimate || crashNitroKart,
-        .mirrorDspState = conker || ultimate,
-        .deferGamepadEnumeration = heroes,
+        .nativeHeap = nativeGames || whiteOut || panzer || ultimate || crashNitroKart,
+        .mirrorDspState = nativeGames || conker || ultimate,
+        .deferGamepadEnumeration = moto || heroes,
         .nativeDsoundTeardown = underground2,
         .preserveRaceSurface = underground2,
         .skipBloomComposite = conker,
@@ -108,14 +118,17 @@ struct Profile
         .directMapContiguous = conker,
         .lowVirtualHeap = conker,
         .earlyFlipQueue = silentHill2,
+        .nativeSwapNotification = ghoulies,
         .waitForDiscApc = silentHill2,
-        .singleCpu = soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
+        .singleCpu = ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
         .inlineIrqlReads = irqlReads,
         .nativeDsound = nativeRetail,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
-        .contiguousStart = fatalFrame ? 0x02540000u : 0x01000000u,
+        // SSX 3 needs room below 64 MiB for its 44.5 MiB course heap and GPU buffers.
+        .contiguousStart = fatalFrame ? 0x02540000u : ssx ? 0x00880000u
+                                                          : 0x01000000u,
     };
 }
 

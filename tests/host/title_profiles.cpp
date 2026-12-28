@@ -44,6 +44,16 @@ bool CheckWaterfrontParticles()
 int main()
 {
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto moto = Resolve(0x54510016u, true);
+    static_assert(moto.pentiumThreeQuery && moto.deferGamepadEnumeration && moto.inlineIrqlReads == 7);
+    static_assert(!Resolve(0x54510016u, false).pentiumThreeQuery);
+    constexpr auto ssx = Resolve(0x4541003Cu, true);
+    static_assert(ssx.sharedRam && ssx.contiguousStart == 0x00880000u && ssx.inlineIrqlReads == 21);
+    static_assert(Resolve(0x43430003u, true).inlineIrqlReads == 21);
+    constexpr auto ghoulies = Resolve(0x4D530053u, true);
+    static_assert(ghoulies.inlineIrqlReads == 10 && ghoulies.nativeSwapNotification && ghoulies.nativeVblank);
+    static_assert(!Resolve(0x4D530053u, false).nativeSwapNotification);
+    static_assert(Resolve(0x5655000Du, true).inlineIrqlReads == 5);
     constexpr auto crash = Resolve(0x5655001Fu, true);
     static_assert(crash.nativeHeap && crash.singleCpu);
     constexpr auto ultimate = Resolve(0x54430006u, true);
