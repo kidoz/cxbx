@@ -61,7 +61,14 @@ EmuNv2aBuildVertexProgramRasterVertex(
         cxbx::nv2a::NeutralizeDegenerateScreenSpaceW(W);
     // Keep the programmable path's existing planar approximation. It
     // does not supply a fixed-function model-view position.
-    if(render.fogEnable && render.fogGenMode == 2u)
+    if(!render.fogEnable)
+        Result.Fog = 1.0f;
+    else if(render.fogGenMode == 0u)
+    {
+        const auto& output = VertexProgram.raster;
+        Result.Fog = XTL::VshDiagnostics::SelectRasterOutput(output.fog, output.fogWriteMask, 1.0f);
+    }
+    else if(render.fogGenMode == 2u)
         Result.Fog = cxbx::nv2a::LinearFogFactor(render, Result.Position[3]);
     const auto& Colors = VertexProgram.colors;
     Result.DiffuseColor = (EmuNv2aClampByte(Colors[3] * 255.0f) << 24u) |
@@ -187,7 +194,8 @@ inline void EmuNv2aPackPosition(cxbx::d3d8::RawRasterVertex& V, const cxbx::nv2a
     const auto& [X, Y, Z, W] = Position;
     V.X = X - 0.5f;
     V.Y = Y - 0.5f;
-    V.Z = std::clamp(Z / (DepthFormat == 1 ? 65535.0f : 16777215.0f), 0.0f, 1.0f);
+    // Preserve out-of-range depth for clipping triangles crossing the near or far plane.
+    V.Z = Z / (DepthFormat == 1 ? 65535.0f : 16777215.0f);
     V.Rhw = 1.0f / W;
     V.Fog = fog;
 }

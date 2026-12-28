@@ -3754,6 +3754,20 @@ int RunTests()
         Check(!RasterProgramWritesDiffuseRgb(program, 0), "alpha alone and instructions after FINAL do not write diffuse RGB");
         Check(RasterProgramWritesDiffuseRgb(program, 1), "diffuse RGB output at nonzero program start");
         VertexShaderOutput black{};
+        cxbx::nv2a::PgraphRenderState fog{};
+        fog.fogEnable = true;
+        fog.fogGenMode = 0;
+        Check(EmuNv2aBuildVertexProgramRasterVertex(black, false, fog).Fog == 1.0f,
+              "unwritten programmable fog preserves the fragment");
+        black.raster.fogWriteMask = 8;
+        black.raster.fog[0] = 0.25f;
+        Check(EmuNv2aBuildVertexProgramRasterVertex(black, false, fog).Fog == 0.25f,
+              "programmable fog uses the written component");
+        cxbx::d3d8::RawRasterVertex packedPosition{};
+        EmuNv2aPackPosition(packedPosition, { 0, 0, -65535.0f, 1 }, 1, 0);
+        Check(packedPosition.Z == -1.0f, "near-plane depth survives for clipping");
+        EmuNv2aPackPosition(packedPosition, { 0, 0, 131070.0f, 1 }, 1, 0);
+        Check(packedPosition.Z == 2.0f, "far-plane depth survives for clipping");
         black.colors[3] = 1.0f;
         const auto color = [&](unsigned start)
         {
