@@ -1483,10 +1483,16 @@ VOID WINAPI XTL::EmuXapiThreadStartup(
 
     // TODO: Call thread notify routines ?
 
+    // Some guest workers use a plain RET instead of RET 4. Restore the
+    // wrapper's frame for either convention before returning to the proxy.
     __asm
     {
-        push dwDummy2
-        call dwDummy1
+        mov eax, dwDummy1
+        mov ecx, dwDummy2
+        mov esi, esp
+        push ecx
+        call eax
+        mov esp, esi
     }
 
     return;
