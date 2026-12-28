@@ -8738,6 +8738,9 @@ static void EmuNv2aRunPusher()
     }();
     cxbx::nv2a::InlineStrips Strips;
     const bool JoinStrips = BatchPayload && cxbx::runtime::Current().gpu && !InspectDraws;
+    // Conker places a 768 KiB push ring after two pages of control data.
+    const bool secondaryBuffers = HostMode && cxbx::runtime::Current().profile.suballocatedRing;
+    cxbx::nv2a::PfifoSecondaryBuffer secondary{ BlockBase + 0x2000u, 0xC0000u };
     for(ULONG Guard = 0; Guard < GuardLimit && PusherState.get != Put;
         Guard++)
     {
@@ -8902,6 +8905,8 @@ static void EmuNv2aRunPusher()
 
         if(Step.kind == cxbx::nv2a::PfifoPusherStepKind::Jump)
         {
+            if(secondaryBuffers)
+                PusherState.get = secondary.Jump(FetchAddress & ~RingAlias, PusherState.get);
             continue;
         }
 

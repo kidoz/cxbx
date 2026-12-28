@@ -96,6 +96,18 @@ int main() noexcept
         return 1;
     }
 
+    {
+        cxbx::nv2a::PfifoSecondaryBuffer ring{ 0x1000, 0x2000 };
+        if(!ExpectEqual(ring.Jump(0x2ffc, 0x1000), 0x1000, "ring wrap") ||
+           !ExpectEqual(ring.Jump(0x1020, 0x4000), 0x4000, "secondary entry") ||
+           !ExpectEqual(ring.Jump(0x4070, 0x4100), 0x4100, "secondary internal jump") ||
+           !ExpectEqual(ring.Jump(0x41fc, 0x1024), 0x1024, "first return") ||
+           !ExpectEqual(ring.Jump(0x2060, 0x4000), 0x4000, "secondary reuse") ||
+           !ExpectEqual(ring.Jump(0x41fc, 0x1024), 0x2064, "reused return") ||
+           !ExpectEqual(ring.Jump(0x5000, 0x1024), 0x1024, "standalone jump"))
+            return 1;
+    }
+
     // The guest submitted through the end of the ring and advanced PUT
     // to the first word after the jump target. Both sides must execute.
     {

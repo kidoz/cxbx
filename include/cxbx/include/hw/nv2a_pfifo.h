@@ -78,6 +78,31 @@ struct PfifoInsertedCallback
     return aligned && initialPut >= base && initialPut - base < bytes ? initialPut : base;
 }
 
+// Some games submit a secondary buffer by jumping out of the ring.
+// When a buffer is reused, its trailing jump may still point to the
+// previous submission. Only redirect a return to the ring itself.
+struct PfifoSecondaryBuffer
+{
+    std::uint32_t start;
+    std::uint32_t size;
+    std::uint32_t resume = 0;
+
+    [[nodiscard]] constexpr std::uint32_t Jump(std::uint32_t from, std::uint32_t to) noexcept
+    {
+        const bool sourceInRing = from - start < size;
+        const bool targetInRing = to - start < size;
+        if(sourceInRing && !targetInRing)
+            resume = from + 4;
+        if(!sourceInRing && targetInRing && resume)
+        {
+            const auto next = resume;
+            resume = 0;
+            return next;
+        }
+        return to;
+    }
+};
+
 [[nodiscard]] bool IsPfifoDmaWordInRange(
     std::uint32_t offset, std::uint32_t limit) noexcept;
 [[nodiscard]] std::uint32_t ApplyPfifoPusherError(
