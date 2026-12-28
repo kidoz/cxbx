@@ -6814,23 +6814,12 @@ XBSYSAPI EXPORTNUM(218) NTSTATUS NTAPI xboxkrnl::NtQueryVolumeInformationFile(
     }
 #endif
 
-    // Safety/Sanity Check
-    if(FileInformationClass != FileFsSizeInformation && FileInformationClass != FileFsVolumeInformation)
-    {
-        EmuCleanup("NtQueryVolumeInformationFile: Unsupported FileInformationClass");
-    }
-
-    NTSTATUS ret = NativeFile{ FileHandle }.Query(IoStatusBlock, FileInformation, Length, FileInformationClass, true);
-    /*
-        {
-            FILE_FS_SIZE_INFORMATION *SizeInfo = (FILE_FS_SIZE_INFORMATION*)FileInformation;
-
-            SizeInfo->TotalAllocationUnits.QuadPart     = 0x4C468;
-            SizeInfo->AvailableAllocationUnits.QuadPart = 0x2F125;
-            SizeInfo->SectorsPerAllocationUnit          = 32;
-            SizeInfo->BytesPerSector                    = 512;
-        }
-    */
+    // The guest also probes drive type and filesystem attributes. The
+    // basic volume query classes share the NT wire format. Let the file
+    // backend report unsupported classes and short buffers to the caller.
+    const NTSTATUS ret = NativeFile{ FileHandle }.Query(IoStatusBlock, FileInformation, Length, FileInformationClass, true);
+    if(EmuFileIoTraceEnabled())
+        printf("FIO| volume class=%lu length=%lu status=0x%08lX.\n", static_cast<ULONG>(FileInformationClass), Length, static_cast<ULONG>(ret));
     EmuSwapFS(); // Xbox FS
 
     return ret;
