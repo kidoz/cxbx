@@ -4867,6 +4867,9 @@ XBSYSAPI EXPORTNUM(165) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
     if(AllocationSize != 0)
     {
         pRet = EmuAllocateContiguous(AllocationSize, 0x4000);
+        const auto base = reinterpret_cast<ULONG>(pRet);
+        if(cxbx::runtime::Current().profile.directMapContiguous && EmuSharedXboxRam(base))
+            pRet = reinterpret_cast<PVOID>(base | 0x80000000u);
     }
 
     EmuSwapFS(); // Xbox FS
@@ -4912,7 +4915,8 @@ XBSYSAPI EXPORTNUM(166) xboxkrnl::PVOID NTAPI xboxkrnl::MmAllocateContiguousMemo
         // nxdk converts a DMA address back to its direct-mapped Xbox address
         // before comparing endpoint pointers. Return the same view to its
         // noncached pool or a revisited ED can be linked to itself.
-        if(pRet && (ProtectionType & PAGE_NOCACHE) && cxbx::usb::HidEnabled())
+        if(pRet && (cxbx::runtime::Current().profile.directMapContiguous ||
+                    ((ProtectionType & PAGE_NOCACHE) && cxbx::usb::HidEnabled())))
         {
             const auto base = reinterpret_cast<ULONG>(pRet);
             if(EmuSharedXboxRam(base))
