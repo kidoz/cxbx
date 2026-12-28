@@ -44,6 +44,12 @@ bool CheckWaterfrontParticles()
 int main()
 {
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto darkAlliance = Resolve(0x5655001Au, true);
+    static_assert(darkAlliance.nativeGpu && darkAlliance.nativeD3D && darkAlliance.nativeVblank);
+    static_assert(darkAlliance.nativeDsound && darkAlliance.apuVoices && darkAlliance.mirrorDspState);
+    static_assert(darkAlliance.sharedRam && darkAlliance.contiguousAlias && darkAlliance.nativeHeap);
+    static_assert(darkAlliance.deferGamepadEnumeration && darkAlliance.inlineIrqlReads == 7);
+    static_assert(Resolve(0x5655001Au, false) == Profile{});
     constexpr auto demonStone = Resolve(0x49470074u, true);
     static_assert(demonStone.nativeDsound && demonStone.apuVoices && demonStone.mirrorDspState);
     static_assert(demonStone.nativeD3D && demonStone.nativeGpu && demonStone.nativeVblank);
