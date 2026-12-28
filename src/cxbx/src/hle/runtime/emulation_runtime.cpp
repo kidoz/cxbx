@@ -11043,7 +11043,8 @@ static void EmuInstallProcessorQuery(Xbe::Header* header)
 // Redirect all known inlined reads together or keep the legacy overlay.
 static void EmuSeparateInlineIrql(const Xbe::Header* Header, ULONG HeaderSize)
 {
-    const ULONG Expected = cxbx::runtime::Current().profile.inlineIrqlReads;
+    const auto& profile = cxbx::runtime::Current().profile;
+    const ULONG Expected = profile.inlineIrqlReads;
     if(!Expected || !g_bEmuFSContentSwap || Header->dwBaseAddr != 0x10000)
         return;
     const ULONG Offset = Header->dwSectionHeadersAddr - Header->dwBaseAddr;
@@ -11066,7 +11067,7 @@ static void EmuSeparateInlineIrql(const Xbe::Header* Header, ULONG HeaderSize)
         auto* Code = reinterpret_cast<BYTE*>(Address);
         for(ULONG j = 0; j < Size; ++j)
         {
-            if(Code[j] == 0x64 && EmuIsInlineIrqlRead(Code + j, Size - j))
+            if(Code[j] == 0x64 && EmuIsInlineIrqlRead(Code + j, Size - j, profile.streamFlushIrql))
             {
                 if(Sites.size() >= Expected)
                     return;

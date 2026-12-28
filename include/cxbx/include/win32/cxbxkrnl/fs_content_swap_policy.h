@@ -5,11 +5,18 @@
 #include <cstdint>
 
 // movzx eax, byte ptr fs:[24h] followed by an XAPI or DSOUND IRQL test.
-constexpr bool EmuIsInlineIrqlRead(const std::uint8_t* code, std::size_t size)
+constexpr bool EmuIsInlineIrqlRead(const std::uint8_t* code, std::size_t size, bool streamFlush = false)
 {
     if(size < 9 || code[0] != 0x64 || code[1] != 0x0F || code[2] != 0xB6 ||
        code[3] != 0x05 || code[4] != 0x24 || code[5] || code[6] || code[7])
         return false;
+    // Stream flush saves IRQL before testing the voice flags. Only count
+    // this site in profiles verified with the extra DSOUND read.
+    if(streamFlush && size >= 23 && code[8] == 0x33 && code[9] == 0xDB && code[10] == 0x88 &&
+       code[11] == 0x45 && code[12] == 0xFF && code[13] == 0x8B && code[14] == 0x45 &&
+       code[15] == 0xF8 && code[16] == 0x89 && code[17] == 0x5D && code[18] == 0xF4 &&
+       code[19] == 0xF6 && code[20] == 0x40 && code[21] == 0x12 && code[22] == 1)
+        return true;
     // Older DSOUND builds also use a leaf getter, or load a local
     // between reading IRQL and comparing it to DISPATCH_LEVEL.
     if(code[8] == 0xC3)

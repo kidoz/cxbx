@@ -12,6 +12,11 @@ constexpr std::uint8_t compare[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0xB1, 2
 constexpr std::uint8_t other[] = { 0x64, 0x0F, 0xB6, 5, 0x28, 0, 0, 0, 0x3C, 2 };
 constexpr std::uint8_t getter[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0xC3 };
 constexpr std::uint8_t local[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0x8B, 0x55, 0xFC, 0xB1, 2, 0x3A, 0xC1 };
+constexpr std::uint8_t flush[] = { 0x64, 0x0F, 0xB6, 5, 0x24, 0, 0, 0, 0x33, 0xDB, 0x88, 0x45,
+                                   0xFF, 0x8B, 0x45, 0xF8, 0x89, 0x5D, 0xF4, 0xF6, 0x40, 0x12, 1 };
+static_assert(EmuIsInlineIrqlRead(flush, sizeof(flush), true));
+static_assert(!EmuIsInlineIrqlRead(flush, sizeof(flush) - 1, true));
+static_assert(!EmuIsInlineIrqlRead(flush, sizeof(flush)));
 static_assert(EmuIsInlineIrqlRead(getter, sizeof(getter)));
 static_assert(!EmuIsInlineIrqlRead(getter, sizeof(getter) - 1));
 static_assert(EmuIsInlineIrqlRead(local, sizeof(local)));
