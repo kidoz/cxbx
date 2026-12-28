@@ -69,7 +69,7 @@ EmuNv2aBuildVertexProgramRasterVertex(
         Result.Fog = XTL::VshDiagnostics::SelectRasterOutput(output.fog, output.fogWriteMask, 1.0f);
     }
     else if(render.fogGenMode == 2u)
-        Result.Fog = cxbx::nv2a::LinearFogFactor(render, Result.Position[3]);
+        Result.Fog = cxbx::nv2a::DistanceFogFactor(render, Result.Position[3]);
     const auto& Colors = VertexProgram.colors;
     Result.DiffuseColor = (EmuNv2aClampByte(Colors[3] * 255.0f) << 24u) |
                           (EmuNv2aClampByte(Colors[0] * 255.0f) << 16u) |
@@ -122,7 +122,7 @@ EmuNv2aBuildFixedFunctionRasterVertex(
     const float distance = render.fogEnable && render.fogGenMode == 1u
         ? cxbx::nv2a::PgraphRadialFogDistance(TransformState, Input.position)
         : Result.Position[3];
-    Result.Fog = cxbx::nv2a::LinearFogFactor(render, distance);
+    Result.Fog = cxbx::nv2a::DistanceFogFactor(render, distance);
     Result.DiffuseColor = Input.diffuseColor;
     for(std::uint32_t Stage = 0; Stage < cxbx::nv2a::PgraphFixedFunctionTextureCount; ++Stage)
     {

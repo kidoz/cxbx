@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace cxbx::nv2a
@@ -126,17 +127,30 @@ struct PgraphRenderState
 
 // The final combiner can read FOG.a even when distance fog is off.
 // In that case the interpolated color must retain its full weight.
-inline float LinearFogFactor(const PgraphRenderState& state, float distance)
+inline float DistanceFogFactor(const PgraphRenderState& state, float distance)
 {
     if(!state.fogEnable)
     {
         return 1.0f;
     }
-    if(state.fogMode != 0x2601u || (state.fogGenMode != 1u && state.fogGenMode != 2u))
+    if(state.fogGenMode != 1u && state.fogGenMode != 2u)
     {
         return 0.0f;
     }
-    return std::clamp(state.fogBias - 1.0f + state.fogScale * distance, 0.0f, 1.0f);
+    const float scaled = state.fogScale * distance;
+    switch(state.fogMode)
+    {
+        case 0x2601u:
+            return std::clamp(state.fogBias - 1.0f + scaled, 0.0f, 1.0f);
+        // NV097 exponential modes encode the density in the scale
+        // register and use a bias of 1.5 for full visibility at zero.
+        case 0x0800u:
+            return std::clamp(state.fogBias - 1.5f + std::exp2(16.0f * scaled), 0.0f, 1.0f);
+        case 0x0801u:
+            return std::clamp(state.fogBias - 1.5f + std::exp2(-32.0f * scaled * scaled), 0.0f, 1.0f);
+        default:
+            return 0.0f;
+    }
 }
 
 [[nodiscard]] bool ApplyPgraphRenderStateMethod(

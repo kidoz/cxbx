@@ -228,25 +228,40 @@ int main() noexcept
 
     // Linear planar fog with a bias of 2 and a scale of -1/4.
     using cxbx::nv2a::ApplyPgraphRenderStateMethod;
-    using cxbx::nv2a::LinearFogFactor;
+    using cxbx::nv2a::DistanceFogFactor;
     if(!ApplyPgraphRenderStateMethod(state, 0x029Cu, 0x2601u) ||
        !ApplyPgraphRenderStateMethod(state, 0x02A0u, 2u) ||
        !ApplyPgraphRenderStateMethod(state, 0x02A8u, 0xFF123456u) ||
        !ApplyPgraphRenderStateMethod(state, 0x09C0u, 0x40000000u) ||
        !ApplyPgraphRenderStateMethod(state, 0x09C4u, 0xBE800000u) ||
        !ExpectEqual(state.fogColor, 0x563412u, "fog color") ||
-       !Expect(LinearFogFactor(state, 2.0f) == 1.0f, "disabled fog preserves the fragment") ||
+       !Expect(DistanceFogFactor(state, 2.0f) == 1.0f, "disabled fog preserves the fragment") ||
        !ApplyPgraphRenderStateMethod(state, 0x02A4u, 1u) ||
-       !Expect(LinearFogFactor(state, -1.0f) == 1.0f, "near fog clamp") ||
-       !Expect(LinearFogFactor(state, 2.0f) == 0.5f, "linear fog") ||
-       !Expect(LinearFogFactor(state, 8.0f) == 0.0f, "far fog clamp") ||
+       !Expect(DistanceFogFactor(state, -1.0f) == 1.0f, "near fog clamp") ||
+       !Expect(DistanceFogFactor(state, 2.0f) == 0.5f, "linear fog") ||
+       !Expect(DistanceFogFactor(state, 8.0f) == 0.0f, "far fog clamp") ||
        !ApplyPgraphRenderStateMethod(state, 0x02A0u, 1u) ||
-       !Expect(LinearFogFactor(state, 1.0f) == 0.75f, "radial linear fog") ||
+       !Expect(DistanceFogFactor(state, 1.0f) == 0.75f, "radial linear fog") ||
        !ApplyPgraphRenderStateMethod(state, 0x02A4u, 0u) ||
-       !Expect(LinearFogFactor(state, 8.0f) == 1.0f, "disabling fog ignores stale parameters"))
+       !Expect(DistanceFogFactor(state, 8.0f) == 1.0f, "disabling fog ignores stale parameters"))
     {
         return 1;
     }
+
+    auto exponential = state;
+    exponential.fogEnable = true;
+    exponential.fogGenMode = 2;
+    exponential.fogBias = 1.5f;
+    exponential.fogScale = -0.0625f;
+    exponential.fogMode = 0x0800u;
+    if(!Expect(DistanceFogFactor(exponential, 1.0f) == 0.5f, "exponential distance fog") ||
+       !Expect(DistanceFogFactor(exponential, -1.0f) == 1.0f, "exponential near clamp"))
+        return 1;
+    exponential.fogMode = 0x0801u;
+    if(!Expect(DistanceFogFactor(exponential, 4.0f) == 0.25f, "squared exponential distance fog") ||
+       !Expect(DistanceFogFactor(exponential, -4.0f) == 0.25f, "squared fog symmetry") ||
+       !Expect(DistanceFogFactor(exponential, 0.0f) == 1.0f, "clear foreground"))
+        return 1;
 
     // Directional light 1 along +Y. The inverse model-view maps X to Y.
     const auto& lighting = state.lighting;

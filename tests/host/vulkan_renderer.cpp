@@ -808,7 +808,7 @@ bool Run(const char* scenario, HWND window)
         const auto fixedFog = [&]()
         {
             for(auto& vertex : raw)
-                vertex.Fog = cxbx::nv2a::LinearFogFactor(render, 2.0f);
+                vertex.Fog = cxbx::nv2a::DistanceFogFactor(render, 2.0f);
             return drawRaw();
         };
         if(!fixedFog() || !Pixel(272, 16, Red))
