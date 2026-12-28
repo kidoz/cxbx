@@ -25,6 +25,7 @@ struct EmuNv2aRasterVertex
         cxbx::nv2a::PgraphDefaultVertexComponents;
     std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureU{};
     std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureV{};
+    std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureR{};
     std::array<float, cxbx::nv2a::PgraphFixedFunctionTextureCount> TextureQ{};
     float InverseW = 1.0f;
     float Fog = 0.0f;
@@ -94,6 +95,8 @@ EmuNv2aBuildVertexProgramRasterVertex(
             VertexProgram.texCoords[FirstComponent];
         Result.TextureV[Stage] =
             VertexProgram.texCoords[FirstComponent + 1];
+        Result.TextureR[Stage] =
+            VertexProgram.texCoords[FirstComponent + 2];
         Result.TextureQ[Stage] =
             VertexProgram.texCoords[FirstComponent + 3];
     }
@@ -130,6 +133,8 @@ EmuNv2aBuildFixedFunctionRasterVertex(
             Input.textureCoordinates[Stage][0];
         Result.TextureV[Stage] =
             Input.textureCoordinates[Stage][1];
+        Result.TextureR[Stage] =
+            Input.textureCoordinates[Stage][2];
         Result.TextureQ[Stage] =
             Input.textureCoordinates[Stage][3];
     }

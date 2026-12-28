@@ -531,6 +531,26 @@ bool Run(const char* scenario, HWND window)
             raw[i].Secondary = 0xFF400080;
             raw[i].Fog = 0.5f;
         }
+        // A PASSTHRU stage provides BGRA straight from the interpolants.
+        // Leave a different texture bound and use a non-unit Q.
+        auto passthrough = shader;
+        passthrough[54] = 0x81;
+        passthrough[8] = 9;
+        passthrough[9] = 0x1980;
+        for(auto& vertex : raw)
+        {
+            vertex.Tex[1][0] = 0.125f;
+            vertex.Tex[1][1] = 0.25f;
+            vertex.Tex[1][2] = 0.5f;
+            vertex.Tex[1][3] = 0.75f;
+        }
+        vk::RendererSetPixelShader(passthrough.data());
+        if(!vk::RendererDrawUP(4, 2, raw, sizeof(Raw), offsetof(Raw, Color),
+                               offsetof(Raw, Tex), 4, offsetof(Raw, Fog), offsetof(Raw, Secondary)) ||
+           !Pixel(48, 88, 0xBF804020, true, 1))
+            return false;
+        for(auto& vertex : raw)
+            std::fill_n(vertex.Tex[1], 4, 0.0f);
         vk::RendererSetFogColor(Green);
         vk::RendererSetFogState(1, 0, 0, 0x3F800000, 0x3F800000);
         const auto checkProgram = [](auto def, auto& vertices, std::uint32_t expected)

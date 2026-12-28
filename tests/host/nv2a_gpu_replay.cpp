@@ -138,8 +138,8 @@ struct Replay
                 }
                 out.Tex[stage][0] = uv.u;
                 out.Tex[stage][1] = uv.v;
-                out.Tex[stage][2] = 0;
-                out.Tex[stage][3] = 1;
+                out.Tex[stage][2] = modes[stage] == 4 ? source.TextureR[stage] : 0;
+                out.Tex[stage][3] = modes[stage] == 4 ? source.TextureQ[stage] : 1;
             }
         };
         if(batch.programmable)

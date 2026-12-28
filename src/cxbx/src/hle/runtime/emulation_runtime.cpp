@@ -7035,8 +7035,9 @@ static void EmuNv2aPackGpuVertex(cxbx::d3d8::RawRasterVertex& V, const EmuNv2aRa
     {
         V.Tex[i][0] = Projection.Stages[i].u;
         V.Tex[i][1] = Projection.Stages[i].v;
-        V.Tex[i][2] = 0;
-        V.Tex[i][3] = 1;
+        const bool pass = ((g_EmuNv2aCombinerState.shaderStageProgram >> (i * 5)) & 31u) == 4;
+        V.Tex[i][2] = pass ? Vertex.TextureR[i] : 0;
+        V.Tex[i][3] = pass ? Vertex.TextureQ[i] : 1;
     }
 }
 
@@ -7698,8 +7699,9 @@ static void EmuNv2aGpuDraw(const EmuNv2aFillChunk& Draw, std::span<const std::ui
         {
             V.Tex[Stage][0] = Draw.TexCoords->U[Stage][Src];
             V.Tex[Stage][1] = Draw.TexCoords->V[Stage][Src];
-            V.Tex[Stage][2] = 0;
-            V.Tex[Stage][3] = 1;
+            const bool pass = ((g_EmuNv2aCombinerState.shaderStageProgram >> (Stage * 5)) & 31u) == 4;
+            V.Tex[Stage][2] = pass ? RasterVertices.TextureR[Stage][Src] : 0;
+            V.Tex[Stage][3] = pass ? RasterVertices.TextureQ[Stage][Src] : 1;
         }
     }
     if(Draw.BeginOp == 8 && Count == 6 && cxbx::runtime::Current().profile.soulCalibur &&

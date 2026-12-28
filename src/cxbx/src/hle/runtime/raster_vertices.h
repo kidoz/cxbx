@@ -12,6 +12,8 @@ struct EmuNv2aRasterVertexStorage
     std::vector<float> X, Y, Z, W, Fog;
     std::array<std::vector<float>, cxbx::nv2a::PgraphTextureStageCount> TextureU;
     std::array<std::vector<float>, cxbx::nv2a::PgraphTextureStageCount> TextureV;
+    std::array<std::vector<float>, cxbx::nv2a::PgraphTextureStageCount> TextureR;
+    std::array<std::vector<float>, cxbx::nv2a::PgraphTextureStageCount> TextureQ;
     std::array<std::vector<float>, cxbx::nv2a::PgraphTextureStageCount> TextureInverseW;
     std::vector<unsigned long> DiffuseColor, SecondaryColor;
 
@@ -33,6 +35,8 @@ struct EmuNv2aRasterVertexStorage
         {
             TextureU[Stage].resize(Count);
             TextureV[Stage].resize(Count);
+            TextureR[Stage].resize(Count);
+            TextureQ[Stage].resize(Count);
             TextureInverseW[Stage].resize(Count);
         }
         X.resize(Count);
@@ -54,6 +58,8 @@ struct EmuNv2aRasterVertexStorage
                 TextureProjection.Stages[Stage].u;
             TextureV[Stage][Index] =
                 TextureProjection.Stages[Stage].v;
+            TextureR[Stage][Index] = Vertex.TextureR[Stage];
+            TextureQ[Stage][Index] = Vertex.TextureQ[Stage];
             TextureInverseW[Stage][Index] =
                 TextureProjection
                     .Stages[Stage]
@@ -76,6 +82,8 @@ struct EmuNv2aRasterVertexStorage
         {
             TextureU[Stage][To] = TextureU[Stage][From];
             TextureV[Stage][To] = TextureV[Stage][From];
+            TextureR[Stage][To] = TextureR[Stage][From];
+            TextureQ[Stage][To] = TextureQ[Stage][From];
             TextureInverseW[Stage][To] = TextureInverseW[Stage][From];
         }
     }

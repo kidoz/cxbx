@@ -346,6 +346,13 @@ void main()
             stageTexCoord[set] /= vec2(textureSize(textures[set], 0));
         }
         uint mode = (comb.meta3.x >> (set * 5u)) & 31u;
+        // PASSTHRU supplies all four interpolated components directly to
+        // the register combiners in B, G, R, A order without projection.
+        if(mode == 4u && pc.extra.x != 0u)
+        {
+            sampled[set] = texCoord[set].bgra;
+            continue;
+        }
         bool bump = set > 0u && (mode == 6u || mode == 7u);
         uint bumpSource = 0u;
         if(bump)
