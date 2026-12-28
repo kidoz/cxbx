@@ -449,6 +449,11 @@ static bool EmuCallVBlankCallback(EmuVBlankCallback callback, EmuVBlankData* dat
     return succeeded;
 }
 
+extern "C" void EmuD3DNotifySwap()
+{
+    g_CompletedSwaps.fetch_add(1, std::memory_order_relaxed);
+}
+
 extern "C" void EmuD3DVerticalBlankTick()
 {
     // Serialize unregister with delivery. A callback can also remove itself.
@@ -507,7 +512,7 @@ static HRESULT EmuPresentHostDevice(const RECT* sourceRect, const RECT* destinat
     }
 
     if(SUCCEEDED(presentResult))
-        g_CompletedSwaps.fetch_add(1, std::memory_order_relaxed);
+        EmuD3DNotifySwap();
 
     if(FAILED(endSceneResult))
     {

@@ -260,6 +260,8 @@ static cxbx::nv2a::DeviceState g_EmuNv2aDeviceState{};
 static cxbx::nv2a::PgraphDrawState g_EmuNv2aDrawState{};
 static cxbx::nv2a::PgraphFlipState g_EmuNv2aFlipState{};
 static ULONG g_EmuFlipDeviceSlot = 0;
+extern "C" void EmuD3DNotifySwap();
+static void EmuInstallNativeSwapCallback(Xbe::Header* header);
 
 // Early D3D8 Present limits the queue to two frames. Identify both
 // counters from its queue check and the matching synchronous kickoff.
@@ -1487,6 +1489,8 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                     *reinterpret_cast<ULONG*>(device + 0x2518) = *reinterpret_cast<ULONG*>(device + 0x2B60);
                 }
             }
+            if(cxbx::runtime::Current().profile.nativeSwapNotification)
+                EmuD3DNotifySwap();
             EmuNv2aFinishCaptureFrame(PresentedFrame);
             EmuNv2aInvalidateFrameSamplers();
         }
@@ -11910,6 +11914,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         EmuInstallNestopiaX13Bootstrap(pXbeHeader);
         EmuInstallFceultraBootstrap(pXbeHeader);
         EmuInstallDsoundDspMailboxPatch(pXbeHeader, soulCalibur);
+        if(cxbx::runtime::Current().profile.nativeSwapNotification)
+            EmuInstallNativeSwapCallback(pXbeHeader);
         if(cxbx::runtime::Current().profile.earlyFlipQueue)
             EmuLocateFlipCounters(pXbeHeader);
         EmuInstallCdxLaunchBootstrap(pXbeHeader, nativeD3D || strstr(skip, "D3D8") != nullptr);
@@ -12500,6 +12506,20 @@ inline void EmuInstallWrapper(void* FunctionAddr, Target* WrapperAddr)
     uint08 jump[5]{ 0xE9 };
     std::memcpy(jump + 1, &displacement, sizeof(displacement));
     std::memcpy(FuncBytes, jump, sizeof(jump));
+}
+
+// Ghoulies advances its simulation only on D3DVBLANK_SWAPDONE. Native
+// push-buffer submission bypasses HLE Present, so use the same callback
+// dispatcher with the actual flip count instead of the driver's DPC.
+static void EmuInstallNativeSwapCallback(Xbe::Header* header)
+{
+    constexpr uint08 setter[] = { 0x8B, 0x44, 0x24, 0x04, 0x8B, 0x0D, 0x08, 0x1E, 0x18, 0x00,
+                                 0x89, 0x81, 0xA8, 0x1D, 0x00, 0x00, 0xC2, 0x04, 0x00 };
+    if(const auto address = EmuFindUniquePattern(header, setter, sizeof(setter)))
+    {
+        EmuInstallWrapper(reinterpret_cast<void*>(address), XTL::EmuIDirect3DDevice8_SetVerticalBlankCallback);
+        printf("Emu: installed native flip notification.\n");
+    }
 }
 
 static const uint32 EmuNestopiaX13DSoundApuHeapUsedPointer = 0x00197048;
