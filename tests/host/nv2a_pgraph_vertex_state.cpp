@@ -1114,6 +1114,32 @@ int main() noexcept
         return 1;
     }
 
+    packedFetch.type = 5;
+    packedFetch.componentCount = 3;
+    WriteAttributeWord(attributeBytes, 0, 0x0002FFFFu);
+    WriteAttributeWord(attributeBytes, 1, 0x80007FFFu);
+    const auto shorts = cxbx::nv2a::DecodePgraphVertexAttribute(packedFetch, attributeBytes);
+    readPlan = cxbx::nv2a::BuildPgraphVertexAttributeReadPlan(
+        packedFetch, cxbx::nv2a::PgraphVertexAttributeReadPurpose::VertexProgram);
+    if(!ExpectEqual(readPlan.componentMask, 3u, "three shorts need two words") ||
+       !ExpectNear(shorts.components[0], -1.0f, "short sign") ||
+       !ExpectNear(shorts.components[1], 2.0f, "short high half") ||
+       !ExpectNear(shorts.components[2], 32767.0f, "short second word") ||
+       !ExpectNear(shorts.components[3], 1.0f, "short implicit W"))
+        return 1;
+
+    packedFetch.type = 1;
+    packedFetch.componentCount = 4;
+    const auto normalized = cxbx::nv2a::DecodePgraphVertexAttribute(packedFetch, attributeBytes);
+    packedFetch.type = 4;
+    WriteAttributeWord(attributeBytes, 0, 0x80402010u);
+    const auto bytes = cxbx::nv2a::DecodePgraphVertexAttribute(packedFetch, attributeBytes);
+    if(!ExpectNear(normalized.components[2], 1.0f, "normalized short positive endpoint") ||
+       !ExpectNear(normalized.components[3], -1.0f, "normalized short negative endpoint") ||
+       !ExpectNear(bytes.components[0], 16.0f / 255.0f, "UB_OGL red") ||
+       !ExpectNear(bytes.components[2], 64.0f / 255.0f, "UB_OGL blue"))
+        return 1;
+
     cxbx::nv2a::PgraphVertexAttributeValues inputAttributeValues{};
     inputAttributeValues[0].components = {
         1.0f,

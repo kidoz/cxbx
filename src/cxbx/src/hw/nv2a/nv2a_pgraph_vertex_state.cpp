@@ -28,6 +28,17 @@ bool DecodeVertexAttribute(
     return true;
 }
 
+std::uint32_t VertexAttributeWords(const PgraphVertexAttributeFetch& fetch) noexcept
+{
+    const auto count = std::min(fetch.componentCount, PgraphVertexAttributeComponentCount);
+    if(fetch.type == 2u)
+        return count;
+    // S1 and S32K store two signed short components per word.
+    if((fetch.type == 1u || fetch.type == 5u) && count > 2u)
+        return 2u;
+    return 1u;
+}
+
 std::uint32_t ReadVertexAttributeWord(
     const PgraphVertexAttributeBytes& bytes,
     std::uint32_t component) noexcept
@@ -276,12 +287,7 @@ PgraphVertexAttributeReadPlan BuildPgraphVertexAttributeReadPlan(
     {
         case PgraphVertexAttributeReadPurpose::VertexProgram:
         {
-            const std::uint32_t componentCount =
-                fetch.type == 2u
-                    ? std::min(
-                          fetch.componentCount,
-                          PgraphVertexAttributeComponentCount)
-                    : 1u;
+            const auto componentCount = VertexAttributeWords(fetch);
             return {
                 BuildLowComponentMask(componentCount),
                 componentCount,
@@ -354,13 +360,7 @@ PgraphVertexAttributeByteSpan BuildPgraphVertexAttributeByteSpan(
     const PgraphVertexAttributeFetch& fetch,
     const PgraphVertexAttributeReadPlan& readPlan) noexcept
 {
-    const std::uint32_t captureByteCount =
-        fetch.type == 2u
-            ? std::min(
-                  fetch.componentCount,
-                  PgraphVertexAttributeComponentCount) *
-                  sizeof(std::uint32_t)
-            : sizeof(std::uint32_t);
+    const std::uint32_t captureByteCount = VertexAttributeWords(fetch) * sizeof(std::uint32_t);
     return {
         captureByteCount,
         std::max(
@@ -443,6 +443,23 @@ PgraphVertexAttributeValue DecodePgraphVertexAttribute(
     {
         return DecodePgraphFloatVertexAttribute(
             bytes, fetch.componentCount);
+    }
+    if(fetch.type == 1u || fetch.type == 5u)
+    {
+        PgraphVertexAttributeValue value{};
+        for(unsigned i = 0; i < std::min(fetch.componentCount, PgraphVertexAttributeComponentCount); ++i)
+        {
+            std::int16_t word;
+            std::memcpy(&word, bytes.data() + i * sizeof(word), sizeof(word));
+            value.components[i] = fetch.type == 5u ? static_cast<float>(word) : std::max(-1.0f, static_cast<float>(word) / 32767.0f);
+        }
+        return value;
+    }
+    if(fetch.type == 4u)
+    {
+        auto value = DecodePgraphPackedColorVertexAttribute(bytes);
+        std::swap(value.components[0], value.components[2]);
+        return value;
     }
     if(fetch.type == 6u && fetch.componentCount == 1u)
     {
