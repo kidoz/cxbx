@@ -43,13 +43,14 @@ constexpr std::size_t FindFreeXboxPages(const Page (&pages)[N], std::size_t firs
 class XboxRamWindow
 {
   public:
+    static constexpr std::uint32_t MinimumBegin = 0x00880000;
     static constexpr std::uint32_t Begin = 0x01000000;
     static constexpr std::uint32_t End = 0x04000000;
     static constexpr std::uint32_t PageSize = 4096;
 
     constexpr XboxRamWindow(std::uint32_t base, std::uint32_t bytes)
     {
-        if(base >= Begin && base < End && bytes >= 0x00100000 && bytes <= End - base)
+        if(base >= MinimumBegin && base < End && bytes >= 0x00100000 && bytes <= End - base)
         {
             base_ = next_ = base;
             limit_ = base + bytes;

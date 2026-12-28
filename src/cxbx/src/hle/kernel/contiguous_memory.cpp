@@ -290,10 +290,11 @@ void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
 static bool EmuIsLowXboxRam(PVOID Address)
 {
     const ULONG Value = (ULONG)Address;
-    // The lower bound stays at the fixed 0x01000000 line: image memory can
+    // Also protect image memory above 0x01000000. It can
     // live between there and the reserved window (a title whose .data spans
     // past 0x01000000), and such pointers must never reach VirtualFree.
-    return Value >= cxbx::XboxRamWindow::Begin && Value < EmuXboxRamWindow().Limit();
+    return EmuXboxRamWindow().Shared(Value) ||
+           (Value >= cxbx::XboxRamWindow::Begin && Value < EmuXboxRamWindow().Limit());
 }
 
 // Allocate and register contiguous memory while the caller is already in host

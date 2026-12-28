@@ -233,9 +233,11 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     // committed from the reserved span, keeping those "physical" pointers below
     // the 64 MiB Xbox RAM line so the host pointer equals the Xbox physical
     // address in the low 28 bits.
+    const auto profile = cxbx::titles::Resolve(title_id, !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0));
+    const ULONG minimum = (std::min)(profile.contiguousStart, 0x01000000u);
     ULONG reserveBase = 0;
     ULONG reserveSize = 0;
-    for(ULONG probe = 0x01000000; probe < 0x04000000;)
+    for(ULONG probe = minimum; probe < 0x04000000;)
     {
         MEMORY_BASIC_INFORMATION mbi;
         memset(&mbi, 0, sizeof(mbi));
@@ -253,7 +255,7 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
 
         if(mbi.State == MEM_FREE)
         {
-            ULONG start = base > 0x01000000 ? base : 0x01000000;
+            ULONG start = base > minimum ? base : minimum;
             ULONG end = base + size;
             if(end > 0x04000000)
             {
@@ -282,7 +284,6 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     }
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
-    const auto profile = cxbx::titles::Resolve(title_id, !GetEnvironmentVariableA("CXBX_NO_TITLE_PROFILE", nullptr, 0));
     const bool sharedRam = profile.sharedRam || cxbx::usb::HidEnabled();
     if(sharedRam)
     {

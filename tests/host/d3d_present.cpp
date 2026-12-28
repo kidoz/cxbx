@@ -10,6 +10,9 @@ constexpr bool CheckXboxRamWindow()
     using Window = cxbx::XboxRamWindow;
     constexpr auto page = Window::PageSize;
     constexpr auto begin = Window::Begin;
+    constexpr Window early(Window::MinimumBegin, Window::End - Window::MinimumBegin);
+    static_assert(early.Shared(Window::MinimumBegin) && !early.Shared(Window::MinimumBegin - 1));
+    static_assert(!Window(Window::MinimumBegin - page, 0x100000).Shared(Window::MinimumBegin));
     bool pages[(begin + 0x100000) / page]{};
     Window window(begin, 0x100000);
     if(window.Find(pages, page, 0) != begin || !window.Shared(begin) || window.Shared(window.Limit()))
