@@ -43,6 +43,13 @@ bool CheckWaterfrontParticles()
 
 int main()
 {
+    static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto crash = Resolve(0x5655001Fu, true);
+    static_assert(crash.nativeHeap && crash.singleCpu);
+    constexpr auto ultimate = Resolve(0x54430006u, true);
+    static_assert(ultimate.singleCpu && ultimate.nativeHeap && ultimate.nativeDsound && ultimate.mirrorDspState && ultimate.inlineIrqlReads == 7);
+    static_assert(Resolve(0x53450007u, true).nativeHeap && Resolve(0x4B4E0001u, true).nativeHeap);
+    static_assert(Resolve(0x4D530051u, true).directMapContiguous && Resolve(0x4D530051u, true).mirrorDspState);
     if(!CheckWaterfrontParticles())
         return 1;
     constexpr auto burnout = Resolve(0x4541005Bu, true);
@@ -70,6 +77,7 @@ int main()
     static_assert(underground2.preserveRaceSurface && !underground.preserveRaceSurface);
     static_assert(!underground.nativeDsoundTeardown && !underground.suballocatedRing);
     static_assert(Resolve(0x4D530051u, true).suballocatedRing);
+    static_assert(Resolve(0x4D530051u, true).skipBloomComposite && !Resolve(0x54430006u, true).skipBloomComposite);
     static_assert(Resolve(0x54430004u, true).contiguousStart == 0x02540000u);
     static_assert(Resolve(0x54430004u, false) == Profile{});
     static_assert(Resolve(0x49470013u, true).deferGamepadEnumeration);

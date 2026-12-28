@@ -19,10 +19,15 @@ struct Profile
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
+    bool nativeHeap = false;
+    bool mirrorDspState = false;
     bool deferGamepadEnumeration = false;
     bool nativeDsoundTeardown = false;
     bool preserveRaceSurface = false;
+    bool skipBloomComposite = false;
     bool suballocatedRing = false;
+    bool directMapContiguous = false;
+    bool lowVirtualHeap = false;
     bool earlyFlipQueue = false;
     bool waitForDiscApc = false;
     bool singleCpu = false;
@@ -57,6 +62,7 @@ struct Profile
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
+    const bool ultimate = id == 0x54430006u;
     const bool fatalFrame = id == 0x54430004u;
     const bool mostWanted = id == 0x4541007Bu;
     const bool underground2 = id == 0x4541005Au;
@@ -65,9 +71,9 @@ struct Profile
     const bool sonicRiders = id == 0x53450087u;
     // Keep resources and voice objects with the guest libraries that
     // created them. These titles submit directly to both GPU and APU.
-    const bool nativeRetail = truckers || conker || crashNitroKart || heroes || fatalFrame ||
+    const bool nativeRetail = truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
                               mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
-    const bool sevenIrqlReads = shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer;
+    const bool sevenIrqlReads = shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer || ultimate;
     const std::uint8_t irqlReads = soulCalibur ? 5 : sevenIrqlReads ? 7
                                                  : silentHill2      ? 21
                                                                     : 0;
@@ -90,13 +96,20 @@ struct Profile
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
+        // These XAPI builds destroy heaps through the guest RTL. The
+        // guest walks the heap's segment and virtual allocation lists.
+        .nativeHeap = whiteOut || panzer || ultimate || crashNitroKart,
+        .mirrorDspState = conker || ultimate,
         .deferGamepadEnumeration = heroes,
         .nativeDsoundTeardown = underground2,
         .preserveRaceSurface = underground2,
+        .skipBloomComposite = conker,
         .suballocatedRing = conker,
+        .directMapContiguous = conker,
+        .lowVirtualHeap = conker,
         .earlyFlipQueue = silentHill2,
         .waitForDiscApc = silentHill2,
-        .singleCpu = soulCalibur || truckers || shadow || id == 0x534E0006u,
+        .singleCpu = soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
         .inlineIrqlReads = irqlReads,
         .nativeDsound = nativeRetail,
