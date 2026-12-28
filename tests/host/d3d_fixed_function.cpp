@@ -1,4 +1,4 @@
-// Host coverage for the unlit fixed-function vertex transform the HLE draw
+// Host coverage for the fixed-function vertex transform the HLE draw
 // calls share: the FVF field layout, the row-vector composite, the viewport
 // mapping, the screen-space record written for the backend, and the inputs
 // that cannot draw.
@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 
 namespace
@@ -382,6 +383,85 @@ bool CheckRunUnusableAndRefusals()
     return passed;
 }
 
+bool CheckLighting()
+{
+    using namespace cxbx::d3d;
+    // The world rotation takes +X to +Y. Translation must not affect normals.
+    const std::uint32_t tokens[] = { 0x20000000, 0x40320000, 0x40160002,
+                                     0x40220009, 0xFFFFFFFF };
+    FixedFunctionSource source{};
+    if(!FixedFunctionDeclaration(tokens, source) || source.NormalOffset != 12 ||
+       !source.PackedNormal || source.DiffuseOffset != kNoField)
+        return false;
+    struct Vertex
+    {
+        float x, y, z;
+        std::uint32_t normal;
+        float u, v;
+    };
+    const Vertex vertices[] = { { 0, 0, 0, 1023, 0.25f, 0.75f },
+                                { 0, 0, 0, 1024, 0.5f, 0.0f } };
+    FixedFunctionLighting lighting;
+    auto world = QuarterTurnWorld(3, 4);
+    world.M[0][1] = 2.0f;
+    lighting.SetWorld(world);
+    lighting.Ambient = { 1, 1, 1 };
+    lighting.Scene = lighting.Rgb(0xFF102030);
+    lighting.Diffuse = { 1, 0.5f, 1 };
+    lighting.Alpha = 0.5f;
+    lighting.Lights[0] = { { 0, 1, 0 }, { 1, 1, 0 } };
+    lighting.Count = 1;
+
+    const auto* data = reinterpret_cast<const std::uint8_t*>(vertices);
+    if(lighting.Shade(source, data) != 0x80906030u)
+        return false;
+    lighting.Normalize = true;
+    FixedFunctionTransformResult result{};
+    std::uint8_t output[56]{};
+    const FixedFunctionViewport viewport = { 0, 0, 640, 480, 0, 1 };
+    if(!FixedFunctionTransformVertices(world, viewport, source, sizeof(Vertex), data, 2,
+                                       output, sizeof(output), result, nullptr, &lighting) ||
+       result.Stream.Stride != 28 || result.Stream.DiffuseOffset != 16 ||
+       result.Stream.TexCoordOffset != 20)
+        return false;
+    std::uint32_t front, back;
+    std::memcpy(&front, output + 16, 4);
+    std::memcpy(&back, output + 44, 4);
+    if(front != 0x80FFA030u || back != 0x80102030u ||
+       std::memcmp(output + 20, data + 16, 8) != 0)
+        return false;
+
+    // Only the lit output needs an extra DWORD for each vertex.
+    if(FixedFunctionTransformVertices(world, viewport, source, sizeof(Vertex), data, 2,
+                                      output, 48, result, nullptr, &lighting) ||
+       !FixedFunctionTransformVertices(world, viewport, source, sizeof(Vertex), data, 2,
+                                       output, 48, result) ||
+       result.Stream.Stride != 24 || result.Stream.DiffuseOffset != kNoField ||
+       result.Stream.TexCoordOffset != 16 || std::memcmp(output + 16, data + 16, 8) != 0)
+        return false;
+
+    // An untextured mesh gets the same generated diffuse field. An FVF
+    // float3 normal and a vertex material source must also work.
+    const std::uint32_t glove[] = { 0x20000000, 0x40320000, 0x40160002, 0xFFFFFFFF };
+    if(!FixedFunctionDeclaration(glove, source) || source.Stride != 16 ||
+       !FixedFunctionTransformVertices(world, viewport, source, 16, data, 1,
+                                       output, 20, result, nullptr, &lighting) ||
+       result.Stream.Stride != 20 || result.Stream.TexCoordOffset != kNoField ||
+       std::memcmp(output + 16, &front, 4) != 0)
+        return false;
+    if(!FixedFunctionSourceLayout(kXyz | kNormal | kDiffuse, source) ||
+       source.NormalOffset != 12 || source.PackedNormal)
+        return false;
+    struct ColoredVertex
+    {
+        float position[3], normal[3];
+        std::uint32_t color;
+    };
+    const ColoredVertex vertex = { {}, { 1, 0, 0 }, 0x40112233u };
+    lighting.VertexDiffuse = true;
+    return lighting.Shade(source, reinterpret_cast<const std::uint8_t*>(&vertex)) == 0x40214230u;
+}
+
 bool CheckDeclarationLayout()
 {
     using namespace cxbx::d3d;
@@ -407,6 +487,7 @@ int RunFixedFunctionTest()
     bool passed = true;
     passed &= CheckRunSourceLayouts();
     passed &= CheckDeclarationLayout();
+    passed &= CheckLighting();
     passed &= CheckRunComposite();
     passed &= CheckRunScene();
     passed &= CheckPointSprite();

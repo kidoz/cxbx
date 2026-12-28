@@ -13280,7 +13280,7 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_NormalizeNormals(
     }
 #endif
 
-    // Accepted and unused: the backend does not model this state.
+    g_pD3DDevice8->SetRenderState(XTL::D3DRS_NORMALIZENORMALS, Value);
 
     EmuSwapFS(); // XBox FS
 
@@ -17343,10 +17343,58 @@ static bool EmuD3DPretransformedBlock(const BYTE* data, UINT stride, EmuD3DDrawB
     return true;
 }
 
-// Transforms vertexCount unlit fixed-function XYZ vertices (stride bytes
+static void EmuD3DReadLighting(cxbx::d3d::FixedFunctionLighting& state,
+                               const cxbx::d3d::FixedFunctionSource& source,
+                               const cxbx::d3d::FixedFunctionMatrix& world)
+{
+    state.SetWorld(world);
+    DWORD normalize = FALSE;
+    g_pD3DDevice8->GetRenderState(XTL::D3DRS_NORMALIZENORMALS, &normalize);
+    state.Normalize = normalize != FALSE;
+
+    XTL::D3DMATERIAL8 material{};
+    g_pD3DDevice8->GetMaterial(&material);
+    const auto rgb = [](const auto& c) -> cxbx::d3d::FixedFunctionLighting::Vector
+    {
+        return { c.r, c.g, c.b };
+    };
+    state.Ambient = rgb(material.Ambient);
+    state.Diffuse = rgb(material.Diffuse);
+    state.Alpha = material.Diffuse.a;
+    state.Emissive = rgb(material.Emissive);
+
+    // Xbox deferred render states are relative to D3DRS_FOGENABLE (92).
+    const auto deferred = [](unsigned index, DWORD fallback)
+    {
+        const auto* states = XTL::EmuD3DDeferredRenderState;
+        return states && states[index] != X_D3DRS_UNK ? states[index] : fallback;
+    };
+    state.Scene = state.Rgb(deferred(23, 0)); // AMBIENT
+    if(source.DiffuseOffset != cxbx::d3d::FixedFunctionNoField && deferred(13, TRUE))
+    {
+        state.VertexDiffuse = deferred(19, XTL::D3DMCS_COLOR1) == XTL::D3DMCS_COLOR1;
+        state.VertexAmbient = deferred(20, XTL::D3DMCS_MATERIAL) == XTL::D3DMCS_COLOR1;
+        state.VertexEmissive = deferred(21, XTL::D3DMCS_MATERIAL) == XTL::D3DMCS_COLOR1;
+    }
+
+    for(DWORD i = 0; i < state.Lights.size(); ++i)
+    {
+        BOOL enabled = FALSE;
+        XTL::D3DLIGHT8 light{};
+        if(FAILED(g_pD3DDevice8->GetLightEnable(i, &enabled)) || !enabled ||
+           FAILED(g_pD3DDevice8->GetLight(i, &light)) || light.Type != XTL::D3DLIGHT_DIRECTIONAL)
+            continue;
+        const auto ambient = rgb(light.Ambient);
+        for(unsigned j = 0; j < 3; ++j)
+            state.Scene[j] += ambient[j];
+        const auto& d = light.Direction;
+        state.Lights[state.Count++] = { state.Unit({ -d.x, -d.y, -d.z }), rgb(light.Diffuse) };
+    }
+}
+
+// Transforms vertexCount fixed-function XYZ vertices (stride bytes
 // apart) into the block the backend draws, through the composite
-// WORLD*VIEW*PROJECTION and the live viewport. Xbox starts with
-// fixed-function lighting disabled; a lit draw has no model yet. apiPath
+// WORLD*VIEW*PROJECTION and the live viewport. apiPath
 // names the draw in refusals ("<call> under the Vulkan render path").
 // False when the draw cannot be transformed -- every refusal is reported.
 static bool EmuD3DTransformFixedFunction(const char* apiPath,
@@ -17371,17 +17419,6 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
                                               &lighting))
     {
         g_pD3DDevice8->GetRenderState(XTL::D3DRS_LIGHTING, &lighting);
-    }
-    if(lighting != 0)
-    {
-        static std::atomic<long> litWarned{ 0 };
-        if(litWarned.fetch_add(1, std::memory_order_relaxed) + 1 <= 5)
-        {
-            EmuWarning("%s: fixed-function lighting is not modeled (fvf=0x%.08lX); "
-                       "draw dropped",
-                       apiPath, g_EmuCurrentFvf);
-        }
-        return false;
     }
     if(vertexCount > EMU_IM_MAXVERTS)
     {
@@ -17501,10 +17538,15 @@ static bool EmuD3DTransformFixedFunction(const char* apiPath,
         sprite.WorldView = cxbx::d3d::FixedFunctionComposite(fixedWorld, fixedView, identity);
     }
 
+    cxbx::d3d::FixedFunctionLighting lights;
+    if(lighting)
+        EmuD3DReadLighting(lights, source, fixedWorld);
+
     cxbx::d3d::FixedFunctionTransformResult result = {};
     if(!cxbx::d3d::FixedFunctionTransformVertices(
            composite, fixedViewport, source, stride, vertices, vertexCount,
-           s_TransformedVertices, sizeof(s_TransformedVertices), result, sprites ? &sprite : nullptr))
+           s_TransformedVertices, sizeof(s_TransformedVertices), result, sprites ? &sprite : nullptr,
+           lighting ? &lights : nullptr))
     {
         return false;
     }
@@ -17835,9 +17877,9 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_DrawVerticesUP(
         // P2 render path: FVF draws go into the backend target. XYZRHW
         // streams (optional diffuse) feed the backend directly.
         // Fixed-function XYZ streams transform CPU-side through the
-        // composite WORLD*VIEW*PROJECTION and the live viewport (Xbox
-        // starts with fixed-function lighting disabled; lit FVF draws keep
-        // the drop until lighting is modeled).
+        // composite WORLD*VIEW*PROJECTION and the live viewport.
+        // When lighting is enabled, the transform also generates a
+        // diffuse color for each vertex before submission.
         if(g_EmuCurrentVertexShaderIsCustom ||
            (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) == 0)
         {

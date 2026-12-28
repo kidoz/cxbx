@@ -1,4 +1,4 @@
-// The unlit fixed-function vertex transform for the emulator-owned render
+// The fixed-function vertex transform for the emulator-owned render
 // path.
 //
 // The Xbox fixed-function stage turns an FVF position into clip coordinates
@@ -9,13 +9,16 @@
 // to guest types: one implementation serves all four, and the host tests pin
 // it.
 //
-// Not modeled: lighting (callers refuse a lit draw) and texcoord sets beyond
-// the first. Nothing clips against the near plane: a vertex behind the eye
-// keeps its negative clip w, as this transform always has. A vertex whose
+// Lighting covers ambient, emission and directional diffuse. Only the first
+// texture coordinate set is emitted. A vertex behind the eye keeps its
+// negative clip w for clipping by the backend. A vertex whose
 // clip w is not finite is parked outside every target, so it takes no
 // visible part in a primitive.
 #pragma once
 
+#include "hw/nv2a_pgraph_vertex_state.h"
+
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,7 +28,7 @@
 namespace cxbx::d3d
 {
 
-// The D3DFVF bits the unlit transform reads.
+// The D3DFVF bits the transform reads.
 inline constexpr std::uint32_t FixedFunctionFvfXyz = 0x002u;
 inline constexpr std::uint32_t FixedFunctionFvfXyzRhw = 0x004u;
 inline constexpr std::uint32_t FixedFunctionFvfNormal = 0x010u;
@@ -55,7 +58,7 @@ inline constexpr std::uint32_t FixedFunctionTexCoordFloats(
     return sizeCode == 3u ? 1u : sizeCode + 2u;
 }
 
-// Where the fields of one unlit fixed-function vertex sit: the position at
+// Where the fields of a fixed-function vertex sit: the position at
 // 0, then NORMAL, POINTSIZE, DIFFUSE, SPECULAR and the texcoord sets, in FVF
 // order. Stride is the FVF's own size; a stream may pad it.
 struct FixedFunctionSource
@@ -64,11 +67,12 @@ struct FixedFunctionSource
     std::uint32_t DiffuseOffset;
     std::uint32_t TexCoordOffset;
     std::uint32_t TexCoordFloats; // of set 0; 0 when there is none
+    std::uint32_t NormalOffset = FixedFunctionNoField;
+    bool PackedNormal = false;
 };
 
 // A declaration-only handle uses the fixed-function register assignments.
-// The unlit path consumes position, diffuse and UV0. Account for the other
-// attributes in the stride, including Xbox packed normals (one DWORD).
+// A packed Xbox normal occupies one DWORD, a float3 normal occupies three.
 inline bool FixedFunctionDeclaration(std::span<const std::uint32_t> tokens,
                                      FixedFunctionSource& source) noexcept
 {
@@ -85,7 +89,11 @@ inline bool FixedFunctionDeclaration(std::span<const std::uint32_t> tokens,
         seen |= 1u << reg;
         const auto type = (token >> 16) & 0xFFu;
         if(reg == 2 && (type == 0x16 || type == 0x32))
-            layout.Stride += type == 0x16 ? 4 : 12;
+        {
+            layout.NormalOffset = layout.Stride;
+            layout.PackedNormal = type == 0x16;
+            layout.Stride += layout.PackedNormal ? 4 : 12;
+        }
         else if((reg == 3 || reg == 4) && type == 0x40)
         {
             if(reg == 3)
@@ -121,6 +129,7 @@ inline bool FixedFunctionSourceLayout(std::uint32_t fvf,
     std::uint32_t offset = screenSpace ? 16u : 12u;
     if((fvf & FixedFunctionFvfNormal) != 0)
     {
+        layout.NormalOffset = offset;
         offset += 12;
     }
     if((fvf & FixedFunctionFvfPSize) != 0)
@@ -233,9 +242,9 @@ struct FixedFunctionStream
 };
 
 inline constexpr FixedFunctionStream FixedFunctionOutputStream(
-    const FixedFunctionSource& source) noexcept
+    const FixedFunctionSource& source, bool lit = false) noexcept
 {
-    const bool hasDiffuse = source.DiffuseOffset != FixedFunctionNoField;
+    const bool hasDiffuse = lit || source.DiffuseOffset != FixedFunctionNoField;
     const bool hasTexCoord = source.TexCoordFloats != 0;
     std::uint32_t texCoordSets = FixedFunctionTexCoordVec2;
     if(source.TexCoordFloats == 3u)
@@ -266,6 +275,111 @@ inline bool FixedFunctionIsFinite(float value) noexcept
 {
     return value == value && value - value == 0.0f;
 }
+
+// The light directions and transformed normals are both in world space.
+// A rigid view transform preserves their dot product.
+struct FixedFunctionLighting
+{
+    using Vector = std::array<float, 3>;
+    struct Light
+    {
+        Vector ToLight;
+        Vector Color;
+    };
+
+    std::array<Light, 8> Lights{};
+    unsigned Count = 0;
+    Vector Inverse[3]{};
+    Vector Ambient{}, Diffuse{}, Emissive{}, Scene{};
+    float Alpha = 1.0f;
+    bool VertexAmbient = false;
+    bool VertexDiffuse = false;
+    bool VertexEmissive = false;
+    bool Normalize = false;
+
+    static float Dot(const Vector& a, const Vector& b) noexcept
+    {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    static Vector Unit(Vector v) noexcept
+    {
+        const float length = std::sqrt(Dot(v, v));
+        if(length > 0.0f)
+            for(auto& c : v)
+                c /= length;
+        return v;
+    }
+
+    void SetWorld(const FixedFunctionMatrix& world) noexcept
+    {
+        // Row-vector normals multiply by the inverse transpose. Store
+        // the rows of the inverse for the three output dot products.
+        const auto& m = world.M;
+        for(unsigned i = 0; i < 3; ++i)
+        {
+            const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
+            Inverse[i] = { m[1][j] * m[2][k] - m[2][j] * m[1][k],
+                           m[2][j] * m[0][k] - m[0][j] * m[2][k],
+                           m[0][j] * m[1][k] - m[1][j] * m[0][k] };
+        }
+        const float det = Dot(Inverse[0], { m[0][0], m[1][0], m[2][0] });
+        for(auto& row : Inverse)
+            for(auto& c : row)
+                c = det != 0.0f ? c / det : 0.0f;
+    }
+
+    static Vector Rgb(std::uint32_t color) noexcept
+    {
+        return { ((color >> 16) & 255u) / 255.0f, ((color >> 8) & 255u) / 255.0f,
+                 (color & 255u) / 255.0f };
+    }
+
+    std::uint32_t Shade(const FixedFunctionSource& source, const std::uint8_t* in) const noexcept
+    {
+        Vector normal{};
+        if(source.NormalOffset != FixedFunctionNoField)
+        {
+            const auto* data = in + source.NormalOffset;
+            if(source.PackedNormal)
+            {
+                std::uint32_t word;
+                std::memcpy(&word, data, sizeof(word));
+                const auto n = nv2a::DecodePackedNormal(word);
+                normal = { n[0], n[1], n[2] };
+            }
+            else
+                std::memcpy(normal.data(), data, 3 * sizeof(float));
+        }
+        Vector n = { Dot(Inverse[0], normal), Dot(Inverse[1], normal), Dot(Inverse[2], normal) };
+        if(Normalize)
+            n = Unit(n);
+        Vector light{};
+        for(unsigned i = 0; i < Count; ++i)
+        {
+            const float cosine = Dot(n, Lights[i].ToLight);
+            if(cosine > 0.0f)
+                for(unsigned j = 0; j < 3; ++j)
+                    light[j] += cosine * Lights[i].Color[j];
+        }
+
+        std::uint32_t color = 0xFFFFFFFFu;
+        if(source.DiffuseOffset != FixedFunctionNoField)
+            std::memcpy(&color, in + source.DiffuseOffset, sizeof(color));
+        const auto vertex = Rgb(color);
+        const auto& ambient = VertexAmbient ? vertex : Ambient;
+        const auto& diffuse = VertexDiffuse ? vertex : Diffuse;
+        const auto& emissive = VertexEmissive ? vertex : Emissive;
+        const auto channel = [](float value)
+        {
+            return static_cast<std::uint32_t>(std::fmin(1.0f, std::fmax(0.0f, value)) * 255.0f + 0.5f);
+        };
+        std::uint32_t result = VertexDiffuse ? color >> 24 : channel(Alpha);
+        for(unsigned i = 0; i < 3; ++i)
+            result = (result << 8) | channel(emissive[i] + ambient[i] * Scene[i] + diffuse[i] * light[i]);
+        return result;
+    }
+};
 
 // D3D scales an untransformed point by its eye-space distance, then
 // clamps the result in pixels. The projection's clip W alone misses
@@ -312,9 +426,10 @@ inline bool FixedFunctionTransformVertices(
     const std::uint8_t* vertices, std::uint32_t vertexCount,
     std::uint8_t* output, std::size_t outputCapacity,
     FixedFunctionTransformResult& result,
-    const FixedFunctionPointSprite* sprite = nullptr) noexcept
+    const FixedFunctionPointSprite* sprite = nullptr,
+    const FixedFunctionLighting* lighting = nullptr) noexcept
 {
-    FixedFunctionStream stream = FixedFunctionOutputStream(source);
+    FixedFunctionStream stream = FixedFunctionOutputStream(source, lighting != nullptr);
     if(sprite)
     {
         stream.Stride += sizeof(float);
@@ -402,7 +517,12 @@ inline bool FixedFunctionTransformVertices(
             const float diameter = sprite->Diameter(x, y, z, viewport.Height);
             std::memcpy(out + stream.Stride - sizeof(float), &diameter, sizeof(diameter));
         }
-        if(hasDiffuse)
+        if(lighting)
+        {
+            const auto color = lighting->Shade(source, in);
+            std::memcpy(out + stream.DiffuseOffset, &color, sizeof(color));
+        }
+        else if(hasDiffuse)
         {
             std::memcpy(out + stream.DiffuseOffset, in + source.DiffuseOffset,
                         4u);
