@@ -4,7 +4,8 @@ name = "shadow-startup"
 review_goal = "Inspect the transition from the title screen into the opening movie."
 title_id = "53450086"
 xbe = "games/shadow/default.xbe"
-seconds = 50
+# The 30 Hz movie can put presentation 2,300 over a minute after launch.
+seconds = 80
 shots = 0
 repeat = 2
 expect = "deadline"

@@ -1,19 +1,20 @@
 # Copy beside a games directory with the original extracted disc files.
-# Run with compatibility.py --swap-input to schedule controls at 60 presents
-# per second. Let the story movie play through to the route map.
+# Run with compatibility.py --swap-input. Let the story movie play through
+# to the route map. Inputs use a 60 Hz reference, but the movie presents
+# at about 30 Hz. Allow time for the final capture at presentation 13,980.
 [[scenario]]
 name = "shadow-westopolis"
-review_goal = "Check the story movie, HUD counters, pause, resume, jumping and steering through Westopolis."
+review_goal = "Check the story movie, golden rings, Sonic's gloves, HUD counters, pause, resume, jumping and steering through Westopolis."
 title_id = "53450086"
 xbe = "games/shadow/default.xbe"
-seconds = 250
+seconds = 330
 shots = 0
 repeat = 1
 expect = "deadline"
 env = { CXBX_KEYBOARD_PAD = "1" }
-visual_frames = [800, 1020, 1200, 1700, 2300, 4500, 5600, 8700, 9100, 9600, 10200, 10560, 10740, 11100, 11280, 11460, 11640, 11820, 12000, 12180, 12360, 12540, 12720, 12900, 13080, 13260, 13440, 13620, 13800, 13980]
+visual_frames = [800, 1020, 1200, 1700, 2300, 4500, 5600, 6190, 6250, 6550, 8700, 9100, 9600, 10200, 10420, 10560, 10740, 11100, 11280, 11460, 11640, 11820, 12000, 12180, 12360, 12540, 12720, 12900, 13080, 13260, 13440, 13620, 13800, 13980]
 # The previously blank movie could still contain a few white subtitle pixels.
-visual_min_mean_rgb = [1, 1, 1, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+visual_min_mean_rgb = [1, 1, 1, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 checkpoints = ["timed input injection active", "input frame=94 "]
 input = [
     [0, 0],
