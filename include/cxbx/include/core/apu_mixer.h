@@ -58,7 +58,7 @@ bool MixVoice(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> 
     const unsigned container = voice.format >> 30;
     const unsigned channels = (voice.format & (1u << 27)) ? 2 : 1;
     const bool adpcm = container == 2;
-    if((voice.format & (VoiceStream | (1u << 21))) || voice.end > 0xffffff ||
+    if((voice.format & (VoiceStream | VoiceMultipass)) || voice.end > 0xffffff ||
        voice.base > 0xffffff || voice.loop > voice.end ||
        (!adpcm && (container != 1 || ((voice.format >> 28) & 3) != 1)) ||
        ((voice.format >> 16) & 31) + 1 != channels)

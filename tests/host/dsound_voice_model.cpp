@@ -14,6 +14,8 @@ static_assert(!AdvanceVoice(0, 3, 0, 4, 1).ended);
 static_assert(AdvanceVoice(0, 4, 0, 4, 1).ended);
 static_assert(AdvanceVoice(0, 4, 0, 4, 1).offset == 4);
 static_assert(!AdvanceVoice(0, 4, 0, 4, 0).ended);
+static_assert(!AdvanceVoice(cxbx::audio::VoiceMultipass, 0, 0, 0, 480).ended);
+static_assert(AdvanceVoice(cxbx::audio::VoiceMultipass, 7, 0, 100, 48).offset == 7);
 static_assert(!AdvanceVoice(cxbx::audio::VoiceStream, 4, 0, 4, 1).ended);
 static_assert(!AdvanceVoice(cxbx::audio::VoicePersist, 4, 0, 4, 1).ended);
 static_assert(!AdvanceVoice(cxbx::audio::VoiceLoop, 4, 2, 4, 8).ended);

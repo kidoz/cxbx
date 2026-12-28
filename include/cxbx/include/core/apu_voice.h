@@ -5,6 +5,7 @@
 namespace cxbx::audio
 {
 // MCPX VP voice format and cursor fields. EBO is inclusive.
+inline constexpr std::uint32_t VoiceMultipass = 1u << 21;
 inline constexpr std::uint32_t VoicePersist = 1u << 23;
 inline constexpr std::uint32_t VoiceStream = 1u << 24;
 inline constexpr std::uint32_t VoiceLoop = 1u << 25;
@@ -21,7 +22,9 @@ struct VoiceStep
                                                std::uint32_t loopStart, std::uint32_t end,
                                                std::uint32_t advance) noexcept
 {
-    if(advance == 0 || end < loopStart)
+    // A multipass voice reads a mix bin, not a finite sample buffer.
+    // Reaching EBO must not unlink it while other voices feed that bin.
+    if((format & VoiceMultipass) || advance == 0 || end < loopStart)
     {
         return { current, false };
     }
