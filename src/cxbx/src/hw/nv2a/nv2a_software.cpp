@@ -92,6 +92,8 @@ Word Combine(const PgraphCombinerState& state, Word diffuse, const std::array<Wo
     {
         return regs.r0;
     }
+    regs.constant0 = state.finalFactor0;
+    regs.constant1 = state.finalFactor1;
     return RunFinalCombiner(state.finalCombinerCw0, state.finalCombinerCw1, regs);
 }
 

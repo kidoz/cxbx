@@ -171,6 +171,12 @@ int main() noexcept
     }
 
     if(!Expect(cxbx::nv2a::ApplyPgraphCombinerStateMethod(
+                   state, 0x1E20, 0x00D1D1D1u), "final factor zero") ||
+       !Expect(cxbx::nv2a::ApplyPgraphCombinerStateMethod(
+                   state, 0x1E24, 0x002E2E2Eu), "final factor one") ||
+       !ExpectEqual(state.finalFactor0, 0x00D1D1D1u, "final factor zero value") ||
+       !ExpectEqual(state.finalFactor1, 0x002E2E2Eu, "final factor one value") ||
+       !Expect(cxbx::nv2a::ApplyPgraphCombinerStateMethod(
                    state, PgraphCombinerMethod::SetFinalCombinerCw1,
                    0xABCDEF01u),
                "final-combiner CW1 method was not handled") ||

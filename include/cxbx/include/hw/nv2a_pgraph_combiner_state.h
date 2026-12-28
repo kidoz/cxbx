@@ -17,6 +17,8 @@ struct PgraphCombinerMethod final
     static constexpr std::uint32_t SetFactor1Stage0 = 0x0A80u;
     static constexpr std::uint32_t SetAlphaOcwStage0 = 0x0AA0u;
     static constexpr std::uint32_t SetColorIcwStage0 = 0x0AC0u;
+    static constexpr std::uint32_t SetFinalFactor0 = 0x1E20u;
+    static constexpr std::uint32_t SetFinalFactor1 = 0x1E24u;
     static constexpr std::uint32_t SetColorOcwStage0 = 0x1E40u;
     static constexpr std::uint32_t SetCombinerControl = 0x1E60u;
     static constexpr std::uint32_t SetShaderStageProgram = 0x1E70u;
@@ -40,6 +42,8 @@ struct PgraphCombinerState
     std::uint32_t finalCombinerCw0 = 0;
     std::uint32_t finalCombinerCw1 = 0;
     std::uint32_t finalCombinerMask = 0;
+    std::uint32_t finalFactor0 = 0;
+    std::uint32_t finalFactor1 = 0;
 };
 
 [[nodiscard]] bool ApplyPgraphCombinerStateMethod(

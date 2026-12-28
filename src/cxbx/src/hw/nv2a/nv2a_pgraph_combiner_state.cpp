@@ -43,6 +43,12 @@ bool ApplyPgraphCombinerStateMethod(
             state.finalCombinerCw1 = data;
             state.finalCombinerMask |= 2u;
             return true;
+        case PgraphCombinerMethod::SetFinalFactor0:
+            state.finalFactor0 = data;
+            return true;
+        case PgraphCombinerMethod::SetFinalFactor1:
+            state.finalFactor1 = data;
+            return true;
         case PgraphCombinerMethod::SetCombinerControl:
             state.control = data;
             return true;

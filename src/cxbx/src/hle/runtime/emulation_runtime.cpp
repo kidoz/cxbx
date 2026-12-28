@@ -7590,6 +7590,8 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     }
     Def[8] = State.finalCombinerCw0;
     Def[9] = State.finalCombinerCw1;
+    Def[43] = State.finalFactor0;
+    Def[44] = State.finalFactor1;
     Def[53] = State.control;
     Def[54] = State.shaderStageProgram;
     HostBackendSetPixelShader(State.control ? Def : nullptr);
