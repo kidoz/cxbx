@@ -8228,6 +8228,16 @@ static void EmuNv2aRasterizeDrawArrays(
         return;
     }
 
+    // Some screen-space quads pack XY and atlas UV into one attribute.
+    // The unwritten ZW then mirror UV. Interpolating with the atlas row
+    // as clip W distorts glyphs, especially on the first row.
+    if(GpuTarget && BeginOp == 8 && !Target.DepthTest && Target.Sampler[0] && Target.Sampler[0]->Kind == 5 &&
+       g_EmuNv2aCombinerState.shaderStageProgram == 0x81)
+    {
+        for(ULONG i = 0; i < Count; ++i)
+            VW[i] = 1.0f;
+    }
+
     // The supersampled display triangle starts half a texel into the
     // previous scene. Center a bilinear tap over each 2x2 sample block
     // as an approximation of its convolution filter.
