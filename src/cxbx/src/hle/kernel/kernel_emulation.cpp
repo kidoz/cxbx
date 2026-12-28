@@ -5521,6 +5521,11 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     const ULONG RequestedBase = BaseAddress != NULL ? (ULONG)*BaseAddress : 0;
     const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
 
+    // A top-down reservation in the large-address-aware host can land
+    // above the guest user range. Conker then corrupts its string table
+    // when rebuilding the menu heap. Keep explicit addresses intact.
+    if(!RequestedBase && cxbx::runtime::Current().profile.lowVirtualHeap)
+        AllocationType &= ~MEM_TOP_DOWN;
     // Only the system allocator may commit or decommit its reservation.
     NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? EmuStatusInvalidParameter : cxbx::platform::AllocateVirtual(BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 
