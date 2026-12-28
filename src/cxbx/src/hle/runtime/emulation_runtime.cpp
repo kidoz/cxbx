@@ -7758,7 +7758,11 @@ static void EmuNv2aRasterizeDrawArrays(
     // Last resort for a real pbkit title whose color-surface DMA object this HLE
     // does not model: render into the displayed framebuffer (the surface the
     // guest last flipped to via NV_PCRTC_START).
-    if(SurfaceHost == 0 && g_EmuNv2aScanoutAddress != 0)
+    // An unresolved offscreen pass may have a completely different
+    // layout. Writing it into scanout corrupts the first display rows.
+    const auto colorPitch = g_EmuNv2aSurfaceState.colorPitch;
+    if(SurfaceHost == 0 && g_EmuNv2aScanoutAddress != 0 &&
+       (!colorPitch || !g_EmuDisplayPitch || colorPitch == g_EmuDisplayPitch))
     {
         SurfaceHost = EmuNv2aHostPointer(g_EmuNv2aScanoutAddress);
     }
