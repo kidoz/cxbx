@@ -12025,7 +12025,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                     }
 
                     EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
-                                       Entry, pXbeHeader, profile.whiteOut);
+                                       Entry, pXbeHeader, profile.nativeHeap);
                 }
 
                 if(skipped_by_env)
@@ -14079,6 +14079,7 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
         const auto redirect = OovpaTable[a].lpRedirect.address;
         if(nativeHeap && (redirect == reinterpret_cast<void*>(XTL::EmuRtlCreateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlAllocateHeap) ||
+                          redirect == reinterpret_cast<void*>(XTL::EmuRtlReAllocateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlFreeHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlSizeHeap)))
         {
