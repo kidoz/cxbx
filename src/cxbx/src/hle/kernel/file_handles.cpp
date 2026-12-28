@@ -73,11 +73,13 @@ try
     {
         return "Could not map Xbox hard disk partitions";
     }
-    pending.t = OpenDirectory(layout.t);
-    pending.u = OpenDirectory(layout.u);
-    pending.z = OpenDirectory(layout.z);
-    pending.x = OpenDirectory(layout.x);
-    pending.y = OpenDirectory(layout.y);
+    // A rename into a volume root opens the parent for write access.
+    // The persistent drive handle must share those directory operations.
+    pending.t = OpenDirectory(layout.t, share);
+    pending.u = OpenDirectory(layout.u, share);
+    pending.z = OpenDirectory(layout.z, share);
+    pending.x = OpenDirectory(layout.x, share);
+    pending.y = OpenDirectory(layout.y, share);
     if(!pending.t || !pending.u || !pending.z || !pending.x || !pending.y)
     {
         return "Could not open title data or cache directory.";

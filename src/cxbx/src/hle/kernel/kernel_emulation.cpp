@@ -7106,6 +7106,47 @@ XBSYSAPI EXPORTNUM(225) NTSTATUS NTAPI xboxkrnl::NtSetEvent(
     return ret;
 }
 
+// Xbox FILE_RENAME_INFORMATION carries a counted ANSI_STRING. The NT
+// host expects the converted name inline, with a byte count and no NUL.
+static NTSTATUS EmuRenameGuestFile(HANDLE handle, void* io, const void* buffer, ULONG length)
+{
+    struct GuestRename
+    {
+        BOOLEAN replace;
+        HANDLE root;
+        xboxkrnl::STRING name;
+    };
+    struct HostRename
+    {
+        ULONG replace;
+        HANDLE root;
+        ULONG nameBytes;
+        wchar_t name[cxbx::kernel::GuestFilePathCapacity];
+    };
+    static_assert(sizeof(GuestRename) == 16 && offsetof(HostRename, name) == 12);
+    if(length < sizeof(GuestRename))
+        return EmuStatusInvalidParameter;
+    if(!EmuIsReadableMemoryRange(buffer, sizeof(GuestRename)))
+        return EmuStatusAccessViolation;
+
+    auto guest = *static_cast<const GuestRename*>(buffer);
+    xboxkrnl::OBJECT_ATTRIBUTES attributes{ guest.root, &guest.name, 0 };
+    GuestFileRequest request;
+    const auto status = request.Resolve(&attributes, false);
+    if(status != STATUS_SUCCESS)
+        return status;
+    if(request.readOnly || !request.relative[0])
+        return EmuStatusAccessDenied;
+
+    HostRename target{};
+    target.replace = guest.replace != 0;
+    target.root = request.native.root;
+    target.nameBytes = static_cast<ULONG>(wcslen(request.wide) * sizeof(wchar_t));
+    memcpy(target.name, request.wide, target.nameBytes);
+    return NativeFile{ handle }.SetInfo(io, &target, offsetof(HostRename, name) + target.nameBytes,
+                                        xboxkrnl::FileRenameInformation);
+}
+
 // ******************************************************************
 // * 0x00E2 - NtSetInformationFile
 // ******************************************************************
@@ -7136,7 +7177,9 @@ XBSYSAPI EXPORTNUM(226) NTSTATUS NTAPI xboxkrnl::NtSetInformationFile(
     }
 #endif
 
-    NTSTATUS ret = NativeFile{ FileHandle }.SetInfo(IoStatusBlock, FileInformation, Length, FileInformationClass);
+    const NTSTATUS ret = FileInformationClass == FileRenameInformation
+                             ? EmuRenameGuestFile(FileHandle, IoStatusBlock, FileInformation, Length)
+                             : NativeFile{ FileHandle }.SetInfo(IoStatusBlock, FileInformation, Length, FileInformationClass);
 
     if(EmuFileIoTraceEnabled())
     {
