@@ -240,6 +240,7 @@ static constexpr NTSTATUS EmuStatusObjectNameNotFound = static_cast<NTSTATUS>(ST
 static const NTSTATUS EmuStatusInvalidParameter = (NTSTATUS)0xC000000D;
 static const NTSTATUS EmuStatusInvalidDeviceRequest = (NTSTATUS)0xC0000010;
 static const NTSTATUS EmuStatusObjectPathNotFound = (NTSTATUS)0xC000003A;
+static const NTSTATUS EmuStatusEndOfFile = static_cast<NTSTATUS>(0xC0000011u);
 static const NTSTATUS EmuStatusInvalidHandle = (NTSTATUS)0xC0000008;
 static const NTSTATUS EmuStatusAccessDenied = (NTSTATUS)0xC0000022;
 static constexpr NTSTATUS EmuStatusIoDeviceError = static_cast<NTSTATUS>(0xC0000185u);
@@ -6920,6 +6921,16 @@ XBSYSAPI EXPORTNUM(219) NTSTATUS NTAPI xboxkrnl::NtReadFile(
             xboxkrnl::PIO_STATUS_BLOCK IoStatus =
                 static_cast<xboxkrnl::PIO_STATUS_BLOCK>(IoStatusBlock);
             ret = IoStatus->u1.Status;
+            // Tao Feng queues another 128 KiB archive block after a short final
+            // read. It treats an EOF completion as a disc error even though
+            // the consumer already has every byte in the archive.
+            if(ret == EmuStatusEndOfFile && IoStatus->Information == nullptr &&
+               Length == 128 * 1024 && ByteOffset && ByteOffset->QuadPart > 0 &&
+               cxbx::runtime::Current().profile.completeDiscReadAhead)
+            {
+                IoStatus->u1.Status = STATUS_SUCCESS;
+                ret = STATUS_SUCCESS;
+            }
 
             // NtWaitForSingleObject consumes a synchronization event. Restore
             // the completed state expected by GetOverlappedResult and callers
