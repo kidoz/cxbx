@@ -12432,6 +12432,9 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         MemXbeHeader->dwCertificateAddr = pXbeHeader->dwCertificateAddr;
         MemXbeHeader->dwSections = pXbeHeader->dwSections;
         MemXbeHeader->dwSectionHeadersAddr = (uint32)ShadowSections;
+        // XAPI CreateFiber reads the XBE stack commitment directly when
+        // the title requests its default stack size.
+        MemXbeHeader->dwPeStackCommit = pXbeHeader->dwPeStackCommit;
         MemXbeHeader->dwPeHeapReserve = pXbeHeader->dwPeHeapReserve;
         MemXbeHeader->dwPeHeapCommit = pXbeHeader->dwPeHeapCommit;
         memcpy(&MemXbeHeader->dwInitFlags, &pXbeHeader->dwInitFlags,
