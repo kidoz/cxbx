@@ -114,11 +114,16 @@ std::byte* SystemMemory::Translate(std::uint32_t address, std::size_t bytes, Mem
     return mapping.Translate(address - Base, bytes, access);
 }
 
+// Titles switch ESP directly to these stacks. Host exception dispatch and
+// the MMIO handler share the guest stack and can exceed a 16 KiB request.
+// Keep the guard below the extra space and report only guest pages.
+static constexpr std::uint32_t HostStackBytes = 64 * 1024;
+
 std::byte* KernelStacks::Create(std::uint32_t bytes)
 {
-    if(!bytes || bytes > UINT32_MAX - (2 * page::Size - 1))
+    if(!bytes || bytes > UINT32_MAX - HostStackBytes - (2 * page::Size - 1))
         return nullptr;
-    const auto size = ((bytes - 1) / page::Size + 2) * page::Size;
+    const auto size = HostStackBytes + ((bytes - 1) / page::Size + 2) * page::Size;
     const std::lock_guard lock(mutex);
     for(auto& stack : stacks)
     {
@@ -156,7 +161,8 @@ std::uint32_t KernelStacks::CommittedBytes() const
     const std::lock_guard lock(mutex);
     std::uint32_t total = 0;
     for(const auto& stack : stacks)
-        total += static_cast<std::uint32_t>(stack.Size());
+        if(stack.Base())
+            total += static_cast<std::uint32_t>(stack.Size()) - HostStackBytes;
     return total;
 }
 } // namespace cxbx::kernel

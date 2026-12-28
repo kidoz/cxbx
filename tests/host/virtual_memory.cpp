@@ -196,7 +196,9 @@ void TestStacks()
     CHECK(!stacks.Create(0) && !stacks.Create(UINT32_MAX));
     auto* top = stacks.Create(Size + 1);
     CHECK(top && stacks.CommittedBytes() == 3 * Size);
-    CHECK(HasAccess(top - 3 * Size, page::NoAccess) && HasAccess(top - 2 * Size, page::ReadWrite));
+    constexpr auto hostStackBytes = 64 * 1024;
+    CHECK(HasAccess(top - 3 * Size - hostStackBytes, page::NoAccess));
+    CHECK(HasAccess(top - 3 * Size, page::ReadWrite) && HasAccess(top - 2 * Size, page::ReadWrite));
     top[-1] = std::byte{ 8 };
     CHECK(!stacks.Remove(nullptr, top) && top[-1] == std::byte{ 8 });
     CHECK(stacks.Remove(top, nullptr) && !stacks.Remove(top, nullptr));
