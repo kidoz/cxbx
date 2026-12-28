@@ -2672,6 +2672,7 @@ static bool EmuNv2aSetupSampler(
     ULONG SizeU = (Format >> 20u) & 0xFu;
     ULONG SizeV = (Format >> 24u) & 0xFu;
     ULONG ImageRect = static_cast<ULONG>(Texture.imageRect);
+    const bool Yuy2 = Color == 0x24;
     // DXT has normalized coordinates like swizzled textures, but its
     // storage is a linear array of 4x4 blocks.
     if(Color == 0x0C || Color == 0x0E || Color == 0x0F)
@@ -2679,6 +2680,10 @@ static bool EmuNv2aSetupSampler(
         S->DxtFormat = Color == 0x0C ? 0x31545844u : (Color == 0x0E ? 0x33545844u : 0x35545844u);
         S->BlockBytes = Color == 0x0C ? 8 : 16;
         S->Swizzled = true;
+    }
+    else if(Yuy2) // YUY2 shares chroma between adjacent pixels.
+    {
+        S->Bpp = 2;
     }
     else if(!EmuNv2aTextureFormatInfo(Color, &S->Bpp, &S->Kind, &S->Swizzled))
     {
@@ -2756,7 +2761,7 @@ static bool EmuNv2aSetupSampler(
     bool OwnsSource = true;
     bool Loaded = false;
     bool LoadedFromHost = false;
-    if((S->Kind == 5 || S->DxtFormat) && Host != 0 &&
+    if((S->Kind == 5 || S->DxtFormat || Yuy2) && Host != 0 &&
        EmuNv2aPushHostSpan(Address, S->Size) == Host)
     {
         Source = reinterpret_cast<BYTE*>(Host);
@@ -2818,6 +2823,23 @@ static bool EmuNv2aSetupSampler(
     {
         S->Source = Source;
         S->OwnsSource = OwnsSource;
+        return true;
+    }
+
+    if(Yuy2)
+    {
+        auto& Pixels = g_EmuNv2aSamplers[Stage].linearPixels;
+        Pixels.resize(S->Width * S->Height);
+        const bool converted = !(S->Width & 1u) &&
+            CxbxVideo::ConvertYuy2ToBgra(Source, S->SourcePitch,
+                                         reinterpret_cast<BYTE*>(Pixels.data()), S->Width * 4u,
+                                         S->Width, S->Height);
+        if(OwnsSource)
+            delete[] Source;
+        if(!converted)
+            return false;
+        S->UsesLinearStorage = true;
+        S->Pixels = Pixels.data();
         return true;
     }
 
