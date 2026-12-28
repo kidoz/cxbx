@@ -67,6 +67,18 @@ bool g_bEmuFSContentSwap = true;
 bool g_EmuSeparateIrql = false;
 namespace
 {
+// XAPI follows fs:[0x28] to KTHREAD.Process to set the scheduling
+// quantum. Every guest thread sees the same process, including fibers.
+struct GuestProcess
+{
+    std::uint32_t reserved[5];
+    std::uint32_t threadQuantum;
+};
+static_assert(offsetof(GuestProcess, threadQuantum) == 0x14);
+constexpr std::size_t ThreadProcessOffset = 0x44;
+static_assert(ThreadProcessOffset + sizeof(GuestProcess*) <= sizeof(xboxkrnl::KTHREAD));
+GuestProcess guestProcess{};
+
 struct NativeEnvironment
 {
     xboxkrnl::ETHREAD thread{};
@@ -382,6 +394,9 @@ void EmuGenerateFS(Xbe::TLS* pTLS, void* pTLSData, std::uint32_t requested)
         *reinterpret_cast<uint32*>(pTLS->dwTLSIndexAddr) = 0;
     }
     owner.thread.Tcb.TlsData = block;
+
+    auto* process = &guestProcess;
+    std::memcpy(reinterpret_cast<uint08*>(&owner.thread.Tcb) + ThreadProcessOffset, &process, sizeof(process));
 
     auto& pcr = owner.pcr;
     auto* tib = reinterpret_cast<NT_TIB*>(NtCurrentTeb());
