@@ -7442,6 +7442,12 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
 {
     using namespace cxbx::d3d8;
     using Vertex = RawRasterVertex;
+    // Conker blends a blurred 128x256 swizzled render target over the scene.
+    // Until that chain resolves correctly, keep the scene below the white overlay.
+    if(BeginOp == 9 && Vertices.size() == 6 && T.Width == 640 && T.Height == 480 &&
+       T.BlendEnable && !T.DepthTest && g_EmuNv2aTextureState.stages[0].format == 0x08710629u &&
+       g_EmuNv2aCombinerState.shaderStageProgram == 1 && cxbx::runtime::Current().profile.skipBloomComposite)
+        return;
     const auto* Data = Vertices.data();
     const ULONG Count = Vertices.size();
     const bool Quads = BeginOp == 8 || BeginOp == 9;
