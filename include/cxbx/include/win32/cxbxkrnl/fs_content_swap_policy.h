@@ -17,6 +17,14 @@ constexpr bool EmuIsInlineIrqlRead(const std::uint8_t* code, std::size_t size, b
        code[15] == 0xF8 && code[16] == 0x89 && code[17] == 0x5D && code[18] == 0xF4 &&
        code[19] == 0xF6 && code[20] == 0x40 && code[21] == 0x12 && code[22] == 1)
         return true;
+    // Later DSOUND stream flush and XACT passive-level callback checks.
+    if(streamFlush && size >= 17 && code[8] == 0x33 && code[9] == 0xFF &&
+       code[10] == 0xF6 && code[11] == 0x46 && code[12] == 0x12 && code[13] == 1 &&
+       code[14] == 0x88 && code[15] == 0x45 && code[16] == 0xFF)
+        return true;
+    if(streamFlush && size >= 15 && code[8] == 0x33 && code[9] == 0xC9 &&
+       code[10] == 0x84 && code[11] == 0xC0 && code[12] == 0x0F && code[13] == 0x94 && code[14] == 0xC1)
+        return true;
     // Older DSOUND builds also use a leaf getter, or load a local
     // between reading IRQL and comparing it to DISPATCH_LEVEL.
     if(code[8] == 0xC3)
