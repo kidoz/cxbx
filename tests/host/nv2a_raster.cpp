@@ -14,6 +14,13 @@ static_assert(cxbx::nv2a::MinFilter(0x01060000, 1) == 2);
 static_assert(cxbx::nv2a::MinFilter(0x02030000, 2) == 1);
 static_assert(cxbx::nv2a::MinFilter(0x04074000, 1) == 1);
 
+using cxbx::nv2a::PlanSurfaceClear;
+static_assert(PlanSurfaceClear(0x80).attachments == 0 && PlanSurfaceClear(0x80).drawChannels == 8);
+static_assert(PlanSurfaceClear(0x83).attachments == 6 && PlanSurfaceClear(0x83).drawChannels == 8);
+static_assert(PlanSurfaceClear(0x51).attachments == 2 && PlanSurfaceClear(0x51).drawChannels == 5);
+static_assert(PlanSurfaceClear(0xf3).attachments == 7 && PlanSurfaceClear(0xf3).drawChannels == 0);
+static_assert(PlanSurfaceClear(0x02).attachments == 4 && PlanSurfaceClear(0x02).drawChannels == 0);
+
 using cxbx::nv2a::ApplyStencilOp;
 using cxbx::nv2a::BlendPixel;
 using cxbx::nv2a::CompareFragment;

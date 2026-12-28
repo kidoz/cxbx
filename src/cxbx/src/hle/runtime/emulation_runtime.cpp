@@ -4678,6 +4678,43 @@ static void EmuPerfReportWindow(cxbx::ProfileTime Now)
     g_EmuPerfBigDrawLogs = 0;
 }
 
+// The host attachment clear writes all four channels. Use a solid quad
+// for a component clear so an alpha reset preserves the scene underneath.
+static void EmuNv2aClearChannels(cxbx::nv2a::trace::Target target, const int (&rect)[4], unsigned channels, unsigned color)
+{
+    using namespace cxbx::d3d8;
+    namespace trace = cxbx::nv2a::trace;
+    using Vertex = RawRasterVertex;
+    const auto vertex = [&](unsigned x, unsigned y)
+    {
+        Vertex v{};
+        v.X = static_cast<float>(rect[x]);
+        v.Y = static_cast<float>(rect[y]);
+        v.Rhw = 1.0f;
+        v.Color = color;
+        return v;
+    };
+    const Vertex vertices[] = { vertex(0, 1), vertex(2, 1), vertex(0, 3), vertex(2, 3) };
+    trace::Draw draw{ .type = 5, .count = 4, .depth = { 0, 0, 8 },
+                      .raster = { 0, 0, 8, 0, 2, 1, 1, 0, channels, 1 } };
+    std::copy_n(rect, 4, draw.clip);
+    for(unsigned i = 0; i < std::size(draw.depth); ++i)
+        HostBackendSetDepthState(i, draw.depth[i]);
+    for(unsigned i = 0; i < std::size(draw.raster); ++i)
+        HostBackendSetRasterState(trace::RasterStates[i], draw.raster[i]);
+    HostBackendSetRasterState(52, 0);
+    HostBackendSetPixelShader(nullptr);
+    for(unsigned stage = 0; stage < 4; ++stage)
+        HostBackendSetTexture(stage, nullptr, nullptr, 0, 0, 0, 0);
+    if(trace::Active())
+    {
+        const void* pixels[4]{};
+        trace::RecordDraw(target, draw, pixels, vertices, {});
+    }
+    HostBackendDrawUP(draw.type, 2, vertices, sizeof(Vertex), offsetof(Vertex, Color), offsetof(Vertex, Tex), 4,
+                      offsetof(Vertex, Fog), offsetof(Vertex, Secondary), 0xFFFFFFFFu, rect);
+}
+
 static void EmuNv2aClearSurface(ULONG Flags)
 {
     if(!EmuNv2aRasterEnabled())
@@ -4759,14 +4796,17 @@ static void EmuNv2aClearSurface(ULONG Flags)
         const ULONG Z = g_EmuNv2aSurfaceState.zStencilClearValue;
         const float Depth = g_EmuNv2aSurfaceState.zetaFormat == 2 ? static_cast<float>(Z >> 8u) / 16777215.0f
                                                                   : static_cast<float>(Z & 0xFFFFu) / 65535.0f;
-        const ULONG Mask = ((Flags & 0xF0u) ? 1u : 0u) | ((Flags & 3u) << 1u);
-        if(cxbx::nv2a::trace::Active())
-            cxbx::nv2a::trace::RecordClear(
-                { g_EmuNv2aSurfaceState.colorOffset, unsigned(Width), unsigned(Height) },
-                { Mask, g_EmuNv2aSurfaceState.colorClearValue, Depth, Z & 255u, { MinX, MinY, MaxX + 1, MaxY + 1 } });
-        cxbx::d3d8::HostBackendClear(Mask,
-                                     g_EmuNv2aSurfaceState.colorClearValue, Depth,
-                                     Z & 255u, Rect, 1);
+        const cxbx::nv2a::trace::Target Surface{ g_EmuNv2aSurfaceState.colorOffset, unsigned(Width), unsigned(Height) };
+        const ULONG Color = g_EmuNv2aSurfaceState.colorClearValue;
+        const auto [Mask, Channels] = cxbx::nv2a::PlanSurfaceClear(Flags);
+        if(Mask)
+        {
+            if(cxbx::nv2a::trace::Active())
+                cxbx::nv2a::trace::RecordClear(Surface, { Mask, Color, Depth, Z & 255u, { MinX, MinY, MaxX + 1, MaxY + 1 } });
+            cxbx::d3d8::HostBackendClear(Mask, Color, Depth, Z & 255u, Rect, 1);
+        }
+        if(Channels)
+            EmuNv2aClearChannels(Surface, Rect, Channels, Color);
     }
     ULONG ColorHost = 0;
     if((Flags & 0xF0u) != 0 && g_EmuNv2aSurfaceState.colorOffset != 0)

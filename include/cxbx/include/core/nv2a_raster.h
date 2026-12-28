@@ -645,6 +645,18 @@ inline void StretchSurfaceRowsNearest(
     }
 }
 
+struct SurfaceClear
+{
+    std::uint32_t attachments; // Host color, depth and stencil bits.
+    std::uint32_t drawChannels; // RGBA write mask for a partial color clear.
+};
+
+inline constexpr SurfaceClear PlanSurfaceClear(std::uint32_t flags) noexcept
+{
+    const auto channels = (flags >> 4u) & 15u;
+    return { ((flags & 3u) << 1u) | (channels == 15u ? 1u : 0u), channels == 15u ? 0u : channels };
+}
+
 struct RasterBounds
 {
     int minX;
