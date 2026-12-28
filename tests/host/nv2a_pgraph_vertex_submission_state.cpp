@@ -115,6 +115,17 @@ int main() noexcept
         cxbx::nv2a::ApplyPgraphVertexSubmissionMethod(
             state, PgraphVertexSubmissionMethod::SetVertexData4FM + 9u * 16u + 2u * 4u,
             0x55667788u);
+    cxbx::nv2a::PgraphVertexProgramInput input{};
+    cxbx::nv2a::PgraphVertexFetchPlan plan{};
+    cxbx::nv2a::ApplyPgraphCurrentAttributes(input, plan, state);
+    if(input[12] != 221.0f / 255.0f || input[15] != 170.0f / 255.0f)
+        return 1;
+    plan.attributes[3].componentCount = 4;
+    input[12] = 0.5f;
+    cxbx::nv2a::ApplyPgraphCurrentAttributes(input, plan, state);
+    if(input[12] != 0.5f)
+        return 1;
+
     if(!ExpectKind(float2Step.kind, PgraphVertexSubmissionStepKind::State,
                    "float2 state step") ||
        !ExpectKind(byte4Step.kind, PgraphVertexSubmissionStepKind::State,

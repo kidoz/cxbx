@@ -1,5 +1,7 @@
 #include "hw/nv2a_pgraph_vertex_submission_state.h"
 
+#include <cstring>
+
 namespace cxbx::nv2a
 {
 
@@ -167,6 +169,30 @@ PgraphVertexBatchAction SnapshotPgraphVertexBatch(
     }
 
     return {};
+}
+
+void ApplyPgraphCurrentAttributes(
+    PgraphVertexProgramInput& input, const PgraphVertexFetchPlan& plan,
+    const PgraphVertexSubmissionState& state) noexcept
+{
+    // Disabled arrays retain the current vertex attribute set by SET_VERTEX_DATA*.
+    for(std::size_t slot = 1; slot < PgraphVertexAttributeCount; ++slot)
+    {
+        const auto format = state.immediateFormats[slot];
+        if(!format || plan.attributes[slot].componentCount)
+            continue;
+        const auto& words = state.immediateAttributes[slot];
+        auto* values = input.data() + slot * PgraphVertexAttributeComponentCount;
+        if(format == PgraphImmediateFormatUnsignedByte4)
+        {
+            for(unsigned channel = 0; channel < 4; ++channel)
+                values[channel] = static_cast<float>((words[0] >> (channel * 8)) & 255u) / 255.0f;
+        }
+        else
+        {
+            std::memcpy(values, words.data(), sizeof(float) * (format == PgraphImmediateFormatFloat2 ? 2 : 4));
+        }
+    }
 }
 
 void ResetPgraphVertexSubmissionBatch(

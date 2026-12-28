@@ -80,6 +80,10 @@ struct PgraphVertexBatchAction
 [[nodiscard]] PgraphVertexBatchAction SnapshotPgraphVertexBatch(
     const PgraphVertexSubmissionState& state) noexcept;
 
+void ApplyPgraphCurrentAttributes(
+    PgraphVertexProgramInput& input, const PgraphVertexFetchPlan& plan,
+    const PgraphVertexSubmissionState& state) noexcept;
+
 void ResetPgraphVertexSubmissionBatch(
     PgraphVertexSubmissionState& state) noexcept;
 

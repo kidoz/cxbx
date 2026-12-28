@@ -7011,6 +7011,7 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
             input.fill(0);
             for(unsigned i = 3; i < input.size(); i += 4)
                 input[i] = 1.0f;
+            cxbx::nv2a::ApplyPgraphCurrentAttributes(input, VertexFetchPlan, g_EmuNv2aVertexSubmissionState);
         }
     }
     ULONG Destinations[8];
@@ -7096,8 +7097,9 @@ static void EmuNv2aTransformVertexRange(const EmuNv2aTransformChunk* Ctx)
                 EmuNv2aCollectVertexProgramAttributes(
                     AttributeMemory, VertexFetchPlan,
                     static_cast<std::uint32_t>(Index));
-            const auto Input = cxbx::nv2a::BuildPgraphVertexProgramInput(
+            auto Input = cxbx::nv2a::BuildPgraphVertexProgramInput(
                 VertexProgramAttributes.Values, VertexProgramAttributes.SuppliedAttributeMask);
+            cxbx::nv2a::ApplyPgraphCurrentAttributes(Input, VertexFetchPlan, g_EmuNv2aVertexSubmissionState);
             if(Capture.program)
                 Capture.program[i] = Input;
             if(Grouped)
