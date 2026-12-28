@@ -100,6 +100,30 @@ void Collect(void* body, Object& object)
     objects.erase(body);
 }
 
+static_assert(offsetof(xboxkrnl::KTHREAD, SignalState) == 4);
+static_assert(offsetof(xboxkrnl::KTHREAD, TlsData) == 0x28);
+static_assert(offsetof(xboxkrnl::ETHREAD, ExitStatus) == 0x120);
+static_assert(offsetof(xboxkrnl::ETHREAD, UniqueThread) == 0x12C);
+
+// Native XAPI GetExitCodeThread reads the dispatcher state and exit
+// status directly from the referenced ETHREAD. Sample the retained
+// handle, which remains valid after the worker leaves the TLS registry.
+void RefreshThreadStatus(Object& object)
+{
+    auto& thread = reinterpret_cast<EmuThreadObjectHeader*>(object.storage.get())->Thread;
+    if(thread.Tcb.SignalState)
+        return;
+
+    LONGLONG poll = 0;
+    DWORD status = 0;
+    if(cxbx::platform::NativeSync{ object.source }.Wait(false, &poll) == STATUS_SUCCESS &&
+       cxbx::platform::NativeThread{ object.source }.ExitCode(&status))
+    {
+        thread.ExitStatus = status;
+        thread.Tcb.SignalState = 1;
+    }
+}
+
 NTSTATUS Allocate(void* type, ULONG size, void** body, std::string name, HANDLE source = nullptr)
 {
     const bool thread = source && IsThreadType(type);
@@ -112,6 +136,7 @@ NTSTATUS Allocate(void* type, ULONG size, void** body, std::string name, HANDLE 
     {
         auto* entry = reinterpret_cast<EmuThreadObjectHeader*>(object.storage.get());
         entry->Thread.UniqueThread = cxbx::platform::NativeThread{ source }.Id();
+        RefreshThreadStatus(object);
     }
     void* address = object.storage.get() + sizeof(EmuObjectHeader);
     objects.emplace(address, std::move(object));
@@ -127,6 +152,8 @@ NTSTATUS Reference(void* body, void* type, void** result)
     auto& header = entry->second.Header();
     if(!Matches(header, type))
         return TypeMismatch;
+    if(header.Flags == ThreadMagic)
+        RefreshThreadStatus(entry->second);
     ++header.PointerCount;
     if(result)
         *result = body;

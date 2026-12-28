@@ -654,7 +654,9 @@ extern "C"
     // ******************************************************************
     typedef struct _KTHREAD
     {
-        UCHAR UnknownA[0x28];
+        UCHAR UnknownA[4];
+        LONG SignalState; // 0x04, dispatcher header
+        UCHAR UnknownC[0x20];
         PVOID TlsData;        // 0x28
         UCHAR UnknownB[0xE4]; // 0x2C
     } KTHREAD, *PKTHREAD;
@@ -669,7 +671,9 @@ extern "C"
     typedef struct _ETHREAD
     {
         struct _KTHREAD Tcb;
-        UCHAR UnknownA[0x1C]; // 0x110
+        UCHAR UnknownA[0x10]; // 0x110
+        DWORD ExitStatus;     // 0x120
+        UCHAR UnknownB[8];    // 0x124
         DWORD UniqueThread;   // 0x12C
     } ETHREAD, *PETHREAD;
 
