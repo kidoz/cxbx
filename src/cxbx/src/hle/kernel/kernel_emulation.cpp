@@ -5922,6 +5922,12 @@ struct GuestFileRequest
             link[4] = drive;
             const std::lock_guard lock(g_EmuSymbolicLinksMutex);
             const auto entry = g_EmuSymbolicLinks.find(link);
+            // Forza's second cache volume has no drive link at startup.
+            // Keep its writes out of the directory containing the disc files.
+            if(entry == g_EmuSymbolicLinks.end() && drive == 'N' && cxbx::runtime::Current().profile.forzaCache)
+            {
+                translation.root = cxbx::kernel::GuestFileRoot::XCache;
+            }
             if(entry != g_EmuSymbolicLinks.end() &&
                !cxbx::kernel::ApplyDriveTarget(entry->second.c_str(), translation, relative, sizeof(relative)))
             {
@@ -6064,6 +6070,20 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
             EmuSwapFS(); // Xbox FS
             return STATUS_SUCCESS;
         }
+    }
+
+    // Forza reopens a preallocated FATX archive with CREATE_ALWAYS
+    // after writing it asynchronously, then sets the exact decompressed
+    // length. Truncating on the host would lose the blocks it just wrote.
+    if(cxbx::runtime::Current().profile.forzaCache && CreateDisposition == FILE_OVERWRITE_IF &&
+       (DesiredAccess & GENERIC_WRITE) && cxbx::kernel::SynchronousFile(CreateOptions))
+    {
+        using cxbx::kernel::GuestFileRoot;
+        if((Translation.root == GuestFileRoot::XCache &&
+            (!_stricmp(szBuffer, "cars.cab") || !_stricmp(szBuffer, "mega.cab"))) ||
+           (Translation.root == GuestFileRoot::ZCache &&
+            (!_stricmp(szBuffer, "ui_ntsc.cab") || !_stricmp(szBuffer, "megaxpr.cab"))))
+            CreateDisposition = FILE_OPEN_IF;
     }
 
     // A trailing separator ("dir\") asserts directory-ness on the Xbox kernel,
