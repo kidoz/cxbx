@@ -32,8 +32,10 @@ struct Profile
     bool earlyFlipQueue = false;
     bool nativeSwapNotification = false;
     bool waitForDiscApc = false;
+    bool completeDiscReadAhead = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
+    bool streamFlushIrql = false;
     std::uint8_t inlineIrqlReads = 0;
     bool nativeDsound = false;
     bool apuVoices = false;
@@ -69,7 +71,8 @@ struct Profile
     const bool sandsOfTime = id == 0x5553001Du;
     const bool ssx = id == 0x4541003Cu;
     const bool thing = id == 0x5655000Du;
-    const bool nativeGames = darkAlliance || demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
+    const bool taoFeng = id == 0x4D530014u;
+    const bool nativeGames = taoFeng || darkAlliance || demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -88,6 +91,7 @@ struct Profile
     const bool sevenIrqlReads = darkAlliance || moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
                                 underground2 || heroes || panzer || sandsOfTime || ultimate;
     const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
+                                                   : taoFeng                      ? 8
                                                    : sevenIrqlReads               ? 7
                                                    : (silentHill2 || dino || ssx) ? 21
                                                                                   : 0;
@@ -122,13 +126,15 @@ struct Profile
         .preserveRaceSurface = underground2,
         .skipBloomComposite = conker,
         .suballocatedRing = conker,
-        .directMapContiguous = conker,
+        .directMapContiguous = conker || taoFeng,
         .lowVirtualHeap = conker,
         .earlyFlipQueue = silentHill2,
         .nativeSwapNotification = ghoulies,
         .waitForDiscApc = silentHill2,
-        .singleCpu = ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
+        .completeDiscReadAhead = taoFeng,
+        .singleCpu = taoFeng || ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
+        .streamFlushIrql = taoFeng,
         .inlineIrqlReads = irqlReads,
         .nativeDsound = nativeRetail,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,

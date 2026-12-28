@@ -44,7 +44,15 @@ bool CheckWaterfrontParticles()
 int main()
 {
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto taoFeng = Resolve(0x4D530014u, true);
+    static_assert(taoFeng.nativeGpu && taoFeng.nativeD3D && taoFeng.nativeVblank);
+    static_assert(taoFeng.nativeDsound && taoFeng.apuVoices && taoFeng.mirrorDspState);
+    static_assert(taoFeng.sharedRam && taoFeng.contiguousAlias && taoFeng.nativeHeap);
+    static_assert(taoFeng.directMapContiguous && taoFeng.completeDiscReadAhead);
+    static_assert(taoFeng.inlineIrqlReads == 8 && taoFeng.streamFlushIrql && taoFeng.singleCpu);
+    static_assert(Resolve(0x4D530014u, false) == Profile{});
     constexpr auto darkAlliance = Resolve(0x5655001Au, true);
+    static_assert(!darkAlliance.streamFlushIrql && !darkAlliance.completeDiscReadAhead);
     static_assert(darkAlliance.nativeGpu && darkAlliance.nativeD3D && darkAlliance.nativeVblank);
     static_assert(darkAlliance.nativeDsound && darkAlliance.apuVoices && darkAlliance.mirrorDspState);
     static_assert(darkAlliance.sharedRam && darkAlliance.contiguousAlias && darkAlliance.nativeHeap);
