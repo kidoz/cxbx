@@ -10958,6 +10958,42 @@ static __declspec(naked) void EmuReadInlineIrql()
     // clang-format on
 }
 
+// The audio engine queries CPUID leaf 1 before allocating its voices.
+// Return the guest Pentium III signature and feature set independently
+// of the host CPU family. MOV preserves the flags as CPUID does.
+static __declspec(naked) void EmuPentiumThreeFeatures()
+{
+    // clang-format off
+    __asm
+    {
+        mov eax, 0686h
+        mov ebx, 0
+        mov ecx, 0
+        mov edx, 0383FBFFh
+        ret
+    }
+    // clang-format on
+}
+
+static void EmuInstallProcessorQuery(Xbe::Header* header)
+{
+    if(!cxbx::runtime::Current().profile.pentiumThreeQuery)
+    {
+        return;
+    }
+    constexpr uint32 address = 0x280E8;
+    constexpr uint08 query[] = { 0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0x8B, 0x74, 0x24, 0x24 };
+    if(!EmuBytesMatch(address, query, sizeof(query), header))
+    {
+        return;
+    }
+    uint08 call[] = { 0xE8, 0, 0, 0, 0, 0x90, 0x90 };
+    const ULONG relative = reinterpret_cast<ULONG>(&EmuPentiumThreeFeatures) - (address + 5);
+    memcpy(call + 1, &relative, sizeof(relative));
+    EmuWriteBytes(address, call, sizeof(call));
+    printf("Emu: installed guest CPUID feature query.\n");
+}
+
 // Windows can wait on ClientId inside exception dispatch before the VEH
 // can restore the host FS role. The Xbox IRQL byte aliases that thread ID.
 // Redirect all known inlined reads together or keep the legacy overlay.
@@ -12170,6 +12206,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         printf("Emu (0x%X): Initializing FS emulation.\n", cxbx::trace::HostThreadId());
 
         EmuInitFS();
+        EmuInstallProcessorQuery(pXbeHeader);
         EmuSeparateInlineIrql(pXbeHeader, dwXbeHeaderSize);
 
         printf("Emu (0x%X): Generating initial FS state.\n", cxbx::trace::HostThreadId());
