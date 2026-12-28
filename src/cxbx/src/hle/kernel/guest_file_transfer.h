@@ -12,6 +12,14 @@ constexpr std::uint32_t FileOptions(std::uint32_t options, bool trailingSeparato
     return trailingSeparator && !(options & 0x40) ? options | 1u : options;
 }
 
+// Only the read, write and delete bits describe sharing. The Sands of
+// Time also passes 0x20000000 when reopening the disc archive, which
+// Windows rejects as an invalid share mode.
+constexpr std::uint32_t FileShareAccess(std::uint32_t share)
+{
+    return share & 0x7u;
+}
+
 constexpr bool SynchronousFile(std::uint32_t options)
 {
     return (options & 0x30) != 0;

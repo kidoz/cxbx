@@ -6077,7 +6077,7 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     const auto open = [&]
     {
         return request.native.Open(FileHandle, access, IoStatusBlock, AllocationSize, FileAttributes,
-                                   ShareAccess, CreateDisposition, HostCreateOptions);
+                                   cxbx::kernel::FileShareAccess(ShareAccess), CreateDisposition, HostCreateOptions);
     };
     NTSTATUS ret = open();
 

@@ -42,6 +42,7 @@ int main()
     static_assert(ValidWaitSet(64, 0) && ValidWaitSet(1, 1) && !ValidWaitSet(1, 2));
     static_assert(!ValidWaitSet(0, 1) && !ValidWaitSet(65, 0));
     static_assert(FileOptions(0x10, true) == 0x11 && FileOptions(0x40, true) == 0x40);
+    static_assert(FileShareAccess(0x20000003u) == 3 && FileShareAccess(7) == 7 && FileShareAccess(0) == 0);
     static_assert(SynchronousFile(0x10) && SynchronousFile(0x20) && !SynchronousFile(1));
     static_assert(FileEvent(0x101) == 0x100 && FileEvent(1) == 0);
     static_assert(FileSegments{ 0, true }.Count() == 0 && FileSegments{ 0, false }.Count() == 0);
