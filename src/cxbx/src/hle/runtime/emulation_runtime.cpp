@@ -8275,6 +8275,23 @@ static void EmuNv2aRasterizeDrawArrays(
     {
         VU[0][1] *= 0.5f;
     }
+    // Forza reads the 640-pixel scene from the first half of each
+    // double-pitch row for both the glow composite and the menu blur.
+    // The glow texture in stage one is a separate, tightly packed image.
+    if(GpuTarget && cxbx::runtime::Current().profile.paddedScene && Scene && Scene->UsesLinearStorage &&
+       Scene->Width == 1280 && Scene->Height == 480 && Scene->SourcePitch == 5120 &&
+       !Target.DepthTest && !Target.BlendEnable)
+    {
+        const auto program = g_EmuNv2aCombinerState.shaderStageProgram;
+        if(BeginOp == 5 && Count == 3 && Width == 640 && Height == 480 && program == 0x21)
+            VU[0][1] *= 0.5f;
+        if(BeginOp == 6 && Count == 4 && Width == 1280 && Height == 240 && program == 0x8421)
+        {
+            for(auto& coordinates : VU)
+                for(ULONG i = 0; i < Count; ++i)
+                    coordinates[i] *= 0.5f;
+        }
+    }
     Target.SceneResolve = GpuTarget && PreviousScene && Scene && !Scene->Swizzled && Scene->Kind == 0 &&
                           Scene->Width == 1280 && Scene->Height == 960 && Scene->SourcePitch == 5120 &&
                           !Target.DepthTest && !Target.BlendEnable && !Target.AlphaTest && !Target.StencilTest &&
