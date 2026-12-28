@@ -1,0 +1,81 @@
+# Place beside games/ and adjust the XBE path to the local disc.
+# Run with tools/compatibility.py using a clean, isolated data directory.
+[[scenario]]
+name = "sands-of-time-palace"
+title_id = "5553001D"
+xbe = "games/Prince of Persia - The Sands of Time/default.xbe"
+review_goal = "Check profile creation, palace rendering, the opening movie, movement, jumping and pause in the courtyard."
+profile = "raw"
+seconds = 132
+shots = 66
+repeat = 1
+expect = "deadline"
+record_pad = true
+audio_source = "process"
+audio = { min_active_seconds = 45 }
+env = { CXBX_FILEIO_TRACE = "1" }
+checkpoints = ["timed input injection active", "Cine_010.int", "timed input frame=58 "]
+input = [
+    # Start, accept the default name, then select New Game.
+    [0, 0],
+    [1650, 16],
+    [2050, 0],
+    [3300, 0, 255],
+    [3700, 0],
+    [4950, 0, 255],
+    [5350, 0],
+    [6600, 0, 255],
+    [7000, 0],
+    [8250, 16],
+    [8650, 0],
+    [9900, 0, 255],
+    [10300, 0],
+    [11550, 0, 255],
+    [11950, 0],
+    [13200, 0, 255],
+    [13600, 0],
+    [14850, 16],
+    [15250, 0],
+    [16500, 0, 255],
+    [16900, 0],
+    # Move through the curtains on the balcony.
+    [26000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30500],
+    [30600, 0],
+    [31100, 0, 255],
+    [31500, 0],
+    [33100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26000, 25000],
+    [39500, 0],
+    [41000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 26000, 19000],
+    [43500, 0],
+    [46000, 0, 255],
+    [46400, 0],
+    [62000, 0, 255],
+    [62500, 0],
+    # Continue into the courtyard, jump, pause and resume.
+    [69500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [73500, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [73900, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [77000, 0],
+    [80000, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 30000],
+    [83500, 0],
+    [85500, 16],
+    [85900, 0],
+    [91100, 0, 255],
+    [91500, 0],
+    [94500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31000],
+    [96900, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 31000],
+    [97200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31000],
+    [99100, 0],
+    [101000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17000, 26000],
+    [103000, 0],
+    [106000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -20000],
+    [107000, 0],
+    [110000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [113000, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [113500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32000],
+    [119000, 0],
+    [121000, 16],
+    [121500, 0],
+    [125000, 0, 255],
+    [125500, 0],
+]

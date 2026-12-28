@@ -61,12 +61,14 @@ struct Profile
     // The dashboard builds meshes directly in physical RAM. Its native
     // D3DX release path must own the buffers created by the D3D library.
     const bool dashboard = id == 0xFFFE0000u;
+    const bool demonStone = id == 0x49470074u;
     const bool dino = id == 0x43430003u;
     const bool ghoulies = id == 0x4D530053u;
     const bool moto = id == 0x54510016u;
+    const bool sandsOfTime = id == 0x5553001Du;
     const bool ssx = id == 0x4541003Cu;
     const bool thing = id == 0x5655000Du;
-    const bool nativeGames = dino || ghoulies || moto || ssx || thing;
+    const bool nativeGames = demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -81,11 +83,13 @@ struct Profile
     // created them. These titles submit directly to both GPU and APU.
     const bool nativeRetail = nativeGames || truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
                               mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
-    const bool sevenIrqlReads = moto || shadow || mostWanted || sonicRiders || crashNitroKart || underground2 || heroes || panzer || ultimate;
-    const std::uint8_t irqlReads = (soulCalibur || thing) ? 5 : (conker || ghoulies)       ? 10
-                                                            : sevenIrqlReads               ? 7
-                                                            : (silentHill2 || dino || ssx) ? 21
-                                                                                           : 0;
+    const bool fiveIrqlReads = soulCalibur || thing || demonStone;
+    const bool sevenIrqlReads = moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
+                                underground2 || heroes || panzer || sandsOfTime || ultimate;
+    const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
+                                                   : sevenIrqlReads               ? 7
+                                                   : (silentHill2 || dino || ssx) ? 21
+                                                                                  : 0;
     const bool alias = whiteOut || burnout3 || soulCalibur || nativeRetail;
     // Underground submits commands through native CDevice::KickOff.
     const bool gpu = alias || id == 0x45410047u || dashboard || beyond;

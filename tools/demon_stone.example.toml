@@ -1,0 +1,38 @@
+# Place this plan beside games/ and adjust the XBE path to the local disc.
+# Run with tools/compatibility.py. Input times are milliseconds from port 0.
+[[scenario]]
+name = "demon-stone-battlefield"
+title_id = "49470074"
+xbe = "games/Forgotten Realms - Demon Stone/default.xbe"
+review_goal = "Verify New Game, the forest introduction, the health display and sword attacks against the first orcs."
+profile = "raw"
+seconds = 132
+shots = 66
+repeat = 1
+expect = "deadline"
+record_pad = true
+audio_source = "process"
+audio = { min_active_seconds = 10 }
+checkpoints = ["timed input injection active", "timed input frame=51 "]
+input = [
+    # Advance the logos and start New Game.
+    [0, 0], [1650, 16], [2050, 0], [3300, 0, 255],
+    [3700, 0], [4950, 0, 255], [5350, 0], [6600, 0, 255],
+    [7000, 0], [8250, 16], [8650, 0], [9900, 0, 255],
+    [10300, 0], [11550, 0, 255], [11950, 0], [13200, 0, 255],
+    [13600, 0], [14850, 16], [15250, 0], [16500, 0, 255],
+    [16900, 0], [18150, 0, 255], [18550, 0], [19800, 0, 255],
+    [20200, 0], [21450, 16], [21850, 0], [23100, 0, 255],
+    [23500, 0],
+    # Leave the introduction alone, then walk forward, turn and attack.
+    [75000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 31000], [79700, 0],
+    [80000, 0, 255], [80300, 0], [80600, 0, 255], [80900, 0],
+    [81500, 0, 255], [81800, 0], [82200, 0, 255], [82500, 0],
+    [85000, 0, 0, 0, 0, 0, 0, 0, 0, 0, -28000, 8000], [88100, 0],
+    [88400, 0, 255], [88700, 0], [89100, 0, 255], [89400, 0],
+    [90000, 0, 255], [90300, 0], [90800, 0, 255], [91100, 0],
+    [95600, 0, 255], [95900, 0], [96000, 0],
+    # Pause and resume.
+    [101000, 16], [101400, 0], [108000, 0, 255], [108350, 0],
+    [114000, 0, 255], [114300, 0], [115000, 0, 255], [115300, 0],
+]

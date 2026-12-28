@@ -44,6 +44,16 @@ bool CheckWaterfrontParticles()
 int main()
 {
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
+    constexpr auto demonStone = Resolve(0x49470074u, true);
+    static_assert(demonStone.nativeDsound && demonStone.apuVoices && demonStone.mirrorDspState);
+    static_assert(demonStone.nativeD3D && demonStone.nativeGpu && demonStone.nativeVblank);
+    static_assert(demonStone.sharedRam && demonStone.contiguousAlias && demonStone.inlineIrqlReads == 5);
+    static_assert(Resolve(0x49470074u, false) == Profile{});
+    constexpr auto sandsOfTime = Resolve(0x5553001Du, true);
+    static_assert(sandsOfTime.nativeGpu && sandsOfTime.nativeD3D && sandsOfTime.nativeVblank);
+    static_assert(sandsOfTime.nativeDsound && sandsOfTime.apuVoices && sandsOfTime.mirrorDspState);
+    static_assert(sandsOfTime.sharedRam && sandsOfTime.contiguousAlias && sandsOfTime.nativeHeap);
+    static_assert(sandsOfTime.inlineIrqlReads == 7 && Resolve(0x5553001Du, false) == Profile{});
     constexpr auto moto = Resolve(0x54510016u, true);
     static_assert(moto.pentiumThreeQuery && moto.deferGamepadEnumeration && moto.inlineIrqlReads == 7);
     static_assert(!Resolve(0x54510016u, false).pentiumThreeQuery);
