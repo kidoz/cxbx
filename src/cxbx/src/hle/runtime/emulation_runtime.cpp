@@ -1037,6 +1037,7 @@ static ULONG g_EmuNv2aScanoutAddress = 0;
 // AvSetDisplayMode (kernel_emulation.cpp). Lets the scanout capture recover the width
 // (pitch/4 at 32bpp); 0 until a mode is set, in which case a 640-wide default
 // is assumed. See EmuNv2aDumpScanout.
+extern "C" ULONG g_EmuDisplayFormat = 0;
 extern "C" ULONG g_EmuDisplayPitch = 0;
 
 // ---------------------------------------------------------------------------
@@ -4169,7 +4170,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     if(Host != 0)
         EmuContiguousBlockBase(Host, &BlockSize);
 
-    const auto geometry = cxbx::nv2a::Scanout(g_EmuDisplayPitch, g_EmuNv2aSurfaceState.clipHeight, BlockSize);
+    const auto geometry = cxbx::nv2a::Scanout(g_EmuDisplayPitch, g_EmuNv2aSurfaceState.clipHeight, BlockSize, g_EmuDisplayFormat);
     if(!geometry.width)
     {
         return;
@@ -4179,9 +4180,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     const ULONG Pitch = geometry.pitch;
 
     ULONG SurfaceSize = Pitch * Height;
-    // Pack the owned copy in place. The destination cannot overtake the
-    // source because every row is at least Width * 4 bytes wide.
-    ULONG* Pixels = new ULONG[(SurfaceSize + 3u) / 4u];
+    ULONG* Pixels = new ULONG[Width * Height];
     auto* Surface = reinterpret_cast<BYTE*>(Pixels);
     const char* SourceKind = NULL;
 
@@ -4207,13 +4206,20 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
         return;
     }
 
-    // Repack each X8R8G8B8 scanline to BGRA (drop any pitch padding beyond width)
-    // and force opaque alpha so the BMP renders solid.
-    for(ULONG Y = 0; Y < Height; Y++)
+    if(geometry.rgb565)
     {
-        const ULONG* Row = (const ULONG*)(Surface + (size_t)Y * Pitch);
-        for(ULONG X = 0; X < Width; X++)
-            Pixels[Y * Width + X] = Row[X] | 0xFF000000;
+        // Expand backwards so unread 16-bit texels survive the in-place conversion.
+        for(ULONG i = Width * Height; i > 0; --i)
+        {
+            WORD raw;
+            memcpy(&raw, Surface + (i - 1) * sizeof(raw), sizeof(raw));
+            Pixels[i - 1] = cxbx::nv2a::UnpackTexel(raw, 1);
+        }
+    }
+    else
+    {
+        for(ULONG i = 0; i < Width * Height; ++i)
+            Pixels[i] |= 0xFF000000;
     }
     const ULONG FirstColor = Pixels[0];
     const bool Distinct = WantBmp && std::any_of(Pixels + 1, Pixels + Width * Height,

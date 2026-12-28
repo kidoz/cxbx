@@ -161,6 +161,7 @@ struct EmuObjectType
 extern "C" PVOID NTAPI EmuExAllocatePoolWithTag(ULONG NumberOfBytes, ULONG Tag);
 extern "C" VOID NTAPI EmuExFreePool(PVOID P);
 extern "C" EmuObjectType g_EmuPsThreadObjectType;
+extern "C" ULONG g_EmuDisplayFormat;
 extern "C" ULONG g_EmuDisplayPitch; // defined in emulation_runtime.cpp; scanout capture width
 
 static bool EmuFileIoTraceEnabled();
@@ -2668,7 +2669,10 @@ extern "C" ULONG NTAPI EmuAvSetDisplayMode(PVOID RegisterBase, ULONG Step, ULONG
     // Publish the scanline pitch so the NV2A scanout capture can recover the
     // display width when the CRTC base is flipped. See emulation_runtime.cpp EmuNv2aDumpScanout.
     if(Pitch != 0)
+    {
         g_EmuDisplayPitch = Pitch;
+        g_EmuDisplayFormat = Format;
+    }
     EmuSwapFS(); // Xbox FS
     return 0;
 }

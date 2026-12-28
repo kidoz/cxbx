@@ -7,16 +7,18 @@
 
 namespace cxbx::nv2a
 {
-ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes)
+ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes, std::uint32_t format)
 {
-    pitch = pitch ? pitch : 640u * 4u;
-    const auto width = pitch / 4u;
-    if(!width || width > 4096)
+    const bool rgb565 = format == 0x11u; // D3DFMT_LIN_R5G6B5
+    const auto bytesPerPixel = rgb565 ? 2u : 4u;
+    pitch = pitch ? pitch : 640u * bytesPerPixel;
+    const auto width = pitch / bytesPerPixel;
+    if(!width || width > 4096 || pitch % bytesPerPixel)
     {
         return {};
     }
     const auto height = clipHeight ? clipHeight : allocationBytes / pitch;
-    return { width, (std::min)(height ? height : 480u, 2048u), pitch };
+    return { width, (std::min)(height ? height : 480u, 2048u), pitch, rgb565 };
 }
 
 // A validated AA resolve replaces the entire scanout range in guest RAM.

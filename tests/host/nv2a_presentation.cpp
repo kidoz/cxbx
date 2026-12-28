@@ -94,6 +94,9 @@ int main()
     slot.value.Source = new unsigned char[8];
     slot.Invalidate();
     slot.Invalidate();
+    const auto rgb = Scanout(1280, 0, 640 * 480 * 2, 0x11);
+    if(!rgb.rgb565 || rgb.width != 640 || rgb.height != 480 || Scanout(1281, 0, 0, 0x11).width)
+        return 1;
     const auto fallback = Scanout(0, 0, 0);
     if(fallback.width != 640 || fallback.pitch != pitch || fallback.height != 480 ||
        Scanout(3, 0, bytes).width || Scanout(4097 * 4, 0, bytes).width ||
