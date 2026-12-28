@@ -431,7 +431,26 @@ bool Run(const char* scenario, HWND window)
         // Submission and a disable/re-enable must preserve the current shader.
         vk::RendererSetPixelShader(nullptr);
         BindTintShader();
-        return Draw(8, 80, 0xFFFFFFFFu) && Pixel(16, 88, 0xEA1500u);
+        if(!Draw(8, 80, 0xFFFFFFFFu) || !Pixel(16, 88, 0xEA1500u))
+        {
+            return false;
+        }
+        // RGB-only walls must occlude the brighter layer behind them.
+        // Keep all three draws in the same submission before reading back.
+        const float white[] = { 1, 1, 1, 1 };
+        vk::RendererSetPixelShaderConstant(7, white);
+        vk::RendererSetDepthState(0, 1);
+        vk::RendererSetDepthState(1, 1);
+        vk::RendererSetDepthState(2, 4);
+        vk::RendererSetRasterState(168, 7);
+        if(!vk::RendererClear(3, 0x40102030u, 1, 0) ||
+           !Draw(8, 8, Red, 0.9968f) || !Draw(24, 8, Green, 0.9968f))
+        {
+            return false;
+        }
+        vk::RendererSetRasterState(168, 15);
+        return Draw(16, 8, Blue, 0.9970f) &&
+               Pixel(20, 16, 0x40FF0000u, true) && Pixel(28, 16, 0x4000FF00u, true);
     }
     if(std::strcmp(scenario, "stencil") == 0)
     {

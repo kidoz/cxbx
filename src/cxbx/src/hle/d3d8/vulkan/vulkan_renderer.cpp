@@ -1956,6 +1956,9 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     }
     g_R.device = device;
     g_R.physicalDevice = physicalDevice;
+    VkPhysicalDeviceProperties adapter{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &adapter);
+    g_R.separateRgbDepthDraws = adapter.vendorID == 0x10DE;
     VkFormatProperties properties = {};
     vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_D32_SFLOAT_S8_UINT, &properties);
     constexpr VkFormatFeatureFlags needed =
@@ -3396,6 +3399,16 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             offset = 0;
             g_R.vertexCursor = 0;
         }
+    }
+    // On NVIDIA, the palace walls in The Sands of Time intermittently
+    // lose depth coverage between opaque RGB-only combiner draws. Order
+    // the main target's attachment writes before the next depth test.
+    if(g_R.separateRgbDepthDraws && g_R.renderingActive && g_R.rtCurrent < 0 && g_R.useCombiner &&
+       g_R.depthEnable && g_R.depthWrite && !g_R.blendEnable && g_R.colorWriteMask == 7)
+    {
+        ++g_R.rgbDepthSplits;
+        CloseRendering();
+        MarkCommand("rgb-depth-split");
     }
     // On NVIDIA, consecutive combiner draws can lose opaque geometry on
     // vertically supersampled targets as well as blended layers at 2x2.
