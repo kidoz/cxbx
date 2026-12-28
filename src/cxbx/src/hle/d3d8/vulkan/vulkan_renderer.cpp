@@ -27,6 +27,7 @@
 #include <volk.h>
 #include "frame_profile.h"
 #include "renderer_options.h"
+#include "vulkan_diagnostics.h"
 #include "texture_copy.h"
 #include "draw_resources.h"
 #include "staging_buffer.h"
@@ -111,6 +112,9 @@ struct RendererState
     bool debugUtils = false;
     unsigned int frameIndex = 0;
     unsigned int frameDrawIndex = 0;
+    unsigned int indexedDraws = 0;
+    unsigned int rgbDepthSplits = 0;
+    unsigned int supersampleSplits = 0;
     unsigned int width = 640;
     unsigned int height = 480;
     float viewport[4] = { 0.0f, 0.0f, 640.0f, 480.0f };
@@ -135,6 +139,7 @@ struct RendererState
     float blendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     unsigned int colorWriteMask = 15;
     bool largePoints = false;
+    bool separateRgbDepthDraws = false;
     unsigned int cullMode = 1; // NONE until guest state is supplied
     bool alphaTest = false;
     unsigned int alphaRef = 0;
@@ -363,8 +368,8 @@ void RecycleBatch()
 bool WaitForBatch()
 {
     const auto waitStart = profile.Start();
-    if(vkWaitForFences(g_R.device, 1, &g_R.batchComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-       vkResetFences(g_R.device, 1, &g_R.batchComplete) != VK_SUCCESS)
+    if(!diagnostics.Check(vkWaitForFences(g_R.device, 1, &g_R.batchComplete, VK_TRUE, UINT64_MAX), "vkWaitForFences(render)") ||
+       !diagnostics.Check(vkResetFences(g_R.device, 1, &g_R.batchComplete), "vkResetFences(render)"))
     {
         g_R.valid = false;
         return false;
@@ -679,7 +684,7 @@ VkPipeline CreatePipeline(const PipelineKey& key)
     VkPipeline pipeline = VK_NULL_HANDLE;
     const VkResult created = vkCreateGraphicsPipelines(
         g_R.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
-    if(created != VK_SUCCESS)
+    if(!diagnostics.Check(created, "vkCreateGraphicsPipelines"))
     {
         printf("VULKAN| pipeline creation failed (topology=%u stride=%u "
                "result=%d)\n",
@@ -892,10 +897,13 @@ void BarrierAfterTargetWrite()
         0, 1, &barrier, 0, nullptr, 0, nullptr);
 }
 
-// P7 tooling parity: the CXBX_D3D_PERF_MARKERS events (a frame event
-// opened at Swap, a marker per draw) as VK_EXT_debug_utils command-buffer
-// labels, so RenderDoc/apitrace captures of the backend are
-// self-describing.
+// Labels, checkpoints and VKDRAW use the same batch and draw ordinals.
+// Readbacks and staging growth can submit several batches per present.
+void MarkCommand(const char* operation)
+{
+    diagnostics.Mark(g_R.commandBuffer, operation, g_R.frameIndex, g_R.frameDrawIndex, g_R.rtCurrent);
+}
+
 void BeginFrameLabel()
 {
     if(!g_R.debugUtils || vkCmdBeginDebugUtilsLabelEXT == nullptr)
@@ -903,7 +911,7 @@ void BeginFrameLabel()
         return;
     }
     char name[32];
-    snprintf(name, sizeof(name), "Frame %u", ++g_R.frameIndex);
+    snprintf(name, sizeof(name), "Batch %u", g_R.frameIndex);
     VkDebugUtilsLabelEXT label = {};
     label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
     label.pLabelName = name;
@@ -923,14 +931,20 @@ void EndFrameLabel()
     }
 }
 
-void InsertDrawLabel()
+void InsertDrawLabel(bool indexed)
 {
+    ++g_R.frameDrawIndex;
+    if(diagnostics.enabled)
+    {
+        g_R.indexedDraws += indexed;
+        MarkCommand(indexed ? "draw-indexed" : "draw");
+    }
     if(!g_R.debugUtils || vkCmdInsertDebugUtilsLabelEXT == nullptr)
     {
         return;
     }
     char name[32];
-    snprintf(name, sizeof(name), "draw %u", ++g_R.frameDrawIndex);
+    snprintf(name, sizeof(name), "draw %u", g_R.frameDrawIndex);
     VkDebugUtilsLabelEXT label = {};
     label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
     label.pLabelName = name;
@@ -969,11 +983,10 @@ bool OpenFrame()
     VkCommandBufferBeginInfo begin = {};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
     g_R.gpuWroteTarget = false;
-    if(vkBeginCommandBuffer(g_R.commandBuffer, &begin) != VK_SUCCESS)
+    if(!diagnostics.Check(vkResetCommandBuffer(g_R.commandBuffer, 0), "vkResetCommandBuffer(render)") ||
+       !diagnostics.Check(vkBeginCommandBuffer(g_R.commandBuffer, &begin), "vkBeginCommandBuffer(render)"))
     {
-        printf("VULKAN| renderer command buffer begin failed\n");
         return false;
     }
     profile.BeginSubmission(g_R.commandBuffer);
@@ -982,8 +995,11 @@ bool OpenFrame()
     g_R.vertexCursor = 0;
     g_R.indexCursor = 0;
     g_R.textureCursor = 0;
+    ++g_R.frameIndex;
     g_R.frameDrawIndex = 0;
+    g_R.indexedDraws = g_R.rgbDepthSplits = g_R.supersampleSplits = 0;
     BeginFrameLabel();
+    MarkCommand("begin");
     return true;
 }
 
@@ -997,6 +1013,7 @@ void FlushPendingClears()
     }
     CloseRendering();
     BarrierAfterTargetWrite();
+    MarkCommand("clear");
     if(g_R.hasPendingClear)
     {
         VkClearColorValue value = {};
@@ -1038,10 +1055,6 @@ void FlushPendingClears()
         g_R.hasPendingClearStencil = false;
     }
 }
-
-// Per-frame budget for the CXBX_VK_DRAW_TRACE bring-up trace (reset by
-// SubmitFrame; the traced draws are the first of each submitted frame).
-static unsigned int s_VkDrawTraceThisFrame = 0;
 
 // CXBX_VK_DRAW_TRACE=1 gates the bring-up traces (VKDRAW|/VKVTX|/VKCLEAR|/
 // VKOPEN|); cached at first use like the other opt-in switches.
@@ -1148,6 +1161,39 @@ void RecordPresentation(const PresentTarget& target)
                          0, nullptr, 1, &toPresent);
 }
 
+// These transfers reuse the render command buffer and mapped staging
+// storage. Only consume results after both submission and completion succeed.
+bool BeginTransfer(const char* operation)
+{
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if(!diagnostics.Check(vkResetCommandBuffer(g_R.commandBuffer, 0), "vkResetCommandBuffer(transfer)") ||
+       !diagnostics.Check(vkBeginCommandBuffer(g_R.commandBuffer, &begin), "vkBeginCommandBuffer(transfer)"))
+    {
+        g_R.valid = false;
+        return false;
+    }
+    diagnostics.Mark(g_R.commandBuffer, operation);
+    return true;
+}
+
+bool FinishTransfer()
+{
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &g_R.commandBuffer;
+    if(!diagnostics.Check(vkEndCommandBuffer(g_R.commandBuffer), "vkEndCommandBuffer(transfer)") ||
+       !diagnostics.Check(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit(transfer)") ||
+       !diagnostics.Check(vkQueueWaitIdle(g_R.queue), "vkQueueWaitIdle(transfer)"))
+    {
+        g_R.valid = false;
+        return false;
+    }
+    return true;
+}
+
 bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* target = nullptr)
 {
     if(!g_R.frameOpen)
@@ -1155,13 +1201,13 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
         return true;
     }
     CloseRendering();
-    s_VkDrawTraceThisFrame = 0;
     FlushPendingClears();
     // Publish attachment/clear writes for later submissions, including
     // readback and presentation copies that do not open a rendering instance.
     BarrierAfterTargetWrite();
     if(readback)
     {
+        MarkCommand("readback");
         // Queue the copy after the final attachment writes so one completion
         // wait covers both the draw batch and the host-visible transfer.
         VkBufferImageCopy region = {};
@@ -1179,13 +1225,14 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     }
     if(target)
     {
+        MarkCommand("present");
         RecordPresentation(*target);
     }
+    MarkCommand("end");
     profile.EndSubmission(g_R.commandBuffer);
     EndFrameLabel();
-    if(vkEndCommandBuffer(g_R.commandBuffer) != VK_SUCCESS)
+    if(!diagnostics.Check(vkEndCommandBuffer(g_R.commandBuffer), "vkEndCommandBuffer(render)"))
     {
-        printf("VULKAN| renderer command buffer end failed\n");
         g_R.frameOpen = false;
         return false;
     }
@@ -1203,9 +1250,19 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     }
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(g_R.queue, 1, &submit, g_R.batchComplete) != VK_SUCCESS)
+    if(diagnostics.enabled && (g_R.frameIndex <= 8 || g_R.frameIndex % 120 == 0 ||
+                               diagnostics.selection.batch == g_R.frameIndex))
     {
-        printf("VULKAN| renderer submit failed\n");
+        const char* path = readback ? "readback" : "flush";
+        printf("VULKAN| submit batch=%u path=%s draws=%u indexed=%u rgb_depth_splits=%u supersample_splits=%u marker=%llu\n",
+               g_R.frameIndex, target ? "present" : path,
+               g_R.frameDrawIndex, g_R.indexedDraws, g_R.rgbDepthSplits, g_R.supersampleSplits,
+               static_cast<unsigned long long>(diagnostics.last));
+        fflush(stdout);
+    }
+    if(!diagnostics.Check(vkQueueSubmit(g_R.queue, 1, &submit, g_R.batchComplete), "vkQueueSubmit(render)"))
+    {
+        g_R.valid = false;
         g_R.frameOpen = false;
         return false;
     }
@@ -1262,48 +1319,47 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
         if(depthReadbackFrame == depthReadbackTarget && g_R.depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT &&
            g_R.readbackMapped != nullptr && g_R.mainDepthImage != VK_NULL_HANDLE)
         {
-            vkResetCommandBuffer(g_R.commandBuffer, 0);
-            VkCommandBufferBeginInfo beginInfo = {};
-            beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-            beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            if(vkBeginCommandBuffer(g_R.commandBuffer, &beginInfo) ==
-               VK_SUCCESS)
+            if(!BeginTransfer("depth-readback"))
             {
-                VkBufferImageCopy region = {};
-                region.imageSubresource.aspectMask =
-                    VK_IMAGE_ASPECT_DEPTH_BIT;
-                region.imageSubresource.layerCount = 1;
-                region.imageExtent = { g_R.width, g_R.height, 1 };
-                vkCmdCopyImageToBuffer(
-                    g_R.commandBuffer, g_R.mainDepthImage,
-                    VK_IMAGE_LAYOUT_GENERAL, g_R.readbackStaging, 1, &region);
-                vkEndCommandBuffer(g_R.commandBuffer);
-                VkSubmitInfo readbackSubmit = {};
-                readbackSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                readbackSubmit.commandBufferCount = 1;
-                readbackSubmit.pCommandBuffers = &g_R.commandBuffer;
-                vkQueueSubmit(g_R.queue, 1, &readbackSubmit, VK_NULL_HANDLE);
-                vkQueueWaitIdle(g_R.queue);
-                const auto* depths = static_cast<const float*>(
-                    g_R.readbackMapped);
-                const size_t depthCount =
-                    static_cast<size_t>(g_R.width) * g_R.height;
-                float minimum = 1.0f;
-                float maximum = 0.0f;
-                size_t exactFar = 0;
-                size_t belowFar = 0;
-                for(size_t index = 0; index < depthCount; ++index)
-                {
-                    const float value = depths[index];
-                    if(value < minimum) { minimum = value; }
-                    if(value > maximum) { maximum = value; }
-                    if(value == 1.0f) { ++exactFar; }
-                    else { ++belowFar; }
-                }
-                printf("VKDEPTH| min=%.6f max=%.6f far=%zu below=%zu\n",
-                       minimum, maximum, exactFar, belowFar);
-                fflush(stdout);
+                return false;
             }
+            VkBufferImageCopy region = {};
+            region.imageSubresource.aspectMask =
+                VK_IMAGE_ASPECT_DEPTH_BIT;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent = { g_R.width, g_R.height, 1 };
+            vkCmdCopyImageToBuffer(
+                g_R.commandBuffer, g_R.mainDepthImage,
+                VK_IMAGE_LAYOUT_GENERAL, g_R.readbackStaging, 1, &region);
+            if(!FinishTransfer())
+            {
+                return false;
+            }
+            const auto* depths = static_cast<const float*>(
+                g_R.readbackMapped);
+            const size_t depthCount =
+                static_cast<size_t>(g_R.width) * g_R.height;
+            float minimum = 1.0f;
+            float maximum = 0.0f;
+            size_t exactFar = 0;
+            size_t belowFar = 0;
+            for(size_t index = 0; index < depthCount; ++index)
+            {
+                const float value = depths[index];
+                minimum = (std::min)(minimum, value);
+                maximum = (std::max)(maximum, value);
+                if(value == 1.0f)
+                {
+                    ++exactFar;
+                }
+                else
+                {
+                    ++belowFar;
+                }
+            }
+            printf("VKDEPTH| min=%.6f max=%.6f far=%zu below=%zu\n",
+                   minimum, maximum, exactFar, belowFar);
+            fflush(stdout);
         }
     }
     RecycleBatch();
@@ -1593,11 +1649,10 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
     }
 
     // One-shot transition + deterministic far-plane clear.
-    VkCommandBufferBeginInfo beginInfo = {};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    vkBeginCommandBuffer(g_R.commandBuffer, &beginInfo);
+    if(!BeginTransfer("init-depth"))
+    {
+        return false;
+    }
     VkImageMemoryBarrier barrier = {};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1628,15 +1683,10 @@ bool CreateDepthAttachment(unsigned int width, unsigned int height,
                          VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &barrier);
-    vkEndCommandBuffer(g_R.commandBuffer);
-    VkSubmitInfo submitInfo = {};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &g_R.commandBuffer;
-    vkQueueSubmit(g_R.queue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(g_R.queue);
-    return true;
+    return FinishTransfer();
 }
+
+void DestroyRenderTargetEntry(RTEntry& entry);
 
 bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
 {
@@ -1695,11 +1745,12 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
     }
 
     // One-shot transition to GENERAL (attachment + sampled + copy source).
-    VkCommandBufferBeginInfo beginInfo = {};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    vkBeginCommandBuffer(g_R.commandBuffer, &beginInfo);
+    if(!BeginTransfer("init-target"))
+    {
+        DestroyImageStorage(g_R.device, entry.view, entry.image, entry.memory);
+        entry = {};
+        return false;
+    }
     VkImageMemoryBarrier barrier = {};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -1716,13 +1767,12 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
-    vkEndCommandBuffer(g_R.commandBuffer);
-    VkSubmitInfo submitInfo = {};
-    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &g_R.commandBuffer;
-    vkQueueSubmit(g_R.queue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(g_R.queue);
+    if(!FinishTransfer())
+    {
+        DestroyImageStorage(g_R.device, entry.view, entry.image, entry.memory);
+        entry = {};
+        return false;
+    }
 
     entry.key = key;
     entry.width = width;
@@ -1730,6 +1780,11 @@ bool CreateRenderableTarget(void* key, unsigned int width, unsigned int height)
     if(!CreateDepthAttachment(width, height, &entry.depthImage,
                               &entry.depthMemory, &entry.depthView, &entry.sampledDepth))
     {
+        if(!g_R.valid)
+        {
+            DestroyRenderTargetEntry(entry);
+            return false;
+        }
         printf("VULKAN| render target depth creation failed; keeping main\n");
     }
     g_R.rtTargetCount++;
@@ -1917,6 +1972,13 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     g_R.queue = queue;
     g_R.queueFamily = queueFamily;
     g_R.debugUtils = debugUtils;
+    g_R.frameIndex = 0;
+    if(diagnostics.enabled)
+    {
+        printf("VULKAN| depth=%s separate_rgb_depth=%u\n",
+               g_R.depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? "D32_SFLOAT_S8_UINT" : "D24_UNORM_S8_UINT",
+               g_R.separateRgbDepthDraws);
+    }
     g_R.width = width != 0 ? width : 640;
     g_R.height = height != 0 ? height : 480;
     g_R.viewport[0] = 0.0f;
@@ -2135,11 +2197,11 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
 
     // Transition the target to GENERAL once; it stays there for attachment,
     // clear, and copy uses, which keeps the P2 frame model barrier-free.
-    VkCommandBufferBeginInfo begin = {};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    vkBeginCommandBuffer(g_R.commandBuffer, &begin);
+    if(!BeginTransfer("init-main"))
+    {
+        RendererShutdown();
+        return false;
+    }
     VkImageMemoryBarrier barrier = {};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -2156,20 +2218,8 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &barrier);
-    if(vkEndCommandBuffer(g_R.commandBuffer) != VK_SUCCESS)
+    if(!FinishTransfer())
     {
-        printf("VULKAN| renderer layout barrier recording failed\n");
-        RendererShutdown();
-        return false;
-    }
-    VkSubmitInfo submit = {};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS ||
-       vkQueueWaitIdle(queue) != VK_SUCCESS)
-    {
-        printf("VULKAN| renderer layout barrier submit failed\n");
         RendererShutdown();
         return false;
     }
@@ -2241,12 +2291,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                    VK_SUCCESS)
             {
                 memset(g_R.texture.mapped, 0xFF, 4);
-                VkCommandBufferBeginInfo beginInfo = {};
-                beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                beginInfo.flags =
-                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                vkResetCommandBuffer(g_R.commandBuffer, 0);
-                vkBeginCommandBuffer(g_R.commandBuffer, &beginInfo);
+                if(!BeginTransfer("init-2d"))
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, dummyImage, dummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
                 VkImageMemoryBarrier toDst = {};
                 toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 toDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -2282,13 +2332,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      0, 0, nullptr, 0, nullptr, 1,
                                      &toShader);
-                vkEndCommandBuffer(g_R.commandBuffer);
-                VkSubmitInfo submitInfo = {};
-                submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                submitInfo.commandBufferCount = 1;
-                submitInfo.pCommandBuffers = &g_R.commandBuffer;
-                vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE);
-                vkQueueWaitIdle(queue);
+                if(!FinishTransfer())
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, dummyImage, dummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
 
                 VkImageViewCreateInfo viewInfo = {};
                 viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -2343,12 +2392,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                    VK_SUCCESS)
             {
                 memset(g_R.texture.mapped, 0xFF, 24);
-                VkCommandBufferBeginInfo cubeBegin = {};
-                cubeBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                cubeBegin.flags =
-                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                vkResetCommandBuffer(g_R.commandBuffer, 0);
-                vkBeginCommandBuffer(g_R.commandBuffer, &cubeBegin);
+                if(!BeginTransfer("init-cube"))
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, cubeDummyImage, cubeDummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
                 VkImageMemoryBarrier cubeToDst = {};
                 cubeToDst.sType =
                     VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -2386,13 +2435,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      0, 0, nullptr, 0, nullptr, 1,
                                      &cubeToShader);
-                vkEndCommandBuffer(g_R.commandBuffer);
-                VkSubmitInfo cubeSubmit = {};
-                cubeSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                cubeSubmit.commandBufferCount = 1;
-                cubeSubmit.pCommandBuffers = &g_R.commandBuffer;
-                vkQueueSubmit(queue, 1, &cubeSubmit, VK_NULL_HANDLE);
-                vkQueueWaitIdle(queue);
+                if(!FinishTransfer())
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, cubeDummyImage, cubeDummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
 
                 VkImageViewCreateInfo cubeViewInfo = {};
                 cubeViewInfo.sType =
@@ -2448,11 +2496,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                                  0) == VK_SUCCESS)
             {
                 memset(g_R.texture.mapped, 0xFF, 4);
-                VkCommandBufferBeginInfo volumeBegin = {};
-                volumeBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                volumeBegin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                vkResetCommandBuffer(g_R.commandBuffer, 0);
-                vkBeginCommandBuffer(g_R.commandBuffer, &volumeBegin);
+                if(!BeginTransfer("init-volume"))
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, volumeDummyImage, volumeDummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
                 VkImageMemoryBarrier volumeToDst = {};
                 volumeToDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 volumeToDst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -2489,13 +2538,12 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      0, 0, nullptr, 0, nullptr, 1,
                                      &volumeToShader);
-                vkEndCommandBuffer(g_R.commandBuffer);
-                VkSubmitInfo volumeSubmit = {};
-                volumeSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                volumeSubmit.commandBufferCount = 1;
-                volumeSubmit.pCommandBuffers = &g_R.commandBuffer;
-                vkQueueSubmit(queue, 1, &volumeSubmit, VK_NULL_HANDLE);
-                vkQueueWaitIdle(queue);
+                if(!FinishTransfer())
+                {
+                    DestroyImageStorage(device, VK_NULL_HANDLE, volumeDummyImage, volumeDummyMemory);
+                    RendererShutdown();
+                    return false;
+                }
 
                 VkImageViewCreateInfo volumeViewInfo = {};
                 volumeViewInfo.sType =
@@ -2554,7 +2602,7 @@ void RendererShutdown()
         g_R = {};
         return;
     }
-    vkDeviceWaitIdle(g_R.device);
+    diagnostics.Check(vkDeviceWaitIdle(g_R.device), "vkDeviceWaitIdle(render)");
     if(profile.queries)
     {
         vkDestroyQueryPool(g_R.device, profile.queries, nullptr);
@@ -2814,6 +2862,7 @@ static bool ClearRectangles(unsigned int flags, unsigned int color,
     {
         if(chunkCount != 0)
         {
+            MarkCommand("clear-rect");
             vkCmdClearAttachments(g_R.commandBuffer, attachmentCount,
                                   attachments, chunkCount, chunk);
             chunkCount = 0;
@@ -3045,6 +3094,7 @@ static unsigned int TexelCoordinateMask(const void* data, VkDeviceSize bytes,
 
 static void CopyStagedTexture(const RendererTexture& entry, VkDeviceSize offset)
 {
+    MarkCommand("texture");
     RecordTextureCopy(g_R.commandBuffer, entry.image, { entry.width, entry.height, entry.depth },
                       entry.layers, entry.uploaded, g_R.texture.buffer, offset, VK_NULL_HANDLE);
 }
@@ -3357,7 +3407,9 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
         if((target.width == g_R.width && target.height > g_R.height) ||
            (target.width == 2 * g_R.width && target.height == 2 * g_R.height))
         {
+            ++g_R.supersampleSplits;
             CloseRendering();
+            MarkCommand("supersample-split");
         }
     }
     // Either staging growth or the shader ring may submit the prior batch.
@@ -3547,6 +3599,87 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
     return true;
 }
 
+static void TraceDraw(unsigned primitiveType, const void* data, unsigned vertexCount, unsigned stride,
+                      unsigned diffuseOffset, unsigned texCoordOffset, unsigned texCoordSets,
+                      unsigned fogOffset, unsigned specularOffset, unsigned indexCount, int vertexOffset)
+{
+    // A selected checkpoint can be inspected without enabling the full
+    // draw trace, which also changes presentation waits and depth readback.
+    const bool selected = diagnostics.selection.Matches(g_R.frameIndex, g_R.frameDrawIndex + 1);
+    if(selected || (VkDrawTraceEnabled() && g_R.frameDrawIndex < 8))
+    {
+        // The blend constants packed 0xAARRGGBB, like a D3DCOLOR.
+        const auto channel = [](float value)
+        {
+            return static_cast<unsigned int>(std::lround(value * 255.0f));
+        };
+        const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24u) |
+                                        (channel(g_R.blendColor[0]) << 16u) |
+                                        (channel(g_R.blendColor[1]) << 8u) |
+                                        channel(g_R.blendColor[2]);
+        printf("VKDRAW| draw=%u prim=%u vcount=%u vp=%.1f,%.1f,%.1f,%.1f "
+               "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u op=%u bc=%08X "
+               "cw=%u comb=%u "
+               "tex0=%p tss0=%u,%u,%u sets=%u fog=%u stride=%u diff=%u tc=%u "
+               "wrapU=%u wrapV=%u alpha0=%u,%u,%u tss1=%u,%u,%u alpha1=%u,%u,%u "
+               "batch=%u ordinal=%u rt=%d indices=%u base=%d\n",
+               g_R.frameDrawIndex, primitiveType, vertexCount,
+               g_R.viewport[0], g_R.viewport[1], g_R.viewport[2],
+               g_R.viewport[3], g_R.depthEnable ? 1u : 0u,
+               g_R.depthWrite ? 1u : 0u, g_R.depthFunc, g_R.cullMode,
+               g_R.alphaTest ? 1u : 0u, g_R.alphaFunc, g_R.alphaRef,
+               g_R.blendEnable ? 1u : 0u, g_R.sourceBlend,
+               g_R.destinationBlend, g_R.blendOp, blendColor,
+               g_R.colorWriteMask,
+               g_R.useCombiner ? 1u : 0u,
+               static_cast<void*>(g_R.stageTexture[0] != nullptr
+                                      ? g_R.stageTexture[0]->key
+                                      : nullptr),
+               g_R.stageColor[0].op, g_R.stageColor[0].arg1, g_R.stageColor[0].arg2,
+               texCoordSets, fogOffset, stride, diffuseOffset,
+               texCoordOffset, g_R.stageAddressU[0], g_R.stageAddressV[0],
+               g_R.stageAlpha[0].op, g_R.stageAlpha[0].arg1, g_R.stageAlpha[0].arg2,
+               g_R.stageColor[1].op, g_R.stageColor[1].arg1, g_R.stageColor[1].arg2,
+               g_R.stageAlpha[1].op, g_R.stageAlpha[1].arg1, g_R.stageAlpha[1].arg2,
+               g_R.frameIndex, g_R.frameDrawIndex + 1, g_R.rtCurrent, indexCount, vertexOffset);
+        if(stride >= 16 && data != nullptr &&
+           (selected || g_R.frameDrawIndex == 0 || vertexCount <= 32))
+        {
+            // Immediate and UP draws use different layouts from CPU shader
+            // output. Trace only the attributes present in this vertex.
+            const auto* vertices = static_cast<const std::uint8_t*>(data);
+            for(unsigned int vertex = 0; vertex < 3 && vertex < vertexCount;
+                ++vertex)
+            {
+                float x, y, z, w, u = 0, v = 0;
+                std::uint32_t diffuse = 0xFFFFFFFFu, specular = 0;
+                std::memcpy(&x, vertices + vertex * stride + 0, 4);
+                std::memcpy(&y, vertices + vertex * stride + 4, 4);
+                std::memcpy(&z, vertices + vertex * stride + 8, 4);
+                std::memcpy(&w, vertices + vertex * stride + 12, 4);
+                const auto* base = vertices + vertex * stride;
+                if(diffuseOffset <= stride - 4)
+                {
+                    std::memcpy(&diffuse, base + diffuseOffset, 4);
+                }
+                if(specularOffset <= stride - 4)
+                {
+                    std::memcpy(&specular, base + specularOffset, 4);
+                }
+                if(texCoordOffset <= stride - 8)
+                {
+                    std::memcpy(&u, base + texCoordOffset, 4);
+                    std::memcpy(&v, base + texCoordOffset + 4, 4);
+                }
+                printf("VKVTX| v%u pos=%.2f,%.2f z=%.7f rhw=%.7f "
+                       "diff=%08X spec=%08X st0=%.4f,%.4f\n",
+                       vertex, x, y, z, w, diffuse, specular, u, v);
+            }
+        }
+        fflush(stdout);
+    }
+}
+
 bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
                     const void* data, unsigned int stride,
                     unsigned int diffuseOffset, unsigned int texCoordOffset,
@@ -3590,85 +3723,13 @@ bool RendererDrawUP(unsigned int primitiveType, unsigned int primitiveCount,
     {
         return false;
     }
-    // CXBX_VK_DRAW_TRACE=1: first draws of every frame with the live raster
-    // state the pipeline was bound under (bring-up diagnostics; the CPU
-    // fallback's VSH| records carry the pre-backend side of the same draws).
-    if(VkDrawTraceEnabled() && s_VkDrawTraceThisFrame < 8)
-    {
-        ++s_VkDrawTraceThisFrame;
-        // The blend constants packed 0xAARRGGBB, like a D3DCOLOR.
-        const auto channel = [](float value)
-        {
-            return static_cast<unsigned int>(std::lround(value * 255.0f));
-        };
-        const unsigned int blendColor = (channel(g_R.blendColor[3]) << 24u) |
-                                        (channel(g_R.blendColor[0]) << 16u) |
-                                        (channel(g_R.blendColor[1]) << 8u) |
-                                        channel(g_R.blendColor[2]);
-        printf("VKDRAW| draw=%u prim=%u vcount=%u vp=%.1f,%.1f,%.1f,%.1f "
-               "z=%u/%u/%u cull=%u alpha=%u/%u/%u blend=%u/%u/%u op=%u bc=%08X "
-               "cw=%u comb=%u "
-               "tex0=%p tss0=%u,%u,%u sets=%u fog=%u stride=%u diff=%u tc=%u "
-               "wrapU=%u wrapV=%u alpha0=%u,%u,%u tss1=%u,%u,%u alpha1=%u,%u,%u\n",
-               s_VkDrawTraceThisFrame - 1, primitiveType, vertexCount,
-               g_R.viewport[0], g_R.viewport[1], g_R.viewport[2],
-               g_R.viewport[3], g_R.depthEnable ? 1u : 0u,
-               g_R.depthWrite ? 1u : 0u, g_R.depthFunc, g_R.cullMode,
-               g_R.alphaTest ? 1u : 0u, g_R.alphaFunc, g_R.alphaRef,
-               g_R.blendEnable ? 1u : 0u, g_R.sourceBlend,
-               g_R.destinationBlend, g_R.blendOp, blendColor,
-               g_R.colorWriteMask,
-               g_R.useCombiner ? 1u : 0u,
-               static_cast<void*>(g_R.stageTexture[0] != nullptr
-                                      ? g_R.stageTexture[0]->key
-                                      : nullptr),
-               g_R.stageColor[0].op, g_R.stageColor[0].arg1, g_R.stageColor[0].arg2,
-               texCoordSets, fogOffset, stride, diffuseOffset,
-               texCoordOffset, g_R.stageAddressU[0], g_R.stageAddressV[0],
-               g_R.stageAlpha[0].op, g_R.stageAlpha[0].arg1, g_R.stageAlpha[0].arg2,
-               g_R.stageColor[1].op, g_R.stageColor[1].arg1, g_R.stageColor[1].arg2,
-               g_R.stageAlpha[1].op, g_R.stageAlpha[1].arg1, g_R.stageAlpha[1].arg2);
-        if(stride >= 16 && data != nullptr &&
-           (s_VkDrawTraceThisFrame == 1 || vertexCount <= 32))
-        {
-            // Immediate and UP draws use different layouts from CPU shader
-            // output. Trace only the attributes present in this vertex.
-            const auto* vertices = static_cast<const std::uint8_t*>(data);
-            for(unsigned int vertex = 0; vertex < 3 && vertex < vertexCount;
-                ++vertex)
-            {
-                float x, y, z, w, u = 0, v = 0;
-                std::uint32_t diffuse = 0xFFFFFFFFu, specular = 0;
-                std::memcpy(&x, vertices + vertex * stride + 0, 4);
-                std::memcpy(&y, vertices + vertex * stride + 4, 4);
-                std::memcpy(&z, vertices + vertex * stride + 8, 4);
-                std::memcpy(&w, vertices + vertex * stride + 12, 4);
-                const auto* base = vertices + vertex * stride;
-                if(diffuseOffset <= stride - 4)
-                {
-                    std::memcpy(&diffuse, base + diffuseOffset, 4);
-                }
-                if(specularOffset <= stride - 4)
-                {
-                    std::memcpy(&specular, base + specularOffset, 4);
-                }
-                if(texCoordOffset <= stride - 8)
-                {
-                    std::memcpy(&u, base + texCoordOffset, 4);
-                    std::memcpy(&v, base + texCoordOffset + 4, 4);
-                }
-                printf("VKVTX| v%u pos=%.2f,%.2f z=%.7f rhw=%.7f "
-                       "diff=%08X spec=%08X st0=%.4f,%.4f\n",
-                       vertex, x, y, z, w, diffuse, specular, u, v);
-            }
-        }
-        fflush(stdout);
-    }
+    TraceDraw(primitiveType, data, vertexCount, stride, diffuseOffset, texCoordOffset,
+              texCoordSets, fogOffset, specularOffset, 0, 0);
     if(profile.enabled)
     {
         ++profile.costs.draws;
     }
-    InsertDrawLabel();
+    InsertDrawLabel(false);
     vkCmdDraw(g_R.commandBuffer, vertexCount, 1, 0, 0);
     return true;
 }
@@ -3738,7 +3799,9 @@ bool RendererDrawIndexed(unsigned int primitiveType,
     {
         ++profile.costs.draws;
     }
-    InsertDrawLabel();
+    TraceDraw(primitiveType, vertexData, vertexCount, stride, diffuseOffset, texCoordOffset,
+              texCoordSets, fogOffset, specularOffset, indexCount, vertexOffset);
+    InsertDrawLabel(true);
     vkCmdDrawIndexed(g_R.commandBuffer, indexCount, 1, 0, vertexOffset, 0);
     return true;
 }
@@ -5212,11 +5275,7 @@ bool WriteTargetImage(VkImage image, unsigned int writeWidth,
     }
     g_R.textureCursor = bytes;
 
-    VkCommandBufferBeginInfo begin = {};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(g_R.commandBuffer, 0);
-    if(vkBeginCommandBuffer(g_R.commandBuffer, &begin) != VK_SUCCESS)
+    if(!BeginTransfer("target-write"))
     {
         return false;
     }
@@ -5251,18 +5310,7 @@ bool WriteTargetImage(VkImage image, unsigned int writeWidth,
     vkCmdPipelineBarrier(g_R.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toGeneral);
-    vkEndCommandBuffer(g_R.commandBuffer);
-    VkSubmitInfo submit = {};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &g_R.commandBuffer;
-    if(vkQueueSubmit(g_R.queue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS)
-    {
-        g_R.valid = false;
-        return false;
-    }
-    vkQueueWaitIdle(g_R.queue);
-    return true;
+    return FinishTransfer();
 }
 } // namespace
 
@@ -5441,6 +5489,7 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
     copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     copy.imageSubresource.layerCount = 1;
     copy.imageExtent = { width, height, 1 };
+    MarkCommand("overlay");
     vkCmdCopyBufferToImage(g_R.commandBuffer, g_R.texture.buffer, overlay.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 

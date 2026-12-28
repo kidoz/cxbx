@@ -363,6 +363,16 @@ if not build_host_asan
     dependencies : [cxbx_hle_d3d8_vulkan_dep, cxbx_nv2a_capture_dep, cxbx_vsh_host_dep,
                     cxbx_nv2a_pgraph_state_dep, meson.get_compiler('cpp').find_library('user32')],
   )
+  # Simulated device loss. Only this test needs the private Vulkan types.
+  host_vulkan_diagnostics_test = executable(
+    'host_vulkan_diagnostics_test',
+    'vulkan_diagnostics.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/d3d8'),
+    dependencies : [cxbx_hle_d3d8_vulkan_dep, subproject('volk').get_variable('volk_dep'),
+                    meson.get_compiler('cpp').find_library('user32')],
+  )
+  test('host-vulkan-diagnostics', host_vulkan_diagnostics_test)
+
   # Production GPU integration, opt-in through CXBX_TEST_VULKAN=1. No guest
   # runtime or D3D8 dependency; disabled runs report Meson's skip code 77.
   host_vulkan_renderer_test = executable(

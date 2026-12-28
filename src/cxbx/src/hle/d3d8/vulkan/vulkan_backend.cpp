@@ -22,6 +22,7 @@
 #include <cwchar>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -29,6 +30,7 @@
 #include <volk.h>
 #include "frame_profile.h"
 #include "renderer_options.h"
+#include "vulkan_diagnostics.h"
 
 namespace cxbx
 {
@@ -85,6 +87,94 @@ struct PresenterState
 };
 
 PresenterState g_Presenter;
+
+bool HasExtension(const std::vector<VkExtensionProperties>& extensions, const char* name)
+{
+    return std::ranges::any_of(extensions, [name](const auto& extension)
+                               { return std::strcmp(extension.extensionName, name) == 0; });
+}
+
+void LogNvidiaExtensions(const char* scope, const std::vector<VkExtensionProperties>& extensions)
+{
+    for(const auto& extension : extensions)
+    {
+        if(std::strncmp(extension.extensionName, "VK_NV_", 6) == 0 ||
+           std::strncmp(extension.extensionName, "VK_NVX_", 7) == 0)
+        {
+            printf("VULKAN| advertised %s=%s revision=%u\n", scope, extension.extensionName, extension.specVersion);
+        }
+    }
+}
+
+bool SupportsDebugUtils()
+{
+    unsigned count = 0;
+    if(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS)
+    {
+        return false;
+    }
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data()) != VK_SUCCESS)
+    {
+        return false;
+    }
+    if(diagnostics.enabled)
+    {
+        LogNvidiaExtensions("instance", extensions);
+    }
+    return HasExtension(extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+}
+
+struct AdapterSupport
+{
+    unsigned queueFamily = 0;
+    VkBool32 largePoints = VK_FALSE;
+    std::vector<VkExtensionProperties> extensions;
+};
+
+bool CheckAdapter(VkPhysicalDevice device, AdapterSupport& support)
+{
+    VkPhysicalDeviceVulkan13Features features13{};
+    features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &features13;
+    vkGetPhysicalDeviceFeatures2(device, &features);
+    support.largePoints = features.features.largePoints;
+    if(!features13.dynamicRendering)
+    {
+        printf("VULKAN| adapter rejected: missing dynamicRendering\n");
+        return false;
+    }
+    unsigned count = 0;
+    if(vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS)
+    {
+        printf("VULKAN| adapter rejected: device extension query failed\n");
+        return false;
+    }
+    support.extensions.resize(count);
+    if(vkEnumerateDeviceExtensionProperties(device, nullptr, &count, support.extensions.data()) != VK_SUCCESS ||
+       !HasExtension(support.extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+    {
+        printf("VULKAN| adapter rejected: VK_KHR_swapchain unavailable\n");
+        return false;
+    }
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
+    for(unsigned i = 0; i < count; ++i)
+    {
+        VkBool32 present = VK_FALSE;
+        if((families[i].queueFlags & VkQueueFlags{ VK_QUEUE_GRAPHICS_BIT }) != 0 &&
+           vkGetPhysicalDeviceSurfaceSupportKHR(device, i, g_Presenter.surface, &present) == VK_SUCCESS && present)
+        {
+            support.queueFamily = i;
+            return true;
+        }
+    }
+    printf("VULKAN| adapter rejected: no graphics + present queue\n");
+    return false;
+}
 
 // The guest can present from a different thread than the window owner.
 // Win32 reports the surface extent in the calling thread's DPI context.
@@ -302,7 +392,7 @@ void DestroyFrameObjects()
         g_Presenter.swapchainImages.clear();
         return;
     }
-    vkDeviceWaitIdle(g_Presenter.device);
+    diagnostics.Check(vkDeviceWaitIdle(g_Presenter.device), "vkDeviceWaitIdle(presenter)");
     for(auto& frame : g_Presenter.uploads)
     {
         if(frame.acquireSemaphore)
@@ -577,8 +667,22 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     {
         extensionNames[extensionCount++] = name;
     }
-    g_Presenter.debugUtils = debugUtils;
-    bool debugUtilsActive = debugUtils;
+    diagnostics.Reset(Enabled("CXBX_VK_DIAGNOSTICS"));
+    char selection[32]{};
+    std::size_t length = 0;
+    if(getenv_s(&length, selection, sizeof(selection), "CXBX_VK_TRACE_DRAW") != 0 || length > 1)
+    {
+        diagnostics.selection = DrawSelection::Parse(selection);
+        if(!diagnostics.selection.batch)
+        {
+            printf("VULKAN| CXBX_VK_TRACE_DRAW requires positive batch:draw numbers\n");
+        }
+        else
+        {
+            printf("VULKAN| trace batch=%u draw=%u\n", diagnostics.selection.batch, diagnostics.selection.draw);
+        }
+    }
+    const bool labelsRequested = debugUtils || diagnostics.enabled;
 
     if(validationLayers)
     {
@@ -600,7 +704,6 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
         if(found)
         {
             layerNames[layerCount++] = kValidationLayer;
-            extensionNames[extensionCount++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
         }
         else
         {
@@ -608,6 +711,17 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
                    kValidationLayer);
         }
     }
+
+    const bool useDebugUtils = (labelsRequested || layerCount != 0) && SupportsDebugUtils();
+    if(useDebugUtils)
+    {
+        extensionNames[extensionCount++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    }
+    else if(labelsRequested || layerCount != 0)
+    {
+        printf("VULKAN| VK_EXT_debug_utils unavailable, labels and validation callback disabled\n");
+    }
+    g_Presenter.debugUtils = labelsRequested && useDebugUtils;
 
     VkInstanceCreateInfo instanceInfo = {};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -626,7 +740,7 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     }
     volkLoadInstance(g_Presenter.instance);
 
-    if(layerCount != 0)
+    if(layerCount != 0 && useDebugUtils)
     {
         VkDebugUtilsMessengerCreateInfoEXT messengerInfo = {};
         messengerInfo.sType =
@@ -655,9 +769,20 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
         }
     }
 
-    // Pick the first Vulkan 1.3 physical device; discrete devices win when
-    // several qualify. Migration phases that allocate GPU memory should
-    // revisit the policy with a real budget (32-bit host address space).
+    VkWin32SurfaceCreateInfoKHR surfaceInfo = {};
+    surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+    surfaceInfo.hinstance = GetModuleHandleW(nullptr);
+    surfaceInfo.hwnd = static_cast<HWND>(const_cast<void*>(nativeWindow));
+    if(vkCreateWin32SurfaceKHR(g_Presenter.instance, &surfaceInfo, nullptr,
+                               &g_Presenter.surface) != VK_SUCCESS)
+    {
+        printf("VULKAN| vkCreateWin32SurfaceKHR failed\n");
+        Shutdown();
+        return false;
+    }
+
+    // Prefer a discrete adapter only among devices that can present to this window.
+    AdapterSupport selected;
     unsigned int deviceCount = 0;
     if(vkEnumeratePhysicalDevices(g_Presenter.instance, &deviceCount,
                                   nullptr) != VK_SUCCESS ||
@@ -667,8 +792,13 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
         Shutdown();
         return false;
     }
-    VkPhysicalDevice* devices = new VkPhysicalDevice[deviceCount];
-    vkEnumeratePhysicalDevices(g_Presenter.instance, &deviceCount, devices);
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    if(vkEnumeratePhysicalDevices(g_Presenter.instance, &deviceCount, devices.data()) != VK_SUCCESS)
+    {
+        printf("VULKAN| physical device enumeration failed\n");
+        Shutdown();
+        return false;
+    }
     VkPhysicalDeviceProperties deviceProperties = {};
     for(unsigned int i = 0; i < deviceCount; ++i)
     {
@@ -687,6 +817,11 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
         {
             continue;
         }
+        AdapterSupport support;
+        if(!CheckAdapter(devices[i], support))
+        {
+            continue;
+        }
         if(g_Presenter.physicalDevice == VK_NULL_HANDLE ||
            (candidate.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
             deviceProperties.deviceType !=
@@ -694,57 +829,38 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
         {
             g_Presenter.physicalDevice = devices[i];
             deviceProperties = candidate;
+            selected = std::move(support);
         }
     }
-    delete[] devices;
     if(g_Presenter.physicalDevice == VK_NULL_HANDLE)
     {
-        printf("VULKAN| no adapter with Vulkan >= 1.3\n");
+        printf("VULKAN| no compatible Vulkan 1.3 graphics + present adapter\n");
         Shutdown();
         return false;
     }
 
-    VkWin32SurfaceCreateInfoKHR surfaceInfo = {};
-    surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-    surfaceInfo.hinstance = GetModuleHandleW(nullptr);
-    surfaceInfo.hwnd = static_cast<HWND>(const_cast<void*>(nativeWindow));
-    if(vkCreateWin32SurfaceKHR(g_Presenter.instance, &surfaceInfo, nullptr,
-                               &g_Presenter.surface) != VK_SUCCESS)
-    {
-        printf("VULKAN| vkCreateWin32SurfaceKHR failed\n");
-        Shutdown();
-        return false;
-    }
-
-    unsigned int queueFamilyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(g_Presenter.physicalDevice,
-                                             &queueFamilyCount, nullptr);
-    VkQueueFamilyProperties* queueFamilies =
-        new VkQueueFamilyProperties[queueFamilyCount];
-    vkGetPhysicalDeviceQueueFamilyProperties(g_Presenter.physicalDevice,
-                                             &queueFamilyCount, queueFamilies);
-    unsigned int queueFamily = queueFamilyCount;
-    for(unsigned int i = 0; i < queueFamilyCount; ++i)
-    {
-        VkBool32 presentSupported = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(g_Presenter.physicalDevice, i,
-                                             g_Presenter.surface,
-                                             &presentSupported);
-        if(presentSupported &&
-           (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
-        {
-            queueFamily = i;
-            break;
-        }
-    }
-    delete[] queueFamilies;
-    if(queueFamily == queueFamilyCount)
-    {
-        printf("VULKAN| no queue family with graphics + present support\n");
-        Shutdown();
-        return false;
-    }
+    const unsigned queueFamily = selected.queueFamily;
     g_Presenter.queueFamily = queueFamily;
+    const bool checkpoints = HasExtension(selected.extensions, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+    if(diagnostics.enabled)
+    {
+        VkPhysicalDeviceDriverProperties driver{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+            .driverID = VK_DRIVER_ID_MAX_ENUM,
+        };
+        VkPhysicalDeviceProperties2 properties{};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        properties.pNext = &driver;
+        vkGetPhysicalDeviceProperties2(g_Presenter.physicalDevice, &properties);
+        printf("VULKAN| selected=%s driver=%s info=%s raw=0x%X queue=%u dynamicRendering=1 largePoints=%u\n",
+               deviceProperties.deviceName, driver.driverName, driver.driverInfo, deviceProperties.driverVersion,
+               queueFamily, selected.largePoints);
+        printf("VULKAN| process_bits=%zu device_fault_ext=%u device_fault_khr=%u memory_budget=%u\n",
+               sizeof(void*) * 8, HasExtension(selected.extensions, VK_EXT_DEVICE_FAULT_EXTENSION_NAME),
+               HasExtension(selected.extensions, VK_KHR_DEVICE_FAULT_EXTENSION_NAME),
+               HasExtension(selected.extensions, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME));
+        LogNvidiaExtensions("device", selected.extensions);
+    }
 
     const float queuePriority = 1.0f;
     VkDeviceQueueCreateInfo queueInfo = {};
@@ -753,35 +869,36 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &queuePriority;
 
-    const char* deviceExtensions[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char* deviceExtensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME };
+    const bool requestCheckpoints = diagnostics.enabled && checkpoints;
     // The fixed-function render path records into dynamic rendering
     // instances (P2), which is a Vulkan 1.3 feature that must be enabled.
     VkPhysicalDeviceVulkan13Features vulkan13Features = {};
     vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     vulkan13Features.dynamicRendering = VK_TRUE;
-    VkPhysicalDeviceFeatures supported = {};
-    vkGetPhysicalDeviceFeatures(g_Presenter.physicalDevice, &supported);
     VkPhysicalDeviceFeatures enabled = {};
-    enabled.largePoints = supported.largePoints;
+    enabled.largePoints = selected.largePoints;
     VkDeviceCreateInfo deviceInfo = {};
     deviceInfo.pEnabledFeatures = &enabled;
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     deviceInfo.pNext = &vulkan13Features;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
-    deviceInfo.enabledExtensionCount = 1;
+    deviceInfo.enabledExtensionCount = requestCheckpoints ? 2 : 1;
     deviceInfo.ppEnabledExtensionNames = deviceExtensions;
 
-    if(vkCreateDevice(g_Presenter.physicalDevice, &deviceInfo, nullptr,
-                      &g_Presenter.device) != VK_SUCCESS)
+    const VkResult created = vkCreateDevice(g_Presenter.physicalDevice, &deviceInfo, nullptr, &g_Presenter.device);
+    if(created != VK_SUCCESS)
     {
-        printf("VULKAN| vkCreateDevice failed\n");
+        printf("VULKAN| vkCreateDevice failed (%d)\n", static_cast<int>(created));
         Shutdown();
         return false;
     }
     volkLoadDevice(g_Presenter.device);
     if(g_Presenter.debugUtils && (vkSetDebugUtilsObjectNameEXT == nullptr ||
-                                  vkCmdBeginDebugUtilsLabelEXT == nullptr))
+                                  vkCmdBeginDebugUtilsLabelEXT == nullptr ||
+                                  vkCmdEndDebugUtilsLabelEXT == nullptr ||
+                                  vkCmdInsertDebugUtilsLabelEXT == nullptr))
     {
         // 32-bit ICDs may not export the debug-utils entry points even when
         // the extension is requested (the same x86 story as the validation
@@ -791,17 +908,30 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     }
     vkGetDeviceQueue(g_Presenter.device, queueFamily, 0, &g_Presenter.queue);
 
+    diagnostics.queue = g_Presenter.queue;
+    if(requestCheckpoints && vkCmdSetCheckpointNV && vkGetQueueCheckpointDataNV)
+    {
+        diagnostics.insert = vkCmdSetCheckpointNV;
+        diagnostics.query = vkGetQueueCheckpointDataNV;
+    }
+    if(labelsRequested)
+    {
+        printf("VULKAN| diagnostics=%u labels=%u nv_checkpoints_supported=%u nv_checkpoints_active=%u\n",
+               diagnostics.enabled, g_Presenter.debugUtils, checkpoints, diagnostics.insert != nullptr);
+        fflush(stdout);
+    }
+
     // Bring the render target up with the presenter's surface extent; the
     // HLE corrects it to the device backbuffer size via SetTargetSize
     // before the first draw.
     if(!RendererInitialize(g_Presenter.device, g_Presenter.physicalDevice,
                            g_Presenter.queue, queueFamily,
-                           640, 480, debugUtilsActive))
+                           640, 480, g_Presenter.debugUtils))
     {
         printf("VULKAN| renderer init failed; present-only mode\n");
     }
 
-    if(!CreateFrameObjects())
+    if(diagnostics.lost || !CreateFrameObjects())
     {
         Shutdown();
         return false;
@@ -855,8 +985,8 @@ static bool FinishUpload(UploadFrame& frame)
         return true;
     }
     const auto waitStart = profile.Start();
-    if(vkWaitForFences(g_Presenter.device, 1, &frame.uploadComplete, VK_TRUE, UINT64_MAX) != VK_SUCCESS ||
-       vkResetFences(g_Presenter.device, 1, &frame.uploadComplete) != VK_SUCCESS)
+    if(!diagnostics.Check(vkWaitForFences(g_Presenter.device, 1, &frame.uploadComplete, VK_TRUE, UINT64_MAX), "vkWaitForFences(upload)") ||
+       !diagnostics.Check(vkResetFences(g_Presenter.device, 1, &frame.uploadComplete), "vkResetFences(upload)"))
     {
         return false;
     }
@@ -879,7 +1009,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     // Retire only the slot being reused. The render path borrows this
     // slot's acquire semaphore and retires it with the renderer fence.
     auto& frame = g_Presenter.uploads[g_Presenter.nextUpload];
-    if(!FinishUpload(frame) || !RendererFinishPresentation())
+    if(diagnostics.lost || !FinishUpload(frame) || !RendererFinishPresentation())
     {
         g_Presenter.valid = false;
         return false;
@@ -955,8 +1085,11 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     }
     if(acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR)
     {
-        printf("VULKAN| vkAcquireNextImageKHR failed (%d)\n",
-               static_cast<int>(acquired));
+        diagnostics.Report(acquired, "vkAcquireNextImageKHR");
+        if(acquired == VK_ERROR_DEVICE_LOST)
+        {
+            g_Presenter.valid = false;
+        }
         return false;
     }
 
@@ -997,8 +1130,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
         }
         if(presentedRender != VK_SUCCESS && presentedRender != VK_SUBOPTIMAL_KHR)
         {
-            printf("VULKAN| vkQueuePresentKHR failed (%d)\n",
-                   static_cast<int>(presentedRender));
+            diagnostics.Report(presentedRender, "vkQueuePresentKHR(render)");
             g_Presenter.valid = false;
             return false;
         }
@@ -1033,10 +1165,9 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     VkCommandBufferBeginInfo beginInfo = {};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkResetCommandBuffer(frame.commandBuffer, 0);
-    if(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo) != VK_SUCCESS)
+    if(!diagnostics.Check(vkResetCommandBuffer(frame.commandBuffer, 0), "vkResetCommandBuffer(upload)") ||
+       !diagnostics.Check(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo), "vkBeginCommandBuffer(upload)"))
     {
-        printf("VULKAN| vkBeginCommandBuffer failed\n");
         g_Presenter.valid = false;
         return false;
     }
@@ -1073,6 +1204,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     region.imageSubresource.layerCount = 1;
     region.imageOffset = { 0, 0, 0 };
     region.imageExtent = { copyWidth, copyHeight, 1 };
+    diagnostics.Mark(frame.commandBuffer, "scanout");
     vkCmdCopyBufferToImage(frame.commandBuffer, frame.stagingBuffer,
                            g_Presenter.swapchainImages[imageIndex],
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
@@ -1086,9 +1218,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toPresent);
     profile.EndSubmission(frame.commandBuffer);
-    if(vkEndCommandBuffer(frame.commandBuffer) != VK_SUCCESS)
+    if(!diagnostics.Check(vkEndCommandBuffer(frame.commandBuffer), "vkEndCommandBuffer(upload)"))
     {
-        printf("VULKAN| vkEndCommandBuffer failed\n");
         g_Presenter.valid = false;
         return false;
     }
@@ -1103,10 +1234,8 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     submitInfo.pCommandBuffers = &frame.commandBuffer;
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = &g_Presenter.readyToPresent[imageIndex];
-    if(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, frame.uploadComplete) !=
-       VK_SUCCESS)
+    if(!diagnostics.Check(vkQueueSubmit(g_Presenter.queue, 1, &submitInfo, frame.uploadComplete), "vkQueueSubmit(upload)"))
     {
-        printf("VULKAN| vkQueueSubmit failed\n");
         g_Presenter.valid = false;
         return false;
     }
@@ -1134,8 +1263,7 @@ static bool PresentFrameInternal(const void* pixels, unsigned int width,
     }
     if(presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR)
     {
-        printf("VULKAN| vkQueuePresentKHR failed (%d)\n",
-               static_cast<int>(presented));
+        diagnostics.Report(presented, "vkQueuePresentKHR(upload)");
         g_Presenter.valid = false;
         return false;
     }
@@ -1252,6 +1380,7 @@ void Shutdown()
         g_Presenter.instance = VK_NULL_HANDLE;
     }
     g_Presenter.physicalDevice = VK_NULL_HANDLE;
+    diagnostics.Reset(false);
     g_Presenter.queue = VK_NULL_HANDLE;
     g_Presenter.valid = false;
     g_Presenter.presenting = false;

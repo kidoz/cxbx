@@ -195,8 +195,9 @@ supports DOT3. When specular lighting is enabled, it adds the highlight
 after texturing and before fog. Exponential fog factors stay in the
 range from zero to one.
 
-Set `CXBX_VK_DRAW_TRACE=1` to inspect the first eight non-indexed draws
-per frame. `VKDRAW|` records color and alpha operations for stages 0 and 1.
+Set `CXBX_VK_DRAW_TRACE=1` to inspect the first eight draws in each command
+batch, including indexed draws. `VKDRAW|` records the index count, base
+vertex, render target and color and alpha operations for stages 0 and 1.
 For the first draw and draws of up to 32 vertices, `VKVTX|` shows up to
 three vertices using the active layout. Compare `st0` with the sampled
 image dimensions to distinguish texel coordinates from normalized ones.
@@ -320,6 +321,10 @@ There is no software fallback renderer.
 
 ## Diagnostics
 
+For a device loss or missing geometry, start with `CXBX_VK_DIAGNOSTICS=1`.
+The [NVIDIA Vulkan support and debugging guide](vulkan-nvidia.md) explains
+how to match GPU checkpoints to a single draw with `CXBX_VK_TRACE_DRAW`.
+
 Backend messages are prefixed `VULKAN|`. `CXBX_VULKAN_VALIDATE=1` requests the
 Khronos validation layer for one run; `VULKAN| Khronos validation active`
 confirms it, and each layer message is printed as `VULKAN| validation`. The
@@ -345,9 +350,9 @@ Each scenario requires the active-layer log message and a successful exit.
 Run the [render benchmark](../how-to/compare-title-runs.md#measure-rasterization-and-texture-uploads)
 separately for timing comparisons.
 
-`CXBX_D3D_PERF_MARKERS=1` asks the driver for `VK_EXT_debug_utils` labels, one
-per frame and one per draw, so a RenderDoc or apitrace capture names its
-commands. A driver without the entry points reports that labels are disabled.
+`CXBX_D3D_PERF_MARKERS=1` requests `VK_EXT_debug_utils` labels for command
+batches and draws independently of validation. The startup log reports
+whether the required label and object naming commands are available.
 
 ## Known limits
 

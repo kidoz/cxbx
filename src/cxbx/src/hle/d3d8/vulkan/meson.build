@@ -2,6 +2,7 @@
 cxbx_hle_d3d8_vulkan = static_library(
   'cxbx_hle_d3d8_vulkan',
   'vulkan_backend.cpp',
+  'vulkan_diagnostics.cpp',
   'vulkan_renderer.cpp',
   'draw_resources.cpp',
   'texture_copy.cpp',

@@ -284,6 +284,8 @@ Use short diagnostic runs because tracing can change timing and produce large lo
 
 | Symptom | Option for `run_title.py` | What to check |
 | --- | --- | --- |
+| Vulkan device loss or a driver-specific rendering problem | `--env CXBX_VK_DIAGNOSTICS=1` | Check the selected driver, active labels and [GPU checkpoints](../explanation/vulkan-nvidia.md). Compare the failing Vulkan call with the last recorded and executed commands. |
+| A checkpoint points to a specific draw | `--env CXBX_VK_TRACE_DRAW=19:3` | Replace `19:3` with the one-based batch and draw. Inspect `VKDRAW\|` and `VKVTX\|` on the next run. |
 | The main thread waits indefinitely | `--env CXBX_SYNC_TRACE=1` | Match `SYNC\| set-event` to the waiting handle. For alertable waits, `queue-apc` reports the target handle, three arguments and whether the host accepted the request. |
 | A draw produces a single point | `--env CXBX_D3D_DRAW_TRACE=1` | Compare `VSH\| load` and `VSH\| state` slots. A state program must load before it can write constants. Check changed registers against `cpu_geometry` bounds. |
 | A target disappears after a switch | `--env CXBX_SURFACE_CONTAINER_TRACE=1` | Follow the color and depth pointers in `SURFACE\|` records through binding, queries and release. A null depth pointer is valid. |
