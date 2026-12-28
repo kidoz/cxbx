@@ -3949,8 +3949,10 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     constexpr size_t paletteBytes = 256 * sizeof(*palette);
     const size_t offsetBytes = indexed && offsets ? (width + height) * sizeof(*offsets) : 0;
     const auto snapshotBytes = sourceSize + (indexed ? paletteBytes + offsetBytes : 0);
+    // Dino Crisis 3 rebinds a 4096x1024 DXT1 atlas for each sprite. Keep
+    // its compressed bytes to avoid repeatedly decoding the same image.
     const bool cacheable = pitch == rowBytes && sourceSize > 0 &&
-                           sourceSize <= 1024ULL * 1024;
+                           sourceSize <= (compressed ? 2ULL : 1ULL) * 1024 * 1024;
     const bool comparable = cacheable && entry != nullptr && entry->uploaded &&
                             !entry->cube && !entry->volume && entry->width == width &&
                             entry->height == height && entry->hostFormat == hostFormat &&
