@@ -12651,6 +12651,40 @@ static void EmuInstallFakeKernelImage()
 // itself forever via XLaunchNewImage (guest 0x000AFCC4). Neutralise that function
 // to a no-op return so the title stops rebooting and proceeds into its emulator.
 // This is the same targeted-patch approach as EmuInstallNestopiaX13Bootstrap.
+// DSOUND exposes the DSP's X memory through the effect map. Guest
+// code can read mix-bin assignments immediately after the upload, before
+// any audio samples have been processed. Mirror just the initial state.
+static void WINAPI EmuDspUploadState(ULONG* command)
+{
+    EmuSwapFS();
+    if(EmuIsWritableMemoryRange(command, sizeof(ULONG)))
+    {
+        const auto address = reinterpret_cast<ULONG>(command);
+        if(address >= 0x810 && address % 4 == 0 &&
+           EmuIsReadableMemoryRange(command - 4, 6 * sizeof(ULONG)))
+        {
+            const ULONG codeWords = command[-3];
+            const ULONG stateWords = command[-1];
+            constexpr ULONG XMemory = EmuApuMmioBase + 0x30000;
+            constexpr ULONG StateOffset = 0x200;
+            if(codeWords <= 0x4000 && stateWords <= (0x4000 - StateOffset) / 4 &&
+               command[-2] == 0x818 + codeWords * 4 &&
+               address <= 0xFFFFFFFFu - (2 + codeWords + stateWords) * 4)
+            {
+                const ULONG* state = command + 2 + codeWords;
+                if(EmuIsReadableMemoryRange(state, stateWords * sizeof(ULONG)))
+                {
+                    for(ULONG i = 0; i < stateWords; ++i)
+                        EmuStoreMmioRegister(XMemory + StateOffset + i * 4, state[i]);
+                    printf("Emu: uploaded %lu DSP state words.\n", stateWords);
+                }
+            }
+        }
+        *command = 0;
+    }
+    EmuSwapFS();
+}
+
 // DSOUND's IDirectSound_DownloadEffectsImage uploads DSP microcode and then
 // hands the audio DSP a command through a mailbox word in ordinary guest RAM:
 //
@@ -12727,18 +12761,37 @@ static void EmuInstallDsoundDspMailboxPatch(Xbe::Header* pXbeHeader, bool soulCa
     // update. Complete both posts, otherwise the next update waits forever.
     constexpr uint08 Wait[] = { 0x83, 0x78, 0x10, 0x00, 0x75, 0xFA };
     constexpr uint08 PostUpdate[] = { 0xC7, 0x40, 0x10, 0x02, 0, 0, 0 };
-    if(EmuBytesMatch(SpinAddress + 0x65, Wait, sizeof(Wait), pXbeHeader) &&
-       EmuBytesMatch(SpinAddress + 0x85, PostUpdate, sizeof(PostUpdate), pXbeHeader))
+    // The 5849 uploader relocates state references to GP X memory
+    // and returns success right after the mailbox wait. Pass its command
+    // pointer in EBX to a stdcall helper. The epilogue sets EAX to zero.
+    constexpr uint08 Relocate[] = { 0xB9, 0x7A, 0xBE, 0xA0, 0xFF, 0x2B, 0x8B, 4, 8, 0, 0 };
+    constexpr uint08 Epilogue[] = { 0x33, 0xC0, 0x5F, 0x5E, 0x5B, 0xC9, 0xC2, 4, 0 };
+    const bool hasUpdate = EmuBytesMatch(SpinAddress + 0x65, Wait, sizeof(Wait), pXbeHeader) &&
+                           EmuBytesMatch(SpinAddress + 0x85, PostUpdate, sizeof(PostUpdate), pXbeHeader);
+    if(cxbx::runtime::Current().profile.mirrorDspState &&
+       EmuBytesMatch(SpinAddress - 0x4B, Relocate, sizeof(Relocate), pXbeHeader) &&
+       EmuBytesMatch(SpinAddress + 7, Epilogue, sizeof(Epilogue), pXbeHeader))
+    {
+        uint08 call[] = { 0x53, 0xE8, 0, 0, 0, 0, 0x90 };
+        const auto offset = reinterpret_cast<uint32>(&EmuDspUploadState) - (SpinAddress + 6);
+        memcpy(call + 2, &offset, sizeof(offset));
+        EmuWriteBytes(SpinAddress, call, sizeof(call));
+    }
+    else if(hasUpdate)
     {
         constexpr uint08 ack[] = { 0x83, 0x23, 0x00, 0x90, 0x90 }; // and dword ptr [ebx], 0
-        constexpr uint08 completed = 0;
         EmuWriteBytes(SpinAddress + 2, ack, sizeof(ack));
-        EmuWriteBytes(SpinAddress + 0x85 + 3, &completed, sizeof(completed));
     }
     else
     {
         constexpr uint08 MailboxAckPatch[] = { 0x90, 0x90 }; // nop ; nop (was jne -5)
         EmuWriteBytes(SpinAddress + 5, MailboxAckPatch, sizeof(MailboxAckPatch));
+    }
+
+    if(hasUpdate)
+    {
+        constexpr uint08 completed = 0;
+        EmuWriteBytes(SpinAddress + 0x85 + 3, &completed, sizeof(completed));
     }
 
     printf("Emu (0x%X): DSOUND DSP mailbox spin (0x%.08lX) acknowledged on the DSP's behalf.\n",
