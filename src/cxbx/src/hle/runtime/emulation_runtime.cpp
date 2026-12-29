@@ -8286,15 +8286,17 @@ static void EmuNv2aRasterizeDrawArrays(
     // vertex output directly, including batches smaller than a triangle.
     const bool PointSprites = BeginOp == 1 && GpuTarget && VpActive && SamplerReady[3] &&
                               g_EmuNv2aCombinerState.shaderStageProgram == 0x8000;
-    // Compacted fixed-function strips have one output per unique index.
+    // Compacted strips have one output per unique index.
     // Workers can pack them directly unless a linear texture needs UV conversion.
-    const bool FixedStrip = BeginOp == 6 && FixedReady && !Elements.empty() &&
-                            std::none_of(std::begin(Target.Sampler), std::end(Target.Sampler),
-                                [](const auto* sampler) {
-                                    return sampler && (!sampler->Swizzled || sampler->Kind == 6);
-                                });
-    const bool Direct = FixedStrip || ((PointSprites || (Dense && !AnySamplerReady && Count >= 128)) &&
-                                       TransformState.programStart < TransformState.programInstructionCount);
+    const bool DirectStrip = BeginOp == 6 && !Elements.empty() &&
+                             (FixedReady || (Dense && TransformState.programStart < TransformState.programInstructionCount)) &&
+                             std::none_of(std::begin(Target.Sampler), std::end(Target.Sampler),
+                                          [](const auto* sampler)
+                                          {
+                                              return sampler && (!sampler->Swizzled || sampler->Kind == 6);
+                                          });
+    const bool Direct = DirectStrip || ((PointSprites || (Dense && !AnySamplerReady && Count >= 128)) &&
+                                        TransformState.programStart < TransformState.programInstructionCount);
     if(BeginOp == 1 && !Direct)
     {
         return;
