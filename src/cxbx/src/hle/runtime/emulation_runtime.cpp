@@ -1500,7 +1500,16 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
         static_cast<void>(cxbx::nv2a::ApplyPgraphVertexSubmissionMethod(
             g_EmuNv2aVertexSubmissionState, Method, Data));
     }
-    else if(Class == NV_CLASS_KELVIN)
+    else if(Class == NV_CLASS_KELVIN &&
+            (Method == cxbx::nv2a::PgraphTransformMethod::SetTransformConstantLoad ||
+             Method == cxbx::nv2a::PgraphTransformMethod::SetTransformConstant0))
+    {
+        // Constant uploads only change the transform cursor and its data.
+        // Preserve the usual method register, callback and trace handling.
+        static_cast<void>(cxbx::nv2a::ApplyPgraphTransformMethod(g_EmuNv2aTransformState, Method, Data));
+    }
+    else if(Class == NV_CLASS_KELVIN &&
+            !cxbx::nv2a::ApplyPgraphCombinerStateMethod(g_EmuNv2aCombinerState, Method, Data))
     {
         const cxbx::nv2a::PgraphTextureStep TextureStep =
             cxbx::nv2a::ApplyPgraphTextureMethod(
@@ -1570,7 +1579,7 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
 
         // Phase 0 rasterizer state: track the color surface, the vertex arrays,
         // and the active primitive so a DRAW_ARRAYS can be turned into pixels.
-        EmuNv2aSetRenderState(Method, Data);
+        static_cast<void>(cxbx::nv2a::ApplyPgraphRenderStateMethod(g_EmuNv2aRenderState, Method, Data));
         if(const auto report = cxbx::nv2a::ApplyPgraphReportMethod(g_EmuNv2aReportState, Method, Data))
         {
             EmuNv2aWriteReport(*report);
