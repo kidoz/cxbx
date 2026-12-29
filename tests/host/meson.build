@@ -194,6 +194,12 @@ if not build_host_asan
     install : false)
   test('host-vertical-blank', host_vertical_blank_test, is_parallel : false, timeout : 15)
 
+  host_push_reader_test = executable('host_nv2a_push_reader_test',
+    'nv2a_push_reader.cpp', '../../src/cxbx/src/hle/runtime/nv2a_push_reader.cpp',
+    include_directories : include_directories('../../src/cxbx/src/hle/runtime'),
+    dependencies : [cxbx_virtual_memory_dep, cxbx_nv2a_pfifo_dep])
+  test('host-nv2a-push-reader', host_push_reader_test)
+
 endif
 
 if not build_host_asan

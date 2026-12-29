@@ -8963,7 +8963,11 @@ static void EmuNv2aRunPusher()
     g_EmuNv2aPusherRunCount++;
 
     ULONG GuardLimit = HostMode ? 0x100000 : 4096;
-    cxbx::nv2a::PushReader reader;
+    // CALL/JUMP repeatedly leave the push ring and return to it. Preserve
+    // each validated span separately, scoped to this synchronous submission.
+    cxbx::nv2a::PushReader ringReader, externalReader;
+    if(HostMode && !RingAlias && EmuSharedXboxRam(Get) && EmuSharedXboxRam(Put))
+        ringReader.PrepareRing(Get, Put);
     // The per-word flight record attaches a thread, reads the tick, and stores
     // into the crash ring -- hundreds of thousands of times per second at frame
     // rate. Unless the nv2a channel is actually tracing, skip it: the ring
@@ -9016,7 +9020,8 @@ static void EmuNv2aRunPusher()
         ++g_EmuPerfWords;
         ULONG Word = 0;
         ULONG FetchAddress = static_cast<ULONG>(PusherState.get);
-        if(HostMode && FetchAddress - BlockBase < BlockSize)
+        const bool inRing = HostMode && FetchAddress - BlockBase < BlockSize;
+        if(inRing)
         {
             FetchAddress |= RingAlias;
         }
@@ -9032,6 +9037,7 @@ static void EmuNv2aRunPusher()
         }
 
         ULONG Remaining = 0;
+        auto& reader = inRing ? ringReader : externalReader;
         if(!reader.Read(HostMode, BaseAddress, PusherState.get, Limit, FetchAddress, Word, Remaining))
         {
             EmuNv2aSetPusherError(cxbx::nv2a::PfifoPusherError::Protection);

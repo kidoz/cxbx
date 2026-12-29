@@ -24,6 +24,31 @@ bool PushReader::Contains(ULONG address) const
     return size >= sizeof(ULONG) && address >= base && address - base <= size - sizeof(ULONG);
 }
 
+void PushReader::PrepareRing(ULONG get, ULONG put)
+{
+    // QueryRegion may walk the remainder of the entire shared RAM mapping.
+    // Probe only the pages in this submission. Keep reading the live words
+    // so jumps and callbacks see updated contents. Wraps, very large batches
+    // and failed probes use the ordinary checked reader.
+    size = 0;
+    if(put <= get || put - get > 256u * 1024u)
+        return;
+
+    constexpr ULONG page = kernel::page::Size;
+    for(ULONG address = get; address < put;)
+    {
+        std::byte probe{};
+        if(!kernel::host::ReadBytes(reinterpret_cast<const void*>(address), &probe, 1))
+            return;
+        const ULONG step = page - address % page;
+        if(step >= put - address)
+            break;
+        address += step;
+    }
+    base = get;
+    size = put - get;
+}
+
 bool PushReader::Read(bool host, ULONG dmaBase, ULONG get, ULONG limit,
                       ULONG address, ULONG& word, ULONG& remaining)
 {
