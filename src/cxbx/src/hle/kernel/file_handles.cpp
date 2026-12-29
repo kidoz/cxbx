@@ -27,7 +27,7 @@ struct GuestDrives
 
 GuestDrives drives;
 
-Directory OpenDirectory(const std::filesystem::path& path, DWORD share = FILE_SHARE_READ)
+Directory OpenDirectory(const std::filesystem::path& path, DWORD share)
 {
     std::error_code error;
     if(!std::filesystem::is_directory(path, error))
@@ -48,7 +48,8 @@ try
     }
 
     GuestDrives pending;
-    pending.xbe = OpenDirectory(xbeDirectory);
+    // The disc cache renames completed files into the root while D: is mounted.
+    pending.xbe = OpenDirectory(xbeDirectory, FILE_SHARE_READ | FILE_SHARE_WRITE);
     if(!pending.xbe)
     {
         return "Could not map D:";

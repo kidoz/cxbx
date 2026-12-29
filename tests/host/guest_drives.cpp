@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "kernel_lifecycle.h"
 #include "file_handles.h"
+#include <cstdio>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 
 int main(int argc, char** argv)
 {
@@ -21,6 +24,18 @@ int main(int argc, char** argv)
     bool readOnly = true;
     if(!EmuRootDirectoryIsAllowed(disc, readOnly) || readOnly)
         return 4;
+
+    // The ISO cache publishes root-level files after the drive handle is open.
+    try
+    {
+        const std::filesystem::path directory(root);
+        std::filesystem::rename(directory / "asset.tmp", directory / "asset.bin");
+    }
+    catch(const std::exception& error)
+    {
+        std::fprintf(stderr, "Disc cache rename failed: %s\n", error.what());
+        return 14;
+    }
 
     DWORD before = 0, after = 0;
     if(!GetProcessHandleCount(GetCurrentProcess(), &before))
