@@ -32,10 +32,12 @@ void Apu(MixBlock& block, std::uint64_t)
 
 struct Sink final : AudioSink
 {
-    std::binary_semaphore unblock{ 0 }, closed{ 0 };
+    std::binary_semaphore unblock{ 0 }, opening{ 0 };
+    std::counting_semaphore<> closed{ 0 };
     mutable std::binary_semaphore submitted{ 0 };
     std::atomic<bool> ready{ true };
-    bool failOpen = false, delayOpen = false, failWrite = false, noCallback = false;
+    std::atomic<bool> failOpen{}, failWrite{}, noCallback{};
+    bool delayOpen = false, delayRetry = false;
     unsigned opens = 0;
     MixBlock last{};
     AudioEngine* owner{};
@@ -44,8 +46,9 @@ struct Sink final : AudioSink
     {
         ++opens;
         owner = &engine;
-        if(delayOpen)
+        if((delayOpen && opens == 1) || (delayRetry && opens == 2))
         {
+            opening.release();
             unblock.acquire();
         }
         if(!failOpen && !noCallback)
@@ -81,7 +84,11 @@ struct Sink final : AudioSink
         }
         return true;
     }
-    void Close() noexcept override { closed.release(); }
+    void Close() noexcept override
+    {
+        ready = true;
+        closed.release();
+    }
 };
 
 void TestMix(bool apuFirst)
@@ -104,12 +111,12 @@ void TestMix(bool apuFirst)
 
 void TestFailures()
 {
-    const AudioEngine::Timeouts fast{ 500ms, 40ms, 40ms };
+    const AudioEngine::Timeouts fast{ 500ms, 40ms, 80ms, 60ms };
     {
         Sink sink;
         sink.failOpen = true;
         AudioEngine engine(sink, fast);
-        Check(!engine.Start(Voices), "open failure");
+        Check(!engine.Start(Voices) && engine.HasMixer(), "open failure retains mixer");
         apuCalls = 0;
         Check(!engine.Start(Voices, Apu), "silent APU attachment");
         const auto limit = std::chrono::steady_clock::now() + 2s;
@@ -118,6 +125,11 @@ void TestFailures()
             std::this_thread::sleep_for(1ms);
         }
         Check(apuCalls >= 2 && engine.PlaybackTicks() > 0, "silent bank consumption");
+        const auto silent = engine.PlaybackTicks();
+        sink.failOpen = false;
+        Check(sink.submitted.try_acquire_for(2s) && engine.Start(Voices) && sink.last[0] == 1 &&
+                  engine.PlaybackTicks() >= silent,
+              "recover both sources after failed open");
     }
     {
         Sink sink;
@@ -140,6 +152,24 @@ void TestFailures()
         sink.noCallback = true;
         AudioEngine engine(sink, fast);
         Check(!engine.Start(Voices) && sink.closed.try_acquire_for(2s), "first callback deadline");
+        sink.noCallback = false;
+        Check(sink.submitted.try_acquire_for(2s) && engine.Start(Voices), "retry missing first callback");
+    }
+    {
+        Sink sink;
+        sink.failOpen = true;
+        sink.delayRetry = true;
+        AudioEngine engine(sink, fast);
+        Check(!engine.Start(Voices, Apu) && sink.opening.try_acquire_for(2s), "blocked retry");
+        const auto initial = apuCalls.load();
+        const auto limit = std::chrono::steady_clock::now() + 2s;
+        while(apuCalls < initial + 2 && std::chrono::steady_clock::now() < limit)
+        {
+            std::this_thread::sleep_for(1ms);
+        }
+        Check(apuCalls >= initial + 2 && !engine.StopFor(1ms), "silent rendering during blocked reopen");
+        sink.unblock.release();
+        Check(engine.StopFor(2s) && !sink.submitted.try_acquire(), "shutdown cancels pending recovery");
     }
     for(bool failedWrite : { false, true })
     {
@@ -152,6 +182,12 @@ void TestFailures()
         const auto atLoss = engine.PlaybackTicks();
         std::this_thread::sleep_for(2ms);
         Check(atLoss >= 100000 && engine.PlaybackTicks() > atLoss && !engine.Start(Voices), "continuous fallback");
+        sink.failWrite = false;
+        Check(sink.submitted.try_acquire_for(2s) && engine.Start(Voices), "recover after loss");
+        const auto base = engine.PlaybackTicks();
+        sink.Pull(240);
+        Check(base > atLoss && sink.submitted.try_acquire_for(2s) && engine.PlaybackTicks() == base + 50000,
+              "new stream progress is relative to recovered timeline");
     }
 }
 } // namespace

@@ -382,7 +382,8 @@ HRESULT EnsureDirectSoundDevice()
     }
 
     using namespace cxbx::audio;
-    if(StartAudioOutput(SoftwareAudioBuffer::MixAll))
+    // Keep the same software buffers through a temporary endpoint loss.
+    if(StartAudioOutput(SoftwareAudioBuffer::MixAll) || HasAudioMixer())
     {
         g_pDSound8 = XTL::CreateSoftwareHostDevice(PlaybackTicks);
     }

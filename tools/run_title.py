@@ -1127,6 +1127,7 @@ def run_title(args: argparse.Namespace, temp: Path) -> int:
             "CXBX_VK_PROFILE",
             "CXBX_KEYBOARD_PAD",
             "CXBX_APU_MUTE",
+            "CXBX_AUDIO_STATS",
             "CXBX_INPUT_STATE",
             "CXBX_INPUT_STATE_SEQUENCE",
             "CXBX_INPUT_POLL_SEQUENCE",

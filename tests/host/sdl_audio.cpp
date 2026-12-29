@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/audio_output.h"
 #include "apu_output.h"
+#include <SDL3/SDL.h>
 
 #include <atomic>
 #include <chrono>
@@ -14,19 +15,28 @@ using namespace cxbx::audio;
 using namespace std::chrono_literals;
 std::atomic<std::uint64_t> rendered{};
 std::atomic<bool> badTimestamp{};
+bool recovering = false;
 constexpr unsigned Page = 0x3000;
 
 void Mix(MixBlock&, std::uint64_t end)
 {
-    if(rendered.exchange(end) + 100000 != end)
+    const auto previous = rendered.exchange(end);
+    // Resuming can skip a partial block as the device clock takes over.
+    // Ordinary playback must stay on the block grid.
+    if(end < previous + 100000 || end > previous + (recovering ? 300000 : 100000))
     {
         badTimestamp = true;
     }
 }
 
-bool Run(bool silent)
+bool Run(bool silent, bool recover)
 {
-    if(StartAudioOutput(Mix) == silent)
+    recovering = recover;
+    if(recover && !SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "8192", SDL_HINT_OVERRIDE))
+    {
+        return false;
+    }
+    if(StartAudioOutput(Mix) == (silent || recover) || HasAudioMixer() == silent)
     {
         return false;
     }
@@ -42,13 +52,15 @@ bool Run(bool silent)
     PlayBuffer(120, stream);
     StartApuOutput();
     unsigned completed = 0;
+    bool retry = false;
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     std::uint64_t previous = 0;
     while(std::chrono::steady_clock::now() < deadline)
     {
         const auto played = PlaybackTicks();
         const auto mixed = rendered.load();
-        if(played < previous || badTimestamp || (silent ? mixed != 0 : (played > mixed || mixed - played > 800000)))
+        const auto slack = recover ? 200000u : 0u;
+        if(played < previous || badTimestamp || (silent ? mixed != 0 : (played > mixed + slack || mixed > played + 800000)))
         {
             return false;
         }
@@ -60,9 +72,13 @@ bool Run(bool silent)
                 return false;
             }
         }
-        if(played >= 3000000 && completed == 2)
+        if(recover && !retry && played >= 3000000 && mixed && completed == 2)
         {
-            return StartAudioOutput(Mix) != silent;
+            retry = SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "480", SDL_HINT_OVERRIDE);
+        }
+        if(played >= (recover ? 22000000u : 3000000u) && completed == 2)
+        {
+            return (!recover || retry) && StartAudioOutput(Mix) != silent;
         }
         previous = played;
         std::this_thread::sleep_for(2ms);
@@ -81,10 +97,10 @@ extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std:
     return true;
 }
 
-int main(int argc, char**)
+int main(int argc, char** argv)
 {
     InitializeAudioOutput();
-    const bool ok = Run(argc > 1);
+    const bool ok = Run(argc > 1 && !std::strcmp(argv[1], "silent"), argc > 1 && !std::strcmp(argv[1], "recover"));
     ShutdownAudioOutput();
     if(!ok)
     {

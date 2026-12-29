@@ -163,7 +163,9 @@ endif
 
 if not build_host_asan
   sdl_audio_test = executable('host_sdl_audio_test', 'sdl_audio.cpp',
-    dependencies : cxbx_apu_output_dep, link_with : cxbx_sdl_audio)
+    dependencies : [cxbx_apu_output_dep, sdl_dep], link_with : cxbx_sdl_audio)
+  test('host-sdl-audio-recovery', sdl_audio_test, args : ['recover'],
+    env : ['SDL_AUDIO_DRIVER=dummy', 'CXBX_AUDIO_STATS=1'])
   foreach period : ['256', '480', '512', '1024']
     test('host-sdl-audio-' + period, sdl_audio_test,
       env : ['SDL_AUDIO_DRIVER=dummy', 'SDL_AUDIO_DEVICE_SAMPLE_FRAMES=' + period])

@@ -26,22 +26,44 @@ std::uint64_t AudioTimeline::Ticks(std::uint64_t frames) noexcept
 
 void AudioTimeline::Advance(std::uint64_t consumed) noexcept
 {
-    if(!stoppedAt.load() && consumed > played.load())
+    const std::lock_guard lock(mutex);
+    if(!stoppedAt)
     {
-        played.store(consumed);
+        played = std::max(played, consumed);
     }
 }
 
 void AudioTimeline::ContinueSilently() noexcept
 {
-    std::uint64_t unset = 0;
-    stoppedAt.compare_exchange_strong(unset, Now());
+    const std::lock_guard lock(mutex);
+    if(!stoppedAt)
+    {
+        stoppedAt = Now();
+    }
+}
+
+std::uint64_t AudioTimeline::Resume(std::uint64_t rendered) noexcept
+{
+    const std::lock_guard lock(mutex);
+    const auto ticks = Ticks(played) + (stoppedAt ? Now() - stoppedAt : 0);
+    // Round up to a source frame so a concurrent cursor read never rewinds.
+    const auto elapsed = ticks / TicksPerSecond * OutputRate +
+                         (ticks % TicksPerSecond * OutputRate + TicksPerSecond - 1) / TicksPerSecond;
+    played = std::max(rendered, elapsed);
+    stoppedAt = 0;
+    return played;
 }
 
 std::uint64_t AudioTimeline::PlaybackTicks() const noexcept
 {
-    const auto stopped = stoppedAt.load();
-    return Ticks(played.load()) + (stopped ? Now() - stopped : 0);
+    const std::lock_guard lock(mutex);
+    return Ticks(played) + (stoppedAt ? Now() - stoppedAt : 0);
+}
+
+bool AudioEngine::HasMixer() const noexcept
+{
+    const auto current = status.load();
+    return current == Status::Running || (current == Status::Silent && sink.CanRetry());
 }
 
 AudioEngine::~AudioEngine()
@@ -70,6 +92,7 @@ bool AudioEngine::Wait(std::chrono::milliseconds timeout) noexcept
 void AudioEngine::OnPlayback(std::uint64_t consumed) noexcept
 {
     progress.store(consumed);
+    pulled.store(true);
     Wake();
 }
 
@@ -90,16 +113,12 @@ bool AudioEngine::Start(OutputSource voices, OutputSource apu) noexcept
             }
             catch(...)
             {
-                status.store(Status::Silent);
+                status.store(Status::Failed);
             }
-        }
-        else if(apu && status.load() == Status::Silent)
-        {
-            Wake();
         }
     }
 
-    // A slow device must never take over after the guest got the null device.
+    // Bound the guest wait even if a driver blocks inside Open.
     const auto deadline = Clock::now() + timeouts.activation;
     while(status.load() == Status::Opening && Clock::now() < deadline)
     {
@@ -108,6 +127,7 @@ bool AudioEngine::Start(OutputSource voices, OutputSource apu) noexcept
     Status expected = Status::Opening;
     if(status.compare_exchange_strong(expected, Status::Silent))
     {
+        timeline.ContinueSilently();
         Wake();
     }
     return status.load() == Status::Running;
@@ -140,23 +160,28 @@ void AudioEngine::Stop() noexcept
     }
 }
 
-void AudioEngine::Produce(OutputSource voices)
+void AudioEngine::Render(OutputSource voices, MixBlock& block)
 {
-    if(!sink.Open(*this) || !Wait(timeouts.firstCallback))
+    rendered += BlockFrames;
+    const auto end = AudioTimeline::Ticks(rendered);
+    if(voices)
     {
-        return;
+        voices(block, end);
     }
-    Status expected = Status::Opening;
-    if(!status.compare_exchange_strong(expected, Status::Running))
+    if(auto apu = apuSource.load())
     {
-        return;
+        apu(block, end);
     }
+}
+
+void AudioEngine::Produce(OutputSource voices, std::uint64_t base)
+{
     do
     {
         while(status.load() == Status::Running)
         {
             // A busy renderer may still be refilling when the next pull arrives.
-            timeline.Advance(progress.load());
+            timeline.Advance(base + progress.load());
             const auto demand = sink.Demand();
             if(demand == AudioDemand::Failed)
             {
@@ -167,13 +192,7 @@ void AudioEngine::Produce(OutputSource voices)
                 break;
             }
             MixBlock block{};
-            rendered += BlockFrames;
-            const auto end = AudioTimeline::Ticks(rendered);
-            voices(block, end);
-            if(auto apu = apuSource.load())
-            {
-                apu(block, end);
-            }
+            Render(voices, block);
             for(auto& sample : block)
             {
                 sample = std::clamp(sample, -1.0f, 1.0f);
@@ -186,35 +205,26 @@ void AudioEngine::Produce(OutputSource voices)
     } while(status.load() == Status::Running && Wait(timeouts.stall));
 }
 
-void AudioEngine::RunSilent()
+void AudioEngine::RunSilent(OutputSource voices, std::stop_token stop)
 {
-    // DirectSound cursors use the steady clock. MCPX must still consume
-    // stream descriptors so the guest can receive bank completions.
-    while(status.load() == Status::Silent)
+    // Keep voice phases and MCPX bank completions moving even during slow
+    // device calls. Only one thread may own the render cursor at a time.
+    while(!stop.stop_requested() && status.load() == Status::Silent)
     {
-        if(auto apu = apuSource.load())
+        const auto now = PlaybackTicks();
+        const auto next = AudioTimeline::Ticks(rendered);
+        if(next > now || (!voices && !apuSource.load()))
         {
-            const auto now = PlaybackTicks();
-            const auto next = AudioTimeline::Ticks(rendered);
-            if(next > now)
-            {
-                Wait(std::chrono::milliseconds((next - now + 9999) / 10000));
-                continue;
-            }
-            // Skip long scheduling gaps instead of replaying stale DMA reads
-            // in a burst. Preserve the cadence across ordinary timer jitter.
-            if(now - next >= AudioTimeline::Ticks(BlockFrames))
-            {
-                rendered = now / AudioTimeline::Ticks(BlockFrames) * BlockFrames;
-            }
-            MixBlock discard{};
-            rendered += BlockFrames;
-            apu(discard, AudioTimeline::Ticks(rendered));
+            const auto delay = next > now ? std::chrono::milliseconds((next - now + 9999) / 10000) : 10ms;
+            std::this_thread::sleep_for(std::min(10ms, delay));
+            continue;
         }
-        else
+        if(now - next >= AudioTimeline::Ticks(BlockFrames))
         {
-            Wait(1s);
+            rendered = now / AudioTimeline::Ticks(BlockFrames) * BlockFrames;
         }
+        MixBlock discard{};
+        Render(voices, discard);
     }
 }
 
@@ -222,29 +232,71 @@ void AudioEngine::Run(OutputSource voices) noexcept
 {
     try
     {
-        Produce(voices);
+        std::jthread silent;
+        while(status.load() != Status::Stopping)
+        {
+            // Close drained the previous stream before we reset its counters.
+            progress.store(0);
+            pulled.store(false);
+            if(sink.Open(*this) && Wait(timeouts.firstCallback) && pulled.load())
+            {
+                std::uint64_t base = 0;
+                const bool recovering = silent.joinable();
+                if(recovering)
+                {
+                    silent.request_stop();
+                    silent.join();
+                    base = timeline.Resume(rendered);
+                    rendered = base;
+                }
+                auto expected = recovering ? Status::Silent : Status::Opening;
+                if(status.compare_exchange_strong(expected, Status::Running))
+                {
+                    if(recovering)
+                    {
+                        std::printf("AUDIO| Playback resumed\n");
+                    }
+                    Produce(voices, base);
+                    timeline.Advance(base + progress.load());
+                }
+            }
+
+            timeline.ContinueSilently();
+            auto expected = Status::Running;
+            if(status.compare_exchange_strong(expected, Status::Silent))
+            {
+                std::printf("AUDIO| Output stopped, switching to silent playback\n");
+            }
+            expected = Status::Opening;
+            status.compare_exchange_strong(expected, Status::Silent);
+            if(status.load() == Status::Silent && !silent.joinable() && sink.CanRetry())
+            {
+                silent = std::jthread([this, voices](std::stop_token stop)
+                                      { RunSilent(voices, stop); });
+            }
+            sink.Close();
+            if(!sink.CanRetry())
+            {
+                RunSilent(nullptr, {});
+                break;
+            }
+            // Discard any final callback wake before waiting for a retry.
+            if(pending.load())
+            {
+                Wait(0ms);
+            }
+            if(status.load() == Status::Silent)
+            {
+                Wait(timeouts.retry);
+            }
+        }
     }
     catch(...)
     {
+        timeline.ContinueSilently();
+        sink.Close();
+        status.store(Status::Failed);
         std::fprintf(stderr, "AUDIO| Output worker failed\n");
-    }
-    timeline.Advance(progress.load());
-    timeline.ContinueSilently();
-    Status expected = Status::Running;
-    if(status.compare_exchange_strong(expected, Status::Silent))
-    {
-        std::printf("AUDIO| Output stopped, switching to silent playback\n");
-    }
-    expected = Status::Opening;
-    status.compare_exchange_strong(expected, Status::Silent);
-    sink.Close();
-    try
-    {
-        RunSilent();
-    }
-    catch(...)
-    {
-        std::fprintf(stderr, "AUDIO| Silent mixing failed\n");
     }
     finished.release();
 }

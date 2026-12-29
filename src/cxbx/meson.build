@@ -172,16 +172,23 @@ if not portable_host_only and not build_host_asan
   # Native audio and optional gamepads share one static, target-architecture SDL.
   cmake = import('cmake')
   sdl_options = cmake.subproject_options()
+  have_sdl_input = get_option('sdl_input').enabled()
   sdl_options.add_cmake_defines({
     'SDL_SHARED' : false, 'SDL_STATIC' : true, 'SDL_TEST_LIBRARY' : false,
+    'SDL_VIDEO' : false, 'SDL_TRAY' : false, 'SDL_DIALOG' : false,
+    'SDL_JOYSTICK' : have_sdl_input, 'SDL_HAPTIC' : have_sdl_input,
+    'SDL_HIDAPI' : have_sdl_input, 'SDL_SENSOR' : have_sdl_input, 'SDL_POWER' : have_sdl_input,
     'CMAKE_C_COMPILER_TARGET' : 'i686-pc-windows-msvc',
     'CMAKE_CXX_COMPILER_TARGET' : 'i686-pc-windows-msvc',
   })
   sdl_options.append_compile_args('c', '-D_CRT_SECURE_NO_WARNINGS', '-D_CRT_NONSTDC_NO_WARNINGS')
+  if not have_sdl_input
+    # SDL_gamepad.c still sets its XInput mapping when joystick support is off.
+    sdl_options.append_compile_args('c', '-Wno-error=unused-but-set-global')
+  endif
   sdl_project = cmake.subproject('sdl3', options : sdl_options)
   sdl_dep = sdl_project.dependency('SDL3-static')
   sdl_input_dep = sdl_dep
-  have_sdl_input = get_option('sdl_input').enabled()
 elif not windows_host
   sdl_input_dep = dependency('sdl3', method : 'pkg-config', version : '>=3.2.0',
     required : get_option('sdl_input'), allow_fallback : true)
@@ -563,7 +570,7 @@ cxbx_trace_dep = declare_dependency(
 cxbx_sdl_audio = static_library(
   'cxbx_sdl_audio',
   'src/platform/sdl/audio_output.cpp',
-  dependencies : [cxbx_audio_engine_dep, sdl_dep],
+  dependencies : [cxbx_audio_engine_dep, cxbx_environment_dep, sdl_dep],
 )
 
 cxbx_hle_audio = static_library(

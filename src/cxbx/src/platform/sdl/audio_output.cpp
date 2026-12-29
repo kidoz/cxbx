@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "core/audio_engine.h"
+#include "core/environment.h"
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <new>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace cxbx::audio
 {
@@ -10,6 +14,22 @@ namespace
 {
 constexpr int FrameBytes = 2 * sizeof(float);
 constexpr int MaxPeriod = OutputRate / 10;
+
+std::uint64_t ThreadCpuTicks() noexcept
+{
+#ifdef _WIN32
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if(GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user))
+    {
+        const auto ticks = [](FILETIME time)
+        {
+            return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime;
+        };
+        return ticks(kernel) + ticks(user);
+    }
+#endif
+    return 0;
+}
 
 struct SdlSink final : AudioSink
 {
@@ -20,8 +40,13 @@ struct SdlSink final : AudioSink
     std::uint64_t submitted = 0;
     std::uint64_t consumed = 0;
     std::atomic<int> period{ 0 };
+    bool stats = false;
+    std::atomic<unsigned> underruns{};
+    std::uint64_t nextReport{}, previousCpu{};
 
-    static void SDLCALL Pull(void* context, SDL_AudioStream* stream, int, int total) noexcept
+    bool CanRetry() const noexcept override { return initialized; }
+
+    static void SDLCALL Pull(void* context, SDL_AudioStream* stream, int additional, int total) noexcept
     {
         auto& self = *static_cast<SdlSink*>(context);
         // SDL holds its device and stream locks here, before the next pull.
@@ -35,6 +60,10 @@ struct SdlSink final : AudioSink
         else if(self.period.load() >= 0)
         {
             self.consumed = self.submitted - queued / FrameBytes;
+            if(self.stats && self.submitted && additional > 0)
+            {
+                ++self.underruns;
+            }
             // A default device switch can change demand without reopening.
             if(total)
             {
@@ -51,6 +80,13 @@ struct SdlSink final : AudioSink
             return false;
         }
         engine = &owner;
+        submitted = consumed = 0;
+        underruns.store(0);
+        nextReport = OutputRate;
+        if(stats)
+        {
+            previousCpu = ThreadCpuTicks();
+        }
         const SDL_AudioSpec format{ SDL_AUDIO_F32, 2, OutputRate };
         stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &format, Pull, this);
         SDL_AudioSpec device{};
@@ -107,7 +143,20 @@ struct SdlSink final : AudioSink
         {
             submitted += BlockFrames;
         }
+        const bool report = stats && submitted >= nextReport;
+        // The last callback observed the queue before its pull. Sample
+        // the current depth here so we don't include the previous period.
+        const int queued = report ? SDL_GetAudioStreamQueued(stream) / FrameBytes : 0;
         SDL_UnlockAudioStream(stream);
+        if(report)
+        {
+            const auto cpu = ThreadCpuTicks();
+            std::printf("AUDIO| SDL3 queued_frames=%d queued_ms=%.2f period_frames=%d underruns=%u producer_cpu_ms=%.2f\n",
+                        queued, queued * 1000.0 / OutputRate, period.load(), underruns.load(),
+                        static_cast<double>(cpu - previousCpu) / 10000.0);
+            previousCpu = cpu;
+            nextReport += OutputRate;
+        }
         return ok;
     }
 
@@ -143,6 +192,7 @@ void InitializeAudioOutput() noexcept
     {
         return;
     }
+    session->sink.stats = platform::HasEnvironment("CXBX_AUDIO_STATS");
     session->sink.initialized = SDL_InitSubSystem(SDL_INIT_AUDIO);
     if(!session->sink.initialized)
     {
@@ -163,6 +213,11 @@ void ShutdownAudioOutput() noexcept
 bool StartAudioOutput(OutputSource voices, OutputSource apu) noexcept
 {
     return session && session->engine.Start(voices, apu);
+}
+
+bool HasAudioMixer() noexcept
+{
+    return session && session->engine.HasMixer();
 }
 
 std::uint64_t PlaybackTicks() noexcept
