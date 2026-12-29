@@ -15862,7 +15862,11 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EndPush(DWORD* end)
         cxbx::d3d::FixedFunctionSource layout{};
         // A single BEGIN, non-incrementing INLINE_ARRAY and END uses the
         // current HLE vertex format. Raw PGRAPH has no matching array state.
-        if(!g_EmuCurrentVertexShaderIsCustom && (g_EmuCurrentFvf & D3DFVF_XYZRHW) &&
+        // Screen-space and object-space FVFs both go through DrawVerticesUP,
+        // which transforms the latter; a declaration-only handle keeps its
+        // register layout and stays with the replay below.
+        if(!g_EmuCurrentVertexShaderIsCustom && g_EmuFixedLayout.Stride == 0 &&
+           (g_EmuCurrentFvf & (D3DFVF_XYZ | D3DFVF_XYZRHW)) &&
            count > 5 && count - 5 <= 0x7FF && words[0] == 0x000417FC &&
            words[2] == (0x40001818u | ((count - 5) << 18u)) &&
            words[count - 2] == 0x000417FC && words[count - 1] == 0 &&

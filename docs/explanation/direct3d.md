@@ -43,3 +43,22 @@ access the `Lock` member.
 Direct3D HLE and raw NV2A emulation are separate graphics paths. See
 [LTCG D3D8](ltcg-d3d8.md) for why some titles need the latter, and the
 [NV2A replay reference](../reference/nv2a-capture.md) for its offline replay boundary.
+
+## Immediate push draws
+
+`D3DDevice::BeginPush`/`EndPush` hand the title a block of pushbuffer words
+to fill. A stream that is exactly one `BEGIN_END`, one non-incrementing
+`INLINE_ARRAY` and one `END_END` describes an ordinary draw whose vertices
+sit in the block, in the format of the vertex shader that is current at
+`EndPush`. The raw NV2A decoder cannot draw it: the inline array carries no
+vertex layout, because the real device took that layout from the state the
+D3D library had already programmed. `EndPush` therefore replays such a
+stream through the HLE draw path instead. A fixed-function FVF goes to
+`DrawVerticesUP` with the FVF's own stride, which transforms object-space
+(`XYZ`) vertices on the CPU exactly like a fixed-function `DrawVerticesUP`
+call and passes pretransformed (`XYZRHW`) vertices through. A custom or
+declaration-only vertex shader goes to the CPU vertex-program executor,
+which reads the stride from the shader declaration. Any other stream, for
+example one that programs state before drawing, still takes the replay
+path while a vertex shader is bound and the raw decoder otherwise. The
+`d3d_vsh_texture` conformance probe covers both FVF forms.

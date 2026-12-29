@@ -205,6 +205,27 @@ void __cdecl main()
     *push++ = 0;
     D3DDevice_EndPush(push);
 
+    // An object-space FVF inline quad takes the same path and is
+    // transformed through the identity matrices to the centre-left block.
+    struct OBJECT_VERTEX { float x, y, z; DWORD color; };
+    const OBJECT_VERTEX object[] = {
+        { -0.50f, -0.25f, 0.0f, COL_GREEN }, { -0.50f, 0.00f, 0.0f, COL_GREEN },
+        { 0.00f, -0.25f, 0.0f, COL_GREEN }, { 0.00f, 0.00f, 0.0f, COL_GREEN }
+    };
+    D3DDevice_SetVertexShader(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+    const DWORD objectWords = sizeof(object) / sizeof(DWORD);
+    push = D3DDevice_BeginPush(5 + objectWords);
+    if(!push)
+        xt_end_and_exit();
+    *push++ = 0x000417FC;
+    *push++ = D3DPT_TRIANGLESTRIP;
+    *push++ = 0x40001818 | (objectWords << 18);
+    memcpy(push, object, sizeof(object));
+    push += objectWords;
+    *push++ = 0x000417FC;
+    *push++ = 0;
+    D3DDevice_EndPush(push);
+
     D3DSurface* backBuffer = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, backBuffer != NULL);
     if(backBuffer != NULL)
@@ -223,6 +244,8 @@ void __cdecl main()
                        read_pixel(locked.pBits, locked.Pitch, 480, 360));
             xt_chk_u32("vsh.inline_fvf", COL_WHITE & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 56, 310));
+            xt_chk_u32("vsh.inline_object_fvf", COL_GREEN & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 240, 270));
             xt_chk_u32("vsh.clear", COL_CLEAR & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 160, 360));
         }
