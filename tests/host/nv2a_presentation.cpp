@@ -23,6 +23,28 @@ std::uintptr_t key = 0;
 unsigned readPitch = 0;
 bool readSucceeds = true;
 
+constexpr bool TestAaClipHeight()
+{
+    using cxbx::nv2a::AaColorSurface;
+    AaColorSurface target{};
+    target.Track({ base, base, 5120, 640, 480, 1, 7, true });
+    target.Track({ base, base, 5120, 640, 464, 1, 7, true });
+    target.Track({ base, base, 5120, 640, 128, 1, 7, true });
+    if(target.Height != 480)
+    {
+        return false;
+    }
+    target.Track({ base, base, 5120, 640, 128, 1, 8, true });
+    if(target.Height != 128)
+    {
+        return false;
+    }
+    target.Track({ base, base, 5120, 640, 464, 1, 8, true });
+    target.Track({ scene, scene, 5120, 640, 64, 1, 8, true });
+    return target.Height == 64 && target.Address == scene;
+}
+static_assert(TestAaClipHeight());
+
 Address Map(Address host, Address size)
 {
     if(host == scene && size <= 4 * bytes)

@@ -22,6 +22,24 @@ namespace cxbx::nv2a
 // Keep the Win32 ULONG callback ABI and a four-byte stride on LP64 hosts.
 using GuestWord = std::conditional_t<sizeof(unsigned long) == 4, unsigned long, std::uint32_t>;
 
+struct AaColorSurface
+{
+    GuestWord Address, Host, Pitch, Width, Height, Mode, Frame;
+    bool Valid;
+
+    // Clip rectangles describe individual draws. A final HUD pass can
+    // cover fewer rows than the scene that will be resolved at the flip.
+    constexpr void Track(AaColorSurface next)
+    {
+        if(Valid && Frame == next.Frame && Address == next.Address && Host == next.Host &&
+           Pitch == next.Pitch && Width == next.Width && Mode == next.Mode && Height > next.Height)
+        {
+            next.Height = Height;
+        }
+        *this = next;
+    }
+};
+
 // Only the first half of each double-pitch AA1 row contains color.
 inline bool MatchesResolvedRows(const GuestWord* source, const GuestWord* destination)
 {

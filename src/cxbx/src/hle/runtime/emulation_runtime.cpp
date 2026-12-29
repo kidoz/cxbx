@@ -1125,18 +1125,7 @@ extern "C" bool EmuVshExecuteProgramRaster(
     float* OutColors, float* OutTexCoords);
 
 static bool g_EmuNv2aRasterizingImmediate = false;
-struct EmuNv2aAaColorSurface
-{
-    ULONG Address;
-    ULONG Host;
-    ULONG Pitch;
-    ULONG Width;
-    ULONG Height;
-    ULONG Mode;
-    ULONG Frame;
-    bool Valid;
-};
-static EmuNv2aAaColorSurface g_EmuNv2aAaColorSurface = {};
+static cxbx::nv2a::AaColorSurface g_EmuNv2aAaColorSurface{};
 // The live overlay must read an owned snapshot from the last flip. Guest front
 // buffers are recycled and can become active render targets again immediately.
 static std::atomic<ULONG> g_EmuNv2aPresentedFrameAddress{ 0 };
@@ -4582,19 +4571,12 @@ static void EmuNv2aTrackAaColorSurface(ULONG Host, ULONG Pitch,
         Address = g_EmuNv2aSurfaceState.colorOffset;
     }
 
-    g_EmuNv2aAaColorSurface.Address = Address;
-    g_EmuNv2aAaColorSurface.Host = Host;
-    g_EmuNv2aAaColorSurface.Pitch = Pitch;
-    g_EmuNv2aAaColorSurface.Width = LogicalWidth;
-    g_EmuNv2aAaColorSurface.Height = Height;
-    g_EmuNv2aAaColorSurface.Mode = AaMode;
-    g_EmuNv2aAaColorSurface.Frame = g_EmuNv2aDebugFrame;
-    g_EmuNv2aAaColorSurface.Valid = true;
+    g_EmuNv2aAaColorSurface.Track({ Address, Host, Pitch, LogicalWidth, Height, AaMode, g_EmuNv2aDebugFrame, true });
 }
 
 static bool EmuNv2aResolveAaColorSurface(ULONG DestinationAddress)
 {
-    const EmuNv2aAaColorSurface& Source = g_EmuNv2aAaColorSurface;
+    const auto& Source = g_EmuNv2aAaColorSurface;
     if(!Source.Valid || Source.Frame != g_EmuNv2aDebugFrame ||
        Source.Address == DestinationAddress)
     {
