@@ -28,6 +28,14 @@ enum class TextureStateTarget : std::uint8_t
     Combiner
 };
 
+// Levels after the base image. Each starts at its own row or DXT block
+// pitch in the base format and is borrowed only for the bind.
+struct TextureMip
+{
+    const void* pixels;
+    unsigned int pitch;
+};
+
 struct TextureStageUpdate
 {
     std::uint8_t stage;

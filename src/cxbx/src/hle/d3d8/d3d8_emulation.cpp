@@ -6127,6 +6127,7 @@ struct EmuNativeTexture
     cxbx::d3d::RecordedTextureDescriptor unbackedLayout{};
     std::vector<BYTE> Pixels; // level-0 texels, host-format byte layout
     std::vector<BYTE> PaletteIndices; // unswizzled P8, expanded with the bound stage palette
+    std::vector<BYTE> paletteMips;    // tightly packed smaller P8 levels
     UINT Pitch = 0;
     UINT Width = 0;
     UINT Height = 0;
@@ -8979,6 +8980,66 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
     XTL::D3DLOCKED_RECT locked = {};
 
     const auto* linear = linearTextures.Find(pBaseTexture8);
+    // Keep the smaller host levels locked through the synchronous upload.
+    // Byte formats expanded at bind time need the same expansion at each level.
+    struct MipLocks
+    {
+        XTL::IDirect3DTexture8* texture;
+        std::array<cxbx::d3d8::TextureMip, 12> levels{};
+        std::vector<DWORD> expanded;
+        unsigned count = 0;
+        ~MipLocks()
+        {
+            while(count)
+                texture->UnlockRect(count--);
+        }
+    } locks{ pTexture8, {}, {} };
+    const auto mipViews = [&](UINT format, bool expand = false, std::span<const BYTE> paletteIndices = {}) -> std::span<const cxbx::d3d8::TextureMip>
+    {
+        const UINT levels = (std::min)(pTexture8->GetLevelCount(), 13ul);
+        if(levels <= 1)
+            return {};
+        if(expand)
+        {
+            const auto texels = cxbx::d3d::TextureMipChainSize(description.Width, description.Height, 1, levels) -
+                                description.Width * description.Height;
+            if(!paletteIndices.empty() && paletteIndices.size() < texels)
+                return {};
+            locks.expanded.resize(texels);
+        }
+        size_t offset = 0;
+        for(UINT level = 1; level < levels; ++level)
+        {
+            const UINT w = (std::max)(1u, description.Width >> level);
+            const UINT h = (std::max)(1u, description.Height >> level);
+            XTL::D3DLOCKED_RECT rect{};
+            if(paletteIndices.empty())
+            {
+                if(FAILED(pTexture8->LockRect(level, &rect, nullptr, D3DLOCK_READONLY)))
+                    return { locks.levels.data(), locks.count };
+                ++locks.count;
+            }
+            if(!expand)
+            {
+                locks.levels[level - 1] = { rect.pBits, static_cast<unsigned>(rect.Pitch) };
+                continue;
+            }
+            auto* dst = locks.expanded.data() + offset;
+            for(UINT row = 0; row < h; ++row)
+            {
+                const auto* src = !paletteIndices.empty() ? paletteIndices.data() + offset + row * w : static_cast<const BYTE*>(rect.pBits) + row * rect.Pitch;
+                auto* out = reinterpret_cast<BYTE*>(dst + row * w);
+                if(format == XTL::D3DFMT_A8)
+                    cxbx::d3d::ExpandAlphaTexture(src, w, out);
+                else
+                    cxbx::d3d::ExpandByteTexture(src, w, out, linear && linear->alphaLuminance,
+                                                 !paletteIndices.empty() || format == XTL::D3DFMT_P8 ? &g_EmuPalettes[Stage] : nullptr);
+            }
+            locks.levels[level - 1] = { dst, w * 4 };
+            offset += w * h;
+        }
+        return { locks.levels.data(), levels - 1 };
+    };
     // Keep byte texels intact for locks. P8 colors depend on the palette
     // bound to this stage, so expand the indices only at upload time.
     const auto upload = [&](const void* pixels, UINT pitch, UINT width, UINT height, UINT format)
@@ -9000,7 +9061,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 std::array<unsigned long, 256> colors{};
                 std::copy_n(g_EmuPalettes[Stage].begin(), colors.size(), colors.begin());
                 cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
-                                                  format, colors.data(), nullptr, linear != nullptr, Stage);
+                                                  format, colors.data(), nullptr, linear != nullptr, Stage, mipViews(format));
                 return;
             }
             std::vector<DWORD> expanded;
@@ -9020,11 +9081,11 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
             }
             cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
                                               width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8,
-                                              nullptr, nullptr, linear != nullptr, indexed ? Stage : 0);
+                                              nullptr, nullptr, linear != nullptr, indexed ? Stage : 0, mipViews(format, true));
             return;
         }
         cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
-                                          format, nullptr, nullptr, linear != nullptr);
+                                          format, nullptr, nullptr, linear != nullptr, 0, mipViews(format));
     };
 
     // A captured container serves the bind without touching the device
@@ -9070,6 +9131,11 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                         cxbx::d3d::ExpandByteTexture(native->PaletteIndices.data(),
                                                      native->PaletteIndices.size(),
                                                      native->Pixels.data(), false, &g_EmuPalettes[Stage]);
+                        cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, native->Pixels.data(),
+                                                          native->Pitch, native->Width, native->Height,
+                                                          native->HostFormat, nullptr, nullptr, linear != nullptr, Stage,
+                                                          mipViews(native->HostFormat, true, native->paletteMips));
+                        return;
                     }
                     upload(native->Pixels.data(), native->Pitch, native->Width, native->Height,
                            native->HostFormat);
@@ -10936,7 +11002,6 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         cxbx::d3d::CompressedTextureLevelSize(
                             dwWidth, dwHeight, bytesPerBlock));
 
-                    dwMipMapLevels = (pPixelContainer->Format & X_D3DFORMAT_MIPMAP_MASK) >> X_D3DFORMAT_MIPMAP_SHIFT;
                 }
                 else
                 {
@@ -10955,7 +11020,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                     pBase = NULL; // the source-validation guard below skips the copy
                 }
 
-                if(bCubemap)
+                if(bCubemap || bCompressed || (texture2D && bSwizzled))
                 {
                     const DWORD encodedMipLevels =
                         (pPixelContainer->Format & X_D3DFORMAT_MIPMAP_MASK) >>
@@ -10966,7 +11031,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                 const DWORD dwSourceWidth = dwWidth;
                 const DWORD dwSourceHeight = dwHeight;
                 const DWORD dwSourceMipMapLevels =
-                    bCompressed && dwMipMapLevels != 0 ? dwMipMapLevels : 1;
+                    (std::max)(1ul, dwMipMapLevels);
                 const DWORD dwCompressedMipChainSize = bCompressed
                                                            ? static_cast<DWORD>(cxbx::d3d::CompressedTextureMipChainSize(
                                                                  dwSourceWidth, dwSourceHeight, dwCompressedBytesPerBlock,
@@ -11227,16 +11292,16 @@ static HRESULT EmuResourceRegisterGuardedBody(
 
                 std::vector<BYTE> sourceCopy;
                 const bool hasSource = !emptySurface && (bCompressed || dwPitch >= dwSourceWidth * dwBPP);
-                bool copiedSource = hasSource && EmuD3DCopyReadableRange(pBase, dwSourceSize, sourceCopy);
+                const void* sourceBase = pBase;
+                bool copiedSource = hasSource && EmuD3DCopyReadableRange(sourceBase, dwSourceSize, sourceCopy);
                 if(!copiedSource && hasSource &&
                    dwUnmaskedDataAddress != reinterpret_cast<DWORD>(pBase))
                 {
                     // Register may receive a directly readable host alias that does not
                     // belong to a tracked Xbox allocation. Preserve that exact alias
                     // before declaring its masked UMA address unreadable.
-                    copiedSource = EmuD3DCopyReadableRange(
-                        reinterpret_cast<const void*>(dwUnmaskedDataAddress), dwSourceSize,
-                        sourceCopy);
+                    sourceBase = reinterpret_cast<const void*>(dwUnmaskedDataAddress);
+                    copiedSource = EmuD3DCopyReadableRange(sourceBase, dwSourceSize, sourceCopy);
                 }
                 if(emptySurface)
                 {
@@ -11286,6 +11351,7 @@ static HRESULT EmuResourceRegisterGuardedBody(
                             fflush(stdout);
                         }
                         pNative->PaletteIndices.clear();
+                        pNative->paletteMips.clear();
                         if(byteTexture && bSwizzled)
                         {
                             std::vector<BYTE> values(dwSourceSize);
@@ -11479,47 +11545,72 @@ static HRESULT EmuResourceRegisterGuardedBody(
                         pResource->EmuTexture8->UnlockRect(0);
                 }
 
-                // Compressed mip relay: under the Vulkan backend the host
-                // texture is an empty shell and the renderer samples level
-                // 0 only, so the mips are skipped.
-                if(bCompressed && dwCommonType == X_D3DCOMMON_TYPE_TEXTURE &&
-                   !sourceCopy.empty() && !guestDirect)
+                // The native container owns level zero. Lower levels use the
+                // same host locks as guest-created textures, even on direct
+                // registration. Only read an uncompressed tail after verifying
+                // the base level, and keep it separate from its lock layout.
+                if(texture2D && copiedSource && dwSourceMipMapLevels > 1 &&
+                   dwSourceWidth == dwWidth && dwSourceHeight == dwHeight)
                 {
                     const DWORD hostLevelCount = pResource->EmuTexture8->GetLevelCount();
-                    const DWORD copyLevelCount =
-                        (std::min)(dwSourceMipMapLevels, hostLevelCount);
-                    DWORD sourceOffset = dwCompressedSize;
+                    const DWORD copyLevelCount = (std::min)(dwSourceMipMapLevels, hostLevelCount);
+                    std::vector<BYTE> tail;
+                    if(!bCompressed)
+                    {
+                        const auto chainSize = cxbx::d3d::TextureMipChainSize(
+                            dwSourceWidth, dwSourceHeight, dwBPP, copyLevelCount);
+                        if(chainSize <= dwSourceSize || chainSize > MAXDWORD ||
+                           !EmuD3DCopyReadableRange(static_cast<const BYTE*>(sourceBase) + dwSourceSize,
+                                                    static_cast<DWORD>(chainSize - dwSourceSize), tail))
+                            break;
+                    }
+                    DWORD sourceOffset = bCompressed ? dwCompressedSize : 0;
                     DWORD levelWidth = dwSourceWidth > 1 ? dwSourceWidth / 2 : 1;
                     DWORD levelHeight = dwSourceHeight > 1 ? dwSourceHeight / 2 : 1;
                     for(DWORD level = 1; level < copyLevelCount; ++level)
                     {
-                        D3DLOCKED_RECT levelLock{};
-                        const HRESULT levelResult =
-                            pResource->EmuTexture8->LockRect(level, &levelLock, NULL, 0);
-                        if(FAILED(levelResult))
+                        const DWORD rowBytes = bCompressed ? ((levelWidth + 3) / 4) * dwCompressedBytesPerBlock
+                                                           : levelWidth * dwBPP;
+                        const DWORD rows = bCompressed ? (levelHeight + 3) / 4 : levelHeight;
+                        BYTE* source = (bCompressed ? sourceCopy : tail).data() + sourceOffset;
+                        if(byteTexture && X_Format == 0x0B)
                         {
-                            EmuWarning("Resource_Register: compressed texture level %lu lock "
-                                       "failed (0x%.08lX)",
-                                       level, levelResult);
-                            break;
+                            // Palette choice belongs to the stage using this texture.
+                            std::lock_guard lock(EmuSurfaceContainerMutex());
+                            auto* native = EmuNativeTextureFind(pResource->EmuTexture8);
+                            if(!native)
+                                break;
+                            native->paletteMips.resize(tail.size());
+                            XTL::EmuXGUnswizzleRect(source, levelWidth, levelHeight, 1,
+                                                    native->paletteMips.data() + sourceOffset,
+                                                    levelWidth, iRect, iPoint, 1);
                         }
-
-                        const DWORD rowBytes =
-                            ((levelWidth + 3) / 4) * dwCompressedBytesPerBlock;
-                        const DWORD blockRows = (levelHeight + 3) / 4;
-                        BYTE* destination = static_cast<BYTE*>(levelLock.pBits);
-                        const BYTE* source = sourceCopy.data() + sourceOffset;
-                        for(DWORD row = 0; row < blockRows; ++row)
+                        else
                         {
-                            memcpy(destination, source, rowBytes);
-                            destination += levelLock.Pitch;
-                            source += rowBytes;
+                            D3DLOCKED_RECT levelLock{};
+                            if(FAILED(pResource->EmuTexture8->LockRect(level, &levelLock, NULL, 0)))
+                                break;
+                            auto* destination = static_cast<BYTE*>(levelLock.pBits);
+                            if(bCompressed)
+                            {
+                                for(DWORD row = 0; row < rows; ++row)
+                                    memcpy(destination + row * levelLock.Pitch, source + row * rowBytes, rowBytes);
+                            }
+                            else if(byteTexture)
+                            {
+                                std::vector<BYTE> values(levelWidth * levelHeight);
+                                XTL::EmuXGUnswizzleRect(source, levelWidth, levelHeight, 1, values.data(),
+                                                        levelWidth, iRect, iPoint, 1);
+                                for(DWORD row = 0; row < rows; ++row)
+                                    cxbx::d3d::ExpandByteTexture(values.data() + row * levelWidth, levelWidth,
+                                                                 destination + row * levelLock.Pitch, X_Format == 0x01);
+                            }
+                            else
+                                XTL::EmuXGUnswizzleRect(source, levelWidth, levelHeight, 1, destination,
+                                                        levelLock.Pitch, iRect, iPoint, dwBPP);
+                            pResource->EmuTexture8->UnlockRect(level);
                         }
-                        pResource->EmuTexture8->UnlockRect(level);
-
-                        sourceOffset += static_cast<DWORD>(
-                            cxbx::d3d::CompressedTextureLevelSize(
-                                levelWidth, levelHeight, dwCompressedBytesPerBlock));
+                        sourceOffset += rowBytes * rows;
                         levelWidth = levelWidth > 1 ? levelWidth / 2 : 1;
                         levelHeight = levelHeight > 1 ? levelHeight / 2 : 1;
                     }
@@ -15144,10 +15235,10 @@ static void EmuUpdateDeferredStates()
             { 2, D3DTSS_ADDRESSW, Target::Mirror, 0 },
             { 3, D3DTSS_MAGFILTER, Target::Sampler, 2 },
             { 4, D3DTSS_MINFILTER, Target::Sampler, 3 },
-            { 5, D3DTSS_MIPFILTER, Target::Mirror, 0 },
-            { 6, D3DTSS_MIPMAPLODBIAS, Target::Mirror, 0 },
-            { 7, D3DTSS_MAXMIPLEVEL, Target::Mirror, 0 },
-            { 8, D3DTSS_MAXANISOTROPY, Target::Mirror, 0 },
+            { 5, D3DTSS_MIPFILTER, Target::Sampler, 5 },
+            { 6, D3DTSS_MIPMAPLODBIAS, Target::Sampler, 6 },
+            { 7, D3DTSS_MAXMIPLEVEL, Target::Sampler, 7 },
+            { 8, D3DTSS_MAXANISOTROPY, Target::Sampler, 8 },
             { 12, D3DTSS_COLOROP, Target::Combiner, 0 },
             { 13, D3DTSS_COLORARG0, Target::Combiner, 6 },
             { 14, D3DTSS_COLORARG1, Target::Combiner, 1 },

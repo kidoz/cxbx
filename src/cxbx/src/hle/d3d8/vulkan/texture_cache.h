@@ -29,6 +29,7 @@ struct RendererTexture
     // 1 for plain 2D entries; 6 with cube=true for cube-map entries (view
     // type CUBE, faces uploaded face-major); depth>1 with volume=true for
     // 3D entries (view type 3D, slices uploaded slice-major).
+    unsigned int mipLevels = 1;
     unsigned int layers = 1;
     unsigned int depth = 1;
     bool cube = false;

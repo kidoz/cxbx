@@ -112,10 +112,11 @@ static void fill_quadrant(DWORD* body, int left, int top, D3DCOLOR color)
 // solid blocks. Other bodies hold A8 or 32-bit texels. ppBlock, when
 // given, receives the block so the caller can stream into it.
 static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
-                                    BYTE** ppBlock = NULL)
+                                    BYTE** ppBlock = NULL, bool withMip = false)
 {
     const UINT pitch = dxt ? (TEX_SIZE / 4) * 8 : TEX_SIZE * (format == D3DFMT_A8 ? 1 : 4);
-    const DWORD bytes = TEXEL_OFFSET + pitch * (dxt ? TEX_SIZE / 4 : TEX_SIZE);
+    const DWORD levelBytes = pitch * (dxt ? TEX_SIZE / 4 : TEX_SIZE);
+    const DWORD bytes = TEXEL_OFFSET + levelBytes + (withMip ? levelBytes / 4 : 0);
     BYTE* block = (BYTE*)D3D_AllocContiguousMemory(bytes, D3DTEXTURE_ALIGNMENT);
     if(ppBlock != NULL)
         *ppBlock = block;
@@ -123,7 +124,7 @@ static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
         return NULL;
     D3DTexture* texture = (D3DTexture*)block;
     ZeroMemory(texture, sizeof(*texture));
-    XGSetTextureHeader(TEX_SIZE, TEX_SIZE, 1, 0, format, D3DPOOL_DEFAULT,
+    XGSetTextureHeader(TEX_SIZE, TEX_SIZE, withMip ? 2 : 1, 0, format, D3DPOOL_DEFAULT,
                        texture, TEXEL_OFFSET, pitch);
     BYTE* body = block + TEXEL_OFFSET;
     if(dxt)
@@ -143,6 +144,16 @@ static D3DTexture* register_texture(D3DFORMAT format, D3DCOLOR base, bool dxt,
         // invariant under it.
         for(int i = 0; i < TEX_SIZE * TEX_SIZE; ++i)
             ((DWORD*)body)[i] = base;
+    }
+    if(withMip)
+    {
+        for(DWORD offset = 0; offset < levelBytes / 4; offset += dxt ? 8 : 4)
+        {
+            if(dxt)
+                put_dxt1_block(body + levelBytes + offset, COL_B_COPY);
+            else
+                *(DWORD*)(body + levelBytes + offset) = COL_A_COPY;
+        }
     }
     D3DTexture_Register(texture, block);
     return texture;
@@ -438,6 +449,20 @@ void __cdecl main()
     D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_LERP);
     draw_quad(8, 56, pTexB, 32);
 
+    // A red 64x64 base and a distinct 32x32 mip. Sampling at half size
+    // must use the guest-supplied colour, including for compressed blocks.
+    D3DTexture* dxtMip = register_texture(D3DFMT_DXT1, COL_A_BASE, true, NULL, true);
+    D3DTexture* argbMip = register_texture(D3DFMT_A8R8G8B8, COL_A_BASE, false, NULL, true);
+    xt_chk("reg.mips_created", 1, dxtMip && argbMip);
+    if(!dxtMip || !argbMip)
+        xt_end_and_exit();
+    D3DDevice_SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    D3DDevice_SetTextureStageState(0, D3DTSS_MIPFILTER, D3DTEXF_POINT);
+    draw_quad(8, 208, dxtMip, 32);
+    draw_quad(8, 256, argbMip, 32);
+    D3DDevice_SetTextureStageState(0, D3DTSS_MIPFILTER, D3DTEXF_NONE);
+    draw_quad(8, 304, argbMip, 32);
+
     // -- Single readback at the end ----------------------------------------------
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
@@ -449,6 +474,9 @@ void __cdecl main()
         xt_chk("d3d.lock_ok", 1, lr.pBits != NULL);
         if(lr.pBits != NULL)
         {
+            xt_chk_u32("reg.dxt_mip", 0x00FF00, read_pixel(lr.pBits, lr.Pitch, 24, 224));
+            xt_chk_u32("reg.argb_mip", 0x0000FF, read_pixel(lr.pBits, lr.Pitch, 24, 272));
+            xt_chk_u32("reg.mips_off", 0xFF0000, read_pixel(lr.pBits, lr.Pitch, 24, 320));
             xt_chk_u32("reg.multiply_add", 0x40FFC0, read_pixel(lr.pBits, lr.Pitch, 32, 16));
             xt_chk_u32("reg.lerp", 0xBFFF3F, read_pixel(lr.pBits, lr.Pitch, 32, 64));
             xt_chk_u32("reg.j_first", COL_A_COPY & 0xFFFFFF, read_pixel(lr.pBits, lr.Pitch, 32, 108));

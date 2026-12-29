@@ -44,6 +44,17 @@ stores. The native device gives each level a 16-byte aligned base address.
 Rectangle locks still add the exact byte offset to that base, and the row
 pitch follows the texture format.
 
+For 2D textures, the renderer uploads the mip levels supplied by the game.
+Each level has its own pitch and dimensions. The texture cache compares
+the texels or compressed blocks at every level and ignores row padding.
+A change to a smaller level alone therefore refreshes the image. Cube maps,
+volume textures and render targets still use the base level for sampling.
+
+Each stage selects its own minification, magnification and mip filters,
+LOD bias and level limits. When mip filtering is disabled, nearest mip
+selection with an upper LOD of 0.25 keeps sampling on level zero while
+allowing Vulkan to choose the minification filter for shrinking textures.
+
 Some games rebuild a temporary linear texture header on each frame and
 clear its host pointer. When both the registration base and data offset are
 zero, the HLE can reuse the existing texture for that same guest header and
@@ -358,7 +369,6 @@ whether the required label and object naming commands are available.
 
 The backend accepts but does not model the following:
 
-- mip chains: only level 0 is uploaded;
 - the fixed-function temporary result register and bump-map operations
 - the per-state exports for fill mode, Z bias, multisampling,
   normal normalization and vertex blending;

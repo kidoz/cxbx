@@ -11,7 +11,7 @@ struct Sampler
     unsigned long* Pixels;
     unsigned char* Source;
     unsigned long Size, Width, Height, SourcePitch, Bpp, Kind, LogW, LogH;
-    unsigned long DxtFormat, BlockBytes;
+    unsigned long DxtFormat, BlockBytes, Levels;
     unsigned long Palette[256];
     unsigned long Address;
     unsigned long Control0;
@@ -28,6 +28,8 @@ struct SamplerSlot
     Sampler value{};
     bool valid = false;
     std::vector<unsigned long> linearPixels;
+    // Smaller swizzled levels use the same lifetime as the decoded base.
+    std::vector<unsigned long> mipPixels;
 
     SamplerSlot() = default;
     SamplerSlot(const SamplerSlot&) = delete;

@@ -4,7 +4,7 @@ namespace cxbx::d3d8::vulkan
 {
 void RecordTextureCopy(VkCommandBuffer commands, VkImage destination, VkExtent3D extent,
                        unsigned int layers, bool uploaded, VkBuffer staging,
-                       VkDeviceSize offset, VkImage snapshotSource)
+                       VkDeviceSize offset, VkImage snapshotSource, unsigned int level)
 {
     VkImageMemoryBarrier toDst = {};
     toDst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -17,6 +17,7 @@ void RecordTextureCopy(VkCommandBuffer commands, VkImage destination, VkExtent3D
     toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toDst.image = destination;
     toDst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    toDst.subresourceRange.baseMipLevel = level;
     toDst.subresourceRange.levelCount = 1;
     toDst.subresourceRange.layerCount = layers;
     vkCmdPipelineBarrier(commands,
@@ -31,6 +32,7 @@ void RecordTextureCopy(VkCommandBuffer commands, VkImage destination, VkExtent3D
         region.bufferRowLength = 0;
         region.bufferImageHeight = 0;
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = level;
         region.imageSubresource.layerCount = layers;
         region.imageExtent = extent;
         vkCmdCopyBufferToImage(commands, staging, destination,

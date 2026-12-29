@@ -2555,7 +2555,7 @@ static void EmuNv2aInvalidateFrameSamplers()
     {
         const EmuNv2aSampler& Sampler = g_EmuNv2aSamplers[Stage].value;
         if(!g_EmuNv2aSamplers[Stage].valid ||
-           Sampler.Kind != 5 || Sampler.OwnsSource)
+           Sampler.Kind != 5 || Sampler.OwnsSource || Sampler.Levels > 1)
         {
             EmuNv2aInvalidateSampler(Stage);
         }
@@ -2735,6 +2735,24 @@ static bool EmuNv2aSetupSampler(
         S->Size = cxbx::d3d::CompressedTextureLevelSize(S->Width, S->Height, S->BlockBytes);
     }
     ULONG Host = EmuNv2aHostPointer(Address);
+    S->Levels = 1;
+    // Only 2D power-of-two images store adjacent smaller levels. Validate
+    // the whole guest range before extending a level-zero borrow or copy.
+    if(S->Swizzled && (Format & 0xF4u) == 0x20u && Host)
+    {
+        const auto levels = cxbx::d3d::HostTextureMipLevelCount(S->Width, S->Height, (Format >> 16) & 15u);
+        if(levels > 1)
+        {
+            const auto bytes = S->DxtFormat
+                                   ? cxbx::d3d::CompressedTextureMipChainSize(S->Width, S->Height, S->BlockBytes, levels)
+                                   : cxbx::d3d::TextureMipChainSize(S->Width, S->Height, S->Bpp, levels);
+            if(EmuNv2aPushHostSpan(Address, bytes) == Host)
+            {
+                S->Size = static_cast<ULONG>(bytes);
+                S->Levels = static_cast<ULONG>(levels);
+            }
+        }
+    }
     // A validated, tightly packed 32-bit image already has the sampler's
     // layout. Copy it once instead of allocating a second temporary image.
     // Include the dashboard's 1280x960 BGRA scene texture.
@@ -2841,6 +2859,42 @@ static bool EmuNv2aSetupSampler(
         S->UsesLinearStorage = true;
         S->Pixels = Pixels.data();
         return true;
+    }
+
+    if(S->Levels > 1)
+    {
+        auto& mips = g_EmuNv2aSamplers[Stage].mipPixels;
+        const auto mipTexels = S->Size / S->Bpp - S->Width * S->Height;
+        mips.resize(S->Kind == 5 ? (mipTexels + 3) / 4 : mipTexels);
+        const auto* src = Source + S->Width * S->Height * S->Bpp;
+        ULONG index = 0;
+        for(ULONG level = 1; level < S->Levels; ++level)
+        {
+            const auto w = (std::max)(1ul, S->Width >> level);
+            const auto h = (std::max)(1ul, S->Height >> level);
+            const auto logW = EmuNv2aLog2(w), logH = EmuNv2aLog2(h);
+            const auto xMask = EmuNv2aSwizzleTexelIndex(w - 1, 0, logW, logH);
+            const auto yMask = EmuNv2aSwizzleTexelIndex(0, h - 1, logW, logH);
+            ULONG v = 0;
+            for(ULONG y = 0; y < h; ++y)
+            {
+                ULONG u = 0;
+                for(ULONG x = 0; x < w; ++x)
+                {
+                    if(S->Kind == 5)
+                        reinterpret_cast<BYTE*>(mips.data())[index++] = src[u | v];
+                    else
+                    {
+                        ULONG raw = 0;
+                        memcpy(&raw, src + (u | v) * S->Bpp, S->Bpp);
+                        mips[index++] = cxbx::nv2a::UnpackTexel(raw, S->Kind);
+                    }
+                    u = (u - xMask) & xMask;
+                }
+                v = (v - yMask) & yMask;
+            }
+            src += w * h * S->Bpp;
+        }
     }
 
     // Swizzled dimensions are powers of two. Interleaving their last
@@ -7631,14 +7685,37 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
             TextureData[Stage] = Data;
         }
         if(!Resolve || !HostBackendSetStageRenderTargetTexture(Stage, Key))
+        {
+            std::array<TextureMip, 12> mips;
+            if(S->Levels > 1)
+            {
+                const auto* src = S->DxtFormat
+                                      ? S->Source + cxbx::d3d::CompressedTextureLevelSize(S->Width, S->Height, S->BlockBytes)
+                                      : reinterpret_cast<const BYTE*>(g_EmuNv2aSamplers[Stage].mipPixels.data());
+                for(unsigned level = 1; level < S->Levels; ++level)
+                {
+                    const unsigned w = (std::max)(1ul, S->Width >> level);
+                    const unsigned h = (std::max)(1ul, S->Height >> level);
+                    const unsigned pitch = S->DxtFormat ? (w + 3) / 4 * S->BlockBytes : w * (S->Kind == 5 ? 1 : 4);
+                    mips[level - 1] = { src, pitch };
+                    src += pitch * (S->DxtFormat ? (h + 3) / 4 : h);
+                }
+            }
             HostBackendSetTexture(Stage, Key, Data, Pitch, S->Width, S->Height, Format,
                                   S->Kind == 5 ? S->Palette : nullptr,
                                   S->Kind == 5 ? S->Pixels : nullptr, false,
-                                  S->Kind == 5 ? Texture.palette : 0);
+                                  S->Kind == 5 ? Texture.palette : 0, { mips.data(), S->Levels - 1 });
+        }
         HostBackendSetSamplerState(Stage, 0, S->Address & 7u);
         HostBackendSetSamplerState(Stage, 1, (S->Address >> 8u) & 7u);
         HostBackendSetSamplerState(Stage, 2, Mag);
         HostBackendSetSamplerState(Stage, 3, Min);
+        const auto mip = cxbx::nv2a::DecodeMipSampling(Texture.filter, Texture.control0);
+        HostBackendSetSamplerState(Stage, 5, Resolve ? 0 : mip.filter);
+        HostBackendSetSamplerState(Stage, 6, std::bit_cast<unsigned>(mip.bias));
+        HostBackendSetSamplerState(Stage, 7, 0);
+        HostBackendSetSamplerState(Stage, 9, mip.minLod);
+        HostBackendSetSamplerState(Stage, 10, mip.maxLod);
     }
     const ULONG Type = BeginOp == 1 ? 1 : (Quads || BeginOp == 5 ? 4 : (BeginOp == 6 ? 5 : 6));
     if(trace::Active())
@@ -11716,6 +11793,7 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
         DWORD* state = XTL::EmuD3DDeferredTextureState + stage * 32;
         state[0] = state[1] = state[2] = XTL::D3DTADDRESS_WRAP;
         state[3] = state[4] = XTL::D3DTEXF_POINT;
+        state[5] = state[6] = state[7] = 0; // mip filter, LOD bias and maximum mip level
         state[8] = 1; // max anisotropy
         state[12] = stage == 0 ? XTL::D3DTOP_MODULATE : XTL::D3DTOP_DISABLE;
         state[16] = stage == 0 ? XTL::D3DTOP_SELECTARG1 : XTL::D3DTOP_DISABLE;

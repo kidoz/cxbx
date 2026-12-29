@@ -32,6 +32,24 @@ constexpr unsigned MinFilter(std::uint32_t filter, unsigned mag) noexcept
     return mode >= 1 && mode <= 6 ? 2u - (mode & 1u) : mag;
 }
 
+// Kelvin MIN modes 3/4 select a single mip and 5/6 blend two levels.
+// The bias is signed 5.8, while both CONTROL0 limits are unsigned 4.8.
+struct MipSampling
+{
+    unsigned filter;
+    float bias;
+    unsigned minLod;
+    unsigned maxLod;
+};
+
+constexpr MipSampling DecodeMipSampling(std::uint32_t filter, std::uint32_t control0) noexcept
+{
+    const auto mode = (filter >> 16) & 15u;
+    const auto mip = mode >= 3 && mode <= 6 ? (mode - 1) / 2 : 0u;
+    const int bias = static_cast<int>((filter & 0x1FFFu) ^ 0x1000u) - 0x1000;
+    return { mip, bias / 256.0f, (control0 >> 18) & 0xFFFu, (control0 >> 6) & 0xFFFu };
+}
+
 // Preserve submission order while transforming each referenced vertex once.
 // Tag the high half of each slot with the draw generation to avoid clearing
 // the whole table or following a second pointer for every element.

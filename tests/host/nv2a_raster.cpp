@@ -14,6 +14,18 @@ static_assert(cxbx::nv2a::MinFilter(0x01060000, 1) == 2);
 static_assert(cxbx::nv2a::MinFilter(0x02030000, 2) == 1);
 static_assert(cxbx::nv2a::MinFilter(0x04074000, 1) == 1);
 
+using cxbx::nv2a::DecodeMipSampling;
+static_assert(DecodeMipSampling(0x02020000, 0).filter == 0);
+static_assert(DecodeMipSampling(0x01030000, 0).filter == 1);
+static_assert(DecodeMipSampling(0x02040000, 0).filter == 1);
+static_assert(DecodeMipSampling(0x01050000, 0).filter == 2);
+static_assert(DecodeMipSampling(0x01070000, 0).filter == 0);
+constexpr auto sampling = DecodeMipSampling(0x02061F80, 0x80000000u | (0x180u << 18) | (0x380u << 6));
+static_assert(sampling.filter == 2 && sampling.bias == -0.5f);
+static_assert(sampling.minLod == 0x180 && sampling.maxLod == 0x380);
+static_assert(DecodeMipSampling(0x2001, 0xFFFFFFFF).bias == 1.0f / 256.0f);
+static_assert(DecodeMipSampling(0x1000, 0).bias == -16.0f);
+
 using cxbx::nv2a::PlanSurfaceClear;
 static_assert(PlanSurfaceClear(0x80).attachments == 0 && PlanSurfaceClear(0x80).drawChannels == 8);
 static_assert(PlanSurfaceClear(0x83).attachments == 6 && PlanSurfaceClear(0x83).drawChannels == 8);

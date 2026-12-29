@@ -129,6 +129,7 @@ struct AdapterSupport
 {
     unsigned queueFamily = 0;
     VkBool32 largePoints = VK_FALSE;
+    VkBool32 samplerAnisotropy = VK_FALSE;
     std::vector<VkExtensionProperties> extensions;
 };
 
@@ -141,6 +142,7 @@ bool CheckAdapter(VkPhysicalDevice device, AdapterSupport& support)
     features.pNext = &features13;
     vkGetPhysicalDeviceFeatures2(device, &features);
     support.largePoints = features.features.largePoints;
+    support.samplerAnisotropy = features.features.samplerAnisotropy;
     if(!features13.dynamicRendering)
     {
         printf("VULKAN| adapter rejected: missing dynamicRendering\n");
@@ -878,6 +880,7 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     vulkan13Features.dynamicRendering = VK_TRUE;
     VkPhysicalDeviceFeatures enabled = {};
     enabled.largePoints = selected.largePoints;
+    enabled.samplerAnisotropy = selected.samplerAnisotropy;
     VkDeviceCreateInfo deviceInfo = {};
     deviceInfo.pEnabledFeatures = &enabled;
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

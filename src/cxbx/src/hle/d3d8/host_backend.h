@@ -128,7 +128,8 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
                            unsigned int hostFormat,
                            const unsigned long* palette = nullptr,
                            const unsigned long* offsets = nullptr,
-                           bool linearLayout = false, unsigned int paletteKey = 0);
+                           bool linearLayout = false, unsigned int paletteKey = 0,
+                           std::span<const TextureMip> mips = {});
 
 // d3d8 texture-stage state, one component at a time (types documented in
 // the renderer contract; mirrors the HLE deferred texture-state loop).

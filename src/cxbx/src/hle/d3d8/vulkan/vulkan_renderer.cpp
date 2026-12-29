@@ -8,6 +8,7 @@
 
 #include "shader_spirv.h"
 
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -92,12 +93,22 @@ struct StencilState
 constexpr VkImageAspectFlags kDepthStencil = VkImageAspectFlags{ VK_IMAGE_ASPECT_DEPTH_BIT } |
                                              VkImageAspectFlags{ VK_IMAGE_ASPECT_STENCIL_BIT };
 
+struct MipState
+{
+    unsigned filter = 0;
+    unsigned bias = 0;
+    unsigned first = 0;
+    unsigned anisotropy = 1;
+    unsigned minLod = 0;
+    unsigned maxLod = 0xFFF;
+};
+
 // The maps can allocate even when empty. Construct them during renderer
 // initialization so an allocation failure can be reported to the caller.
 struct RendererCaches
 {
     GraphicsPipelines pipelines;
-    std::map<unsigned long long, VkSampler> samplers;
+    std::map<std::array<unsigned, 5>, VkSampler> samplers;
 };
 
 struct RendererState
@@ -140,6 +151,8 @@ struct RendererState
     unsigned int colorWriteMask = 15;
     bool largePoints = false;
     bool separateRgbDepthDraws = false;
+    float maxLodBias = 0;
+    unsigned maxAnisotropy = 1;
     unsigned int cullMode = 1; // NONE until guest state is supplied
     bool alphaTest = false;
     unsigned int alphaRef = 0;
@@ -162,6 +175,7 @@ struct RendererState
     std::uint32_t stageBorderColor[4] = {};
     std::uint32_t stageMagFilter[4] = {}; // d3d8 D3DTEXF_POINT = 1, LINEAR = 2
     std::uint32_t stageMinFilter[4] = {};
+    MipState mips[4] = {};
     RendererTexture* stageTexture[4] = {};
 
     VkDevice device = VK_NULL_HANDLE;
@@ -329,6 +343,7 @@ struct RendererStateSnapshot
     unsigned int stageBorderColor[4] = {};
     unsigned int stageMagFilter[4] = {};
     unsigned int stageMinFilter[4] = {};
+    MipState mips[4] = {};
     void* stageTextureKey[4] = {};
     unsigned int stagePaletteKey[4] = {};
     void* stageRenderTargetKey[4] = {};
@@ -1879,9 +1894,27 @@ VkSampler SamplerFor(unsigned int stage)
     const VkBorderColor border = color == 0xFFFFFFFFu   ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
                                  : color == 0xFF000000u ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
                                                         : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    const unsigned long long key =
-        addressU | (addressV << 8u) | (magFilter << 16u) | (minFilter << 24u) |
-        (static_cast<unsigned long long>(border) << 32u);
+    const auto& mip = g_R.mips[stage];
+    const auto* texture = g_R.stageTexture[stage];
+    const bool useMips = texture && texture->mipLevels > 1 && mip.filter != 0;
+    const unsigned end = useMips ? (texture->mipLevels - 1) * 256 : 0;
+    const unsigned minLod = (std::min)(end, (std::max)(mip.minLod, (std::min)(mip.first, 12u) * 256));
+    // Vulkan always uses magFilter at LOD zero. A quarter level still
+    // selects level zero with nearest mip selection, preserving minFilter.
+    const unsigned maxLod = useMips ? std::clamp(mip.maxLod, minLod, end) : 64;
+    const float rawBias = std::bit_cast<float>(mip.bias);
+    const float bias = useMips && std::isfinite(rawBias)
+                           ? std::clamp(rawBias, -g_R.maxLodBias, g_R.maxLodBias)
+                           : 0.0f;
+    const unsigned anisotropy = texture && minFilter == 3
+                                    ? std::clamp(mip.anisotropy, 1u, g_R.maxAnisotropy)
+                                    : 1;
+    const bool trilinear = useMips && mip.filter == 2;
+    const std::array<unsigned, 5> key{
+        addressU | (addressV << 8u) | (magFilter << 16u) | (minFilter << 24u),
+        static_cast<unsigned>(border) | (anisotropy << 8) | (trilinear << 16),
+        minLod, maxLod, std::bit_cast<unsigned>(bias)
+    };
     auto found = g_R.caches->samplers.find(key);
     if(found != g_R.caches->samplers.end())
     {
@@ -1907,20 +1940,23 @@ VkSampler SamplerFor(unsigned int stage)
     const auto filter = [](unsigned int value)
     {
         // Approximate Xbox quincunx with linear filtering.
-        return value == 2 || value == 4 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        return value == 2 || value == 3 || value == 4 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     };
 
     VkSamplerCreateInfo samplerInfo = {};
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     samplerInfo.magFilter = filter(magFilter);
     samplerInfo.minFilter = filter(minFilter);
-    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.mipmapMode = trilinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.anisotropyEnable = anisotropy > 1;
+    samplerInfo.maxAnisotropy = static_cast<float>(anisotropy);
+    samplerInfo.mipLodBias = bias;
     samplerInfo.addressModeU = addressMode(addressU);
     samplerInfo.addressModeV = addressMode(addressV);
     samplerInfo.addressModeW = addressMode(addressU);
     samplerInfo.borderColor = border;
-    samplerInfo.maxLod = 0.0f; // level 0 only in P3
-    samplerInfo.minLod = 0.0f;
+    samplerInfo.maxLod = maxLod / 256.0f;
+    samplerInfo.minLod = minLod / 256.0f;
     VkSampler sampler = VK_NULL_HANDLE;
     if(vkCreateSampler(g_R.device, &samplerInfo, nullptr, &sampler) !=
        VK_SUCCESS)
@@ -1972,6 +2008,11 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     VkPhysicalDeviceFeatures supported = {};
     vkGetPhysicalDeviceFeatures(physicalDevice, &supported);
     g_R.largePoints = supported.largePoints == VK_TRUE;
+    VkPhysicalDeviceProperties samplerProperties{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &samplerProperties);
+    g_R.maxLodBias = samplerProperties.limits.maxSamplerLodBias;
+    if(supported.samplerAnisotropy)
+        g_R.maxAnisotropy = static_cast<unsigned>(samplerProperties.limits.maxSamplerAnisotropy);
     g_R.queue = queue;
     g_R.queueFamily = queueFamily;
     g_R.debugUtils = debugUtils;
@@ -3178,10 +3219,10 @@ static bool UploadTextureSlices(RendererTexture* entry, unsigned int stage,
 
 static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                             unsigned int uploadPitch, unsigned int bytesPerPixel,
-                            const unsigned long* linearPalette = nullptr)
+                            const unsigned long* linearPalette = nullptr, unsigned level = 0)
 {
-    const auto width = entry->width;
-    const auto height = entry->height;
+    const auto width = (std::max)(1u, entry->width >> level);
+    const auto height = (std::max)(1u, entry->height >> level);
     // Tight row copy into the upload staging ring, then buffer->image. The
     // copies execute at submit, so every upload recorded in one frame needs
     // its own staging range (reusing offset 0 would hand each earlier
@@ -3267,12 +3308,14 @@ static bool UploadTexture2D(RendererTexture* entry, const void* uploadPixels,
                static_cast<unsigned long long>(uploadOffset));
         fflush(stdout);
     }
-    CopyStagedTexture(*entry, uploadOffset);
+    MarkCommand("texture");
+    RecordTextureCopy(g_R.commandBuffer, entry->image, { width, height, 1 },
+                      1, entry->uploaded, g_R.texture.buffer, uploadOffset, VK_NULL_HANDLE, level);
     if(profile.enabled)
     {
-        ++profile.costs.uploads;
+        profile.costs.uploads += level == 0;
         profile.costs.bytes += uploadBytes;
-        profile.costs.reuploads += entry->lastUploadFrame == profile.frame;
+        profile.costs.reuploads += level == 0 && entry->lastUploadFrame == profile.frame;
         entry->lastUploadFrame = profile.frame;
     }
     g_R.textureCursor = uploadOffset + uploadBytes;
@@ -3839,7 +3882,7 @@ static bool AllocateTextureStorage(RendererTexture& entry, VkFormat format)
         .imageType = entry.volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
         .format = format,
         .extent = { entry.width, entry.height, entry.depth },
-        .mipLevels = 1,
+        .mipLevels = entry.mipLevels,
         .arrayLayers = entry.layers,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -3870,7 +3913,7 @@ static bool AllocateTextureStorage(RendererTexture& entry, VkFormat format)
                                                                             : VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.format = format;
     viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    viewInfo.subresourceRange.levelCount = 1;
+    viewInfo.subresourceRange.levelCount = entry.mipLevels;
     viewInfo.subresourceRange.layerCount = entry.layers;
     VkImageView view{};
     if(vkBindImageMemory(g_R.device, image, memory, 0) != VK_SUCCESS ||
@@ -3904,7 +3947,7 @@ static bool CreateTextureStorage(RendererTexture* entry, unsigned int stage, VkF
 
 static bool EnsureTextureImage(RendererTexture* entry, unsigned int stage, void* key,
                                unsigned int paletteKey, VkExtent2D extent,
-                               unsigned int hostFormat, VkFormat format)
+                               unsigned int hostFormat, VkFormat format, unsigned levels = 1)
 {
     if(entry->image == VK_NULL_HANDLE)
     {
@@ -3912,6 +3955,7 @@ static bool EnsureTextureImage(RendererTexture* entry, unsigned int stage, void*
         entry->paletteKey = paletteKey;
         entry->width = extent.width;
         entry->height = extent.height;
+        entry->mipLevels = levels;
         entry->hostFormat = hostFormat;
 
         return CreateTextureStorage(entry, stage, format);
@@ -3965,7 +4009,8 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int pitch, unsigned int width,
                         unsigned int height, unsigned int hostFormat,
                         const unsigned long* palette,
-                        const unsigned long* offsets, bool linearLayout, unsigned int paletteKey)
+                        const unsigned long* offsets, bool linearLayout, unsigned int paletteKey,
+                        std::span<const TextureMip> mips)
 {
     RendererLockScope rendererLock;
     ProfileScope timer{ profile.costs.texture };
@@ -4022,7 +4067,57 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     const VkDeviceSize sourceSize = static_cast<VkDeviceSize>(rowBytes) * rows;
     constexpr size_t paletteBytes = 256 * sizeof(*palette);
     const size_t offsetBytes = indexed && offsets ? (width + height) * sizeof(*offsets) : 0;
-    const auto snapshotBytes = sourceSize + (indexed ? paletteBytes + offsetBytes : 0);
+    if(width > 4096 || height > 4096 || mips.size() >= std::bit_width((std::max)(width, height)))
+    {
+        g_R.stageTexture[stage] = nullptr;
+        return false;
+    }
+    const auto levels = 1u + static_cast<unsigned>(mips.size());
+    const auto baseBytes = sourceSize + (indexed ? paletteBytes + offsetBytes : 0);
+    // Compare only the useful bytes in each pitched level. Never include
+    // row padding or guest pointers in a cache snapshot.
+    struct LevelLayout
+    {
+        unsigned width, height, rowBytes, rows;
+        size_t offset;
+    };
+    std::array<LevelLayout, 12> layout;
+    size_t snapshotBytes = static_cast<size_t>(baseBytes);
+    for(unsigned i = 0; i < mips.size(); ++i)
+    {
+        const auto w = (std::max)(1u, width >> (i + 1));
+        const auto h = (std::max)(1u, height >> (i + 1));
+        const auto bytes = compressed ? ((w + 3) / 4) * (hostFormat == 0x31545844 ? 8u : 16u)
+                                      : w * (indexed ? 1u : bytesPerPixel);
+        const auto lines = compressed ? (h + 3) / 4 : h;
+        if(!mips[i].pixels || mips[i].pitch < bytes)
+        {
+            g_R.stageTexture[stage] = nullptr;
+            return false;
+        }
+        layout[i] = { w, h, bytes, lines, snapshotBytes };
+        snapshotBytes += bytes * lines;
+    }
+    const auto visitRows = [&](auto visit)
+    {
+        for(unsigned i = 0; i < mips.size(); ++i)
+        {
+            const auto& l = layout[i];
+            const auto* src = static_cast<const std::uint8_t*>(mips[i].pixels);
+            if(mips[i].pitch == l.rowBytes)
+            {
+                if(!visit(l.offset, src, l.rowBytes * l.rows))
+                    return false;
+                continue;
+            }
+            for(unsigned row = 0; row < l.rows; ++row)
+            {
+                if(!visit(l.offset + row * l.rowBytes, src + row * mips[i].pitch, l.rowBytes))
+                    return false;
+            }
+        }
+        return true;
+    };
     // Dino Crisis 3 rebinds a 4096x1024 DXT1 atlas for each sprite. Keep
     // its compressed bytes to avoid repeatedly decoding the same image.
     const bool cacheable = pitch == rowBytes && sourceSize > 0 &&
@@ -4030,7 +4125,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     const bool comparable = cacheable && entry != nullptr && entry->uploaded &&
                             !entry->cube && !entry->volume && entry->width == width &&
                             entry->height == height && entry->hostFormat == hostFormat &&
-                            entry->source.size() == snapshotBytes;
+                            entry->mipLevels == levels && entry->source.size() == snapshotBytes;
     // The guest layout can change even on a cache hit with identical bytes.
     if(comparable)
     {
@@ -4048,10 +4143,11 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     }
     const bool samePixels = comparable &&
                             TextureBytesEqual(entry->source.data(), pixels, static_cast<size_t>(sourceSize));
-    if(samePixels &&
+    if(samePixels && visitRows([&](size_t offset, const auto* src, unsigned bytes)
+                               { return TextureBytesEqual(entry->source.data() + offset, src, bytes); }) &&
        (!indexed || (TextureBytesEqual(entry->source.data() + sourceSize, palette, paletteBytes) &&
                      (linearIndexed || TextureBytesEqual(entry->source.data() + sourceSize + paletteBytes,
-                                                        offsets, offsetBytes)))))
+                                                         offsets, offsetBytes)))))
     {
         if(profile.enabled)
         {
@@ -4065,7 +4161,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     // A palette switch can temporarily replace a texture and restore its
     // original bytes before any draw. Keep one owned copy of a changed,
     // tightly packed level. Never retain the caller's lock or guest address.
-    if(comparable && !compressed && (linearIndexed ? sourceSize <= kMediumTextureBytes / 4 : !indexed && sourceSize <= kMediumTextureBytes))
+    if(mips.empty() && comparable && !compressed && (linearIndexed ? sourceSize <= kMediumTextureBytes / 4 : !indexed && sourceSize <= kMediumTextureBytes))
     {
         if(!FlushTextureUpdate())
         {
@@ -4204,7 +4300,7 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
 
     if(entry != nullptr &&
        (entry->width != width || entry->height != height ||
-        entry->hostFormat != hostFormat || entry->cube || entry->volume))
+        entry->hostFormat != hostFormat || entry->mipLevels != levels || entry->cube || entry->volume))
     {
         if(!SubmitFrame())
         {
@@ -4223,10 +4319,28 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
             return false;
         }
     }
-    if(!EnsureTextureImage(entry, stage, key, paletteKey, { width, height }, hostFormat, format))
+    if(!EnsureTextureImage(entry, stage, key, paletteKey, { width, height }, hostFormat, format, levels))
         return false;
-    if(!UploadTexture2D(entry, uploadPixels, uploadPitch, bytesPerPixel, linearIndexed ? palette : nullptr))
+    bool uploaded = UploadTexture2D(entry, uploadPixels, uploadPitch, bytesPerPixel, linearIndexed ? palette : nullptr);
+    for(unsigned i = 0; uploaded && i < mips.size(); ++i)
     {
+        const auto& l = layout[i];
+        const auto& mip = mips[i];
+        if(compressed)
+        {
+            ProfileScope decode{ profile.costs.decode };
+            uploaded = DecodeDxtToBgra(hostFormat, mip.pixels, mip.pitch, l.width, l.height, &decodedStorage);
+            if(uploaded)
+                uploaded = UploadTexture2D(entry, decodedStorage.data(), l.width * 4, 4, nullptr, i + 1);
+        }
+        else
+        {
+            uploaded = UploadTexture2D(entry, mip.pixels, mip.pitch, bytesPerPixel, indexed ? palette : nullptr, i + 1);
+        }
+    }
+    if(!uploaded)
+    {
+        entry->source.clear();
         g_R.stageTexture[stage] = nullptr;
         return false;
     }
@@ -4250,7 +4364,11 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     if(cacheable)
     {
         const auto* source = static_cast<const std::uint8_t*>(pixels);
-        entry->source.resize(static_cast<size_t>(snapshotBytes));
+        entry->source.resize(snapshotBytes);
+        visitRows([&](size_t offset, const auto* src, unsigned bytes)
+                  {
+                      memcpy(entry->source.data() + offset, src, bytes);
+                      return true; });
         memcpy(entry->source.data(), source, static_cast<size_t>(sourceSize));
         if(indexed)
         {
@@ -4726,6 +4844,24 @@ static void SetSamplerStateLocked(unsigned int stage, unsigned int type,
         case 4:
             g_R.stageBorderColor[stage] = value;
             break;
+        case 5:
+            g_R.mips[stage].filter = value;
+            break;
+        case 6:
+            g_R.mips[stage].bias = value;
+            break;
+        case 7:
+            g_R.mips[stage].first = value;
+            break;
+        case 8:
+            g_R.mips[stage].anisotropy = value;
+            break;
+        case 9:
+            g_R.mips[stage].minLod = value;
+            break;
+        case 10:
+            g_R.mips[stage].maxLod = value;
+            break;
         default:
             break;
     }
@@ -4989,6 +5125,7 @@ bool RendererStateBlockCapture(unsigned int token)
         snapshot.stageBorderColor[i] = g_R.stageBorderColor[i];
         snapshot.stageMagFilter[i] = g_R.stageMagFilter[i];
         snapshot.stageMinFilter[i] = g_R.stageMinFilter[i];
+        snapshot.mips[i] = g_R.mips[i];
         snapshot.stageTextureKey[i] = g_R.stageTexture[i] != nullptr
                                           ? g_R.stageTexture[i]->key
                                           : nullptr;
@@ -5051,6 +5188,7 @@ bool RendererStateBlockApply(unsigned int token)
         g_R.stageBorderColor[i] = snapshot.stageBorderColor[i];
         g_R.stageMagFilter[i] = snapshot.stageMagFilter[i];
         g_R.stageMinFilter[i] = snapshot.stageMinFilter[i];
+        g_R.mips[i] = snapshot.mips[i];
         // Re-resolve texture bindings by key: the entry the block captured
         // may have been evicted since; binding then falls back to white.
         g_R.stageOverrideView[i] = VK_NULL_HANDLE;

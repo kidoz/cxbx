@@ -142,7 +142,8 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
                         unsigned int height, unsigned int hostFormat,
                         const unsigned long* palette = nullptr,
                         const unsigned long* offsets = nullptr,
-                        bool linearLayout = false, unsigned int paletteKey = 0);
+                        bool linearLayout = false, unsigned int paletteKey = 0,
+                        std::span<const TextureMip> mips = {});
 
 // Binds a cube map on the stage: pixels hold six square faces face-major
 // (face order +X, -X, +Y, -Y, +Z, -Z; each face's rows at the given pitch);
@@ -178,7 +179,9 @@ void RendererSetShadowFunc(unsigned int func);
 // 1 = COLORARG1, 2 = COLORARG2, 3 = ALPHAOP, 4 = ALPHAARG1,
 // 5 = ALPHAARG2, 6 = COLORARG0, 7 = ALPHAARG0 (Xbox D3DTOP/D3DTA values).
 // SamplerState types: 0 = ADDRESSU, 1 = ADDRESSV,
-// 2 = MAGFILTER, 3 = MINFILTER, 4 = BORDERCOLOR (packed ARGB).
+// 2 = MAGFILTER, 3 = MINFILTER, 4 = BORDERCOLOR (packed ARGB),
+// 5 = MIPFILTER, 6 = MIPMAPLODBIAS (float bits), 7 = MAXMIPLEVEL,
+// 8 = MAXANISOTROPY, 9/10 = NV2A min/max LOD clamps (8 fractional bits).
 void RendererApplyTextureStates(std::span<const TextureStageUpdate> updates);
 void RendererSetTextureOp(unsigned int stage, unsigned int type,
                           unsigned int value);

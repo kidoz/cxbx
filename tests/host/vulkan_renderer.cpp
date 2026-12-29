@@ -1100,6 +1100,76 @@ bool Run(const char* scenario, HWND window)
     }
     if(std::strcmp(scenario, "sampling") == 0)
     {
+        // Four texels per pixel. At a boundary the requested linear
+        // minification filter must win over point magnification, even
+        // without any smaller image levels.
+        int mipKey = 0;
+        std::array<unsigned, 64> stripes{};
+        for(unsigned i = 0; i < stripes.size(); ++i)
+            stripes[i] = i % 2 ? 0xFFFFFFFFu : 0xFF000000u;
+        vk::RendererSetSamplerState(0, 2, 1);
+        vk::RendererSetSamplerState(0, 3, 2);
+        if(!vk::RendererSetTexture(0, &mipKey, stripes.data(), 256, 64, 1, 21) ||
+           !Draw(8, 8, 0xFFFFFFFFu) || !Pixel(16, 16, 0x808080, false, 1))
+            return false;
+
+        // A padded 2x2 mip between a red 4x4 base and a blue 1x1 tail.
+        // Adjust bias, edit only the second row, then shorten the chain.
+        std::array<unsigned, 16> base{};
+        base.fill(Red);
+        std::array<unsigned, 6> lower{ Green, Green, 0, Green, Green, 0 };
+        const cxbx::d3d8::TextureMip mips[] = { { lower.data(), 12 }, { &Blue, 4 } };
+        const auto bindMips = [&]()
+        {
+            return vk::RendererSetTexture(0, &mipKey, base.data(), 16, 4, 4, 21, nullptr, nullptr, false, 0, mips);
+        };
+        auto minified = Quad(8, 8, 0xFFFFFFFFu);
+        for(auto& v : minified)
+        {
+            v.u *= 8;
+            v.v = v.v * 8 + 0.25f; // y=16 and y=17 sample the two row centres
+        }
+        const auto drawMips = [&]()
+        {
+            return vk::RendererDrawUP(4, 2, minified.data(), sizeof(Vertex), offsetof(Vertex, color),
+                                      offsetof(Vertex, u), 0, NoAttribute);
+        };
+        vk::RendererSetSamplerState(0, 5, 1);
+        if(!bindMips() || !drawMips() || !Pixel(16, 16, Green))
+            return false;
+        vk::RendererSetSamplerState(0, 5, 2);
+        vk::RendererSetSamplerState(0, 6, 0x3F000000); // +0.5
+        if(!drawMips() || !Pixel(16, 16, 0x008080, false, 2) || !vk::RendererStateBlockCapture(17))
+            return false;
+        vk::RendererSetSamplerState(0, 6, 0x3F800000); // +1
+        if(!drawMips() || !Pixel(16, 16, Blue) || !vk::RendererStateBlockApply(17) ||
+           !drawMips() || !Pixel(16, 16, 0x008080, false, 2))
+            return false;
+        vk::RendererStateBlockDelete(17);
+        vk::RendererSetSamplerState(0, 6, 0);
+        vk::RendererSetSamplerState(0, 7, 2);
+        if(!Draw(8, 8, 0xFFFFFFFFu) || !Pixel(16, 16, Blue))
+            return false;
+        vk::RendererSetSamplerState(0, 7, 0);
+        // A hardware LOD clamp can land between two guest levels.
+        vk::RendererSetSamplerState(0, 9, 384);
+        if(!drawMips() || !Pixel(16, 16, 0x008080, false, 2))
+            return false;
+        vk::RendererSetSamplerState(0, 9, 0);
+        vk::RendererSetSamplerState(0, 10, 128);
+        if(!drawMips() || !Pixel(16, 16, 0x808000, false, 2))
+            return false;
+        vk::RendererSetSamplerState(0, 10, 0xFFF);
+        lower[3] = lower[4] = Red;
+        if(!bindMips() || !drawMips() || !Pixel(16, 16, Green) || !Pixel(16, 17, Red))
+            return false;
+        if(!vk::RendererSetTexture(0, &mipKey, base.data(), 16, 4, 4, 21) ||
+           !drawMips() || !Pixel(16, 16, Red))
+            return false;
+        vk::RendererSetSamplerState(0, 5, 0);
+        vk::RendererSetSamplerState(0, 3, 1);
+        vk::RendererReleaseTexture(&mipKey);
+
         int opaqueKey = 0;
         const std::uint16_t red = 0x7C00;
         if(!vk::RendererSetTexture(0, &opaqueKey, &red, 2, 1, 1, 24) ||
