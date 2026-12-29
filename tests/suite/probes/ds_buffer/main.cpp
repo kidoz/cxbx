@@ -95,6 +95,50 @@ void __cdecl main()
 
     xt_chk("ds.stop_hr", 1, SUCCEEDED(IDirectSoundBuffer_Stop(pBuf)));
 
+    if(!xt_is_hle_patched((const void*)IDirectSoundBuffer_SetLoopRegion) ||
+       !xt_is_hle_patched((const void*)IDirectSoundBuffer_SetCurrentPosition) ||
+       !xt_is_hle_patched((const void*)IDirectSoundBuffer_GetVoiceProperties) || !spatialHooks)
+    {
+        xt_chk("ds.loop_and_3d_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    xt_chk("ds.loop", DS_OK, IDirectSoundBuffer_SetLoopRegion(pBuf, 6, 1024));
+    xt_chk("ds.loop_overrun", 1, FAILED(IDirectSoundBuffer_SetLoopRegion(pBuf, 6, BUF_BYTES)));
+    xt_chk("ds.loop_seek", DS_OK, IDirectSoundBuffer_SetCurrentPosition(pBuf, 0));
+    xt_chk("ds.loop_play", DS_OK, IDirectSoundBuffer_Play(pBuf, 0, 0, DSBPLAY_LOOPING));
+    Sleep(200);
+    hr = IDirectSoundBuffer_GetCurrentPosition(pBuf, &play1, &write1);
+    xt_chk("ds.loop_cursors", 1, SUCCEEDED(hr) && play1 >= 6 && play1 < 1030 && write1 >= 6 && write1 < 1030);
+    IDirectSoundBuffer_Stop(pBuf);
+
+    // At ten times minimum distance, the default rolloff costs 20 dB.
+    // Moving the listener to the source removes that attenuation.
+    DSBUFFERDESC spatial = dsbd;
+    spatial.dwFlags = DSBCAPS_CTRL3D;
+    LPDIRECTSOUNDBUFFER voice = NULL;
+    hr = IDirectSound_CreateSoundBuffer(pDS, &spatial, &voice, NULL);
+    xt_chk("ds.spatial_voice", 1, SUCCEEDED(hr) && voice && listenerHook);
+    if(FAILED(hr) || !voice || !listenerHook)
+    {
+        xt_end_and_exit();
+    }
+    xt_chk("ds.spatial_min", DS_OK, IDirectSoundBuffer_SetMinDistance(voice, 2, DS3D_DEFERRED));
+    xt_chk("ds.spatial_max", DS_OK, IDirectSoundBuffer_SetMaxDistance(voice, 20, DS3D_DEFERRED));
+    xt_chk("ds.spatial_position", DS_OK, IDirectSoundBuffer_SetPosition(voice, 40, 0, 0, DS3D_IMMEDIATE));
+    DSVOICEPROPS props = { 0 };
+    xt_chk("ds.spatial_far_read", DS_OK, IDirectSoundBuffer_GetVoiceProperties(voice, &props));
+    xt_chk("ds.spatial_far", -2000, props.l3DDistanceVolume);
+    DS3DLISTENER listener = DirectSoundDefault3DListener;
+    listener.vPosition.x = 40;
+    xt_chk("ds.listener_pending", DS_OK, IDirectSound_SetAllParameters(pDS, &listener, DS3D_DEFERRED));
+    xt_chk("ds.spatial_pending_read", DS_OK, IDirectSoundBuffer_GetVoiceProperties(voice, &props));
+    xt_chk("ds.spatial_pending", -2000, props.l3DDistanceVolume);
+    xt_chk("ds.listener_move", DS_OK, IDirectSound_SetAllParameters(pDS, &listener, DS3D_IMMEDIATE));
+    xt_chk("ds.spatial_near_read", DS_OK, IDirectSoundBuffer_GetVoiceProperties(voice, &props));
+    xt_chk("ds.spatial_near", 0, props.l3DDistanceVolume);
+    listener.dwSize = 0;
+    xt_chk("ds.listener_size", 1, FAILED(IDirectSound_SetAllParameters(pDS, &listener, DS3D_IMMEDIATE)));
+
     // A PCM bank can be bound before the title selects the voice format.
     // Seek and playback positions are relative to the selected region.
     if(!xt_is_hle_patched((const void*)IDirectSoundBuffer_SetFormat) ||

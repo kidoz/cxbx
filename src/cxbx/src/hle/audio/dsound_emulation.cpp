@@ -306,9 +306,12 @@ std::mutex g_DSoundVoiceRoutingLock;
 struct ListenerSettings
 {
     cxbx::audio::Vector3 position{};
+    cxbx::audio::Vector3 velocity{};
     cxbx::audio::Vector3 front{ 0, 0, 1 };
     cxbx::audio::Vector3 up{ 0, 1, 0 };
+    float distanceFactor = 1.0f;
     float rolloff = 1.0f;
+    float dopplerFactor = 1.0f;
 
     bool operator==(const ListenerSettings&) const = default;
 };
@@ -2054,15 +2057,20 @@ void RefreshSourceLocked(XTL::X_CDirectSoundBuffer& buffer)
 
     cxbx::audio::Listener3D listener{};
     listener.position = g_Listener.position;
+    listener.velocity = g_Listener.velocity;
     listener.front = g_Listener.front;
     listener.up = g_Listener.up;
     listener.rolloffFactor = g_Listener.rolloff;
+    listener.distanceFactor = g_Listener.distanceFactor;
+    listener.dopplerFactor = g_Listener.dopplerFactor;
 
     cxbx::audio::Source3D source{};
     source.position = buffer.EmuSource.position;
     source.minimum = buffer.EmuSource.minimum;
     source.maximum = buffer.EmuSource.maximum;
     source.rolloffFactor = buffer.EmuSource.rolloff;
+    source.distanceFactor = 1.0f;
+    source.dopplerFactor = 1.0f;
     source.flags = (voice.flags & kXboxMuteAtMaxDistance) != 0 ? 4u : 0u;
     cxbx::audio::Calculate3D(listener, &source);
     voice.spatial.changes = 0;
@@ -2196,7 +2204,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDistanceFactor(
     FLOAT fDistanceFactor,
     DWORD dwApply)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    const HostAudioScope hostScope;
 
 // ******************************************************************
 // * debug trace
@@ -2213,11 +2221,13 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDistanceFactor(
     }
 #endif
 
-    // TODO: Actually implement this
-
-    EmuSwapFS(); // XBox FS
-
-    return S_OK;
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
+    g_PendingListener.distanceFactor = fDistanceFactor;
+    if(dwApply == DS3D_IMMEDIATE)
+    {
+        CommitListenerLocked(false);
+    }
+    return DS_OK;
 }
 
 // ******************************************************************
@@ -2262,7 +2272,7 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDopplerFactor(
     FLOAT fDopplerFactor,
     DWORD dwApply)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    const HostAudioScope hostScope;
 
 // ******************************************************************
 // * debug trace
@@ -2279,11 +2289,13 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetDopplerFactor(
     }
 #endif
 
-    // TODO: Actually implement this
-
-    EmuSwapFS(); // XBox FS
-
-    return S_OK;
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
+    g_PendingListener.dopplerFactor = fDopplerFactor;
+    if(dwApply == DS3D_IMMEDIATE)
+    {
+        CommitListenerLocked(false);
+    }
+    return DS_OK;
 }
 
 // ******************************************************************
@@ -2452,12 +2464,12 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetVelocity(
     FLOAT z,
     DWORD dwApply)
 {
+    const HostAudioScope hostScope;
 // ******************************************************************
 // * debug trace
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetVelocity\n"
                "(\n"
                "   pThis                     : 0x%p\n"
@@ -2467,12 +2479,15 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetVelocity(
                "   dwApply                   : 0x%.8lX\n"
                ");\n",
                cxbx::trace::HostThreadId(), pThis, x, y, z, dwApply);
-        EmuSwapFS(); // XBox FS
     }
 #endif
 
-    // TODO: Actually do something
-
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
+    g_PendingListener.velocity = { x, y, z };
+    if(dwApply == DS3D_IMMEDIATE)
+    {
+        CommitListenerLocked(false);
+    }
     return DS_OK;
 }
 
@@ -2481,28 +2496,46 @@ HRESULT WINAPI XTL::EmuIDirectSound8_SetVelocity(
 // ******************************************************************
 HRESULT WINAPI XTL::EmuIDirectSound8_SetAllParameters(
     LPDIRECTSOUND8 pThis,
-    LPVOID pTodo, // TODO: LPCDS3DLISTENER
+    LPCDS3DLISTENER parameters,
     DWORD dwApply)
 {
+    const HostAudioScope hostScope;
 // ******************************************************************
 // * debug trace
 // ******************************************************************
 #ifdef _DEBUG_TRACE
     {
-        EmuSwapFS(); // Win2k/XP FS
         printf("EmuDSound (0x%X): EmuIDirectSound8_SetAllParameters\n"
                "(\n"
                "   pThis                     : 0x%p\n"
-               "   pTodo                     : 0x%p\n"
+               "   parameters                : 0x%p\n"
                "   dwApply                   : 0x%.8lX\n"
                ");\n",
-               cxbx::trace::HostThreadId(), pThis, pTodo, dwApply);
-        EmuSwapFS(); // XBox FS
+               cxbx::trace::HostThreadId(), pThis, parameters, dwApply);
     }
 #endif
 
-    // TODO: Actually do something
-
+    // The guest listener has four float3 vectors followed by three factors.
+    DS3DLISTENER data{};
+    static_assert(sizeof(data) == 64 && offsetof(DS3DLISTENER, flDistanceFactor) == 52);
+    if(!parameters || !EmuReadMemory(parameters, &data, sizeof(data)) || data.dwSize != sizeof(data))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const std::lock_guard lock(g_DSoundVoiceRoutingLock);
+    g_PendingListener = {
+        { data.vPosition.x, data.vPosition.y, data.vPosition.z },
+        { data.vVelocity.x, data.vVelocity.y, data.vVelocity.z },
+        { data.vOrientFront.x, data.vOrientFront.y, data.vOrientFront.z },
+        { data.vOrientTop.x, data.vOrientTop.y, data.vOrientTop.z },
+        data.flDistanceFactor,
+        data.flRolloffFactor,
+        data.flDopplerFactor
+    };
+    if(dwApply == DS3D_IMMEDIATE)
+    {
+        CommitListenerLocked(false);
+    }
     return DS_OK;
 }
 

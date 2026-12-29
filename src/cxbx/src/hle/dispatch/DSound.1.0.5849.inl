@@ -2241,6 +2241,41 @@ SOOVPA<12> IDirectSoundBuffer_Deferred3dVector_1_0_5849 =
     }
 };
 
+// The 5849 voice settings moved the position and distance fields and
+// changed the dirty bits. The two outer calls still match the 5233 chain.
+SOOVPA<14> CDirectSoundVoice_SetPosition_1_0_5849 =
+{
+    0, 14, XREF_DS5233_VOICE_SETPOSITION, 0,
+    {
+        { 0x00, 0x55 }, { 0x08, 0x10 }, { 0x0B, 0xB4 }, { 0x12, 0x89 },
+        { 0x14, 0x08 }, { 0x23, 0x0C }, { 0x32, 0x10 }, { 0x3C, 0x80 },
+        { 0x3E, 0x02 }, { 0x3F, 0x01 }, { 0x40, 0xF6 }, { 0x47, 0xE8 },
+        { 0x4F, 0xC2 }, { 0x50, 0x14 }
+    }
+};
+
+SOOVPA<14> CDirectSoundVoice_SetMinDistance_1_0_5849 =
+{
+    0, 14, XREF_DS5233_VOICE_SETMINDISTANCE, 0,
+    {
+        { 0x00, 0x8B }, { 0x06, 0x10 }, { 0x09, 0xB4 }, { 0x0D, 0x8B },
+        { 0x11, 0x89 }, { 0x12, 0x50 }, { 0x13, 0x38 }, { 0x1D, 0x80 },
+        { 0x1F, 0x02 }, { 0x20, 0x20 }, { 0x24, 0x0C }, { 0x29, 0xE8 },
+        { 0x30, 0xC2 }, { 0x31, 0x0C }
+    }
+};
+
+SOOVPA<14> CDirectSoundVoice_SetMaxDistance_1_0_5849 =
+{
+    0, 14, XREF_DS5233_VOICE_SETMAXDISTANCE, 0,
+    {
+        { 0x00, 0x8B }, { 0x06, 0x10 }, { 0x09, 0xB4 }, { 0x0D, 0x8B },
+        { 0x11, 0x89 }, { 0x12, 0x50 }, { 0x13, 0x3C }, { 0x1D, 0x80 },
+        { 0x1F, 0x02 }, { 0x20, 0x20 }, { 0x24, 0x0C }, { 0x29, 0xE8 },
+        { 0x30, 0xC2 }, { 0x31, 0x0C }
+    }
+};
+
 // The buffer Pause chain is shared with 5558, included later in the database.
 extern SOOVPA<12> CMcpxBuffer_Pause_1_0_5558;
 extern SOOVPA<13> CDirectSoundBuffer_Pause_1_0_5558;
@@ -3133,6 +3168,60 @@ OOVPATable DSound_1_0_5849[] =
         XTL::EmuIDirectSoundBuffer8_SetConeAngles,
         #ifdef _DEBUG_TRACE
         "EmuIDirectSoundBuffer8_SetConeAngles"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetPosition_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetPosition_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetPosition_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPosition"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMinDistance_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMinDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMinDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMinDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMinDistance"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMaxDistance_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMaxDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMaxDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMaxDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMaxDistance"
         #endif
     },
     {

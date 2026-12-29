@@ -621,7 +621,7 @@ HRESULT WINAPI EmuIDirectSound8_SetVelocity(
 // ******************************************************************
 HRESULT WINAPI EmuIDirectSound8_SetAllParameters(
     LPDIRECTSOUND8 pThis,
-    LPVOID pTodo, // TODO: LPCDS3DLISTENER
+    LPCDS3DLISTENER parameters,
     DWORD dwApply);
 
 // ******************************************************************
