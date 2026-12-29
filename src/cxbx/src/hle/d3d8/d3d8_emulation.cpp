@@ -1367,6 +1367,8 @@ static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
 static constexpr DWORD EmuXboxTextureStageCount = 4;
 static std::array<cxbx::d3d::TexturePalette, EmuXboxTextureStageCount> g_EmuPalettes{};
+static std::array<bool, EmuXboxTextureStageCount> g_EmuPaletteDirty{};
+static void EmuFlushPaletteChanges();
 // Host state blocks retain COM objects, but Xbox push buffers retain guest
 // resource identities whose host backing can change before replay.
 static std::array<XTL::X_D3DResource*, EmuXboxTextureStageCount>
@@ -1411,6 +1413,7 @@ constexpr std::size_t EMU_RECORDED_BYTE_LIMIT = 16 * 1024 * 1024;
 
 static DWORD EmuCaptureD3DStateBlock()
 {
+    EmuFlushPaletteChanges();
     DWORD stateBlock = 0;
     if(!cxbx::platform::TryNativeCall([&]
                                       { g_pD3DDevice8->CreateStateBlock(XTL::D3DSBT_ALL, &stateBlock); }))
@@ -3233,6 +3236,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BeginStateBlock()
     }
 #endif
 
+    EmuFlushPaletteChanges();
     ULONG ret = g_pD3DDevice8->BeginStateBlock();
 
     if(SUCCEEDED(static_cast<HRESULT>(ret)))
@@ -3266,6 +3270,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_CaptureStateBlock(DWORD Token)
     }
 #endif
 
+    EmuFlushPaletteChanges();
     ULONG ret = g_pD3DDevice8->CaptureStateBlock(Token);
 
     if(SUCCEEDED(static_cast<HRESULT>(ret)))
@@ -3299,6 +3304,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_ApplyStateBlock(DWORD Token)
     }
 #endif
 
+    EmuFlushPaletteChanges();
     ULONG ret = g_pD3DDevice8->ApplyStateBlock(Token);
 
     if(SUCCEEDED(static_cast<HRESULT>(ret)))
@@ -3332,6 +3338,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_EndStateBlock(DWORD* pToken)
     }
 #endif
 
+    EmuFlushPaletteChanges();
     ULONG ret = g_pD3DDevice8->EndStateBlock(pToken);
 
     if(SUCCEEDED(static_cast<HRESULT>(ret)) && pToken != NULL)
@@ -8152,6 +8159,17 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                         XTL::IDirect3DBaseTexture8* pBaseTexture8,
                                         void* pGuestKey);
 
+static void EmuFlushPaletteChanges()
+{
+    for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+    {
+        if(g_EmuPaletteDirty[stage])
+        {
+            EmuVulkanStageTextureUpload(stage, g_EmuBoundHostTextures[stage], g_EmuBoundGuestTextures[stage]);
+        }
+    }
+}
+
 static void EmuFlushBoundHostTextureLocks()
 {
     for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
@@ -8167,7 +8185,7 @@ static void EmuFlushBoundHostTextureLocks()
         // mapping across draws. Let the backend compare the live pixels
         // with its snapshot before sampling the device-created texture.
         const auto* linear = linearTextures.Find(texture);
-        if(linear && !linear->pGuestData && linear->writableMapping)
+        if(g_EmuPaletteDirty[stage] || (linear && !linear->pGuestData && linear->writableMapping))
         {
             EmuVulkanStageTextureUpload(stage, texture, g_EmuBoundGuestTextures[stage]);
         }
@@ -8641,6 +8659,10 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                                         void* pGuestKey)
 {
     EmuDrawTimer timer(g_FrameProfile.costs.stage);
+    if(Stage < EmuXboxTextureStageCount)
+    {
+        g_EmuPaletteDirty[Stage] = false;
+    }
     if(Stage < EmuXboxTextureStageCount && pGuestKey &&
        pGuestKey == g_EmuBoundGuestTextures[Stage] &&
        EmuIsBackbufferTexture(g_EmuBoundGuestTextureDescriptors[Stage]))
@@ -8978,7 +9000,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
                 std::array<unsigned long, 256> colors{};
                 std::copy_n(g_EmuPalettes[Stage].begin(), colors.size(), colors.begin());
                 cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
-                                                  format, colors.data(), nullptr, linear != nullptr);
+                                                  format, colors.data(), nullptr, linear != nullptr, Stage);
                 return;
             }
             std::vector<DWORD> expanded;
@@ -8998,7 +9020,7 @@ static void EmuVulkanStageTextureUpload(DWORD Stage,
             }
             cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, expanded.data(),
                                               width * sizeof(DWORD), width, height, XTL::D3DFMT_A8R8G8B8,
-                                              nullptr, nullptr, linear != nullptr);
+                                              nullptr, nullptr, linear != nullptr, indexed ? Stage : 0);
             return;
         }
         cxbx::d3d8::HostBackendSetTexture(Stage, pGuestKey, pixels, pitch, width, height,
@@ -11777,6 +11799,16 @@ static ULONG EmuReleaseHostBackedResource(XTL::X_D3DResource* pThis)
             // host pointer is NOT used -- it can already have been recycled.
             if((pThis->Common & X_D3DCOMMON_TYPE_MASK) == X_D3DCOMMON_TYPE_TEXTURE)
             {
+                for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+                {
+                    if(g_EmuBoundGuestTextures[stage] == pThis)
+                    {
+                        g_EmuPaletteDirty[stage] = false;
+                        g_EmuBoundHostTextures[stage] = nullptr;
+                        g_EmuBoundGuestTextures[stage] = nullptr;
+                        g_EmuBoundGuestTextureDescriptors[stage] = {};
+                    }
+                }
                 cxbx::d3d8::HostBackendReleaseTexture(pThis);
                 // The host texture pointer dies here; drop its native
                 // container and any outstanding served lock with it.
@@ -18676,10 +18708,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetPalette(
             indexed = entry != nullptr &&
                       (entry->HostFormat == D3DFMT_P8 || !entry->PaletteIndices.empty());
         }
-        if(indexed)
-        {
-            EmuVulkanStageTextureUpload(Stage, texture, g_EmuBoundGuestTextures[Stage]);
-        }
+        // A SetTexture before the next draw consumes the new palette itself.
+        // Avoid recoloring the outgoing texture with the incoming palette.
+        g_EmuPaletteDirty[Stage] = indexed;
     }
 
     EmuSwapFS(); // XBox FS

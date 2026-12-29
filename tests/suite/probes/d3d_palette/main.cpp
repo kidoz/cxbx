@@ -142,6 +142,22 @@ void __cdecl main()
     D3DDevice_SetPalette(0, palette);
     draw(128);
 
+    // Both stages read the same indices. Only stage 1 should see blue.
+    D3DPalette* second = D3DDevice_CreatePalette2(D3DPALETTE_256);
+    D3DCOLOR* blue = second ? D3DPalette_Lock2(second, 0) : NULL;
+    xt_chk("p8.second_palette", 1, blue != NULL);
+    if(!blue)
+    {
+        xt_end_and_exit();
+    }
+    blue[0] = blue[201] = 0xFF0000FF;
+    D3DDevice_SetPalette(1, second);
+    D3DDevice_SetTexture(1, texture);
+    D3DDevice_SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    D3DDevice_SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_CURRENT);
+    D3DDevice_SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
+    draw(224);
+
     D3DSurface* back = D3DDevice_GetBackBuffer2(0);
     D3DLOCKED_RECT read = { 0 };
     if(back)
@@ -155,6 +171,8 @@ void __cdecl main()
         xt_chk_u32("p8.red", 0xFF0000, row[52] & 0xFFFFFF);
         xt_chk_u32("p8.green", 0x00FF00, row[148] & 0xFFFFFF);
         xt_chk_u32("p8.neighbor", 0, row[156] & 0xFFFFFF);
+        xt_chk_u32("p8.independent_stages", 0x00FFFF, row[244] & 0xFFFFFF);
+        xt_chk_u32("p8.second_only", 0x0000FF, row[252] & 0xFFFFFF);
     }
     xt_end_and_exit();
 }

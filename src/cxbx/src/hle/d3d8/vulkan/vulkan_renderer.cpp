@@ -3996,11 +3996,9 @@ bool RendererSetTexture(unsigned int stage, void* key, const void* pixels,
     VkFormat format = VK_FORMAT_UNDEFINED;
     unsigned int bytesPerPixel =
         TextureFormatBytesPerPixel(hostFormat, &format);
-    // Raw P8 draws can alternate palettes over an unchanged index plane.
-    // Keep distinct images in the existing bounded pool. The guest can
-    // edit either source, so a key match still requires the byte checks.
-    if(hostFormat != 41 || !palette || !offsets)
-        paletteKey = 0;
+    // Raw P8 draws identify the palette by its hardware binding. HLE uses
+    // the stage, including when it has already expanded indices to ARGB.
+    // A shared index plane can therefore sample two palettes in one draw.
     RendererTexture* entry = nullptr;
     for(unsigned int i = 0; i < kMaxTextures; ++i)
     {
@@ -5128,7 +5126,7 @@ void RendererStateBlockDelete(unsigned int token)
     }
 }
 
-bool RendererRebindStageTexture(unsigned int stage, void* key)
+bool RendererRebindStageTexture(unsigned int stage, void* key, unsigned int paletteKey)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid || stage >= 4)
@@ -5145,7 +5143,7 @@ bool RendererRebindStageTexture(unsigned int stage, void* key)
     }
     for(auto& entry : g_R.textures)
     {
-        if(entry.key == key && !entry.paletteKey)
+        if(entry.key == key && entry.paletteKey == paletteKey)
         {
             entry.lastUse = ++g_R.textureUseCounter;
             g_R.stageTexture[stage] = &entry;

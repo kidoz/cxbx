@@ -155,7 +155,7 @@ void ReplayRecordedOps(const std::vector<RecordedStateOp>& ops)
             case RecordedStateOp::Kind::Texture:
                 if(op.key != nullptr)
                 {
-                    vulkan::RendererRebindStageTexture(op.a, op.key);
+                    vulkan::RendererRebindStageTexture(op.a, op.key, op.b);
                 }
                 else
                 {
@@ -502,7 +502,7 @@ void HostBackendSetTexture(unsigned int stage, void* hostTexture,
 {
     if(HostBackendRenders())
     {
-        RecordStateOp(RecordedStateOp::Kind::Texture, stage, 0, 0, hostTexture);
+        RecordStateOp(RecordedStateOp::Kind::Texture, stage, paletteKey, 0, hostTexture);
         vulkan::RendererSetTexture(stage, hostTexture, pixels, pitch, width,
                                    height, hostFormat, palette, offsets, linearLayout, paletteKey);
     }

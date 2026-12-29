@@ -297,7 +297,7 @@ void RendererStateBlockDelete(unsigned int token);
 // block replay; the cache holds the content the block captured). Unbinds
 // the stage for a null key. Returns false when the key is not in the cache;
 // the stage then binds white.
-bool RendererRebindStageTexture(unsigned int stage, void* key);
+bool RendererRebindStageTexture(unsigned int stage, void* key, unsigned int paletteKey = 0);
 
 // P6 resource lifetime: drops backend state for a released host resource.
 // The host object is gone, so its pointer can be recycled by a new
