@@ -286,7 +286,13 @@ void Update(T& field, T value, std::uint32_t& changes, std::uint32_t mask) noexc
 void Calculate3D(Listener3D& listener, Source3D* source) noexcept
 {
     const Vector3 forward = Unit(listener.front, { 0, 0, 1 });
-    const Vector3 right = Unit(Cross(listener.up, forward), { 1, 0, 0 });
+    auto right = Unit(Cross(listener.up, forward));
+    if(right == Vector3{})
+    {
+        // A missing or parallel up vector must not turn forward into right.
+        const Vector3 up = std::abs(forward.y) < 0.99f ? Vector3{ 0, 1, 0 } : Vector3{ 0, 0, 1 };
+        right = Unit(Cross(up, forward));
+    }
     Update(listener.right, right, listener.changes, 0x40);
     listener.valid |= 0x40u;
     if(source == nullptr || source->mode == 2)
@@ -513,7 +519,7 @@ static std::int32_t SpatialBalance(float lateral) noexcept
 }
 
 void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
-                     std::int32_t& volume, std::int32_t& pan) noexcept
+                     std::int32_t& volume, std::int32_t& pan, StereoLevels* levels) noexcept
 {
     const std::uint32_t mixBinCount =
         voice.mixBinCount < kVoiceMixBinCapacity ? voice.mixBinCount
@@ -543,7 +549,16 @@ void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
 
     std::int32_t left = kVolumeMin;
     std::int32_t right = kVolumeMin;
-    if(pairsPerChannel != 0)
+    StereoLevels sends{};
+    const bool stereo = levels && voice.channels == 2 && hostChannels == 2;
+    if(stereo)
+    {
+        sends = { attenuation(0, MixBinSide::Left), attenuation(1, MixBinSide::Right),
+                  attenuation(0, MixBinSide::Right), attenuation(1, MixBinSide::Left) };
+        left = std::max(sends.left, sends.rightToLeft);
+        right = std::max(sends.right, sends.leftToRight);
+    }
+    else if(pairsPerChannel != 0)
     {
         for(std::uint32_t channel = 0; channel < voice.channels; ++channel)
         {
@@ -552,22 +567,36 @@ void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
         }
     }
 
+    const auto common = static_cast<std::int64_t>(voice.volume) - voice.headroom + SpatialAttenuation(voice);
     if(hostChannels <= 2)
     {
         const auto balance = SpatialBalance(HostVoiceDirection(voice, 0).x);
         left = ClampVolume(left - std::max(balance, 0));
         right = ClampVolume(right + std::min(balance, 0));
+        if(stereo)
+        {
+            const auto send = [common](int level, int offset)
+            {
+                return level == kVolumeMin ? kVolumeMin : ClampVolume(common + level + offset);
+            };
+            const auto toLeft = -std::max(balance, 0);
+            const auto toRight = std::min(balance, 0);
+            *levels = { send(sends.left, toLeft), send(sends.right, toRight),
+                        send(sends.leftToRight, toRight), send(sends.rightToLeft, toLeft) };
+        }
     }
     else
     {
         left = right = std::max(left, right);
     }
 
-    const std::int64_t total = static_cast<std::int64_t>(voice.volume) -
-                               voice.headroom + std::max(left, right) + SpatialAttenuation(voice);
-    volume = ClampVolume(total);
+    volume = ClampVolume(common + std::max(left, right));
     const std::int64_t balance = static_cast<std::int64_t>(right) - left;
     pan = balance < -10000 ? -10000
                            : (balance > 10000 ? 10000 : static_cast<std::int32_t>(balance));
+    if(levels && !stereo)
+    {
+        *levels = { volume - std::max(pan, 0), volume + std::min(pan, 0) };
+    }
 }
 } // namespace cxbx::audio

@@ -21,6 +21,8 @@ struct SoftwareAudioState
 
     std::unique_ptr<std::uint8_t[]> Committed;
     PcmVoice Voice{};
+    StereoLevels Levels{};
+    bool HasLevels = false;
     AudioClock PlaybackClock = nullptr;
     SoftwareAudioState* NextMixed = nullptr;
     std::uint64_t MixedUntil = 0;
@@ -320,6 +322,7 @@ void SoftwareAudioBuffer::SetGain(int volume, int pan) noexcept
 {
     const std::lock_guard lock(state_->Lock);
     state_->Voice.SetGain(volume, pan);
+    state_->HasLevels = false;
 }
 
 void SoftwareAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
@@ -491,12 +494,8 @@ bool SoftwareAudioBuffer::IsPlaying() const noexcept
     return playing;
 }
 
-void SoftwareAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept
+static void UpdateFrequency(SoftwareAudioState& state, std::uint32_t frequency, std::uint32_t formatRate) noexcept
 {
-    SoftwareAudioState& state = *state_;
-    const std::lock_guard lock(state.Lock);
-    const std::uint64_t now = Now(state);
-
     // Reapplying pan or volume also sends the current rate. Do not lose
     // a fractional frame by settling the cursor at every such update.
     if(state.Frequency == frequency && state.FormatRate == formatRate)
@@ -504,6 +503,7 @@ void SoftwareAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t fo
         return;
     }
     // The new rate applies from here.
+    const std::uint64_t now = Now(state);
     Pass(state, now, state.WasPlaying);
     Settle(state, now);
     state.LastPolled = state.Position;
@@ -511,6 +511,24 @@ void SoftwareAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t fo
     state.Voice.frequency = frequency;
     state.Frequency = frequency;
     state.FormatRate = formatRate;
+}
+
+void SoftwareAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept
+{
+    const std::lock_guard lock(state_->Lock);
+    UpdateFrequency(*state_, frequency, formatRate);
+}
+
+void SoftwareAudioBuffer::SetVoice(StereoLevels levels, std::uint32_t frequency, std::uint32_t formatRate) noexcept
+{
+    const std::lock_guard lock(state_->Lock);
+    if(!state_->HasLevels || state_->Levels != levels)
+    {
+        state_->Voice.SetLevels(levels);
+        state_->Levels = levels;
+        state_->HasLevels = true;
+    }
+    UpdateFrequency(*state_, frequency, formatRate);
 }
 
 bool SoftwareAudioBuffer::SetNotifications(const AudioNotification* notifications,

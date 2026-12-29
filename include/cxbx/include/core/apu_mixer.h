@@ -67,8 +67,13 @@ std::size_t MixVoiceFrames(const VoiceBuffer& voice, double& cursor, std::span<S
     const double step = std::exp2(voice.pitch / 4096.0);
     float left = VoiceGain((voice.volume >> 4) & 4095);
     float right = VoiceGain(voice.volume >> 20);
+    // CFG_VBIN packs V0BIN and V1BIN in the low two five-bit fields.
+    // Keep each send's attenuation with its source when FL/FR are reversed.
+    const bool swapped = (voice.bins & 0x3ffu) == 1;
     if(channels == 1 && (voice.bins & 31) == 2)
+    {
         left = right = left * 0.70710678f; // Center send.
+    }
     std::array<std::int16_t, 128> samples{};
     unsigned cached = ~0u;
     const auto sample = [&](unsigned frame, StereoSample& value)
@@ -121,8 +126,10 @@ std::size_t MixVoiceFrames(const VoiceBuffer& voice, double& cursor, std::span<S
             current.left += fraction * (next.left - current.left);
             current.right += fraction * (next.right - current.right);
         }
-        out.left += current.left * left;
-        out.right += current.right * right;
+        const auto first = current.left * left;
+        const auto second = current.right * right;
+        out.left += swapped ? second : first;
+        out.right += swapped ? first : second;
         cursor += step;
         ++produced;
     }

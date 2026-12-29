@@ -66,6 +66,7 @@ class SoftwareAudioBuffer final
     bool Commit(const void* first, std::uint32_t firstBytes, const void* second,
                 std::uint32_t secondBytes) noexcept;
     void SetGain(int volume, int pan) noexcept;
+    void SetVoice(StereoLevels levels, std::uint32_t frequency, std::uint32_t formatRate) noexcept;
     static void MixAll(MixBlock& output, std::uint64_t endTicks) noexcept;
 
     // IDirectSoundBuffer::Lock: the bytes from `offset`, in two parts when

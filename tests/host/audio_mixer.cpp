@@ -15,6 +15,61 @@ void Check(bool ok, const char* message)
     }
 }
 
+void TestResampling()
+{
+    // Compare each frame to an independent scalar interpolation. The span
+    // starts one byte into storage to exercise unaligned signed PCM.
+    constexpr unsigned frames = 19;
+    constexpr unsigned first = 5;
+    constexpr auto length = std::uint64_t{ frames } * OutputRate;
+    constexpr auto start = std::uint64_t{ first } * OutputRate;
+    for(unsigned channels : { 1u, 2u })
+    {
+        for(unsigned bits : { 8u, 16u, 24u, 32u })
+        {
+            std::array<std::uint8_t, 1 + frames * 2 * 4> storage{};
+            auto pcm = std::span(storage).subspan(1, frames * channels * bits / 8);
+            const auto sample = [channels](unsigned i, unsigned channel)
+            {
+                return static_cast<int>((i * 97 + (channel % channels) * 41) % 256) - 128;
+            };
+            for(unsigned i = 0; i < frames * channels; ++i)
+            {
+                const int value = sample(i / channels, i % channels) + (bits == 8 ? 128 : 0);
+                pcm[(i + 1) * (bits / 8) - 1] = static_cast<std::uint8_t>(value);
+            }
+            for(unsigned rate : { 8000u, 44100u, 48000u, 96001u })
+            {
+                PcmVoice voice{ channels, bits, rate };
+                std::uint64_t phase = 0;
+                for(int pass = 0; pass < 2; ++pass)
+                {
+                    MixBlock block{};
+                    voice.Mix(pcm, true, block, first);
+                    for(unsigned i = 0; i < BlockFrames; ++i)
+                    {
+                        if(phase >= length)
+                        {
+                            phase = start + (phase - length) % (length - start);
+                        }
+                        const auto index = static_cast<unsigned>(phase / OutputRate);
+                        const unsigned next = index + 1 == frames ? first : index + 1;
+                        const float fraction = static_cast<float>(phase % OutputRate) / OutputRate;
+                        for(unsigned ch = 0; ch < 2; ++ch)
+                        {
+                            const float a = static_cast<float>(sample(index, ch)) / 128.f;
+                            const float b = static_cast<float>(sample(next, ch)) / 128.f;
+                            Check(std::abs(block[2 * i + ch] - (a + fraction * (b - a))) < 0.000001f, "resampled PCM");
+                        }
+                        phase += rate;
+                    }
+                    Check(voice.phase == phase, "exact phase after loop seams");
+                }
+            }
+        }
+    }
+}
+
 void TestVoice()
 {
     MixBlock block{};
@@ -32,6 +87,16 @@ void TestVoice()
     block.fill(0);
     voice.Mix(stereo, false, block);
     Check(block[1] == 0, "finished one-shot stays silent");
+    voice.phase = 0;
+    voice.SetLevels({ -10000, -10000, 0, 0 });
+    voice.Mix(stereo, false, block);
+    Check(block[0] == 0.5f && block[1] == -1, "crossed stereo sends");
+    voice.phase = 0;
+    voice.SetLevels({ 0, -10000, -10000, 0 });
+    block.fill(0);
+    voice.Mix(stereo, false, block);
+    Check(block[0] == -0.5f && block[1] == 0, "two channels feeding the same speaker");
+    block.fill(0);
     voice = { 1, 16, 44100 };
     const std::array<std::uint8_t, 2000> samples{};
     voice.Mix(samples, true, block);
@@ -51,6 +116,7 @@ int main()
     try
     {
         TestVoice();
+        TestResampling();
         return 0;
     }
     catch(const std::exception& error)

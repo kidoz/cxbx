@@ -16,12 +16,19 @@ bool PcmVoice::Valid() const noexcept
 
 void PcmVoice::SetGain(int volume, int pan) noexcept
 {
+    SetLevels({ volume - std::max(pan, 0), volume + std::min(pan, 0) });
+}
+
+void PcmVoice::SetLevels(StereoLevels levels) noexcept
+{
     const auto gain = [](int level)
     {
         return level <= -10000 ? 0.0f : std::pow(10.0f, static_cast<float>(level) / 2000.0f);
     };
-    left = gain(volume - std::max(pan, 0));
-    right = gain(volume + std::min(pan, 0));
+    left = gain(levels.left);
+    right = gain(levels.right);
+    leftToRight = gain(levels.leftToRight);
+    rightToLeft = gain(levels.rightToLeft);
 }
 
 namespace
@@ -33,6 +40,12 @@ float Sample(const std::uint8_t* src, unsigned bytes) noexcept
         return (static_cast<float>(*src) - 128.0f) / 128.0f;
     }
     // Little-endian signed PCM, potentially unaligned.
+    if(bytes == 2)
+    {
+        std::int16_t sample;
+        std::memcpy(&sample, src, sizeof(sample));
+        return static_cast<float>(sample) / 32768.0f;
+    }
     std::int32_t value = 0;
     std::memcpy(reinterpret_cast<std::uint8_t*>(&value) + sizeof(value) - bytes, src, bytes);
     return static_cast<float>(value) / 2147483648.0f;
@@ -67,30 +80,51 @@ void PcmVoice::Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& ou
     const unsigned bytes = bits / 8;
     const unsigned stride = channels * bytes;
     const auto frames = pcm.size() / stride;
-    const std::uint64_t length = static_cast<std::uint64_t>(frames) * OutputRate;
-    if(!length || (looping && loopStartFrame >= frames))
+    if(!frames || (looping && loopStartFrame >= frames))
     {
         return;
     }
+    // Divide once per block on i686. Carry the fractional frame separately
+    // and reuse the interpolator's next frame on the following iteration.
+    auto index = phase / OutputRate;
+    auto remainder = static_cast<unsigned>(phase % OutputRate);
+    const auto wholeStep = frequency / OutputRate;
+    const auto fractionStep = frequency % OutputRate;
+    auto cached = static_cast<std::uint64_t>(frames);
+    Frame neighbor{};
     for(unsigned i = 0; i < BlockFrames; ++i)
     {
-        if(phase >= length)
+        if(index >= frames)
         {
             if(!looping)
             {
-                return;
+                break;
             }
-            const auto start = static_cast<std::uint64_t>(loopStartFrame) * OutputRate;
-            phase = start + (phase - length) % (length - start);
+            index = loopStartFrame + (index - frames) % (frames - loopStartFrame);
         }
-        const auto index = static_cast<std::size_t>(phase / OutputRate);
-        const auto next = index + 1 < frames ? index + 1 : (looping ? loopStartFrame : index);
-        const float fraction = static_cast<float>(phase % OutputRate) / OutputRate;
-        const auto a = Decode(pcm.data() + index * stride, channels, bytes);
-        const auto b = Decode(pcm.data() + next * stride, channels, bytes);
-        output[2 * i] += (a.left + fraction * (b.left - a.left)) * left;
-        output[2 * i + 1] += (a.right + fraction * (b.right - a.right)) * right;
-        phase += frequency;
+        auto value = index == cached ? neighbor : Decode(pcm.data() + index * stride, channels, bytes);
+        if(remainder)
+        {
+            const auto next = index + 1 < frames ? index + 1 : (looping ? loopStartFrame : index);
+            if(cached != next)
+            {
+                cached = next;
+                neighbor = Decode(pcm.data() + next * stride, channels, bytes);
+            }
+            const float fraction = static_cast<float>(remainder) / OutputRate;
+            value.left += fraction * (neighbor.left - value.left);
+            value.right += fraction * (neighbor.right - value.right);
+        }
+        output[2 * i] += value.left * left + value.right * rightToLeft;
+        output[2 * i + 1] += value.right * right + value.left * leftToRight;
+        remainder += fractionStep;
+        index += wholeStep;
+        if(remainder >= OutputRate)
+        {
+            ++index;
+            remainder -= OutputRate;
+        }
     }
+    phase = index * OutputRate + remainder;
 }
 } // namespace cxbx::audio

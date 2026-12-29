@@ -5,6 +5,11 @@
 #include <cmath>
 #include <cstring>
 
+namespace XTL
+{
+#include "dsound_null_host.h"
+}
+
 namespace cxbx::dsound
 {
 constexpr WORD kWaveFormatExtensible = 0xFFFE;
@@ -149,7 +154,8 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
 
     std::int32_t lVolume = DSBVOLUME_MAX;
     std::int32_t lPan = 0;
-    cxbx::audio::HostVoiceVolume(state, hostChannels, lVolume, lPan);
+    cxbx::audio::StereoLevels levels;
+    cxbx::audio::HostVoiceVolume(state, hostChannels, lVolume, lPan, &levels);
     if(cxbx::trace::IsEnabled(cxbx::trace::Channel::Audio) &&
        (state.spatial.changes || (state.output && state.output->spatial.changes)))
     {
@@ -157,9 +163,8 @@ void ApplyVoiceState(XTL::IDirectSoundBuffer* pHostBuffer,
                pHostBuffer, lVolume, lPan, cxbx::audio::EffectivePitch(state),
                state.spatial.distance, state.spatial.cone, state.output != nullptr ? 1u : 0u);
     }
-    pHostBuffer->SetVolume(lVolume);
-    pHostBuffer->SetPan(lPan);
-    pHostBuffer->SetFrequency(PitchToFrequency(cxbx::audio::EffectivePitch(state)));
+    XTL::SetSoftwareVoice(pHostBuffer, lVolume, lPan,
+                          PitchToFrequency(cxbx::audio::EffectivePitch(state)), levels);
 }
 
 // IDirectSoundBuffer::GetVoiceProperties and the stream one. The hardware

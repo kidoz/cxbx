@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "core/audio_mixer.h"
 #include <cstdint>
 #include <span>
 
@@ -259,9 +260,8 @@ void SetOutputBuffer(VoiceSettings& voice, const VoiceSettings* output) noexcept
 // attenuation of its pairs toward each side. A voice on no mixbin that
 // reaches a speaker is silent. `hostChannels` is the channel count of the
 // host buffer; above two, one volume cannot place the voice, so both sides
-// get the louder one. A stereo voice routed into a mix-in buffer keeps its
-// own channels: the hardware sums them into the buffer's one input, which a
-// volume and a pan cannot reproduce.
+// get the louder one. The mixer also accepts independent sends for each
+// stereo source channel, including both channels feeding one mix-in.
 void HostVoiceVolume(const VoiceSettings& voice, std::uint32_t hostChannels,
-                     std::int32_t& volume, std::int32_t& pan) noexcept;
+                     std::int32_t& volume, std::int32_t& pan, StereoLevels* levels = nullptr) noexcept;
 } // namespace cxbx::audio

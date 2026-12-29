@@ -114,6 +114,13 @@ void CheckMixedPlayback()
     require(buffer->Unlock(first, head + 1, second, tail) == DSERR_INVALIDPARAM, "invalid unlock");
     require(buffer->Unlock(first, head, second, tail) == DS_OK, "publish wrapping lock");
     require(buffer->SetPan(10000) == DS_OK && buffer->SetFrequency(24000) == DS_OK, "mix controls");
+    XTL::SetSoftwareVoice(buffer, -600, -10000, 48000, { -600, -10000 });
+    LONG pan = 0;
+    DWORD rate = 0;
+    require(buffer->GetPan(&pan) == DS_OK && pan == -10000 &&
+                buffer->GetFrequency(&rate) == DS_OK && rate == 48000,
+            "combined voice controls are visible to the guest");
+    XTL::SetSoftwareVoice(buffer, 0, 10000, 24000, { -10000, 0 });
     require(buffer->SetCurrentPosition(2) == DS_OK, "seek before next block");
     SoftwareAudioBuffer::MixAll(block, 200000);
     require(block[0] == 0 && block[1] == 0.5f && block[9] == -0.5f, "seek and pitch");

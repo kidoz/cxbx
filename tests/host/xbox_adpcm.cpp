@@ -140,6 +140,17 @@ int main()
        output[4].right != 10 || cursor != 0.5)
         return 13;
 
+    voice = { 0x5a01e0e6, 4092, 1, 1, 0x1, 0xfff00000, 0 };
+    ram[0x3ffc] = 1;
+    ram[0x3ffe] = 2;
+    output = {};
+    cursor = 0;
+    if(!MixVoice(voice, cursor, output, read) || output[0].left != 0 ||
+       output[0].right != 1 || output[1].right != 3)
+    {
+        return 15;
+    }
+
     mono[2] = 89;
     if(cxbx::audio::DecodeXboxAdpcm(
            mono.data(), mono.size(), 1,

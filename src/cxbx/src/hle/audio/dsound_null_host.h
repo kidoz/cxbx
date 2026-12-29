@@ -11,3 +11,5 @@ IDirectSound8* CreateNullHostDevice() noexcept;
 
 // Xbox extension for buffers created by the software device, in PCM bytes.
 HRESULT SetSoftwareLoopRegion(IDirectSoundBuffer* buffer, DWORD start, DWORD length) noexcept;
+void SetSoftwareVoice(IDirectSoundBuffer* buffer, LONG volume, LONG pan, DWORD frequency,
+                      cxbx::audio::StereoLevels levels) noexcept;

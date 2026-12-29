@@ -173,6 +173,25 @@ int main()
         return 4;
     }
 
+    {
+        using namespace cxbx::audio;
+        auto routed = stereo;
+        StereoLevels levels;
+        std::int32_t volume, pan;
+        Assign(routed, { { MixBinFrontRight, -200 }, { MixBinFrontLeft, -300 } });
+        HostVoiceVolume(routed, 2, volume, pan, &levels);
+        if(levels != StereoLevels{ kVolumeMin, kVolumeMin, -800, -900 } || volume != -800 || pan != 100)
+        {
+            return 35;
+        }
+        Assign(routed, { { MixBinFrontLeft, -100 }, { MixBinBackLeft, -500 } });
+        HostVoiceVolume(routed, 2, volume, pan, &levels);
+        if(levels != StereoLevels{ -700, kVolumeMin, kVolumeMin, -1100 })
+        {
+            return 36;
+        }
+    }
+
     // A mix-in buffer is no 3D voice: it takes the speakers of its channel
     // count for a null assignment, and no headroom.
     VoiceSettings mixIn = MixInBuffer();
@@ -572,6 +591,14 @@ int main()
         if(!std::isfinite(frame.azimuth) || !std::isfinite(frame.elevation) || frame.doppler != 0)
         {
             return 34;
+        }
+        listener = {};
+        listener.front = listener.up = { 1, 0, 0 };
+        source.position = listener.front;
+        Calculate3D(listener, &source);
+        if(source.azimuth != 0 || source.elevation != 0 || listener.right != Vector3{ 0, 0, -1 })
+        {
+            return 37;
         }
     }
 

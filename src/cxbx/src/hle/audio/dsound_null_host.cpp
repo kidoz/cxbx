@@ -395,6 +395,14 @@ class SoftwareBuffer final : public ReferenceCounted,
         return DSERR_INVALIDCALL;
     }
 
+    void SetVoice(LONG newVolume, LONG newPan, DWORD newFrequency, cxbx::audio::StereoLevels levels) noexcept
+    {
+        volume = newVolume;
+        pan = newPan;
+        frequency = newFrequency;
+        audio->SetVoice(levels, frequency, format.nSamplesPerSec);
+    }
+
     HRESULT STDMETHODCALLTYPE SetVolume(LONG newVolume) override
     {
         if((flags & DSBCAPS_CTRLVOLUME) == 0)
@@ -707,8 +715,18 @@ IDirectSound8* CreateNullHostDevice() noexcept
     return CreateSoftwareHostDevice(nullptr);
 }
 
+void SetSoftwareVoice(IDirectSoundBuffer* buffer, LONG volume, LONG pan, DWORD frequency,
+                      cxbx::audio::StereoLevels levels) noexcept
+{
+    if(auto* software = dynamic_cast<SoftwareBuffer*>(buffer))
+    {
+        software->SetVoice(volume, pan, frequency, levels);
+    }
+}
+
 HRESULT SetSoftwareLoopRegion(IDirectSoundBuffer* buffer, DWORD start, DWORD length) noexcept
 {
-    return buffer ? static_cast<SoftwareBuffer*>(buffer)->SetLoopRegion(start, length) : DSERR_INVALIDPARAM;
+    auto* software = dynamic_cast<SoftwareBuffer*>(buffer);
+    return software ? software->SetLoopRegion(start, length) : DSERR_INVALIDPARAM;
 }
 } // namespace XTL
