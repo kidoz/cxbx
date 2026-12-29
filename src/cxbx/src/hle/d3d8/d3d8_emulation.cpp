@@ -1745,6 +1745,7 @@ DWORD* XTL::EmuD3DGuestCullMode;
 // * EmuD3DDeferredTextureState
 // ******************************************************************
 DWORD* XTL::EmuD3DDeferredTextureState;
+bool XTL::EmuD3DSamplersOnly;
 
 struct DeviceRequest
 {
@@ -15258,6 +15259,8 @@ static void EmuUpdateDeferredStates()
             const auto* words = EmuD3DDeferredTextureState + stage * 32;
             for(const auto& binding : bindings)
             {
+                if(EmuD3DSamplersOnly && binding.target != Target::Sampler)
+                    continue;
                 const auto value = words[binding.word];
                 if(value != X_D3DTSS_UNK)
                     updates[count++] = { stage, binding.state, binding.target, binding.slot, value };

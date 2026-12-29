@@ -11750,7 +11750,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanThread()
     EmuFinishGuestThread(0);
 }
 
-// Retail 5233 and 5849 inline deferred writes into the title. Recover the two
+// Retail 5233, 5659 and 5849 inline deferred writes into the title. Recover the two
 // arrays from the stores in the non-inline setters before installing HLE.
 static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int build)
 {
@@ -11785,8 +11785,9 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
         return;
     }
     XTL::EmuD3DDeferredTextureState = reinterpret_cast<DWORD*>(texture);
-    XTL::EmuD3DDeferredRenderState = reinterpret_cast<DWORD*>(render);
-    XTL::EmuD3DGuestCullMode = reinterpret_cast<DWORD*>(cullMode);
+    // 5659 shares the sampler stores. Enabling unrelated combiner and
+    // lighting state here changes the appearance of multipass geometry.
+    XTL::EmuD3DSamplersOnly = build == 5659;
     // Inline stage getters also see this storage. Seed the device defaults
     // directly so the guest never reads the HLE's unknown-state marker.
     for(unsigned int stage = 0; stage < 4; ++stage)
@@ -11796,12 +11797,22 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
         state[3] = state[4] = XTL::D3DTEXF_POINT;
         state[5] = state[6] = state[7] = 0; // mip filter, LOD bias and maximum mip level
         state[8] = 1; // max anisotropy
+        if(XTL::EmuD3DSamplersOnly)
+            continue;
         state[12] = stage == 0 ? XTL::D3DTOP_MODULATE : XTL::D3DTOP_DISABLE;
         state[16] = stage == 0 ? XTL::D3DTOP_SELECTARG1 : XTL::D3DTOP_DISABLE;
         state[14] = state[18] = D3DTA_TEXTURE;
         state[13] = state[15] = state[17] = state[19] = state[20] = D3DTA_CURRENT;
         state[28] = stage; // texcoord index
     }
+    if(XTL::EmuD3DSamplersOnly)
+    {
+        printf("Emu (0x%X): %u deferred samplers: texture=0x%08lX\n",
+               cxbx::trace::HostThreadId(), build, texture);
+        return;
+    }
+    XTL::EmuD3DDeferredRenderState = reinterpret_cast<DWORD*>(render);
+    XTL::EmuD3DGuestCullMode = reinterpret_cast<DWORD*>(cullMode);
     // Inline GetRenderState reads these same words. Lighting, fog enable
     // and fog mode start at zero. Fog end and density default to 1.0f.
     XTL::EmuD3DDeferredRenderState[3] = 0x3f800000;
@@ -12184,7 +12195,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                     printf("Found\n");
 
-                    if(bXRefFirstPass && (BuildVersion == 5233 || BuildVersion == 5849) &&
+                    if(bXRefFirstPass && (BuildVersion == 5233 || BuildVersion == 5659 || BuildVersion == 5849) &&
                        strcmp(szLibraryName, "D3D8") == 0 &&
                        !XTL::EmuD3DDeferredTextureState && !XTL::EmuD3DDeferredRenderState)
                     {

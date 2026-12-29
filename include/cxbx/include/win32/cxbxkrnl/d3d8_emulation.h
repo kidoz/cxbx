@@ -617,6 +617,7 @@ extern DWORD* EmuD3DGuestCullMode;
 // ******************************************************************
 #define X_D3DTSS_UNK 0x7fffffff
 extern DWORD* EmuD3DDeferredTextureState;
+extern bool EmuD3DSamplersOnly;
 
 // ******************************************************************
 // * EmuPrimitiveType
