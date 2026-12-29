@@ -25,6 +25,7 @@ struct PipelineKey
     unsigned int specularOffset;
     unsigned int spriteSizeOffset;
     unsigned int combiner;
+    VkBool32 depthClamp = VK_FALSE;
 
     auto operator<=>(const PipelineKey&) const = default;
 };

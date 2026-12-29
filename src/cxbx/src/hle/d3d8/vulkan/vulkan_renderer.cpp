@@ -125,6 +125,7 @@ struct RendererState
     unsigned int frameDrawIndex = 0;
     unsigned int indexedDraws = 0;
     unsigned int rgbDepthSplits = 0;
+    unsigned int clampedDepthSplits = 0;
     unsigned int supersampleSplits = 0;
     unsigned int width = 640;
     unsigned int height = 480;
@@ -150,9 +151,11 @@ struct RendererState
     float blendColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     unsigned int colorWriteMask = 15;
     bool largePoints = false;
-    bool separateRgbDepthDraws = false;
+    bool depthClamp = false;
+    bool depthClampSupported = false;
     float maxLodBias = 0;
     unsigned maxAnisotropy = 1;
+    bool separateDepthDraws = false;
     unsigned int cullMode = 1; // NONE until guest state is supplied
     bool alphaTest = false;
     unsigned int alphaRef = 0;
@@ -591,6 +594,7 @@ VkPipeline CreatePipeline(const PipelineKey& key)
     // D3DCULL_CW rejects clockwise triangles in framebuffer coordinates.
     raster.frontFace = key.cullMode == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE
                                          : VK_FRONT_FACE_CLOCKWISE;
+    raster.depthClampEnable = key.depthClamp;
     raster.lineWidth = 1.0f;
 
     const VkPipelineMultisampleStateCreateInfo multisample{
@@ -857,6 +861,7 @@ VkPipeline PipelineFor(unsigned int primitiveType, unsigned int stride,
         .specularOffset = specularOffset,
         .spriteSizeOffset = spriteSizeOffset,
         .combiner = spriteSizeOffset == kNoSprite ? ClassifyCombiner() : General,
+        .depthClamp = g_R.depthClamp && g_R.depthClampSupported ? VK_TRUE : VK_FALSE,
     };
     return g_R.caches->pipelines.Get(key, [&key]
                                      { return CreatePipeline(key); });
@@ -1012,7 +1017,7 @@ bool OpenFrame()
     g_R.textureCursor = 0;
     ++g_R.frameIndex;
     g_R.frameDrawIndex = 0;
-    g_R.indexedDraws = g_R.rgbDepthSplits = g_R.supersampleSplits = 0;
+    g_R.indexedDraws = g_R.rgbDepthSplits = g_R.clampedDepthSplits = g_R.supersampleSplits = 0;
     BeginFrameLabel();
     MarkCommand("begin");
     return true;
@@ -1269,9 +1274,9 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
                                diagnostics.selection.batch == g_R.frameIndex))
     {
         const char* path = readback ? "readback" : "flush";
-        printf("VULKAN| submit batch=%u path=%s draws=%u indexed=%u rgb_depth_splits=%u supersample_splits=%u marker=%llu\n",
+        printf("VULKAN| submit batch=%u path=%s draws=%u indexed=%u rgb_depth_splits=%u supersample_splits=%u clamped_depth_splits=%u marker=%llu\n",
                g_R.frameIndex, target ? "present" : path,
-               g_R.frameDrawIndex, g_R.indexedDraws, g_R.rgbDepthSplits, g_R.supersampleSplits,
+               g_R.frameDrawIndex, g_R.indexedDraws, g_R.rgbDepthSplits, g_R.supersampleSplits, g_R.clampedDepthSplits,
                static_cast<unsigned long long>(diagnostics.last));
         fflush(stdout);
     }
@@ -1994,7 +1999,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     g_R.physicalDevice = physicalDevice;
     VkPhysicalDeviceProperties adapter{};
     vkGetPhysicalDeviceProperties(physicalDevice, &adapter);
-    g_R.separateRgbDepthDraws = adapter.vendorID == 0x10DE;
+    g_R.separateDepthDraws = adapter.vendorID == 0x10DE;
     VkFormatProperties properties = {};
     vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_D32_SFLOAT_S8_UINT, &properties);
     constexpr VkFormatFeatureFlags needed =
@@ -2008,6 +2013,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     VkPhysicalDeviceFeatures supported = {};
     vkGetPhysicalDeviceFeatures(physicalDevice, &supported);
     g_R.largePoints = supported.largePoints == VK_TRUE;
+    g_R.depthClampSupported = supported.depthClamp == VK_TRUE;
     VkPhysicalDeviceProperties samplerProperties{};
     vkGetPhysicalDeviceProperties(physicalDevice, &samplerProperties);
     g_R.maxLodBias = samplerProperties.limits.maxSamplerLodBias;
@@ -2021,7 +2027,7 @@ bool RendererInitialize(void* deviceHandle, void* physicalDeviceHandle,
     {
         printf("VULKAN| depth=%s separate_rgb_depth=%u\n",
                g_R.depthFormat == VK_FORMAT_D32_SFLOAT_S8_UINT ? "D32_SFLOAT_S8_UINT" : "D24_UNORM_S8_UINT",
-               g_R.separateRgbDepthDraws);
+               g_R.separateDepthDraws);
     }
     g_R.width = width != 0 ? width : 640;
     g_R.height = height != 0 ? height : 480;
@@ -3048,6 +3054,9 @@ void RendererSetDepthState(unsigned int type, unsigned int value)
         case 2:
             g_R.depthFunc = value;
             break;
+        case 3:
+            g_R.depthClamp = value != 0;
+            break;
         default:
             break;
     }
@@ -3443,15 +3452,28 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             g_R.vertexCursor = 0;
         }
     }
-    // On NVIDIA, the palace walls in The Sands of Time intermittently
-    // lose depth coverage between opaque RGB-only combiner draws. Order
-    // the main target's attachment writes before the next depth test.
-    if(g_R.separateRgbDepthDraws && g_R.renderingActive && g_R.rtCurrent < 0 && g_R.useCombiner &&
-       g_R.depthEnable && g_R.depthWrite && !g_R.blendEnable && g_R.colorWriteMask == 7)
+    // On NVIDIA, keep the affected main-target draws in separate rendering
+    // instances. BarrierAfterTargetWrite orders the next attachment load
+    // without an extra submission or a queue wait.
+    if(g_R.separateDepthDraws && g_R.renderingActive && g_R.rtCurrent < 0 && g_R.useCombiner &&
+       g_R.depthEnable && !g_R.blendEnable)
     {
-        ++g_R.rgbDepthSplits;
-        CloseRendering();
-        MarkCommand("rgb-depth-split");
+        if(g_R.depthWrite && g_R.colorWriteMask == 7)
+        {
+            // RGB-only palace walls in The Sands of Time lose depth coverage.
+            ++g_R.rgbDepthSplits;
+            CloseRendering();
+            MarkCommand("rgb-depth-split");
+        }
+        else if(g_R.depthClamp && g_R.depthClampSupported && !g_R.depthWrite &&
+                !g_R.alphaTest && g_R.depthFunc == 4) // LESSEQUAL
+        {
+            // Forza's clamped backdrop can disappear even when the first
+            // strip starts a fresh instance. Separate each read-only strip.
+            ++g_R.clampedDepthSplits;
+            CloseRendering();
+            MarkCommand("clamped-depth-split");
+        }
     }
     // On NVIDIA, consecutive combiner draws can lose opaque geometry on
     // vertically supersampled targets as well as blended layers at 2x2.

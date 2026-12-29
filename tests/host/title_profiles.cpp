@@ -50,6 +50,7 @@ int main()
     static_assert(forza.nativeDsound && forza.nativeXact && forza.apuVoices && forza.mirrorDspState);
     static_assert(forza.singleCpu && forza.inlineIrqlReads == 12 && forza.streamFlushIrql);
     static_assert(forza.forzaCache && forza.completeDiscReadAhead && forza.contiguousStart == 0x00880000u);
+    static_assert(forza.depthClamp && !Resolve(0x4D530014u, true).depthClamp && !Resolve(0x45410047u, true).depthClamp);
     static_assert(Resolve(0x4D53006Eu, false) == Profile{});
     constexpr auto taoFeng = Resolve(0x4D530014u, true);
     static_assert(!taoFeng.nativeXact && !taoFeng.forzaCache);

@@ -449,8 +449,25 @@ bool Run(const char* scenario, HWND window)
             return false;
         }
         vk::RendererSetRasterState(168, 15);
-        return Draw(16, 8, Blue, 0.9970f) &&
-               Pixel(20, 16, 0x40FF0000u, true) && Pixel(28, 16, 0x4000FF00u, true);
+        if(!Draw(16, 8, Blue, 0.9970f) ||
+           !Pixel(20, 16, 0x40FF0000u, true) || !Pixel(28, 16, 0x4000FF00u, true))
+            return false;
+
+        // Two read-only backdrop draws must preserve a nearer foreground
+        // and each other's colour. Use the far plane itself so the same
+        // coverage checks apply on adapters without optional depth clamp.
+        vk::RendererSetRasterState(168, 15);
+        vk::RendererSetDepthState(3, 1);
+        if(!vk::RendererClear(3, 0xFF404040u, 1, 0) || !Draw(16, 8, Red, 0.5f))
+            return false;
+        vk::RendererSetDepthState(1, 0);
+        if(!Draw(8, 8, Green, 1.0f) || !Draw(24, 8, Blue, 1.0f) ||
+           !Pixel(12, 16, Green) || !Pixel(20, 16, Red) ||
+           !Pixel(28, 16, Red) || !Pixel(36, 16, Blue))
+            return false;
+        // A later draw must still compare against the original depth.
+        return Draw(8, 8, Green, 0.625f) && Draw(8, 8, Blue, 0.75f) &&
+               Pixel(12, 16, Blue) && Pixel(20, 16, Red);
     }
     if(std::strcmp(scenario, "stencil") == 0)
     {

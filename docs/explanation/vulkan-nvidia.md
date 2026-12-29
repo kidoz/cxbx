@@ -72,11 +72,19 @@ family or driver version alone cannot establish what an i686 process sees.
 | --- | --- |
 | Device selection | [vulkan_backend.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_backend.cpp) checks Vulkan 1.3, [dynamic rendering](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceVulkan13Features.html), `VK_KHR_swapchain` and a graphics queue that can present to the Win32 surface. It prefers a qualifying discrete GPU. Large points are optional. |
 | Depth and textures | [vulkan_renderer.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_renderer.cpp) prefers D32 float with stencil when attachment, sampling and transfer support are available. It falls back to D24 with stencil. Texture uploads close active rendering before recording transfers. |
-| Draw ordering | Vendor ID `0x10DE` enables the existing RGB-only main-target split for opaque combiner draws with depth testing and writes. The separate supersampled-target rule applies across vendors. The two counters distinguish these paths. Neither requires mixed-sample extensions. |
+| Draw ordering | On NVIDIA the renderer separates opaque RGB-only depth writes and depth-clamped, read-only LEQUAL draws on the main target. The supersampled-target rule applies across vendors. The submit log counts each case separately. |
 | Labels and validation | [VK_EXT_debug_utils](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_debug_utils.html) supplies object names, labels and the validation callback. Labels work independently of layer installation. For labels alone use `CXBX_D3D_PERF_MARKERS=1`. |
 | Checkpoints | [VK_NV_device_diagnostic_checkpoints](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_device_diagnostic_checkpoints.html) attaches opaque IDs to commands when requested and available. [vulkan_diagnostics.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_diagnostics.cpp) queries the queue [only after device loss](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueueCheckpointDataNV.html). CPU history works without the extension. |
 | Other diagnostics | [VK_NV_device_diagnostics_config](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_device_diagnostics_config.html) configures Nsight Aftermath. [VK_KHR_device_fault](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_device_fault.html) and `VK_EXT_device_fault` offer separate fault reports. CXBX does not enable these or write a vendor crash dump. |
 | Presentation | The presenter uses FIFO or requested mailbox when available. It does not enable [NVIDIA Reflex latency controls](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_low_latency2.html). |
+
+Forza Motorsport draws its sky in several strips just beyond the far
+plane. On an RTX 5070 Ti, some frames retained the gray clear color even
+when the game submitted identical vertices. Ending the rendering instance
+only at the start or end of the group still allowed flashes. The renderer
+now separates each affected draw, keeping the depth test, color and depth
+attachments, and queue submission intact. The `clamped_depth_splits`
+counter records these boundaries.
 
 ## Measured extension inventory
 

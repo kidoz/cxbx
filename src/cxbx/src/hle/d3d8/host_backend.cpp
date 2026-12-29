@@ -221,7 +221,8 @@ void HostBackendSetDepthState(unsigned int type, unsigned int value)
 {
     // The depth-test trio rides a dedicated forward (per-state wrappers
     // bypass HostBackendSetRasterState); mirror it under the host render
-    // states the internal readers consult.
+    // states the internal readers consult. Type 3 is a backend-only depth
+    // clamp toggle with no D3D8 render-state mirror.
     unsigned int renderState = 0;
     if(type == 0)
     {

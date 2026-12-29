@@ -172,7 +172,8 @@ void HostBackendSetFogColor(unsigned int color);
 void HostBackendSetViewport(float x, float y, float width, float height);
 
 // d3d8 depth-test state, one component at a time (type: 0 = ZEnable,
-// 1 = ZWriteEnable, 2 = ZFUNC with the host D3DCMPFUNC value).
+// 1 = ZWriteEnable, 2 = ZFUNC with the host D3DCMPFUNC value; type 3 is the
+// backend depth-clamp enable for raw NV2A far-plane saturation).
 void HostBackendSetDepthState(unsigned int type, unsigned int value);
 
 // Host D3D8 render-state numbers and values (blend, alpha test, color mask,

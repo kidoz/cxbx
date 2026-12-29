@@ -129,6 +129,7 @@ struct AdapterSupport
 {
     unsigned queueFamily = 0;
     VkBool32 largePoints = VK_FALSE;
+    VkBool32 depthClamp = VK_FALSE;
     VkBool32 samplerAnisotropy = VK_FALSE;
     std::vector<VkExtensionProperties> extensions;
 };
@@ -142,6 +143,7 @@ bool CheckAdapter(VkPhysicalDevice device, AdapterSupport& support)
     features.pNext = &features13;
     vkGetPhysicalDeviceFeatures2(device, &features);
     support.largePoints = features.features.largePoints;
+    support.depthClamp = features.features.depthClamp;
     support.samplerAnisotropy = features.features.samplerAnisotropy;
     if(!features13.dynamicRendering)
     {
@@ -880,6 +882,7 @@ bool Initialize(const void* nativeWindow, bool validationLayers,
     vulkan13Features.dynamicRendering = VK_TRUE;
     VkPhysicalDeviceFeatures enabled = {};
     enabled.largePoints = selected.largePoints;
+    enabled.depthClamp = selected.depthClamp;
     enabled.samplerAnisotropy = selected.samplerAnisotropy;
     VkDeviceCreateInfo deviceInfo = {};
     deviceInfo.pEnabledFeatures = &enabled;

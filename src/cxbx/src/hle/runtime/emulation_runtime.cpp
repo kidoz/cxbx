@@ -7587,6 +7587,7 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     StateDraw.depth[2] = (T.DepthFunc & 7u) + 1u;
     for(unsigned i = 0; i < std::size(StateDraw.depth); ++i)
         HostBackendSetDepthState(i, StateDraw.depth[i]);
+    HostBackendSetDepthState(3, cxbx::runtime::Current().profile.depthClamp ? 1u : 0u);
     unsigned BlendOp = 1;
     switch(T.BlendEquation)
     {
