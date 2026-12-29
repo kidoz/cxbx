@@ -243,6 +243,13 @@ at least 90 seconds of process audio across a 165-second run. Menu
 effects alone can play even when the stream is silent. Check the
 per-second levels during dialogue as well.
 
+The [Dark Alliance II scenario](../../tools/dark_alliance_ii.example.toml)
+skips the opening movies while audio packets are queued, starts a game
+as Dorn and follows The Trade Way. It checks for at least 35 seconds of
+process audio and samples three gameplay frames. Inspect the terrain
+below the health bar and the conversation with Keaira. A visible HUD
+alone can hide a clipped scene.
+
 Set `--env CXBX_APU_MUTE=1` to disable MCPX output. The effective option
 is recorded in `settings.options`. With MCPX enabled, the mixer consumes
 stream banks even during silent fallback. Use an active endpoint for loopback checks.

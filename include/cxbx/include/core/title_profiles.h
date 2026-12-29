@@ -27,6 +27,7 @@ struct Profile
     bool mirrorDspState = false;
     bool deferGamepadEnumeration = false;
     bool nativeDsoundTeardown = false;
+    bool deferMovieDecommit = false;
     bool preserveRaceSurface = false;
     bool skipBloomComposite = false;
     bool suballocatedRing = false;
@@ -69,6 +70,9 @@ struct Profile
     // D3DX release path must own the buffers created by the D3D library.
     const bool dashboard = id == 0xFFFE0000u;
     const bool darkAlliance = id == 0x5655001Au;
+    // Dark Alliance II writes Kelvin methods directly after creating
+    // shaders. The guest D3D library must own the device and push ring.
+    const bool darkAlliance2 = id == 0x4950000Au;
     const bool demonStone = id == 0x49470074u;
     const bool dino = id == 0x43430003u;
     const bool ghoulies = id == 0x4D530053u;
@@ -78,7 +82,8 @@ struct Profile
     const bool thing = id == 0x5655000Du;
     const bool taoFeng = id == 0x4D530014u;
     const bool forza = id == 0x4D53006Eu;
-    const bool nativeGames = forza || taoFeng || darkAlliance || demonStone || dino || ghoulies || moto || sandsOfTime || ssx || thing;
+    const bool nativeGames = forza || taoFeng || darkAlliance || darkAlliance2 || demonStone ||
+                             dino || ghoulies || moto || sandsOfTime || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -98,7 +103,7 @@ struct Profile
                                 underground2 || heroes || panzer || sandsOfTime || ultimate;
     const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
                                                    : forza                        ? 12
-                                                   : taoFeng                      ? 8
+                                                   : (taoFeng || darkAlliance2)   ? 8
                                                    : sevenIrqlReads               ? 7
                                                    : (silentHill2 || dino || ssx) ? 21
                                                                                   : 0;
@@ -131,8 +136,9 @@ struct Profile
         .mirrorDspState = nativeGames || conker || ultimate,
         // Dark Alliance opens the pad on insertion. Reporting it as already
         // connected at XInitDevices leaves the movie and menus without input.
-        .deferGamepadEnumeration = darkAlliance || moto || heroes,
+        .deferGamepadEnumeration = darkAlliance || darkAlliance2 || moto || heroes,
         .nativeDsoundTeardown = underground2,
+        .deferMovieDecommit = darkAlliance2,
         .preserveRaceSurface = underground2,
         .skipBloomComposite = conker,
         .suballocatedRing = conker,
@@ -146,7 +152,7 @@ struct Profile
         .forzaCache = forza,
         .singleCpu = forza || taoFeng || ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
-        .streamFlushIrql = taoFeng || forza,
+        .streamFlushIrql = taoFeng || forza || darkAlliance2,
         .inlineIrqlReads = irqlReads,
         .nativeDsound = nativeRetail,
         .nativeXact = forza,

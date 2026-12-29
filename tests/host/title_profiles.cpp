@@ -68,6 +68,14 @@ int main()
     static_assert(darkAlliance.sharedRam && darkAlliance.contiguousAlias && darkAlliance.nativeHeap);
     static_assert(darkAlliance.deferGamepadEnumeration && darkAlliance.inlineIrqlReads == 7);
     static_assert(Resolve(0x5655001Au, false) == Profile{});
+    constexpr auto darkAlliance2 = Resolve(0x4950000Au, true);
+    static_assert(darkAlliance2.sharedRam && darkAlliance2.contiguousAlias && darkAlliance2.nativeHeap);
+    static_assert(darkAlliance2.nativeGpu && darkAlliance2.nativeD3D && darkAlliance2.nativeVblank);
+    static_assert(darkAlliance2.nativeDsound && darkAlliance2.apuVoices && darkAlliance2.mirrorDspState);
+    static_assert(darkAlliance2.streamFlushIrql && darkAlliance2.inlineIrqlReads == 8);
+    static_assert(darkAlliance2.deferGamepadEnumeration && !darkAlliance2.transientShadows);
+    static_assert(darkAlliance2.deferMovieDecommit && !darkAlliance.deferMovieDecommit);
+    static_assert(Resolve(0x4950000Au, false) == Profile{});
     constexpr auto demonStone = Resolve(0x49470074u, true);
     static_assert(demonStone.nativeDsound && demonStone.apuVoices && demonStone.mirrorDspState);
     static_assert(demonStone.nativeD3D && demonStone.nativeGpu && demonStone.nativeVblank);
