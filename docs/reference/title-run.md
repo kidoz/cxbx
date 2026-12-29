@@ -232,9 +232,20 @@ Presentation can continue even when the game repeats a frozen image.
 
 DirectSound HLE and MCPX output share a 48 kHz stereo SDL3 stream.
 The `AUDIO| SDL3 wasapi` log entry reports the Windows device rate and period.
-The software mixer uses stereo panning for positional voices. If the device
-cannot open or callbacks stop, guest audio timing continues silently.
-Restart the guest after restoring the endpoint to resume audible playback.
+The software mixer uses stereo panning for positional voices. SDL follows
+the default endpoint. After an open failure, a write failure or a callback
+stall, the mixer keeps running silently and retries the device. Look for
+`AUDIO| Playback resumed`. If SDL initialization itself failed, restore
+the audio driver and restart the guest.
+
+Set `--env CXBX_AUDIO_STATS=1` for one line per second of submitted audio.
+`queued_frames` and `queued_ms` measure the SDL input queue just after
+submission. Device and operating system latency are additional.
+`period_frames` is the latest requested size in 48 kHz frames.
+`underruns` counts SDL pulls requesting more data after the first submission
+on this stream. It is separate from guest packet underruns.
+`producer_cpu_ms` measures Windows thread CPU time for mixing and submission
+over the last interval. Short intervals can round to zero.
 
 The MCPX mixer supports buffer voices and streamed PCM16 and Xbox ADPCM
 voices. For Baldur's Gate Dark Alliance, the
@@ -243,12 +254,14 @@ at least 90 seconds of process audio across a 165-second run. Menu
 effects alone can play even when the stream is silent. Check the
 per-second levels during dialogue as well.
 
-The [Dark Alliance II scenario](../../tools/dark_alliance_ii.example.toml)
+The first [Dark Alliance II scenario](../../tools/dark_alliance_ii.example.toml)
 skips the opening movies while audio packets are queued, starts a game
 as Dorn and follows The Trade Way. It checks for at least 35 seconds of
 process audio and samples three gameplay frames. Inspect the terrain
 below the health bar and the conversation with Keaira. A visible HUD
-alone can hide a clipped scene.
+alone can hide a clipped scene. The second scenario leaves the opening
+movies running for 60 seconds with no input. It checks the movie opens,
+SDL reporting and at least 35 seconds of active process audio.
 
 Set `--env CXBX_APU_MUTE=1` to disable MCPX output. The effective option
 is recorded in `settings.options`. With MCPX enabled, the mixer consumes

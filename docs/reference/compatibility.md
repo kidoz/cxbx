@@ -256,6 +256,23 @@ After the rendering changes, a 132-second Underground check matched the
 transmission prompt at present 1,850 and the race HUD at 2,600. The Golf
 reached the first turn and stopped against a wall.
 
+## SDL audio checks on 2026-12-30
+
+The [Dark Alliance tavern run](../../tools/dark_alliance.example.toml)
+recorded 156 active seconds out of 165. In
+[Dark Alliance II](../../tools/dark_alliance_ii.example.toml), the opening
+movies recorded 49 out of 60 and The Trade Way recorded 53 out of 61.
+On the 48 kHz WASAPI endpoint, the movie and tavern runs reported 960
+queued frames (20 ms) at each one-second sample.
+
+The [two-title check](../../tools/av_regression.example.toml) passed
+WhiteOut with 78 active seconds out of 90. Big Mutha Truckers failed
+the two-second quiet limit on both builds. With native DSOUND, the
+longest quiet stretch during presentation was four seconds on the
+baseline and five with the revised mixer. Both runs had low levels
+between 41 and 50 seconds into the capture. The revised build reported no
+SDL underruns during the run. The cause of the low levels remains open.
+
 ## Timed runs on 2026-12-23 and 2026-12-24
 
 The [timed input plan](../../tools/game_regression.example.toml) reached a

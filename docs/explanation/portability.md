@@ -244,10 +244,21 @@ previous boundary. The playback clock excludes underrun silence. A new
 voice starts after already mixed blocks. DirectSound packets follow the
 play cursor, while MCPX completes banks as the mixer consumes them.
 
-If the endpoint fails, a steady clock continues in 100 ns units and the
-producer renders enabled MCPX voices silently. SDL handles conversion to
-the device format. The translated runner separately submits AC97 PCM16
-and supports raw capture.
+SDL follows the default playback device and converts to its format.
+If opening or submitting fails, or pulls stop for a second, the engine
+closes the stream and retries after a second. A temporary worker renders
+DirectSound and MCPX silently against a steady clock during retries.
+After the first pull on the new stream the producer joins that worker
+and rebases consumption onto the same timeline. A failure to initialize
+SDL audio itself leaves DirectSound on its silent clock and MCPX consuming
+stream banks until exit. The translated runner separately submits AC97
+PCM16 and supports raw capture.
+
+The mixer applies gain, channel routing and pitch under one buffer lock.
+Stereo voices retain separate left and right sends, including crossed
+assignments and both channels feeding a single mix-in. The MCPX path
+recognizes the reversed front pair on the first two sends. It does not
+emulate the general-purpose DSP.
 
 The [audio poller](../../include/cxbx/include/core/audio_poller.h) shares one
 C++ worker among buffers at 10 ms and another among active streams at 5 ms.

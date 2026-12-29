@@ -75,3 +75,17 @@ input = [
     [55000, 16], [55400, 0],
     [57500, 16], [57900, 0],
 ]
+
+# Exercise sustained movie playback separately from skipping queued packets.
+[[scenario]]
+name = "dark-alliance-ii-intro"
+title_id = "4950000A"
+xbe = "games/Baldur's Gate - Dark Alliance II/default.xbe"
+review_goal = "Keep the opening movies playing without input and check the transition into the intro."
+profile = "raw"
+seconds = 60
+expect = "deadline"
+audio_source = "process"
+audio = { min_active_seconds = 35 }
+env = { CXBX_FILEIO_TRACE = "1", CXBX_AUDIO_STATS = "1" }
+checkpoints = ["bislogo.xmv", "intro.xmv", "AUDIO| SDL3 queued_frames="]
