@@ -2,7 +2,7 @@
 
 [Explanation](README.md)
 
-The Windows x86 launcher uses NodalKit 0.7.3, pinned by the
+The Windows x86 launcher uses NodalKit 0.9.0, pinned by the
 [Meson wrap](../../subprojects/nodalkit.wrap). The wrap patch excludes
 upstream examples, tools, and tests from the production dependency build.
 NodalKit is MIT licensed; CXBX remains GPL-2.0-or-later.
@@ -86,6 +86,8 @@ legacy DirectX SDK include paths. The emulator and launcher service remain
 C++20, and the runtime DLL has no NodalKit dependency. The launcher uses D3D11
 by default; `NK_RENDERER_BACKEND=software` selects the toolkit's software path,
 and `NK_RENDERER_BACKEND=d3d12` selects its experimental Direct3D 12 backend.
+NodalKit's optional Vulkan renderer is disabled for the launcher, so the
+launcher does not import `vulkan-1.dll` at startup.
 None of these choices changes guest rendering or resolves guest driver crashes.
 Video settings enumerate adapters and display modes through Win32
 (`EnumDisplayDevicesW` and `EnumDisplaySettingsW`); the launcher loads no

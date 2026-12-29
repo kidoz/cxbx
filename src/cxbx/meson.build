@@ -796,7 +796,10 @@ cxbx_launcher_service_dep = declare_dependency(
 
 # This presentation target deliberately does not inherit the legacy DXSDK or
 # emulator include closure. The session interface contains standard C++ only.
-nodalkit_project = subproject('nodalkit')
+# NodalKit's optional Vulkan renderer would import vulkan-1.dll at launcher
+# startup whenever a Vulkan SDK is installed; the launcher presents through
+# D3D11, D3D12, or software only, so keep that renderer disabled.
+nodalkit_project = subproject('nodalkit', default_options : ['vulkan=disabled'])
 nodalkit_dep = nodalkit_project.get_variable('nk_dep')
 cxbx_frontend_nodalkit = static_library(
   'cxbx_frontend_nodalkit',

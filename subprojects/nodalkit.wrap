@@ -1,11 +1,13 @@
 [wrap-git]
-# NodalKit 0.7.3 (MIT), updated 2026-12-18. 0.7.3 keeps the widget tree,
-# layout, theming, diagnostics, and accessibility work; 0.7.2 hardens input
-# ownership and callback lifetimes, owns Windows clipboard text natively, and
-# adds privacy-safe support bundle export, while 0.7.3 fixes macOS event-loop
-# wake handling. Bump the revision to move the launcher to a newer NodalKit.
+# NodalKit 0.9.0 (MIT), updated 2026-12-29. 0.9.0 keeps the widget tree,
+# layout, theming, diagnostics, and accessibility work, lowers the required
+# standard to C++20, and hardens calendar, combo box, scroll, status bar, and
+# locale-independent settings/diagnostics behavior; 0.8.0 and 0.8.1 add the
+# desktop control set (forms, pickers, dock panels, tree tables, editors) and
+# link vulkan-1 directly on Windows when Vulkan is enabled. Bump the revision
+# to move the launcher to a newer NodalKit.
 url = https://github.com/kidoz/nodalkit.git
-revision = 8bdd1d52388f5721d20a43b6adb13eebbd34e217
+revision = 79647ed0640447538fb7dc8269d968977df2b746
 depth = 1
 # Only the library is consumed; the diff drops upstream's examples, tests,
 # and tools subdirectories so a production build never downloads Catch2 or
