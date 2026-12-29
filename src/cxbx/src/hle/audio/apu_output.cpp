@@ -19,6 +19,7 @@ struct Command
     unsigned generation = 0;
     bool enabled = false;
     bool paused = false;
+    bool completed = false;
 };
 
 struct Segment
@@ -58,6 +59,7 @@ MixerState state;
 std::array<std::array<StreamList, 2>, 256> streams{};
 std::array<Segment, streams.size() * 2 * SegmentsPerBank> descriptors{};
 std::atomic<bool> completionPending{};
+std::atomic<bool> bufferCompletionPending{};
 
 struct Mixer
 {
@@ -178,6 +180,19 @@ struct Mixer
             else
             {
                 v.playing = MixVoice(cmd.buffer, v.cursor, output, read);
+                // Check the cursor since a short read can mean a missing
+                // page and the last sample can exactly fill the block.
+                if(!(cmd.buffer.format & (VoiceLoop | VoicePersist)) && v.cursor >= cmd.buffer.end + 1.0)
+                {
+                    v.playing = false;
+                    const std::lock_guard lock(commandMutex);
+                    auto& current = state.commands[i];
+                    if(current.generation == cmd.generation)
+                    {
+                        current.completed = true;
+                        bufferCompletionPending = true;
+                    }
+                }
             }
         }
         // Keep the existing half-scale APU headroom in normalized float PCM.
@@ -242,8 +257,30 @@ void StopBuffer(unsigned index)
     const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd.enabled = false;
+    cmd.completed = false;
     streams[index] = {};
     ++cmd.generation;
+}
+
+bool TakeBufferCompletion(unsigned& voice)
+{
+    if(!bufferCompletionPending)
+    {
+        return false;
+    }
+    const std::lock_guard lock(commandMutex);
+    for(unsigned i = 0; i < state.commands.size(); ++i)
+    {
+        auto& cmd = state.commands[i];
+        if(cmd.completed)
+        {
+            cmd.completed = false;
+            voice = i;
+            return true;
+        }
+    }
+    bufferCompletionPending = false;
+    return false;
 }
 
 void PauseBuffer(unsigned index, bool paused)

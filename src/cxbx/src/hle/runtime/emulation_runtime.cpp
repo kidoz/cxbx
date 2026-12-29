@@ -661,6 +661,34 @@ static void EmuApuWriteFence(ULONG Value)
     }
 }
 
+// The guest may never reselect a one-shot voice to poll its cursor.
+// Retire it on the guest CPU through the same idle trap as a polled end.
+extern "C" void EmuApuPublishBufferEvents()
+{
+    unsigned voice = 0;
+    while(cxbx::audio::TakeBufferCompletion(voice))
+    {
+        auto* state = EmuApuGetVoiceState(voice);
+        if(!state)
+        {
+            continue;
+        }
+        ULONG flags = 0, offset = 0, end = 0;
+        memcpy(&flags, state + 0x54, sizeof(flags));
+        if(!(flags & cxbx::audio::VoiceActive))
+        {
+            continue;
+        }
+        memcpy(&offset, state + 0x58, sizeof(offset));
+        memcpy(&end, state + 0x5C, sizeof(end));
+        offset = (offset & 0xFF000000u) | (end & 0xFFFFFFu);
+        flags &= ~cxbx::audio::VoiceActive;
+        memcpy(state + 0x58, &offset, sizeof(offset));
+        memcpy(state + 0x54, &flags, sizeof(flags));
+        g_EmuApuVoiceOffPending[voice >> 5u].fetch_or(1u << (voice & 31u));
+    }
+}
+
 // Signal completed stream lists from the guest CPU, alongside idle traps.
 // The audio producer never accesses the notifier table or enters the ISR.
 extern "C" bool EmuApuPublishStreamEvents()

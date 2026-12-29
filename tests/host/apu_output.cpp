@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Exercise the real APU command and mixing paths with an in-memory output
-// sink and a single readable guest page.
+// sink and synthetic guest memory.
 #include "apu_output.h"
 #include "core/audio_output.h"
 
@@ -19,6 +19,7 @@ cxbx::audio::OutputSource render = nullptr;
 constexpr std::array<std::int16_t, 4> samples{ 16384, -16384, 8192, -8192 };
 constexpr unsigned page = 0x3000;
 constexpr unsigned compressed = 0x4000;
+constexpr unsigned monoPage = 0x6000;
 } // namespace
 
 namespace cxbx::audio
@@ -32,6 +33,11 @@ bool StartAudioOutput(OutputSource voices, OutputSource apu) noexcept
 
 extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std::uint32_t bytes)
 {
+    if(physical == monoPage && bytes == 30 * sizeof(std::int16_t))
+    {
+        std::memset(dest, 1, bytes);
+        return true;
+    }
     if(physical == compressed && bytes == 72)
     {
         // Two constant channels, with independent ADPCM predictors.
@@ -214,6 +220,68 @@ try
        !TakeStreamCompletion(index, bank) || index != 117 || bank != 1)
     {
         return 17;
+    }
+    // A one-shot frees its slot without a guest cursor poll. Neither
+    // the earlier loops nor the stream banks may report a buffer end.
+    if(TakeBufferCompletion(index))
+    {
+        return 18;
+    }
+    SetVoicePage(0, page);
+    constexpr VoiceBuffer effect{ 0x5801e0e6, 0, 0, 1, 0x20, 0, 0 };
+    for(unsigned i = 0; i < 64; ++i)
+    {
+        PlayBuffer(68, effect);
+        block.fill(0);
+        render(block, 0);
+        if(block[0] != 0.25f || !TakeBufferCompletion(index) || index != 68 || TakeBufferCompletion(index))
+        {
+            return 19;
+        }
+    }
+
+    // A stopped or replayed generation must not retire its successor.
+    PlayBuffer(68, effect);
+    PlayBuffer(69, effect);
+    render(block, 0);
+    StopBuffer(68);
+    PlayBuffer(69, effect);
+    PauseBuffer(69, true);
+    render(block, 0);
+    if(TakeBufferCompletion(index))
+    {
+        return 20;
+    }
+    PauseBuffer(69, false);
+    auto persistent = effect;
+    persistent.format |= VoicePersist;
+    PlayBuffer(70, persistent);
+    render(block, 0);
+    if(!TakeBufferCompletion(index) || index != 69 || TakeBufferCompletion(index))
+    {
+        return 21;
+    }
+    SetVoicePage(0, 0);
+    PlayBuffer(68, effect);
+    render(block, 0);
+    if(TakeBufferCompletion(index))
+    {
+        return 22;
+    }
+
+    // At 1/16 speed these 30 mono samples fill exactly one 480-frame
+    // output block. Both completions must already be ready to drain.
+    SetVoicePage(0, monoPage);
+    constexpr VoiceBuffer mono{ 0x5000e0e6, 0, 0, 29, 0x20, 0, -16384 };
+    PlayBuffer(68, mono);
+    PlayBuffer(69, mono);
+    block.fill(0);
+    render(block, 0);
+    unsigned other = 0;
+    if(block.back() == 0 || !TakeBufferCompletion(index) || !TakeBufferCompletion(other) ||
+       (std::min)(index, other) != 68 || (std::max)(index, other) != 69 || TakeBufferCompletion(index))
+    {
+        return 23;
     }
     return 0;
 }

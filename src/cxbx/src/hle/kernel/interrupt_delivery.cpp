@@ -187,6 +187,7 @@ extern "C" void EmuAciStartDmaThread()
 extern "C" ULONG g_EmuDsoundApuContextTable; // emulation_runtime.cpp (pattern scan)
 extern "C" void EmuApuRaiseVoiceInterrupt(); // emulation_runtime.cpp (ISTS latch)
 extern "C" bool EmuApuRaiseIdleTrap(ULONG Voice);
+extern "C" void EmuApuPublishBufferEvents();
 extern "C" bool EmuApuPublishStreamEvents();
 extern "C" ULONG EmuApuPendingVoices(ULONG Group);
 extern "C" ULONG EmuApuReadInterruptStatus();             // emulation_runtime.cpp (ISTS peek, diagnostics)
@@ -606,6 +607,7 @@ void EmuServiceApuIdleTraps()
     {
         return;
     }
+    EmuApuPublishBufferEvents();
     if(EmuApuPublishStreamEvents())
     {
         EmuDeliverInterrupt(5);

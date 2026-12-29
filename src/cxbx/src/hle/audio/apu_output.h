@@ -10,6 +10,7 @@ void PlayBuffer(unsigned index, const VoiceBuffer& voice);
 void StopBuffer(unsigned index);
 void SetBufferVolume(unsigned index, unsigned volume);
 void PauseBuffer(unsigned index, bool paused);
+bool TakeBufferCompletion(unsigned& voice);
 
 // VP stream segment lists alternate between two banks per voice.
 void SetStreamDescriptor(unsigned index, bool length, unsigned value);
