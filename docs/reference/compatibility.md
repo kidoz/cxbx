@@ -26,12 +26,78 @@ game is playable.
 | Need For Speed: Underground | Completed a Quick Race Circuit | Rechecked 2026-12-23 with title ID `45410047`, native D3D submission and Vulkan. In one 525-second session with `CXBX_KEYBOARD_PAD=1`, the Golf GTI finished fourth on Olympic Square in 3:17.71 over 2.25 miles. Race Stats showed a top speed of 77.30 mph. Restart, pause, resume and return to the main menu worked. The same session reached the first two-lap Underground event and accepted steering and throttle. The release build averaged 22.22 FPS over a 200-second race window on a Ryzen 9 9950X3D and RTX 5070 Ti with frame checksums and one screenshot per second. In separate 28-second samples on the starting grid, the release build averaged 16.51 FPS before the vertex processing changes and 18.75 FPS afterward. A 55-second process recording confirmed audio during driving. DirectSound had timed out in an earlier session. Career progression and saving remain unverified. |
 | Need For Speed: Underground 2 | Renders intro and 3D garage menu showcase; race not reached | Tested 2026-12-26 with title ID `4541005A` (XDK 5849) on Vulkan with the native DSOUND profile and swap-timed controller input. The EA and THX logos, intro FMV, Press Start screen, and green 350Z garage showcase render cleanly. Input skips the logos and advances between menu screens, but menu text glyphs do not appear and blind navigation attempts remained in menu transitions without reaching a race. In-race gameplay, HUD, audio quality, and saving remain unverified. |
 | Samurai Shodown V | Completed an offline Arcade match | Rechecked 2026-12-21. The default profile for title ID `534E0004` uses the raw NV2A software renderer and native network startup. With `CXBX_KEYBOARD_PAD=1`, keyboard input selected a fighter, moved and attacked. Both rounds ran through to Continue and Game Over with audio output. Speed varies by scene. |
-| Shadow the Hedgehog | Played the opening of Westopolis | On 2026-12-24 the US disc (`53450086`) reached Westopolis on Vulkan through **1P Game → Story Mode → New**. Let the subtitled movie finish. Shadow and Sonic displayed their colours, and buildings blocked the sky glow. The [input sequence](../../tools/shadow_westopolis.example.toml) with `compatibility.py --swap-input` exercised jumping, collecting rings, combat, pause and resume. The mission counter reached 1/45. A separate 320-second run verified stereo output. Startup can still fail while loading, and skipping the intro has been unreliable. Stage completion, saving and later levels remain unverified. |
+| Shadow the Hedgehog | Played the opening of Westopolis | Rechecked 2026-12-29 with the US disc (`53450086`) on Vulkan through **Story Mode → New**. Let the subtitled movie finish on a fresh save: cutscenes accept Skip only once they have been viewed. The [input sequence](../../tools/shadow_westopolis.example.toml) with `compatibility.py --swap-input` reached the stage, and a live keyboard session exercised movement, jumping, rings, damage, death and respawn, the Doom's Eye event, the mission counter, pause and resume, the story-route map and quitting to the menu. Fourteen of fourteen launches started. Story Mode → New wrote `Save.dat` and `SaveMeta.xbx`, and a later guest read the save back unchanged and continued from it. A separate 320-second run verified stereo output. Creature shading follows the game's fixed-function character path, and camera-anchored effect strips submitted through `BeginPush`/`EndPush` now draw; neither has been compared with hardware. Stage completion, the results screen and later levels remain unverified. |
 | Soul Calibur 2 | Completed Arcade with Talim, reloaded unlocks and reached Extra Arcade Stage 3 | Rechecked 2026-12-27 with title ID `4E4D0003` and Vulkan. The [Arcade replay](../../tools/soul_calibur_arcade.example.toml) followed by live keyboard input reached all eight stages, Inferno's knockout, the ending and ranking. Extra Arcade and Talim's profile were available after restart. Stereo output is active. Combat runs below 60 Hz. The waterfront workaround omits some particles. Some menu images smear. Other routes and audio fidelity remain unverified. |
-| Forza Motorsport | Drove a Honda Civic Si Coupe in Arcade on Maple Valley Raceway Short | Tested 2026-12-28 on Vulkan with title `4D53006E`. Launch `Forza.xbe`. The [Arcade sequence](../../tools/forza_motorsport.example.toml) created a profile and exercised car selection, throttle, steering, pause and resume. A second process loaded the saved profile and accepted keyboard input. Process audio was active in both channels. A separate 50-second race sample averaged 15.5 FPS on an RTX 5070 Ti. The sky appeared flat gray. Race completion and Career progression remain unverified. |
+| Forza Motorsport | Completed two-lap Arcade and Career races and reloaded saved Career progress | Rechecked 2026-12-29 on Vulkan with title `4D53006E` (launch `Forza.xbe`). Forza now enables Vulkan depth clamping so sky backdrop draws just past the far plane render; sunset cloud skies replace the previous flat gray clear color. The [Arcade sequence](../../tools/forza_motorsport.example.toml) passed with timed controller input (43/43 visible samples, process audio active for 94s with -0.13 dBFS peak and no audio issues). With `CXBX_KEYBOARD_PAD=1`, a Honda Civic Si Coupe finished both laps of Maple Valley Raceway Short (8th, total 3:58.361, best lap 1:44.802); keyboard pause, resume and restart also worked. In Career mode, the profile chose North America as home region, received 23,000 CR, bought a 2003 Lexus IS300 for 20,000 CR (3,000 CR left), and set A.I. Difficulty to Easy (-25% payout multiplier) in `SET DIFFICULTY`. It then completed both laps of the Career North American Open race on New York Circuit Short at Easy AI difficulty (8th, total 5:15.860, best lap 2:21.656, local scoreboard entry `5:15.860`). A fresh guest process read back the saved profile with the updated `Saved` timestamp, region `NORTH AMERICA`, 3,000 CR, the Lexus IS300, the `5:15.860` local scoreboard entry and `Easy` difficulty. Process audio was stereo and active during long sessions (peaks -0.13 and -4.17 dBFS). On an RTX 5070 Ti (another emulator session shared the host at times), frame profiling averaged 17.06 FPS over 6,313 frames of the completed Arcade race (median interval 58.37 ms) and 14.16 FPS over 6,941 frames of the Career race (median 69.95 ms); Maple Valley race time ran at roughly 0.5x wall time. Eighth-place finishes earned 0 CR (`Total Winnings 0 CR`) and left `Arcade %` and `Career %` at 0.0%, so podium finishes, cash rewards and event-win progression remain unverified. One of about 26 runs crashed in attract/menu audio at 174s in a native DSOUND volume call on a null buffer; two race sessions lasting 25 and 47 minutes had no guest crash. |
 | Tao Feng: Fist of the Lotus | Completed a Versus match and played the opening Quest fight | On 2026-12-28 the release build ran title `4D530014` on Vulkan. The [Versus input sequence](../../tools/tao_feng.example.toml) exercised character selection, arena loading, pause, resume and attacks. A separate match between Exile and Wulong Goth reached **Fight Again** and the rematch accepted input. A white band obscured the result graphic behind the menu. A fresh process loaded a saved Quest and reached Master Sage's first fight against Exile with keyboard input and stereo output. Later Quest progression and two-player play remain unverified. |
 | Turok - Evolution | All 15 chapter openings and a two-player match | Tested 2026-12-26 on Vulkan with `41430004`. The [opening replay](../../tools/turok_evolution.controller.toml) and a 430-second session covered movement, weapons, damage, death, pickups and pause/resume. A [fresh launch](../../tools/turok_evolution_save_reload.example.toml) read the 250-byte save. Level select reached gameplay in all 15 chapters, including flight. The [chapter replay](../../tools/turok_evolution_chapters.controller.toml) checks Chapters 13 and 6 with a copy of Game 1. A ten-minute split-screen match reached the scoreboard and returned to the title. Player two saw a flat blue-gray view when submerged. The starting view improved from 32.2 to 43.5 FPS over 512 frames on a Ryzen 9 9950X3D and RTX 5070 Ti. Continuous campaign progression and completion remain unverified. |
 | WhiteOut | Playable in Quick Race | On 2026-12-23 two 155-second Vulkan runs of `4B4E0001` reached Quick Race after the visibility report allocation fix. Both showed the snowmobile moving on lap one at 62 seconds. The timed input later left it against a barrier. In a separate 233-second session on 2026-12-22, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
+
+## Progress checks on 2026-12-29
+
+Shadow the Hedgehog started Westopolis in fourteen of fourteen launches:
+six isolated 50-second starts and eight 18-second starts that shared the
+host with a running Forza Motorsport guest. No startup fault occurred in
+this sample, so the earlier intermittent loading failure remains unproven
+rather than fixed. In a live keyboard session the game accepted movement,
+jumping, ring collection, damage, death and respawn, the Doom's Eye event,
+pause and resume, the story-route map and quitting to the menu. Story Mode
+→ New wrote `Save.dat` (8,052 bytes) and `SaveMeta.xbx` under
+`U:\53450086\25575D9B5D04`. A new guest read the save back byte for byte,
+asked to load the game data and continued from it. The intro movie could
+not be skipped on a first viewing but yielded to Start on the second;
+cutscenes unlock their skip option once viewed, so this is game behaviour
+rather than a timing fault. Reaching the goal, the results screen and later
+stages remain unverified, because blind scripted play did not reach them.
+
+A report that the creatures looked unshaded was traced through the whole
+character path. Shadow and the Black Arms creatures draw through the same
+fixed-function chain: a lit vertex colour modulates the base texture, and
+a second stage adds a 64×64 normal-indexed environment map scaled by the
+texture factor. No pixel shader takes part. A frame probe showed the
+backend sampling that environment map on Shadow, so the creatures' plain
+look follows the game's own low-resolution textures and vertex lighting
+rather than a dropped stage. The output has not been compared with real
+hardware. The probe did expose a renderer defect: once a pixel shader was
+cleared, its texture modes could leak into later fixed-function draws and
+scale a stage's texel by leftover bump terms. Fixed-function draws now
+ignore those modes, and the `host-vulkan-bump` GPU test fails without the
+change.
+
+The same captures exposed a second gap. Westopolis submits effect
+geometry through `D3DDevice::BeginPush`/`EndPush`: one triangle strip per
+call in an object-space FVF (position, colour, one optional texcoord).
+More than 12,000 such calls in a 340-second run, about 70 per frame once
+playback starts, were dropped, because the inline path accepted only
+pretransformed `XYZRHW` vertices and the raw NV2A decoder has no array
+state for them. A capture that recoloured those vertices showed what they
+draw: a gradient ribbon from the camera to Shadow under a fire ring, and a
+screen-wide glow. On the previous path the ribbon was absent. Inline
+pushes with an object-space FVF now take `DrawVerticesUP`, which
+transforms them like any other fixed-function draw, and the
+`vsh.inline_object_fvf` check of the `d3d_vsh_texture` conformance probe
+fails without the change. This output has not been compared with hardware
+either.
+
+Two 360-second Vulkan runs of the [Westopolis
+route](../../tools/shadow_westopolis.example.toml) used the same 95 inputs
+and captured all 34 scheduled frames. Changing a palette used to recolour
+the outgoing texture immediately. The renderer now waits for the next
+texture binding or draw and keeps each stage's palette separate. Across
+presentations 8,700 to 10,200 the median draw count stayed at 388 per
+frame. Median texture uploads fell from 568 to zero and median GPU time
+fell from 3.08 ms to 0.24 ms on the test machine. The `d3d_palette` probe
+also checks that two stages can read different colours from the same
+index texture.
+
+The XDK 5849 sound hooks now apply source positions, distance limits and
+listener settings. Westopolis logged panning in both directions and up to
+46.14 dB of distance attenuation. The mixer honours PCM and Xbox ADPCM
+loop regions, including a one-time lead-in. The `ds_tone` probe measured
+93.7 Hz for a 93.75 Hz loop inside an ADPCM bank. The game's 48 kHz stereo
+capture had 342 active seconds and no capture discontinuities. Mixer
+underrun counts were unavailable. Startup still reports unsupported swath
+width and DXT1 noise settings. Their visual impact remains unverified.
 
 ## Progress checks on 2026-12-25
 
