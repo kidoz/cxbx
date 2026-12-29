@@ -130,7 +130,8 @@ struct ShaderOutputs
 
 bool NearlyEqual(float left, float right)
 {
-    return std::fabs(left - right) <= 1.0e-5f;
+    // Equal infinities (e.g. LOG of zero) subtract to NaN.
+    return left == right || std::fabs(left - right) <= 1.0e-5f;
 }
 
 bool OutputsEqual(const ShaderOutputs& left, const ShaderOutputs& right)
@@ -335,8 +336,8 @@ bool ExecuteD3D8Bytecode(const DWORD* function, std::size_t maxTokens, const flo
             case 1:
             case 6:
             case 7:
-            case 14:
-            case 15:
+            case 78: // expp
+            case 79: // logp
             case 16: sourceCount = 1; break;
             case 2:
             case 5:
@@ -444,12 +445,23 @@ bool ExecuteD3D8Bytecode(const DWORD* function, std::size_t maxTokens, const flo
                 }
             }
         }
-        else if(opcode == 14 || opcode == 15)
+        else if(opcode == 78) // vs.1.1 expp
         {
-            const float scalar = opcode == 14
-                                     ? std::exp2(sources[0][0])
-                                     : (sources[0][0] > 0.0f ? std::log2(sources[0][0]) : 0.0f);
-            result[0] = result[1] = result[2] = result[3] = scalar;
+            const float x = sources[0][0];
+            result[0] = std::exp2(std::floor(x));
+            result[1] = x - std::floor(x);
+            result[2] = std::exp2(x);
+            result[3] = 1.0f;
+        }
+        else if(opcode == 79) // vs.1.1 logp
+        {
+            const float x = std::fabs(sources[0][0]);
+            int exponent = 0;
+            const float fraction = std::frexp(x, &exponent);
+            result[2] = std::log2(x);
+            result[0] = std::isnormal(x) ? static_cast<float>(exponent - 1) : result[2];
+            result[1] = std::isnormal(x) ? 2.0f * fraction : 1.0f;
+            result[3] = 1.0f;
         }
         else if(opcode == 16)
         {
@@ -2562,6 +2574,42 @@ int RunTests()
                                           opcodeHostConstants.data(), opcodeInputs.data()),
               name.c_str());
     }
+
+    // The Ripple shader reads only EXPP.y. Check that masking leaves the
+    // other components alone, including after optimization.
+    auto vectorInputs = opcodeInputs;
+    vectorInputs[0] = -1.25f;
+    Check(DifferentialTexCoordMatches(BuildIluDifferentialProgram(5, vertex0, 0x4),
+                                      opcodeHardwareConstants.data(), opcodeHostConstants.data(), vectorInputs.data()),
+          "EXPP.y extracts the fractional part of a negative source");
+
+    const auto checkVector = [&](DWORD op, float input, const std::array<float, 4>& expected)
+    {
+        const auto program = BuildIluDifferentialProgram(op, vertex0);
+        vectorInputs[0] = input;
+        ShaderOutputs out{};
+        Check(XTL::VshDiagnostics::ExecuteXboxVertexShader(
+                  program, opcodeHardwareConstants.data(), vectorInputs.data(), out.position.data(),
+                  out.colors.data(), out.colors.size(), out.texCoords.data(), out.texCoords.size(), nullptr) &&
+                  out.texCoords[0] == expected[0] && out.texCoords[1] == expected[1] &&
+                  NearlyEqual(out.texCoords[2], expected[2]) &&
+                  out.texCoords[3] == expected[3],
+              op == 5 ? "EXPP scale, fraction, power, one" : "LOGP exponent, mantissa, logarithm, one");
+        Check(GroupMatchesScalar(program, opcodeHardwareConstants.data(), vectorInputs.data()),
+              "packed EXP and LOG preserve scalar components");
+    };
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    checkVector(5, -1.25f, { 0.25f, 0.75f, 0.42044821f, 1 });
+    checkVector(5, -0x1p-25f, { 1, 1, 1, 1 });
+    checkVector(5, -infinity, { 0, 0, 0, 1 });
+    checkVector(5, -127.0f, { 0, 0, 0, 1 });
+    checkVector(5, 127.0f, { 0x1p127f, 0, 0x1p127f, 1 });
+    checkVector(5, 128.0f, { infinity, 0, infinity, 1 });
+    checkVector(6, -6.0f, { 2, 1.5f, 2.5849625f, 1 });
+    checkVector(6, 0.75f, { -1, 1.5f, -0.4150375f, 1 });
+    checkVector(6, -0.0f, { -infinity, 1, -infinity, 1 });
+    checkVector(6, std::numeric_limits<float>::denorm_min(), { -infinity, 1, -infinity, 1 });
+    checkVector(6, -infinity, { infinity, 1, infinity, 1 });
 
     // Exercise both halves of the wide group with dark lanes, fractional
     // exponents, the lighting power clamp, and underflow/overflow guards.

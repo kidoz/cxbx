@@ -202,10 +202,10 @@ enum
     SIO_MAX = 11,
     SIO_SLT = 12,
     SIO_SGE = 13,
-    SIO_EXP = 14,
-    SIO_LOG = 15,
     SIO_LIT = 16,
-    SIO_DST = 17
+    SIO_DST = 17,
+    SIO_EXPP = 78,
+    SIO_LOGP = 79
 };
 
 // D3DSPR register types (shifted into bits 28-30 of parameter tokens)
@@ -1267,8 +1267,8 @@ const char* VshD3dOpcodeName(DWORD opcode)
         case SIO_MAX: return "max";
         case SIO_SLT: return "slt";
         case SIO_SGE: return "sge";
-        case SIO_EXP: return "exp";
-        case SIO_LOG: return "log";
+        case SIO_EXPP: return "expp";
+        case SIO_LOGP: return "logp";
         case SIO_LIT: return "lit";
         case SIO_DST: return "dst";
         default: return "unknown";
@@ -1283,8 +1283,8 @@ int VshD3dSourceCount(DWORD opcode)
         case SIO_MOV:
         case SIO_RCP:
         case SIO_RSQ:
-        case SIO_EXP:
-        case SIO_LOG:
+        case SIO_EXPP:
+        case SIO_LOGP:
         case SIO_LIT: return 1;
         case SIO_ADD:
         case SIO_MUL:
@@ -1363,8 +1363,8 @@ DWORD VshD3dSourceReadMask(DWORD opcode, DWORD destinationMask, DWORD sourceToke
             return VshD3dSwizzledMask(sourceToken, 0xFu);
         case SIO_RCP:
         case SIO_RSQ:
-        case SIO_EXP:
-        case SIO_LOG:
+        case SIO_EXPP:
+        case SIO_LOGP:
             return VshD3dSwizzledMask(sourceToken, 0x1u);
         case SIO_LIT:
         case SIO_DST:
@@ -2736,8 +2736,8 @@ XTL::VshDiagnostics::FunctionTranslationResult XTL::VshDiagnostics::TranslateXbo
                 case ILU_RCP: Opcode = SIO_RCP; break;
                 case ILU_RCC: break; // rejected before emission; CPU fallback preserves the clamp
                 case ILU_RSQ: Opcode = SIO_RSQ; break;
-                case ILU_EXP: Opcode = SIO_EXP; break;
-                case ILU_LOG: Opcode = SIO_LOG; break;
+                case ILU_EXP: Opcode = SIO_EXPP; break;
+                case ILU_LOG: Opcode = SIO_LOGP; break;
                 case ILU_LIT: Opcode = SIO_LIT; break;
                 default:
                     diagnosticSink("VshDecoder: unknown ILU opcode %lu", Ilu);
@@ -2746,10 +2746,10 @@ XTL::VshDiagnostics::FunctionTranslationResult XTL::VshDiagnostics::TranslateXbo
 
             if(Opcode != 0)
             {
-                // RCP/RSQ/EXP/LOG require a replicate swizzle on PC; the
+                // RCP/RSQ/EXPP/LOGP require a replicate swizzle on PC; the
                 // microcode is normally already replicated -- enforce it.
                 VshSrc SrcIlu = StageIluSource ? StagedIluSource : SrcC;
-                if(Opcode == SIO_RCP || Opcode == SIO_RSQ || Opcode == SIO_EXP || Opcode == SIO_LOG)
+                if(Opcode == SIO_RCP || Opcode == SIO_RSQ || Opcode == SIO_EXPP || Opcode == SIO_LOGP)
                 {
                     SrcIlu.Swz[1] = SrcIlu.Swz[0];
                     SrcIlu.Swz[2] = SrcIlu.Swz[0];
@@ -3707,19 +3707,66 @@ static inline VSH_INLINE T VshExpSeries(T fraction)
                                     fraction * (0.0001540353f + fraction * 0.0000152527f))))));
 }
 
-static float VshLog2(float x)
+// Shared by LOG and LIT. LIT uses only Z and has its own input rules.
+static std::array<float, 3> VshLogParts(float magnitude)
 {
-    if(x <= 0.0f)
+    const auto bits = std::bit_cast<std::uint32_t>(magnitude);
+    const float exponent = static_cast<float>(static_cast<int>(bits >> 23u) - 127);
+    const float mantissa = std::bit_cast<float>((bits & 0x007FFFFFu) | 0x3F800000u);
+    return { exponent, mantissa, exponent + VshLogSeries(mantissa) };
+}
+
+// NV_vertex_program EXP and LOG take one source component but write a
+// decomposition in XY, the approximation in Z and one in W.
+static void VshExecLog(float x, float result[4])
+{
+    const float magnitude = std::fabs(x);
+    result[3] = 1.0f;
+    if(!std::isnormal(magnitude))
     {
-        return 0.0f;
+        // Zero and denormal inputs both give log2(0).
+        result[0] = result[2] = std::isfinite(magnitude) ? -std::numeric_limits<float>::infinity() : magnitude;
+        result[1] = std::isnan(magnitude) ? magnitude : 1.0f;
+        return;
     }
-    std::uint32_t bits;
-    memcpy(&bits, &x, 4);
-    const int exponent = static_cast<int>((bits >> 23u) & 0xFFu) - 127;
-    bits = (bits & 0x807FFFFFu) | 0x3F800000u; // mantissa m in [1,2)
-    float m;
-    memcpy(&m, &bits, 4);
-    return static_cast<float>(exponent) + VshLogSeries(m);
+    const auto parts = VshLogParts(magnitude);
+    std::copy(parts.begin(), parts.end(), result);
+}
+
+static void VshExecExp(float x, float result[4])
+{
+    result[3] = 1.0f;
+    if(!std::isfinite(x))
+    {
+        result[0] = x < 0.0f ? 0.0f : std::numeric_limits<float>::infinity();
+        result[1] = std::isnan(x) ? x : 0.0f;
+        result[2] = std::isnan(x) ? x : result[0];
+        return;
+    }
+    if(std::fabs(x) < std::numeric_limits<float>::min())
+    {
+        x = 0.0f;
+    }
+    // NV2A quantizes negative fractions to 23 bits. Just below zero
+    // the fraction rounds to one without decrementing the exponent.
+    if(x < 0.0f && x > -1.0f)
+    {
+        if(x > -0x1p-23f)
+        {
+            std::fill_n(result, 4, 1.0f);
+            return;
+        }
+        x = std::floor(x * 0x1p23f) * 0x1p-23f;
+    }
+    const float integer = std::floor(x);
+    result[1] = x - integer;
+    if(integer < -126.0f || integer > 127.0f)
+    {
+        result[0] = result[2] = integer < 0.0f ? 0.0f : std::numeric_limits<float>::infinity();
+        return;
+    }
+    result[0] = std::bit_cast<float>(static_cast<std::uint32_t>(integer + 127.0f) << 23u);
+    result[2] = result[0] * VshExpSeries(result[1]);
 }
 
 static float VshExp2(float x)
@@ -3741,7 +3788,7 @@ static float VshExp2(float x)
     return VshExpSeries(fraction) * scale;
 }
 
-// ILU scalar op on the C source (already swizzled). LIT writes a full vec4.
+// ILU operation on the C source (already swizzled).
 static void VshExecIlu(DWORD Op, const float C[4], float R[4])
 {
     static constexpr float RccMinimumMagnitude = 0x1p-64f;
@@ -3779,16 +3826,15 @@ static void VshExecIlu(DWORD Op, const float C[4], float R[4])
             r = a > 0.0f ? 1.0f / std::sqrt(a) : 0.0f;
         }
         break;
-        case ILU_EXP: r = VshExp2(s); break;
-        case ILU_LOG: r = VshLog2(s); break;
+        case ILU_EXP: return VshExecExp(s, R);
+        case ILU_LOG: return VshExecLog(s, R);
         case ILU_LIT:
         {
             float diffuse = C[0], specular = C[1], power = C[3];
-            if(power < -127.9961f) power = -127.9961f;
-            if(power > 127.9961f) power = 127.9961f;
+            power = std::clamp(power, -127.9961f, 127.9961f);
             R[0] = 1.0f;
             R[1] = diffuse > 0.0f ? diffuse : 0.0f;
-            R[2] = (diffuse > 0.0f && specular > 0.0f) ? VshExp2(power * VshLog2(specular)) : 0.0f;
+            R[2] = (diffuse > 0.0f && specular > 0.0f) ? VshExp2(power * VshLogParts(specular)[2]) : 0.0f;
             R[3] = 1.0f;
             return;
         }
