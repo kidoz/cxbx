@@ -125,6 +125,7 @@ struct RendererState
     unsigned int frameDrawIndex = 0;
     unsigned int indexedDraws = 0;
     unsigned int rgbDepthSplits = 0;
+    unsigned int stripDepthSplits = 0;
     unsigned int clampedDepthSplits = 0;
     unsigned int supersampleSplits = 0;
     unsigned int width = 640;
@@ -1018,6 +1019,7 @@ bool OpenFrame()
     ++g_R.frameIndex;
     g_R.frameDrawIndex = 0;
     g_R.indexedDraws = g_R.rgbDepthSplits = g_R.clampedDepthSplits = g_R.supersampleSplits = 0;
+    g_R.stripDepthSplits = 0;
     BeginFrameLabel();
     MarkCommand("begin");
     return true;
@@ -1274,10 +1276,10 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
                                diagnostics.selection.batch == g_R.frameIndex))
     {
         const char* path = readback ? "readback" : "flush";
-        printf("VULKAN| submit batch=%u path=%s draws=%u indexed=%u rgb_depth_splits=%u supersample_splits=%u clamped_depth_splits=%u marker=%llu\n",
+        printf("VULKAN| submit batch=%u path=%s draws=%u indexed=%u rgb_depth_splits=%u supersample_splits=%u clamped_depth_splits=%u strip_depth_splits=%u marker=%llu\n",
                g_R.frameIndex, target ? "present" : path,
                g_R.frameDrawIndex, g_R.indexedDraws, g_R.rgbDepthSplits, g_R.supersampleSplits, g_R.clampedDepthSplits,
-               static_cast<unsigned long long>(diagnostics.last));
+               g_R.stripDepthSplits, static_cast<unsigned long long>(diagnostics.last));
         fflush(stdout);
     }
     if(!diagnostics.Check(vkQueueSubmit(g_R.queue, 1, &submit, g_R.batchComplete), "vkQueueSubmit(render)"))
@@ -3464,6 +3466,15 @@ static bool RecordDrawState(unsigned int primitiveType, unsigned int stride,
             ++g_R.rgbDepthSplits;
             CloseRendering();
             MarkCommand("rgb-depth-split");
+        }
+        else if(clip && primitiveType == kTriangleStrip && g_R.colorWriteMask == 15 &&
+                g_R.depthWrite && g_R.depthFunc == 4) // LESSEQUAL
+        {
+            // Dark Alliance intermittently loses floor tiles and character
+            // meshes. The latter use alpha testing with blending disabled.
+            ++g_R.stripDepthSplits;
+            CloseRendering();
+            MarkCommand("strip-depth-split");
         }
         else if(g_R.depthClamp && g_R.depthClampSupported && !g_R.depthWrite &&
                 !g_R.alphaTest && g_R.depthFunc == 4) // LESSEQUAL

@@ -453,6 +453,30 @@ bool Run(const char* scenario, HWND window)
            !Pixel(20, 16, 0x40FF0000u, true) || !Pixel(28, 16, 0x4000FF00u, true))
             return false;
 
+        // Adjacent opaque NV2A strips need both color and depth preserved
+        // within one submission. A later strip must stay behind both.
+        const auto strip = [](float x, unsigned color, float z)
+        {
+            const auto quad = Quad(x, 8, color, z);
+            constexpr std::uint16_t indices[] = { 0, 1, 2, 4 };
+            constexpr int clip[] = { 0, 12, Width, 20 };
+            return vk::RendererDrawIndexed(5, 2, quad.data(), quad.size(), sizeof(Vertex),
+                                           offsetof(Vertex, color), NoAttribute, indices,
+                                           4, 0, 0, NoAttribute, NoAttribute, clip);
+        };
+        vk::RendererSetRasterState(24, 64);
+        vk::RendererSetRasterState(25, 5); // GREATER
+        for(unsigned alphaTest : { 0u, 1u })
+        {
+            vk::RendererSetRasterState(15, alphaTest);
+            if(!vk::RendererClear(3, 0xff102030u, 1, 0) ||
+               !strip(8, Red, 0.9968f) || !strip(24, Green, 0.9968f) || !strip(16, Blue, 0.9970f) ||
+               !Pixel(20, 12, Red) || !Pixel(28, 19, Green) ||
+               !Pixel(20, 11, 0x102030u) || !Pixel(28, 20, 0x102030u))
+                return false;
+        }
+        vk::RendererSetRasterState(15, 0);
+
         // Two read-only backdrop draws must preserve a nearer foreground
         // and each other's colour. Use the far plane itself so the same
         // coverage checks apply on adapters without optional depth clamp.

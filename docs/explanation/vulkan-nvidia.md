@@ -72,7 +72,7 @@ family or driver version alone cannot establish what an i686 process sees.
 | --- | --- |
 | Device selection | [vulkan_backend.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_backend.cpp) checks Vulkan 1.3, [dynamic rendering](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceVulkan13Features.html), `VK_KHR_swapchain` and a graphics queue that can present to the Win32 surface. It prefers a qualifying discrete GPU. Large points are optional. |
 | Depth and textures | [vulkan_renderer.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_renderer.cpp) prefers D32 float with stencil when attachment, sampling and transfer support are available. It falls back to D24 with stencil. Texture uploads close active rendering before recording transfers. |
-| Draw ordering | On NVIDIA the renderer separates opaque RGB-only depth writes and depth-clamped, read-only LEQUAL draws on the main target. The supersampled-target rule applies across vendors. The submit log counts each case separately. |
+| Draw ordering | On NVIDIA the renderer separates opaque RGB-only depth writes, opaque NV2A strips with RGBA and LEQUAL depth writes, and depth-clamped, read-only LEQUAL draws on the main target. The supersampled-target rule applies across vendors. The submit log counts each case separately. |
 | Labels and validation | [VK_EXT_debug_utils](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_debug_utils.html) supplies object names, labels and the validation callback. Labels work independently of layer installation. For labels alone use `CXBX_D3D_PERF_MARKERS=1`. |
 | Checkpoints | [VK_NV_device_diagnostic_checkpoints](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_device_diagnostic_checkpoints.html) attaches opaque IDs to commands when requested and available. [vulkan_diagnostics.cpp](../../src/cxbx/src/hle/d3d8/vulkan/vulkan_diagnostics.cpp) queries the queue [only after device loss](https://docs.vulkan.org/refpages/latest/refpages/source/vkGetQueueCheckpointDataNV.html). CPU history works without the extension. |
 | Other diagnostics | [VK_NV_device_diagnostics_config](https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_device_diagnostics_config.html) configures Nsight Aftermath. [VK_KHR_device_fault](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_device_fault.html) and `VK_EXT_device_fault` offer separate fault reports. CXBX does not enable these or write a vendor crash dump. |
@@ -85,6 +85,15 @@ only at the start or end of the group still allowed flashes. The renderer
 now separates each affected draw, keeping the depth test, color and depth
 attachments, and queue submission intact. The `clamped_depth_splits`
 counter records these boundaries.
+
+In Baldur's Gate Dark Alliance the same adapter intermittently left black
+patches where the tavern floor and pillars should appear. Parts of the
+player model could disappear too. The affected draws are unblended
+triangle strips with a scissor, all four color channels enabled, LEQUAL
+depth testing and depth writes. Characters also use alpha testing. The renderer
+ends dynamic rendering between these draws on the main target. Check
+`strip_depth_splits` in the submit log and inspect several frames during
+the camera pan. A single frame can look correct even without the workaround.
 
 ## Measured extension inventory
 
