@@ -3,6 +3,7 @@
 #include "guest_time.h"
 #include "guest_completion.h"
 #include "guest_virtual_range.h"
+#include "movie_decommit.h"
 #include "core/heap_ownership.h"
 
 #include <array>
@@ -19,6 +20,32 @@ using namespace cxbx::kernel;
 
 namespace
 {
+constexpr bool TestMovieDecommit()
+{
+    MovieDecommit pending;
+    constexpr GuestVirtualRange packets{ 0x10000, 0x4000 };
+    constexpr GuestVirtualRange locked{ 0x10310, 0x1800 };
+    constexpr GuestVirtualRange workspace{ 0x20000, 0x8000 };
+    if(pending.Hold(packets, 1, {}) || pending.Hold(packets, 1, { 0x13fff, 2 }) ||
+       pending.Hold({ 0x10001, 0x3000 }, 1, locked) ||
+       !pending.Hold(packets, 1, locked) || pending.Hold(workspace, 2, locked) ||
+       pending.Hold(workspace, 1, {}) || pending.Hold({ 0x12000, 0x3000 }, 1, locked) ||
+       !pending.Hold(workspace, 1, locked) || pending.Hold({ 0x30000, 0x1000 }, 1, locked))
+    {
+        return false;
+    }
+    std::array<GuestVirtualRange, 2> released{};
+    unsigned count = 0;
+    const auto release = [&](GuestVirtualRange r)
+    { released[count++] = r; };
+    pending.Drain(release);
+    pending.Drain(release);
+    return count == 2 && released[0].base == packets.base && released[0].size == packets.size &&
+           released[1].base == workspace.base && released[1].size == workspace.size &&
+           pending.Hold(packets, 2, locked);
+}
+static_assert(TestMovieDecommit());
+
 constexpr bool TestTime()
 {
     if(GuestTimeTicks({ 1601, 1, 1, 0, 0, 0, 0, 0 }) != 0 ||

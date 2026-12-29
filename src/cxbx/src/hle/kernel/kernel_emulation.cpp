@@ -67,6 +67,7 @@ namespace xboxkrnl
 #include "guest_rtl.h"
 #include "guest_time.h"
 #include "guest_virtual_range.h"
+#include "movie_decommit.h"
 #include "win32/native_memory.h"
 #include "win32/native_status.h"
 
@@ -5155,6 +5156,43 @@ struct EmuLockedBufferWindow
 };
 static EmuLockedBufferWindow g_EmuLockedBuffers[32];
 static std::shared_mutex g_EmuLockedBufferLock;
+static cxbx::kernel::MovieDecommit g_EmuMovieDecommit;
+
+// Called with host FS and the DMA window lock held. Drain pending
+// decommits before any new allocation or release can reuse the pages.
+static void DecommitMovieRegion(cxbx::kernel::GuestVirtualRange range)
+{
+    auto* base = reinterpret_cast<void*>(range.base);
+    ULONG bytes = range.size;
+    const auto status = cxbx::platform::FreeVirtual(&base, &bytes, MEM_DECOMMIT);
+    if(status < 0)
+    {
+        printf("EmuKrnl: deferred movie decommit failed for %p (0x%08lX).\n", base, (ULONG)status);
+    }
+}
+
+static bool DeferMovieDecommit(void* base, ULONG bytes)
+{
+    const cxbx::kernel::GuestVirtualRange range{ reinterpret_cast<ULONG>(base), bytes };
+    MEMORY_BASIC_INFORMATION region{};
+    if(!base || !bytes || EmuSystemArena().Owns(range.base) ||
+       !cxbx::platform::QueryVirtual(base, region) || region.State != MEM_COMMIT ||
+       region.Type != MEM_PRIVATE || region.RegionSize < bytes ||
+       range.base - reinterpret_cast<ULONG>(region.BaseAddress) > region.RegionSize - bytes)
+    {
+        return false;
+    }
+
+    const auto thread = GetCurrentThreadId();
+    for(const auto& window : g_EmuLockedBuffers)
+    {
+        if(g_EmuMovieDecommit.Hold(range, thread, { window.VirtualBase, window.Size }))
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Keep the window registered for the whole read. A voice may outlive
 // the backing buffer when the title changes scenes or reuses a slot.
@@ -5521,6 +5559,11 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
 
     const ULONG RequestedBase = BaseAddress != NULL ? (ULONG)*BaseAddress : 0;
     const ULONG RequestedSize = AllocationSize != NULL ? *AllocationSize : 0;
+    if(cxbx::runtime::Current().profile.deferMovieDecommit)
+    {
+        const std::lock_guard lock(g_EmuLockedBufferLock);
+        g_EmuMovieDecommit.Drain(DecommitMovieRegion);
+    }
 
     // A top-down reservation in the large-address-aware host can land
     // above the guest user range. Conker then corrupts its string table
@@ -6491,7 +6534,24 @@ XBSYSAPI EXPORTNUM(199) NTSTATUS NTAPI xboxkrnl::NtFreeVirtualMemory(
     }
 #endif
 
-    NTSTATUS ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress)) ? EmuStatusInvalidParameter : cxbx::platform::FreeVirtual(BaseAddress, FreeSize, FreeType);
+    bool deferred = false;
+    if(cxbx::runtime::Current().profile.deferMovieDecommit)
+    {
+        const std::lock_guard lock(g_EmuLockedBufferLock);
+        deferred = BaseAddress && FreeSize && FreeType == MEM_DECOMMIT &&
+                   DeferMovieDecommit(*BaseAddress, *FreeSize);
+        if(!deferred)
+        {
+            g_EmuMovieDecommit.Drain(DecommitMovieRegion);
+        }
+    }
+    NTSTATUS ret = STATUS_SUCCESS;
+    if(!deferred)
+    {
+        ret = BaseAddress && EmuSystemArena().Owns(reinterpret_cast<ULONG>(*BaseAddress))
+                  ? EmuStatusInvalidParameter
+                  : cxbx::platform::FreeVirtual(BaseAddress, FreeSize, FreeType);
+    }
 
     // Module-backed XBE image pages cannot be released on the host; report a
     // logical free so self-relocating loaders proceed (see the XBE-image
