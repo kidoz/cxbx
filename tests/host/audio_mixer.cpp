@@ -1,6 +1,5 @@
 #include "core/audio_mixer.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -14,27 +13,6 @@ void Check(bool ok, const char* message)
     {
         throw std::runtime_error(message);
     }
-}
-
-void TestQueue()
-{
-    AudioQueue queue;
-    MixBlock a;
-    MixBlock b;
-    MixBlock out;
-    a.fill(1);
-    b.fill(2);
-    Check(queue.Push(a) && queue.Push(b) && !queue.Push(a), "bounded queue");
-    Check(queue.Read(out.data(), 3) == 3 && queue.Full(), "partial read retains block");
-    Check(queue.Read(out.data(), BlockFrames) == BlockFrames && out[953] == 1 && out[954] == 2,
-          "callback straddles two blocks");
-    Check(queue.Push(a), "released block can be reused");
-    Check(queue.Read(out.data(), BlockFrames) == BlockFrames && out[953] == 2 && out[954] == 1,
-          "wraparound");
-    Check(queue.Read(out.data(), BlockFrames) == BlockFrames - 3 && out[953] == 1 &&
-              std::all_of(out.begin() + 954, out.end(), [](float v)
-                          { return v == 0; }),
-          "underrun fills both channels with silence");
 }
 
 void TestVoice()
@@ -72,7 +50,6 @@ int main()
 {
     try
     {
-        TestQueue();
         TestVoice();
         return 0;
     }

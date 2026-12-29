@@ -1,7 +1,7 @@
 ﻿// Host test for the null DirectSound COM device: interface, buffer lifecycle,
 // format round-trip, lock/play state, and notification parameter validation.
 #include "emulation_runtime.h"
-#include "core/null_audio.h"
+#include "core/software_audio_buffer.h"
 
 namespace XTL
 {
@@ -109,13 +109,13 @@ void CheckMixedPlayback()
     std::memset(first, 192, head);
     std::memset(second, 64, tail);
     MixBlock block{};
-    NullAudioBuffer::MixAll(block, 100000);
+    SoftwareAudioBuffer::MixAll(block, 100000);
     require(block[0] == 0 && block[4] == 0, "locked writes are private");
     require(buffer->Unlock(first, head + 1, second, tail) == DSERR_INVALIDPARAM, "invalid unlock");
     require(buffer->Unlock(first, head, second, tail) == DS_OK, "publish wrapping lock");
     require(buffer->SetPan(10000) == DS_OK && buffer->SetFrequency(24000) == DS_OK, "mix controls");
     require(buffer->SetCurrentPosition(2) == DS_OK, "seek before next block");
-    NullAudioBuffer::MixAll(block, 200000);
+    SoftwareAudioBuffer::MixAll(block, 200000);
     require(block[0] == 0 && block[1] == 0.5f && block[9] == -0.5f, "seek and pitch");
     DWORD cursor = 0;
     require(buffer->GetCurrentPosition(&cursor, nullptr) == DS_OK && cursor == 2,
@@ -125,7 +125,7 @@ void CheckMixedPlayback()
             "consumption advances the cursor");
     require(buffer->Release() == 0, "release playing voice");
     block.fill(0);
-    NullAudioBuffer::MixAll(block, 300000);
+    SoftwareAudioBuffer::MixAll(block, 300000);
     require(block[1] == 0, "released buffer leaves mixer");
 
     device = XTL::CreateSoftwareHostDevice([] { return ticks; });
@@ -137,7 +137,7 @@ void CheckMixedPlayback()
     ticks = 300000;
     DWORD status = 0;
     require(buffer->GetStatus(&status) == DS_OK && status != 0, "queued silence delays completion");
-    NullAudioBuffer::MixAll(block, 400000);
+    SoftwareAudioBuffer::MixAll(block, 400000);
     require(block[0] == 0.5f && block[7] == 0.5f && block[8] == 0, "short one-shot");
     ticks += 1000;
     require(buffer->GetStatus(&status) == DS_OK && status == 0, "one-shot completed");
@@ -153,7 +153,7 @@ void CheckMixedPlayback()
                 buffer->Play(0, 0, DSBPLAY_LOOPING) == DS_OK,
             "start loop with attack");
     block.fill(0);
-    NullAudioBuffer::MixAll(block, 500000);
+    SoftwareAudioBuffer::MixAll(block, 500000);
     require(block[0] == -1 && block[4] == -0.5f && block[8] == 0.5f &&
                 block[10] == 0 && block[12] == -0.5f && block[16] == 0.5f,
             "intro once and interpolation across the loop");
@@ -164,7 +164,7 @@ void CheckMixedPlayback()
     require(buffer->SetCurrentPosition(0) == DS_OK && buffer->Play(0, 0, 0) == DS_OK,
             "disable looping");
     block.fill(0);
-    NullAudioBuffer::MixAll(block, 600000);
+    SoftwareAudioBuffer::MixAll(block, 600000);
     require(block[12] == 127.0f / 128 && block[16] == 0, "one-shot includes the tail");
     buffer->Release();
     device->Release();
@@ -297,11 +297,11 @@ int main()
                     notify != nullptr,
                 "IDirectSoundNotify query");
         XTL::DSBPOSITIONNOTIFY position = {};
-        position.dwOffset = cxbx::audio::kNullAudioNotifyStop;
+        position.dwOffset = cxbx::audio::kAudioNotifyStop;
         position.hEventNotify = event;
         require(notify->SetNotificationPositions(1, &position) == DS_OK, "set notification");
         require(notify->SetNotificationPositions(
-                    cxbx::audio::kNullAudioMaxNotifications + 1, &position) ==
+                    cxbx::audio::kAudioMaxNotifications + 1, &position) ==
                     DSERR_INVALIDPARAM,
                 "notification count limit");
         require(notify->SetNotificationPositions(

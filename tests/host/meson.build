@@ -84,10 +84,11 @@ portable_tests = {
   'host-apu-output' : executable('host_apu_output_test', 'apu_output.cpp', dependencies : cxbx_apu_output_dep),
   'host-audio-poller' : executable('host_audio_poller_test', 'audio_poller.cpp',
     dependencies : thread_dep, include_directories : cxbx_public_inc),
-  'host-null-audio' : executable('host_null_audio_test', 'null_audio.cpp', dependencies : cxbx_audio_buffers_dep),
+  'host-null-audio' : executable('host_null_audio_test', 'software_audio_buffer.cpp', dependencies : cxbx_audio_buffers_dep),
   'host-dsound-voice-model' : executable('host_dsound_voice_model_test', 'dsound_voice_model.cpp',
     dependencies : cxbx_dsound_voice_model_dep),
   'host-audio-mixer' : executable('host_audio_mixer_test', 'audio_mixer.cpp', dependencies : cxbx_audio_mixer_dep),
+  'host-audio-engine' : executable('host_audio_engine_test', 'audio_engine.cpp', dependencies : cxbx_audio_engine_dep),
   'host-virtual-memory' : executable('host_virtual_memory_test', 'virtual_memory.cpp',
     dependencies : cxbx_virtual_memory_dep),
   # Avoid the substring "patch" in a 32-bit test executable name. Windows
@@ -161,6 +162,15 @@ if portable_host_only
 endif
 
 if not build_host_asan
+  sdl_audio_test = executable('host_sdl_audio_test', 'sdl_audio.cpp',
+    dependencies : cxbx_apu_output_dep, link_with : cxbx_sdl_audio)
+  foreach period : ['256', '480', '512', '1024']
+    test('host-sdl-audio-' + period, sdl_audio_test,
+      env : ['SDL_AUDIO_DRIVER=dummy', 'SDL_AUDIO_DEVICE_SAMPLE_FRAMES=' + period])
+  endforeach
+  test('host-sdl-audio-unavailable', sdl_audio_test, args : ['silent'],
+    env : ['SDL_AUDIO_DRIVER=cxbx-unavailable'])
+
   audio_cpp = meson.get_compiler('cpp')
   if audio_cpp.has_header('audioclientactivationparams.h', prefix : '#include <windows.h>')
     executable('process_loopback', 'process_loopback.cpp',

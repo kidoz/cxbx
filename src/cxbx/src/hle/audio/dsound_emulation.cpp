@@ -59,8 +59,8 @@ namespace xboxkrnl
 #include "core/pcm_converter.h"
 #include "core/xbox_adpcm_decoder.h"
 #include "core/trace.h"
-#include "core/null_audio.h"
-#include "../../platform/rtaudio_output.h"
+#include "core/software_audio_buffer.h"
+#include "core/audio_output.h"
 
 // ******************************************************************
 // * prevent name collisions
@@ -382,7 +382,7 @@ HRESULT EnsureDirectSoundDevice()
     }
 
     using namespace cxbx::audio;
-    if(StartAudioOutput(NullAudioBuffer::MixAll))
+    if(StartAudioOutput(SoftwareAudioBuffer::MixAll))
     {
         g_pDSound8 = XTL::CreateSoftwareHostDevice(PlaybackTicks);
     }
@@ -392,7 +392,7 @@ HRESULT EnsureDirectSoundDevice()
         static std::atomic_bool notified{};
         if(!notified.exchange(true))
         {
-            printf("EmuDSound: the host cannot play sound (RtAudio unavailable); sounds are not played\n");
+            printf("EmuDSound: the host cannot play sound, continuing silently\n");
         }
     }
     return g_pDSound8 ? DS_OK : DSERR_OUTOFMEMORY;

@@ -76,6 +76,7 @@ does not sandbox guest code or restrict access to host files. See the
   On Windows, install via `scoop install llvm` or download from llvm.org.
 - **Meson ≥ 1.11** and **Ninja** — `pip install meson ninja` or
   `scoop install meson ninja`.
+- **CMake** to configure the pinned static SDL3 library through Meson.
 - A C++23-capable compiler and Windows SDK for the NodalKit launcher. Emulator
   and launcher workflow code retain the C++20 baseline.
 - **Python 3.15+** with **uv** for the conformance-suite and OOVPA tooling:

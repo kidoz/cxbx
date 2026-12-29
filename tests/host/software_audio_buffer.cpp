@@ -1,4 +1,4 @@
-#include "core/null_audio.h"
+#include "core/software_audio_buffer.h"
 
 #include <atomic>
 #include <chrono>
@@ -12,11 +12,11 @@
 
 namespace
 {
-using cxbx::audio::kNullAudioNotifyStop;
-using cxbx::audio::NullAudioBuffer;
-using cxbx::audio::NullAudioLockEntireBuffer;
-using cxbx::audio::NullAudioLockFromWriteCursor;
-using cxbx::audio::NullAudioNotification;
+using cxbx::audio::AudioLockEntireBuffer;
+using cxbx::audio::AudioLockFromWriteCursor;
+using cxbx::audio::AudioNotification;
+using cxbx::audio::kAudioNotifyStop;
+using cxbx::audio::SoftwareAudioBuffer;
 
 // A buffer of 1000 bytes, 1000 bytes a second, 4 bytes to a frame: a byte a
 // millisecond, a cursor on a 4 ms boundary.
@@ -73,12 +73,12 @@ std::uint64_t Milliseconds(std::uint64_t count) noexcept
 }
 
 // Sets the position to the start, which a buffer always takes.
-void ToStart(NullAudioBuffer& buffer) noexcept
+void ToStart(SoftwareAudioBuffer& buffer) noexcept
 {
     static_cast<void>(buffer.SetPosition(0));
 }
 
-bool PositionIs(const NullAudioBuffer& buffer, std::uint32_t play, std::uint32_t write)
+bool PositionIs(const SoftwareAudioBuffer& buffer, std::uint32_t play, std::uint32_t write)
 {
     std::uint32_t gotPlay = 1;
     std::uint32_t gotWrite = 1;
@@ -88,7 +88,7 @@ bool PositionIs(const NullAudioBuffer& buffer, std::uint32_t play, std::uint32_t
 
 // A lock that succeeds: the first part at `firstOffset` from the memory,
 // the second (if any) at its start.
-bool LockIs(NullAudioBuffer& buffer, std::uint32_t offset, std::uint32_t bytes,
+bool LockIs(SoftwareAudioBuffer& buffer, std::uint32_t offset, std::uint32_t bytes,
             std::uint32_t flags, const std::uint8_t* base, std::uint32_t firstOffset,
             std::uint32_t firstBytes, std::uint32_t secondBytes)
 {
@@ -108,7 +108,7 @@ bool LockIs(NullAudioBuffer& buffer, std::uint32_t offset, std::uint32_t bytes,
 bool MixedPlayback()
 {
     using namespace cxbx::audio;
-    auto buffer = NullAudioBuffer::Create(4, OutputRate, 1);
+    auto buffer = SoftwareAudioBuffer::Create(4, OutputRate, 1);
     if(!buffer || !buffer->EnableMixing({ 1, 8, OutputRate }, FakeClock))
     {
         return false;
@@ -125,27 +125,27 @@ bool MixedPlayback()
     std::memset(second, 64, tail);
     buffer->Play(true);
     MixBlock block{};
-    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(10));
+    SoftwareAudioBuffer::MixAll(block, g_Now + Milliseconds(10));
     if(block[0] != 0 || !buffer->Commit(first, head, second, tail))
     {
         return false;
     }
-    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(20));
+    SoftwareAudioBuffer::MixAll(block, g_Now + Milliseconds(20));
     if(block[0] != -0.5f || block[4] != 0.5f)
     {
         return false;
     }
     buffer.reset();
     block.fill(0);
-    NullAudioBuffer::MixAll(block, g_Now + Milliseconds(30));
+    SoftwareAudioBuffer::MixAll(block, g_Now + Milliseconds(30));
     return block[0] == 0;
 }
 
 bool LoopRegion()
 {
-    auto buffer = NullAudioBuffer::Create(1000, 1000, 4);
+    auto buffer = SoftwareAudioBuffer::Create(1000, 1000, 4);
     Event intro, loop, tail;
-    const NullAudioNotification events[] = { { 4, intro.handle }, { 20, loop.handle }, { 60, tail.handle } };
+    const AudioNotification events[] = { { 4, intro.handle }, { 20, loop.handle }, { 60, tail.handle } };
     if(!buffer || !buffer->SetNotifications(events, 3) || !buffer->SetLoopRegion(20, 40) ||
        buffer->SetLoopRegion(2, 40) || buffer->SetLoopRegion(20, 39) ||
        buffer->SetLoopRegion(1000, 0) || buffer->SetLoopRegion(20, UINT32_MAX))
@@ -169,14 +169,14 @@ bool LoopRegion()
 
 bool ConcurrentRegistration()
 {
-    auto buffer = NullAudioBuffer::Create(200, 1000, 4);
+    auto buffer = SoftwareAudioBuffer::Create(200, 1000, 4);
     if(!buffer)
     {
         return false;
     }
     buffer->Play(true);
     Event event;
-    NullAudioNotification stop{ kNullAudioNotifyStop, event.handle };
+    AudioNotification stop{ kAudioNotifyStop, event.handle };
     std::atomic<bool> ok = true;
     const auto replace = [&]
     {
@@ -193,15 +193,15 @@ bool ConcurrentRegistration()
         replace();
     }
     buffer->Stop();
-    NullAudioBuffer::PollAll();
+    SoftwareAudioBuffer::PollAll();
     return ok && !event.Set() && event.handle.use_count() == 2;
 }
 } // namespace
 
 int main()
 {
-    NullAudioBuffer::SetClock(FakeClock);
-    NullAudioBuffer::SetNotificationTimerEnabled(false);
+    SoftwareAudioBuffer::SetClock(FakeClock);
+    SoftwareAudioBuffer::SetNotificationTimerEnabled(false);
 
     Event quarter;
     Event half;
@@ -218,10 +218,10 @@ int main()
 
     // A buffer with less than a frame, nothing at all to play or no frame
     // cannot be had.
-    if(NullAudioBuffer::Create(0, 1000, 4) != nullptr ||
-       NullAudioBuffer::Create(3, 1000, 4) != nullptr ||
-       NullAudioBuffer::Create(kBufferBytes, 0, 4) != nullptr ||
-       NullAudioBuffer::Create(kBufferBytes, 1000, 0) != nullptr)
+    if(SoftwareAudioBuffer::Create(0, 1000, 4) != nullptr ||
+       SoftwareAudioBuffer::Create(3, 1000, 4) != nullptr ||
+       SoftwareAudioBuffer::Create(kBufferBytes, 0, 4) != nullptr ||
+       SoftwareAudioBuffer::Create(kBufferBytes, 1000, 0) != nullptr)
     {
         return 2;
     }
@@ -229,7 +229,7 @@ int main()
     // A size that is not a whole number of frames is memory to lock and
     // fill as it is; the cursor stops at the last whole frame.
     {
-        std::unique_ptr<NullAudioBuffer> ragged = NullAudioBuffer::Create(kBufferBytes + 2, 1000, 4);
+        std::unique_ptr<SoftwareAudioBuffer> ragged = SoftwareAudioBuffer::Create(kBufferBytes + 2, 1000, 4);
         if(ragged == nullptr || ragged->Bytes() != kBufferBytes + 2)
         {
             return 2;
@@ -245,7 +245,7 @@ int main()
         std::uint32_t play = 1;
         std::uint32_t write = 1;
         ragged->GetPosition(play, write);
-        if(!ragged->Lock(0, 0, NullAudioLockEntireBuffer, first, firstBytes, second, secondBytes) ||
+        if(!ragged->Lock(0, 0, AudioLockEntireBuffer, first, firstBytes, second, secondBytes) ||
            firstBytes != kBufferBytes + 2 || second != nullptr || play != kBufferBytes ||
            write != kBufferBytes || ragged->IsPlaying())
         {
@@ -253,7 +253,7 @@ int main()
         }
     }
 
-    std::unique_ptr<NullAudioBuffer> buffer = NullAudioBuffer::Create(kBufferBytes, 1000, 4);
+    std::unique_ptr<SoftwareAudioBuffer> buffer = SoftwareAudioBuffer::Create(kBufferBytes, 1000, 4);
     if(buffer == nullptr || buffer->Bytes() != kBufferBytes)
     {
         return 3;
@@ -281,7 +281,7 @@ int main()
         return 6;
     }
 
-    if(!LockIs(*buffer, 500, 7, NullAudioLockEntireBuffer, base, 0, kBufferBytes, 0))
+    if(!LockIs(*buffer, 500, 7, AudioLockEntireBuffer, base, 0, kBufferBytes, 0))
     {
         return 7;
     }
@@ -336,7 +336,7 @@ int main()
 
     // From the write cursor of a buffer that does not play.
     if(!buffer->SetPosition(300) ||
-       !LockIs(*buffer, 0, 200, NullAudioLockFromWriteCursor, base, 300, 200, 0))
+       !LockIs(*buffer, 0, 200, AudioLockFromWriteCursor, base, 300, 200, 0))
     {
         return 10;
     }
@@ -364,7 +364,7 @@ int main()
         return 12;
     }
 
-    if(!LockIs(*buffer, 0, 200, NullAudioLockFromWriteCursor, base, 360, 200, 0))
+    if(!LockIs(*buffer, 0, 200, AudioLockFromWriteCursor, base, 360, 200, 0))
     {
         return 13;
     }
@@ -481,10 +481,10 @@ int main()
 
     // The notifications fire as the cursor passes them, and the stop
     // notification when the buffer ends.
-    NullAudioNotification notifications[3] = {
+    AudioNotification notifications[3] = {
         { 250, quarter.handle },
         { 500, half.handle },
-        { kNullAudioNotifyStop, stop.handle },
+        { kAudioNotifyStop, stop.handle },
     };
     if(!buffer->SetNotifications(notifications, 3))
     {
@@ -536,7 +536,7 @@ int main()
     }
 
     // A looping buffer fires the same notification on every pass.
-    const NullAudioNotification lapNotification[1] = { { 900, lap.handle } };
+    const AudioNotification lapNotification[1] = { { 900, lap.handle } };
     if(!buffer->SetNotifications(lapNotification, 1))
     {
         return 26;
@@ -569,8 +569,8 @@ int main()
     buffer->Stop();
 
     // The timer can observe exactly the same cursor after one or more laps.
-    auto shortLoop = NullAudioBuffer::Create(1920, 192000, 4);
-    const NullAudioNotification midpoint{ 960, lap.handle };
+    auto shortLoop = SoftwareAudioBuffer::Create(1920, 192000, 4);
+    const AudioNotification midpoint{ 960, lap.handle };
     if(!shortLoop || !shortLoop->SetNotifications(&midpoint, 1))
     {
         return 81;
@@ -596,7 +596,7 @@ int main()
 
     // Nothing passed before the notifications stood is fired: this one is
     // already behind the cursor.
-    const NullAudioNotification lateNotification[1] = { { 400, late.handle } };
+    const AudioNotification lateNotification[1] = { { 400, late.handle } };
     ToStart(*buffer);
     buffer->Play(false);
     g_Now += Milliseconds(500);
@@ -615,9 +615,9 @@ int main()
     buffer->Stop();
 
     // A buffer that ends before any poll still fires what was passed.
-    const NullAudioNotification briefNotifications[2] = {
+    const AudioNotification briefNotifications[2] = {
         { 250, brief.handle },
-        { kNullAudioNotifyStop, briefStop.handle },
+        { kAudioNotifyStop, briefStop.handle },
     };
     if(!buffer->SetNotifications(briefNotifications, 2))
     {
@@ -665,13 +665,13 @@ int main()
     }
 
     // An empty event fails the call and leaves the previous set armed.
-    const NullAudioNotification keptNotification[1] = { { 250, kept.handle } };
+    const AudioNotification keptNotification[1] = { { 250, kept.handle } };
     if(!buffer->SetNotifications(keptNotification, 1))
     {
         return 37;
     }
 
-    const NullAudioNotification broken[1] = { { 500, nullptr } };
+    const AudioNotification broken[1] = { { 500, nullptr } };
     if(buffer->SetNotifications(broken, 1))
     {
         return 38;
@@ -689,15 +689,15 @@ int main()
     buffer->Stop();
 
     // Every buffer that has notifications is polled.
-    std::unique_ptr<NullAudioBuffer> other = NullAudioBuffer::Create(kBufferBytes, 1000, 4);
+    std::unique_ptr<SoftwareAudioBuffer> other = SoftwareAudioBuffer::Create(kBufferBytes, 1000, 4);
     if(other == nullptr)
     {
         return 40;
     }
 
-    const NullAudioNotification otherNotifications[2] = {
+    const AudioNotification otherNotifications[2] = {
         { 250, otherQuarter.handle },
-        { kNullAudioNotifyStop, otherStop.handle },
+        { kAudioNotifyStop, otherStop.handle },
     };
     kept.Reset();
     if(!buffer->SetNotifications(keptNotification, 1) ||
@@ -711,14 +711,14 @@ int main()
     ToStart(*other);
     other->Play(false);
     g_Now += Milliseconds(300);
-    NullAudioBuffer::PollAll();
+    SoftwareAudioBuffer::PollAll();
     if(!kept.Set() || !otherQuarter.Set() || otherStop.Set())
     {
         return 42;
     }
 
     g_Now += Milliseconds(800);
-    NullAudioBuffer::PollAll();
+    SoftwareAudioBuffer::PollAll();
     if(!otherStop.Set())
     {
         return 43;
@@ -734,7 +734,7 @@ int main()
     ToStart(*buffer);
     buffer->Play(false);
     g_Now += Milliseconds(300);
-    NullAudioBuffer::PollAll();
+    SoftwareAudioBuffer::PollAll();
     if(!kept.Set() || otherStop.Set())
     {
         return 44;
@@ -749,18 +749,18 @@ int main()
     }
 
     // On the real clock, the timer delivers the notifications.
-    NullAudioBuffer::SetClock(nullptr);
-    NullAudioBuffer::SetNotificationTimerEnabled(true);
+    SoftwareAudioBuffer::SetClock(nullptr);
+    SoftwareAudioBuffer::SetNotificationTimerEnabled(true);
     {
-        std::unique_ptr<NullAudioBuffer> live = NullAudioBuffer::Create(200, 1000, 4);
+        std::unique_ptr<SoftwareAudioBuffer> live = SoftwareAudioBuffer::Create(200, 1000, 4);
         if(live == nullptr)
         {
             return 45;
         }
 
-        const NullAudioNotification liveNotifications[2] = {
+        const AudioNotification liveNotifications[2] = {
             { 100, liveHalf.handle },
-            { kNullAudioNotifyStop, liveStop.handle },
+            { kAudioNotifyStop, liveStop.handle },
         };
         if(!live->SetNotifications(liveNotifications, 2))
         {

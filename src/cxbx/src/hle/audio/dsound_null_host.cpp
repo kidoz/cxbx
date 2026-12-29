@@ -1,9 +1,9 @@
-// DirectSound-compatible software buffers for RtAudio and silent playback.
+// DirectSound-compatible software buffers for mixed and silent playback.
 #define _XBOXKRNL_LOCAL_
 
 #include "emulation_runtime.h"
 #include "guest_memory_range.h"
-#include "core/null_audio.h"
+#include "core/software_audio_buffer.h"
 
 #include <atomic>
 #include <cstring>
@@ -20,8 +20,8 @@ namespace XTL
 
 namespace
 {
-using NullAudioBuffer = ::cxbx::audio::NullAudioBuffer;
-using PlaybackClock = ::cxbx::audio::NullAudioClock;
+using SoftwareAudioBuffer = ::cxbx::audio::SoftwareAudioBuffer;
+using PlaybackClock = ::cxbx::audio::AudioClock;
 
 // Only the DirectSound boundary handles native events. Retain a duplicate
 // so closing a guest handle cannot invalidate a pending notification.
@@ -136,8 +136,8 @@ class SoftwareBuffer final : public ReferenceCounted,
             }
         }
 
-        std::unique_ptr<NullAudioBuffer> audio =
-            NullAudioBuffer::Create(descriptor->dwBufferBytes, soundFormat.nAvgBytesPerSec,
+        std::unique_ptr<SoftwareAudioBuffer> audio =
+            SoftwareAudioBuffer::Create(descriptor->dwBufferBytes, soundFormat.nAvgBytesPerSec,
                                     soundFormat.nBlockAlign);
         if(audio == nullptr || (clock && !audio->EnableMixing(voice, clock)))
         {
@@ -474,7 +474,7 @@ class SoftwareBuffer final : public ReferenceCounted,
     HRESULT STDMETHODCALLTYPE SetNotificationPositions(
         DWORD count, LPCDSBPOSITIONNOTIFY notifications) override
     {
-        if(count > ::cxbx::audio::kNullAudioMaxNotifications ||
+        if(count > ::cxbx::audio::kAudioMaxNotifications ||
            (count != 0 && notifications == nullptr))
         {
             return DSERR_INVALIDPARAM;
@@ -484,8 +484,8 @@ class SoftwareBuffer final : public ReferenceCounted,
             return DSERR_INVALIDPARAM;
         }
 
-        std::unique_ptr<::cxbx::audio::NullAudioNotification[]> translated(
-            new(std::nothrow)::cxbx::audio::NullAudioNotification[count]());
+        std::unique_ptr<::cxbx::audio::AudioNotification[]> translated(
+            new(std::nothrow)::cxbx::audio::AudioNotification[count]());
         if(translated == nullptr)
         {
             return DSERR_OUTOFMEMORY;
@@ -512,7 +512,7 @@ class SoftwareBuffer final : public ReferenceCounted,
     }
 
   private:
-    SoftwareBuffer(std::unique_ptr<NullAudioBuffer> sound,
+    SoftwareBuffer(std::unique_ptr<SoftwareAudioBuffer> sound,
                    std::unique_ptr<std::uint8_t[]> formatBytes, std::uint32_t bytes,
                    const WAVEFORMATEX& soundFormat, DWORD caps) noexcept
         : audio(std::move(sound)), formatStorage(std::move(formatBytes)),
@@ -540,7 +540,7 @@ class SoftwareBuffer final : public ReferenceCounted,
         }
     }
 
-    std::unique_ptr<NullAudioBuffer> audio;
+    std::unique_ptr<SoftwareAudioBuffer> audio;
     std::unique_ptr<std::uint8_t[]> formatStorage;
     std::uint32_t formatSize;
     WAVEFORMATEX format;

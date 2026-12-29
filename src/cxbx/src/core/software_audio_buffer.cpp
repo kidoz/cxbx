@@ -1,4 +1,4 @@
-#include "core/null_audio.h"
+#include "core/software_audio_buffer.h"
 
 #include "core/audio_poller.h"
 
@@ -13,7 +13,7 @@
 
 namespace cxbx::audio
 {
-struct NullAudioState
+struct SoftwareAudioState
 {
     std::shared_mutex Lock;
     std::mutex RegistrationLock;
@@ -21,8 +21,8 @@ struct NullAudioState
 
     std::unique_ptr<std::uint8_t[]> Committed;
     PcmVoice Voice{};
-    NullAudioClock PlaybackClock = nullptr;
-    NullAudioState* NextMixed = nullptr;
+    AudioClock PlaybackClock = nullptr;
+    SoftwareAudioState* NextMixed = nullptr;
     std::uint64_t MixedUntil = 0;
 
     // The memory, as it was asked for, and the whole frames in it: the
@@ -45,15 +45,15 @@ struct NullAudioState
     std::uint32_t Position = 0;
     std::uint64_t StartClock = 0;
 
-    std::unique_ptr<NullAudioNotification[]> Notifications;
+    std::unique_ptr<AudioNotification[]> Notifications;
     std::uint32_t NotificationCount = 0;
 
     // Unwrapped byte position within the current rate/seek segment.
     std::uint64_t LastPolled = 0;
     bool WasPlaying = false;
 
-    NullAudioState(std::unique_ptr<std::uint8_t[]> memory, std::uint32_t bytes,
-                   std::uint32_t bytesPerSecond, std::uint32_t blockAlign) noexcept
+    SoftwareAudioState(std::unique_ptr<std::uint8_t[]> memory, std::uint32_t bytes,
+                       std::uint32_t bytesPerSecond, std::uint32_t blockAlign) noexcept
         : Memory(std::move(memory)), Bytes(bytes),
           PlayableBytes(bytes / blockAlign * blockAlign), LoopEnd(PlayableBytes), BytesPerSecond(bytesPerSecond),
           BlockAlign(blockAlign)
@@ -76,9 +76,9 @@ std::uint64_t SteadyClock() noexcept
     return std::chrono::duration_cast<Ticks>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-std::atomic<NullAudioClock> g_Clock{ SteadyClock };
+std::atomic<AudioClock> g_Clock{ SteadyClock };
 
-std::uint64_t Now(const NullAudioState& state) noexcept
+std::uint64_t Now(const SoftwareAudioState& state) noexcept
 {
     return state.PlaybackClock ? state.PlaybackClock() : g_Clock.load()();
 }
@@ -86,7 +86,7 @@ std::uint64_t Now(const NullAudioState& state) noexcept
 // The mixer takes this lock before the per-buffer lock. Unlinking under
 // exclusive ownership ensures a render pass cannot outlive a buffer.
 std::mutex g_MixLock;
-NullAudioState* g_Mixed = nullptr;
+SoftwareAudioState* g_Mixed = nullptr;
 std::uint64_t g_MixedUntil = 0;
 
 std::uint32_t AlignDown(std::uint64_t value, std::uint32_t alignment) noexcept
@@ -95,7 +95,7 @@ std::uint32_t AlignDown(std::uint64_t value, std::uint32_t alignment) noexcept
 }
 
 // A cursor: inside the buffer, on a block boundary.
-std::uint32_t Wrap(const NullAudioState& state, std::uint64_t value) noexcept
+std::uint32_t Wrap(const SoftwareAudioState& state, std::uint64_t value) noexcept
 {
     if(state.Looping && value >= state.LoopEnd)
     {
@@ -104,7 +104,7 @@ std::uint32_t Wrap(const NullAudioState& state, std::uint64_t value) noexcept
     return AlignDown(value % state.PlayableBytes, state.BlockAlign);
 }
 
-std::uint64_t ElapsedBytes(const NullAudioState& state, std::uint64_t now) noexcept
+std::uint64_t ElapsedBytes(const SoftwareAudioState& state, std::uint64_t now) noexcept
 {
     const std::uint64_t ticks = now > state.StartClock ? now - state.StartClock : 0;
     // By whole seconds and the rest, so that a long run does not overflow.
@@ -122,7 +122,7 @@ std::uint64_t ElapsedBytes(const NullAudioState& state, std::uint64_t now) noexc
 // Where the cursor is at `now`, and whether the buffer is playing: a buffer
 // that is not playing sits where it was left, and one that ran to its end
 // sits at the end.
-std::uint32_t Cursor(const NullAudioState& state, std::uint64_t now, bool& playing) noexcept
+std::uint32_t Cursor(const SoftwareAudioState& state, std::uint64_t now, bool& playing) noexcept
 {
     if(!state.Playing)
     {
@@ -138,7 +138,7 @@ std::uint32_t Cursor(const NullAudioState& state, std::uint64_t now, bool& playi
 // Leaves a buffer that ran to its end stopped at the end, and one that
 // plays with its cursor in Position, so that a change counts from here.
 // Whether it plays. Under the buffer's lock.
-bool Settle(NullAudioState& state, std::uint64_t now) noexcept
+bool Settle(SoftwareAudioState& state, std::uint64_t now) noexcept
 {
     bool playing = false;
     state.Position = Cursor(state, now, playing);
@@ -157,7 +157,7 @@ bool Settle(NullAudioState& state, std::uint64_t now) noexcept
 // Fires the notifications the cursor has passed since the last pass, and
 // the stop notification when playback has ended or stopped. Under the
 // buffer's lock.
-void Pass(NullAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
+void Pass(SoftwareAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
 {
     bool playing = false;
     const auto cursor = Cursor(state, now, playing);
@@ -169,8 +169,8 @@ void Pass(NullAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
         const auto previous = Wrap(state, state.LastPolled);
         for(std::uint32_t i = 0; i < state.NotificationCount; ++i)
         {
-            const NullAudioNotification& notification = state.Notifications[i];
-            const bool stop = notification.position == kNullAudioNotifyStop;
+            const AudioNotification& notification = state.Notifications[i];
+            const bool stop = notification.position == kAudioNotifyStop;
             if(stop ? playing : notification.position >= state.PlayableBytes)
             {
                 continue;
@@ -206,22 +206,22 @@ void Pass(NullAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
     state.WasPlaying = playing;
 }
 
-bool PollBuffer(NullAudioState& state) noexcept
+bool PollBuffer(SoftwareAudioState& state) noexcept
 {
     const std::lock_guard lock(state.Lock);
     Pass(state, Now(state), state.WasPlaying);
     return true;
 }
 
-AudioPoller<NullAudioState> g_Notifications(std::chrono::milliseconds(10), PollBuffer);
+AudioPoller<SoftwareAudioState> g_Notifications(std::chrono::milliseconds(10), PollBuffer);
 } // namespace
 
-NullAudioBuffer::NullAudioBuffer(std::unique_ptr<NullAudioState> state) noexcept
+SoftwareAudioBuffer::SoftwareAudioBuffer(std::unique_ptr<SoftwareAudioState> state) noexcept
     : state_(std::move(state))
 {
 }
 
-NullAudioBuffer::~NullAudioBuffer()
+SoftwareAudioBuffer::~SoftwareAudioBuffer()
 {
     if(state_->Committed)
     {
@@ -240,9 +240,9 @@ NullAudioBuffer::~NullAudioBuffer()
     }
 }
 
-std::unique_ptr<NullAudioBuffer> NullAudioBuffer::Create(std::uint32_t bytes,
-                                                         std::uint32_t bytesPerSecond,
-                                                         std::uint32_t blockAlign) noexcept
+std::unique_ptr<SoftwareAudioBuffer> SoftwareAudioBuffer::Create(std::uint32_t bytes,
+                                                                 std::uint32_t bytesPerSecond,
+                                                                 std::uint32_t blockAlign) noexcept
 {
     if(blockAlign == 0 || bytes < blockAlign || bytesPerSecond == 0)
     {
@@ -250,22 +250,22 @@ std::unique_ptr<NullAudioBuffer> NullAudioBuffer::Create(std::uint32_t bytes,
     }
 
     std::unique_ptr<std::uint8_t[]> memory(new(std::nothrow) std::uint8_t[bytes]());
-    std::unique_ptr<NullAudioState> state(
-        new(std::nothrow) NullAudioState(std::move(memory), bytes, bytesPerSecond, blockAlign));
+    std::unique_ptr<SoftwareAudioState> state(
+        new(std::nothrow) SoftwareAudioState(std::move(memory), bytes, bytesPerSecond, blockAlign));
     if(state == nullptr || state->Memory == nullptr)
     {
         return nullptr;
     }
 
-    return std::unique_ptr<NullAudioBuffer>(new(std::nothrow) NullAudioBuffer(std::move(state)));
+    return std::unique_ptr<SoftwareAudioBuffer>(new(std::nothrow) SoftwareAudioBuffer(std::move(state)));
 }
 
-std::uint32_t NullAudioBuffer::Bytes() const noexcept
+std::uint32_t SoftwareAudioBuffer::Bytes() const noexcept
 {
     return state_->Bytes;
 }
 
-bool NullAudioBuffer::EnableMixing(PcmVoice voice, NullAudioClock playbackClock) noexcept
+bool SoftwareAudioBuffer::EnableMixing(PcmVoice voice, AudioClock playbackClock) noexcept
 {
     auto& state = *state_;
     if(!voice.Valid() || !playbackClock || state.Committed ||
@@ -292,8 +292,8 @@ bool NullAudioBuffer::EnableMixing(PcmVoice voice, NullAudioClock playbackClock)
     return true;
 }
 
-bool NullAudioBuffer::Commit(const void* first, std::uint32_t firstBytes,
-                             const void* second, std::uint32_t secondBytes) noexcept
+bool SoftwareAudioBuffer::Commit(const void* first, std::uint32_t firstBytes,
+                                 const void* second, std::uint32_t secondBytes) noexcept
 {
     auto& state = *state_;
     if(!state.Committed)
@@ -316,13 +316,13 @@ bool NullAudioBuffer::Commit(const void* first, std::uint32_t firstBytes,
     return true;
 }
 
-void NullAudioBuffer::SetGain(int volume, int pan) noexcept
+void SoftwareAudioBuffer::SetGain(int volume, int pan) noexcept
 {
     const std::lock_guard lock(state_->Lock);
     state_->Voice.SetGain(volume, pan);
 }
 
-void NullAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
+void SoftwareAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
 {
     const std::lock_guard mixLock(g_MixLock);
     g_MixedUntil = endTicks;
@@ -339,17 +339,17 @@ void NullAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
     }
 }
 
-bool NullAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint32_t flags,
-                           std::uint8_t*& first, std::uint32_t& firstBytes,
-                           std::uint8_t*& second, std::uint32_t& secondBytes) noexcept
+bool SoftwareAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint32_t flags,
+                               std::uint8_t*& first, std::uint32_t& firstBytes,
+                               std::uint8_t*& second, std::uint32_t& secondBytes) noexcept
 {
-    NullAudioState& state = *state_;
-    if((flags & NullAudioLockEntireBuffer) != 0)
+    SoftwareAudioState& state = *state_;
+    if((flags & AudioLockEntireBuffer) != 0)
     {
         offset = 0;
         bytes = state.Bytes;
     }
-    else if((flags & NullAudioLockFromWriteCursor) != 0)
+    else if((flags & AudioLockFromWriteCursor) != 0)
     {
         std::uint32_t play = 0;
         GetPosition(play, offset);
@@ -378,7 +378,7 @@ bool NullAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint3
     return true;
 }
 
-bool NullAudioBuffer::SetLoopRegion(std::uint32_t start, std::uint32_t length) noexcept
+bool SoftwareAudioBuffer::SetLoopRegion(std::uint32_t start, std::uint32_t length) noexcept
 {
     auto& state = *state_;
     if(start >= state.PlayableBytes || length > state.PlayableBytes - start ||
@@ -400,9 +400,9 @@ bool NullAudioBuffer::SetLoopRegion(std::uint32_t start, std::uint32_t length) n
     return true;
 }
 
-void NullAudioBuffer::Play(bool looping) noexcept
+void SoftwareAudioBuffer::Play(bool looping) noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::lock_guard lock(state.Lock);
     const std::uint64_t now = Now(state);
 
@@ -424,9 +424,9 @@ void NullAudioBuffer::Play(bool looping) noexcept
     }
 }
 
-void NullAudioBuffer::Stop() noexcept
+void SoftwareAudioBuffer::Stop() noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::lock_guard lock(state.Lock);
     const std::uint64_t now = Now(state);
 
@@ -440,9 +440,9 @@ void NullAudioBuffer::Stop() noexcept
     Pass(state, now, state.WasPlaying);
 }
 
-bool NullAudioBuffer::SetPosition(std::uint32_t position) noexcept
+bool SoftwareAudioBuffer::SetPosition(std::uint32_t position) noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::uint32_t aligned = AlignDown(position, state.BlockAlign);
     if(aligned >= state.PlayableBytes)
     {
@@ -460,9 +460,9 @@ bool NullAudioBuffer::SetPosition(std::uint32_t position) noexcept
     return true;
 }
 
-void NullAudioBuffer::GetPosition(std::uint32_t& play, std::uint32_t& write) const noexcept
+void SoftwareAudioBuffer::GetPosition(std::uint32_t& play, std::uint32_t& write) const noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::shared_lock lock(state.Lock);
     const std::uint64_t now = Now(state);
 
@@ -481,9 +481,9 @@ void NullAudioBuffer::GetPosition(std::uint32_t& play, std::uint32_t& write) con
     }
 }
 
-bool NullAudioBuffer::IsPlaying() const noexcept
+bool SoftwareAudioBuffer::IsPlaying() const noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::shared_lock lock(state.Lock);
     const std::uint64_t now = Now(state);
     bool playing = false;
@@ -491,9 +491,9 @@ bool NullAudioBuffer::IsPlaying() const noexcept
     return playing;
 }
 
-void NullAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept
+void SoftwareAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t formatRate) noexcept
 {
-    NullAudioState& state = *state_;
+    SoftwareAudioState& state = *state_;
     const std::lock_guard lock(state.Lock);
     const std::uint64_t now = Now(state);
 
@@ -513,18 +513,18 @@ void NullAudioBuffer::SetFrequency(std::uint32_t frequency, std::uint32_t format
     state.FormatRate = formatRate;
 }
 
-bool NullAudioBuffer::SetNotifications(const NullAudioNotification* notifications,
-                                       std::uint32_t count)
+bool SoftwareAudioBuffer::SetNotifications(const AudioNotification* notifications,
+                                           std::uint32_t count)
 {
-    if(count > kNullAudioMaxNotifications || (count != 0 && notifications == nullptr))
+    if(count > kAudioMaxNotifications || (count != 0 && notifications == nullptr))
     {
         return false;
     }
 
-    std::unique_ptr<NullAudioNotification[]> pending;
+    std::unique_ptr<AudioNotification[]> pending;
     if(count)
     {
-        pending.reset(new(std::nothrow) NullAudioNotification[count]);
+        pending.reset(new(std::nothrow) AudioNotification[count]);
         if(!pending)
         {
             return false;
@@ -567,22 +567,22 @@ bool NullAudioBuffer::SetNotifications(const NullAudioNotification* notification
     return true;
 }
 
-void NullAudioBuffer::Poll() noexcept
+void SoftwareAudioBuffer::Poll() noexcept
 {
     PollBuffer(*state_);
 }
 
-void NullAudioBuffer::PollAll() noexcept
+void SoftwareAudioBuffer::PollAll() noexcept
 {
     g_Notifications.PollAll();
 }
 
-void NullAudioBuffer::SetClock(NullAudioClock clock) noexcept
+void SoftwareAudioBuffer::SetClock(AudioClock clock) noexcept
 {
     g_Clock = clock ? clock : SteadyClock;
 }
 
-void NullAudioBuffer::SetNotificationTimerEnabled(bool enabled) noexcept
+void SoftwareAudioBuffer::SetNotificationTimerEnabled(bool enabled) noexcept
 {
     g_Notifications.SetEnabled(enabled);
 }

@@ -58,6 +58,7 @@ namespace xboxkrnl
 #include "nv2a_logging.h"
 #include "core/apu_voice.h"
 #include "core/ac97.h"
+#include "core/audio_output.h"
 #include "../audio/apu_output.h"
 #include "core/d3d_push_buffer.h"
 #include "core/d3d_texture.h"
@@ -12543,6 +12544,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         }
     }
 
+    cxbx::audio::InitializeAudioOutput();
+
     // Load the selected controller backend on the initialization thread
     // before guest FS switching begins.
     {
@@ -12742,6 +12745,10 @@ extern "C" [[noreturn]] CXBXKRNL_API void __cdecl EmuCleanup(const char* szError
         }
     }
 
+    if(!szErrorMessage)
+    {
+        cxbx::audio::ShutdownAudioOutput();
+    }
     EmuNv2aDumpMethodStats("cleanup");
 
     printf("cxbxkrnl: Terminating Process\n");

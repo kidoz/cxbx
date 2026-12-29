@@ -189,7 +189,7 @@ so a DirectSound title sounds 6 dB louder here than there, all voices alike.
 On a host that cannot play sound -- no audio endpoint, or one whose engine is
 gone, which takes the device and its buffers and then refuses to play them --
 the emulator gives the title a device that plays nothing and keeps time
-(`cxbx::audio::NullAudioBuffer`, unit-tested as `host-null-audio`), and says
+(`cxbx::audio::SoftwareAudioBuffer`, unit-tested as `host-null-audio`), and says
 so once in its log (`EmuDSound: the host cannot play sound`). A title's audio
 logic runs on it unchanged, so the guest checks of every audio probe mean
 what they say there; only the `[[audio_tone]]` tables cannot be checked. Run

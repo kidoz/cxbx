@@ -34,7 +34,7 @@ ranges, page-backed buffers, pitched copies and reservation diagnostics.
 | [Mapped ranges](../../src/cxbx/src/hle/kernel/mapped_range.h) | Check access across region boundaries and reject gaps, wraparound or stalled queries. | Query native mappings with `VirtualQuery` on Windows and `/proc/self/maps` on Linux. Keep translated guest addresses in the guest page table. |
 | [Virtual memory](../../src/cxbx/src/hle/kernel/page_reservation.h) | Track page state, validate spans and translate offsets to host pointers. | Reserve, commit, protect, decommit and release 4 KiB pages on [Windows](../../src/cxbx/src/platform/win32/host_pages.cpp) and [Linux](../../src/cxbx/src/platform/linux/host_pages.cpp). |
 | [System memory and stacks](../../src/cxbx/src/hle/kernel/system_memory.h) | Allocate guest addresses, track usage and put an inaccessible page below each kernel stack. | The Windows launcher supplies a reservation in the suspended child. The runtime can also create a fresh reservation. |
-| [Software audio](../../src/cxbx/src/core/null_audio.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. RtAudio delivers samples in the Windows runtime. |
+| [Software audio](../../src/cxbx/src/core/software_audio_buffer.cpp) | Decode and mix PCM and Xbox ADPCM, manage playback cursors, retain events and schedule polling. | DirectSound translates native notifications. SDL3 delivers samples in the Windows runtime. |
 | [Guest storage](../../src/cxbx/src/hle/kernel/guest_drive_layout.cpp) | Prepare title and cache directories and resolve dashboard paths. | Open and retain directory handles and enforce the mapped root during native file access. |
 | [Launcher](../../src/cxbx/src/frontend/launch_files.cpp) | Create staging directories, install a complete runtime copy, append logs and store preferences. | Locate the runtime module and create, monitor and stop the guest process. |
 | [Input](../../src/cxbx/src/core/host_input.cpp) | Track connections and packets, translate controllers, apply keyboard and recorded input, and publish XID reports. | Windows defaults to XInput with raw device notifications. Both hosts support SDL3 gamepads. |
@@ -232,10 +232,22 @@ breakpoint handling, context capture and the Ex and Rtl raise exports.
 
 ## Software audio
 
-The silent playback clock uses std::chrono::steady_clock in 100 ns units.
-Mixed voices use the output device's PCM timeline. Only committed buffer
-writes reach the mixer. The APU copies the current command list under a
-mutex and releases it before reading guest audio.
+The [audio engine](../../src/cxbx/src/core/audio_engine.cpp) mixes DirectSound
+and MCPX into 480-frame blocks of stereo float PCM at 48 kHz. Only committed
+buffer writes reach the mixer. The APU copies the current command list under
+a mutex and releases it before reading guest audio.
+
+The [SDL3 adapter](../../src/cxbx/src/platform/sdl/audio_output.cpp) queues
+whole blocks on the producer thread. At each pull the callback subtracts
+queued input frames from submitted frames to estimate consumption at the
+previous boundary. The playback clock excludes underrun silence. A new
+voice starts after already mixed blocks. DirectSound packets follow the
+play cursor, while MCPX completes banks as the mixer consumes them.
+
+If the endpoint fails, a steady clock continues in 100 ns units and the
+producer renders enabled MCPX voices silently. SDL handles conversion to
+the device format. The translated runner separately submits AC97 PCM16
+and supports raw capture.
 
 The [audio poller](../../include/cxbx/include/core/audio_poller.h) shares one
 C++ worker among buffers at 10 ms and another among active streams at 5 ms.
@@ -260,13 +272,11 @@ and leaves a configured keyboard port free. Both hosts test insertion, stick
 direction, triggers, rumble and removal with a virtual controller. Translated
 builds without SDL3 keep the report and keyboard paths.
 
-Native Windows x86 keeps XInput as the default. To use the shared SDL3 gamepad backend,
-install a **32-bit static SDL3 SDK** with its CMake package files. Use the
-installation prefix containing `include` and `lib`. For example, in PowerShell
-with SDL3 installed in `D:\sdk\SDL3-x86`, run
+Native Windows x86 defaults to XInput. To use the same static SDL3 library
+for audio and gamepads, enable the input option.
 
 ```powershell
-meson setup build-sdl --cross-file cross/i686-windows-clang.ini -Dsdl_input=enabled -Dcmake_prefix_path=D:/sdk/SDL3-x86
+meson setup build-sdl --cross-file cross/i686-windows-clang.ini -Dsdl_input=enabled
 meson compile -C build-sdl
 meson test -C build-sdl host-sdl-gamepad host-sdl-keyboard --print-errorlogs
 ```

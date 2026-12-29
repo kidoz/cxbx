@@ -3,7 +3,7 @@
 [How-to guides](README.md)
 
 Use a Windows development environment with Clang/LLVM (including LLD,
-llvm-lib, and llvm-rc), the Windows SDK, Meson 1.11 or later, and Ninja.
+llvm-lib, and llvm-rc), the Windows SDK, Meson 1.11 or later, Ninja and CMake.
 The NodalKit launcher requires a C++23-capable compiler; emulator and launcher
 service code use C++20. Python tooling requires Python 3.15 or later and uv.
 
@@ -19,7 +19,7 @@ meson compile -C $buildDir
 
 The cross file selects 32-bit Windows/x86. The first configure needs Git and
 network access to fetch the [pinned subprojects](../reference/dependencies.md),
-including NodalKit, RtAudio, volk and Vulkan-Headers. For an existing build,
+including NodalKit, SDL3, volk and Vulkan-Headers. For an existing build,
 use `meson configure $buildDir -Dbuildtype=debugoptimized` to change its build
 type, then compile again.
 

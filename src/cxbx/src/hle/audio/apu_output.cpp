@@ -1,7 +1,7 @@
 #include "apu_output.h"
 
-#include "core/null_audio.h"
-#include "../../platform/rtaudio_output.h"
+#include "core/software_audio_buffer.h"
+#include "core/audio_output.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -198,13 +198,13 @@ void RenderApu(MixBlock& block, std::uint64_t)
 
 void StartApuOutput()
 {
-    if(StartAudioOutput(NullAudioBuffer::MixAll, RenderApu))
+    if(StartAudioOutput(SoftwareAudioBuffer::MixAll, RenderApu))
     {
         printf("APU| host stereo output 48000 Hz\n");
     }
     else
     {
-        printf("APU| RtAudio unavailable, output disabled\n");
+        printf("APU| Host output unavailable, continuing silently\n");
     }
 }
 

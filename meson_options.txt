@@ -30,7 +30,7 @@ option(
   'sdl_input',
   type : 'feature',
   value : 'auto',
-  description : 'Use SDL3 gamepads (auto on Linux, opt in with a static SDL3 SDK on Windows).',
+  description : 'Use SDL3 gamepads (auto on Linux, opt in on Windows independently of native audio).',
 )
 
 option(

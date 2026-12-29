@@ -2,7 +2,7 @@
 // Exercise the real APU command and mixing paths with an in-memory output
 // sink and a single readable guest page.
 #include "apu_output.h"
-#include "rtaudio_output.h"
+#include "core/audio_output.h"
 
 #include <algorithm>
 #include <array>

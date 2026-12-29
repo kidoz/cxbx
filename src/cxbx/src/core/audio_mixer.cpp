@@ -7,43 +7,6 @@
 
 namespace cxbx::audio
 {
-bool AudioQueue::Full() const noexcept
-{
-    return written.load(std::memory_order_relaxed) - read.load(std::memory_order_acquire) == blocks.size();
-}
-
-bool AudioQueue::Push(const MixBlock& block) noexcept
-{
-    if(Full())
-    {
-        return false;
-    }
-    const auto index = written.load(std::memory_order_relaxed);
-    blocks[index % blocks.size()] = block;
-    written.store(index + 1, std::memory_order_release);
-    return true;
-}
-
-unsigned AudioQueue::Read(float* output, unsigned frames) noexcept
-{
-    unsigned copied = 0;
-    auto index = read.load(std::memory_order_relaxed);
-    while(copied < frames && index != written.load(std::memory_order_acquire))
-    {
-        const auto count = std::min(frames - copied, BlockFrames - offset);
-        std::copy_n(blocks[index % blocks.size()].data() + offset * 2, count * 2, output + copied * 2);
-        offset += count;
-        copied += count;
-        if(offset == BlockFrames)
-        {
-            offset = 0;
-            read.store(++index, std::memory_order_release);
-        }
-    }
-    std::fill(output + copied * 2, output + frames * 2, 0.0f);
-    return copied;
-}
-
 bool PcmVoice::Valid() const noexcept
 {
     return frequency != 0 && channels != 0 &&

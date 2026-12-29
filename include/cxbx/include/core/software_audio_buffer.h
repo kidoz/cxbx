@@ -1,8 +1,7 @@
 // Shared buffer storage, cursor and notification model. Buffers can run
 // silently on the steady clock or publish PCM to the output mixer.
 
-#ifndef CXBX_CORE_NULL_AUDIO_H
-#define CXBX_CORE_NULL_AUDIO_H
+#pragma once
 
 #include "core/audio_mixer.h"
 #include <cstdint>
@@ -10,22 +9,22 @@
 
 namespace cxbx::audio
 {
-struct NullAudioState;
+struct SoftwareAudioState;
 
 // DSBLOCK_*.
-enum NullAudioLock : std::uint32_t
+enum AudioLock : std::uint32_t
 {
-    NullAudioLockFromWriteCursor = 0x00000001,
-    NullAudioLockEntireBuffer = 0x00000002
+    AudioLockFromWriteCursor = 0x00000001,
+    AudioLockEntireBuffer = 0x00000002
 };
 
 // DSBPN_OFFSETSTOP, the notification that fires when the buffer stops: at
 // the end of a non-looping buffer, or on Stop.
-inline constexpr std::uint32_t kNullAudioNotifyStop = 0xFFFFFFFFu;
+inline constexpr std::uint32_t kAudioNotifyStop = 0xFFFFFFFFu;
 
 // Upper bound on notification positions a buffer accepts. DirectSound titles
 // use a handful; the cap keeps guest-controlled counts bounded.
-inline constexpr std::uint32_t kNullAudioMaxNotifications = 1024;
+inline constexpr std::uint32_t kAudioMaxNotifications = 1024;
 
 // Signalling runs under the buffer lock. Implementations must not re-enter
 // the buffer. A notification retains its event until removed or replaced.
@@ -35,35 +34,35 @@ struct AudioEvent
     virtual void Signal() noexcept = 0;
 };
 
-struct NullAudioNotification
+struct AudioNotification
 {
     std::uint32_t position = 0;
     std::shared_ptr<AudioEvent> event;
 };
 
 // Time in hundred-nanosecond units. Tests can supply a deterministic clock.
-using NullAudioClock = std::uint64_t (*)();
+using AudioClock = std::uint64_t (*)();
 
-class NullAudioBuffer final
+class SoftwareAudioBuffer final
 {
   public:
     // `bytes` of memory, played at `bytesPerSecond`; the cursor stays on
     // `blockAlign` boundaries, within the whole frames. Null when there is
     // less than one frame, nothing to play, no frame, or the memory cannot
     // be had.
-    [[nodiscard]] static std::unique_ptr<NullAudioBuffer> Create(
+    [[nodiscard]] static std::unique_ptr<SoftwareAudioBuffer> Create(
         std::uint32_t bytes, std::uint32_t bytesPerSecond,
         std::uint32_t blockAlign) noexcept;
 
-    NullAudioBuffer(const NullAudioBuffer&) = delete;
-    NullAudioBuffer& operator=(const NullAudioBuffer&) = delete;
-    ~NullAudioBuffer();
+    SoftwareAudioBuffer(const SoftwareAudioBuffer&) = delete;
+    SoftwareAudioBuffer& operator=(const SoftwareAudioBuffer&) = delete;
+    ~SoftwareAudioBuffer();
 
     [[nodiscard]] std::uint32_t Bytes() const noexcept;
 
     // Called before publishing the buffer to its owner. Only Commit copies
     // from guest-writable lock memory into the mixer's private snapshot.
-    bool EnableMixing(PcmVoice voice, NullAudioClock playbackClock) noexcept;
+    bool EnableMixing(PcmVoice voice, AudioClock playbackClock) noexcept;
     bool Commit(const void* first, std::uint32_t firstBytes, const void* second,
                 std::uint32_t secondBytes) noexcept;
     void SetGain(int volume, int pan) noexcept;
@@ -106,7 +105,7 @@ class NullAudioBuffer final
 
     // IDirectSoundNotify::SetNotificationPositions: none when `count` is
     // zero. Failure preserves the previous registrations.
-    [[nodiscard]] bool SetNotifications(const NullAudioNotification* notifications,
+    [[nodiscard]] bool SetNotifications(const AudioNotification* notifications,
                                         std::uint32_t count);
 
     // Fires the notifications whose position the cursor has passed since
@@ -115,16 +114,14 @@ class NullAudioBuffer final
     void Poll() noexcept;
     static void PollAll() noexcept;
 
-    static void SetClock(NullAudioClock clock) noexcept;
+    static void SetClock(AudioClock clock) noexcept;
 
     // Off in a test, which polls by hand.
     static void SetNotificationTimerEnabled(bool enabled) noexcept;
 
   private:
-    explicit NullAudioBuffer(std::unique_ptr<NullAudioState> state) noexcept;
+    explicit SoftwareAudioBuffer(std::unique_ptr<SoftwareAudioState> state) noexcept;
 
-    std::unique_ptr<NullAudioState> state_;
+    std::unique_ptr<SoftwareAudioState> state_;
 };
 } // namespace cxbx::audio
-
-#endif // CXBX_CORE_NULL_AUDIO_H

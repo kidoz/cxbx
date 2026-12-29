@@ -42,6 +42,10 @@ cxbx_yuy2_dep = declare_dependency(
 )
 
 thread_dep = dependency('threads')
+cxbx_audio_engine = static_library('cxbx_audio_engine', 'src/core/audio_engine.cpp',
+  dependencies : [cxbx_audio_mixer_dep, thread_dep])
+cxbx_audio_engine_dep = declare_dependency(link_with : cxbx_audio_engine,
+  dependencies : [cxbx_audio_mixer_dep, thread_dep])
 cxbx_sockets = static_library('cxbx_sockets', 'src/platform/host_sockets.cpp',
   include_directories : cxbx_public_inc)
 cxbx_sockets_dep = declare_dependency(link_with : cxbx_sockets,
@@ -88,15 +92,15 @@ cxbx_dsound_voice_model_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
-cxbx_audio_buffers = static_library(
-  'cxbx_audio_buffers',
-  'src/core/null_audio.cpp',
+cxbx_software_audio = static_library(
+  'cxbx_software_audio',
+  'src/core/software_audio_buffer.cpp',
   dependencies : [cxbx_audio_mixer_dep, thread_dep],
   include_directories : cxbx_public_inc,
 )
 
 cxbx_audio_buffers_dep = declare_dependency(
-  link_with : cxbx_audio_buffers,
+  link_with : cxbx_software_audio,
   dependencies : [cxbx_audio_mixer_dep, thread_dep],
   include_directories : cxbx_public_inc,
 )
@@ -109,7 +113,7 @@ cxbx_apu_output = static_library(
 )
 cxbx_apu_output_dep = declare_dependency(
   link_with : cxbx_apu_output,
-  include_directories : include_directories('src/hle/audio', 'src/platform'),
+  include_directories : include_directories('src/hle/audio'),
   dependencies : [cxbx_audio_buffers_dep, cxbx_xbox_adpcm_dep],
 )
 
@@ -164,7 +168,21 @@ cxbx_portable_guest_dep = declare_dependency(link_with : cxbx_portable_guest,
 gamepad_source = portable_host_only ? 'src/platform/null_gamepad.cpp' : 'src/win32/host_input.cpp'
 gamepad_deps = [thread_dep]
 have_sdl_input = false
-if not windows_host
+if not portable_host_only and not build_host_asan
+  # Native audio and optional gamepads share one static, target-architecture SDL.
+  cmake = import('cmake')
+  sdl_options = cmake.subproject_options()
+  sdl_options.add_cmake_defines({
+    'SDL_SHARED' : false, 'SDL_STATIC' : true, 'SDL_TEST_LIBRARY' : false,
+    'CMAKE_C_COMPILER_TARGET' : 'i686-pc-windows-msvc',
+    'CMAKE_CXX_COMPILER_TARGET' : 'i686-pc-windows-msvc',
+  })
+  sdl_options.append_compile_args('c', '-D_CRT_SECURE_NO_WARNINGS', '-D_CRT_NONSTDC_NO_WARNINGS')
+  sdl_project = cmake.subproject('sdl3', options : sdl_options)
+  sdl_dep = sdl_project.dependency('SDL3-static')
+  sdl_input_dep = sdl_dep
+  have_sdl_input = get_option('sdl_input').enabled()
+elif not windows_host
   sdl_input_dep = dependency('sdl3', method : 'pkg-config', version : '>=3.2.0',
     required : get_option('sdl_input'), allow_fallback : true)
   have_sdl_input = sdl_input_dep.found()
@@ -541,14 +559,11 @@ cxbx_trace_dep = declare_dependency(
   include_directories : cxbx_public_inc,
 )
 
-# Keep the host SDK and RtAudio headers outside the legacy DirectX includes.
-rtaudio_project = subproject('rtaudio')
-rtaudio_dep = rtaudio_project.get_variable('rtaudio_dep')
-configure_file(input : rtaudio_project.get_variable('rtaudio_license'), output : 'RtAudio-LICENSE.txt', copy : true)
-cxbx_audio_output = static_library(
-  'cxbx_audio_output',
-  'src/platform/rtaudio_output.cpp',
-  dependencies : [cxbx_audio_mixer_dep, rtaudio_dep, thread_dep],
+# Keep host audio headers outside the legacy DirectX includes.
+cxbx_sdl_audio = static_library(
+  'cxbx_sdl_audio',
+  'src/platform/sdl/audio_output.cpp',
+  dependencies : [cxbx_audio_engine_dep, sdl_dep],
 )
 
 cxbx_hle_audio = static_library(
@@ -593,7 +608,7 @@ cxbx_hle_audio_dep = declare_dependency(
     cxbx_audio_buffers_dep.partial_dependency(links : true),
     cxbx_dsound_null_host_dep.partial_dependency(links : true, link_args : true),
   ],
-  link_with : cxbx_audio_output,
+  link_with : cxbx_sdl_audio,
 )
 
 # Keep the disc reader available even when the standalone xiso tool is disabled.
