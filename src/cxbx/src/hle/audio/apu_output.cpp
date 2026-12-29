@@ -2,6 +2,8 @@
 
 #include "core/null_audio.h"
 #include "../../platform/rtaudio_output.h"
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 
@@ -16,6 +18,33 @@ struct Command
     VoiceBuffer buffer{};
     unsigned generation = 0;
     bool enabled = false;
+    bool paused = false;
+};
+
+struct Segment
+{
+    unsigned physical = 0;
+    unsigned length = 0;
+
+    bool Matches(unsigned format) const
+    {
+        // SSL length also describes the container, samples per block
+        // and stereo layout. All three must agree with the voice.
+        return physical && (length & 0xFFFFu) &&
+               ((length >> 16u) & 3u) == (format >> 30u) &&
+               ((length >> 18u) & 31u) == ((format >> 16u) & 31u) &&
+               ((length >> 23u) & 1u) == ((format >> 27u) & 1u);
+    }
+};
+
+// DSOUND allocates 16 descriptors for each of the two banks per voice.
+constexpr unsigned SegmentsPerBank = 16;
+struct StreamList
+{
+    std::array<Segment, SegmentsPerBank> segments{};
+    unsigned count = 0;
+    unsigned revision = 0;
+    bool completed = false;
 };
 
 struct MixerState
@@ -26,6 +55,9 @@ struct MixerState
 
 std::mutex commandMutex;
 MixerState state;
+std::array<std::array<StreamList, 2>, 256> streams{};
+std::array<Segment, streams.size() * 2 * SegmentsPerBank> descriptors{};
+std::atomic<bool> completionPending{};
 
 struct Mixer
 {
@@ -34,8 +66,80 @@ struct Mixer
         unsigned generation = 0;
         bool playing = false;
         double cursor = 0;
+        unsigned bank = 0;
+        unsigned segment = 0;
+        unsigned revision = 0;
     };
     std::array<Playback, 256> voices{};
+
+    void RenderStream(unsigned index, const Command& cmd, std::span<StereoSample> output)
+    {
+        auto& v = voices[index];
+        auto source = cmd.buffer;
+        source.format &= ~(VoiceStream | VoiceLoop);
+        source.base = source.loop = 0;
+        // Consume at most the two submitted lists. A persistent stream
+        // waits at the next empty list until DSOUND supplies more data.
+        for(unsigned pass = 0; pass < 2 && !output.empty(); ++pass)
+        {
+            StreamList list;
+            {
+                const std::lock_guard lock(commandMutex);
+                if(state.commands[index].generation != cmd.generation)
+                {
+                    return;
+                }
+                list = streams[index][v.bank];
+            }
+            if(!list.count)
+            {
+                return;
+            }
+            if(v.revision && v.revision != list.revision)
+            {
+                v.segment = 0;
+                v.cursor = 0;
+            }
+            v.revision = list.revision;
+            for(; v.segment < list.count; ++v.segment)
+            {
+                const auto& segment = list.segments[v.segment];
+                const unsigned frames = segment.length & 0xFFFFu;
+                if(!segment.Matches(source.format))
+                {
+                    continue;
+                }
+                source.end = frames - 1;
+                const auto read = [&](unsigned offset, std::span<std::uint8_t> bytes)
+                {
+                    return offset <= UINT32_MAX - segment.physical &&
+                           EmuCopyLockedAudioBytes(segment.physical + offset, bytes.data(), static_cast<unsigned>(bytes.size()));
+                };
+                const auto produced = MixVoiceFrames(source, v.cursor, output, read);
+                output = output.subspan(produced);
+                if(v.cursor < frames)
+                {
+                    // A short read must not consume the next segment or
+                    // report completion for an unmapped guest buffer.
+                    return;
+                }
+                v.cursor = (std::max)(0.0, v.cursor - frames);
+            }
+            // Stop/restart or a list replacement can race the physical reads.
+            // Never report completion against the replacement.
+            const std::lock_guard lock(commandMutex);
+            auto& current = streams[index][v.bank];
+            if(state.commands[index].generation != cmd.generation || current.revision != list.revision)
+            {
+                return;
+            }
+            current.count = 0;
+            current.completed = true;
+            completionPending = true;
+            v.bank ^= 1u;
+            v.segment = v.revision = 0;
+        }
+    }
 
     void Render(MixBlock& block)
     {
@@ -63,7 +167,15 @@ struct Mixer
             {
                 v = { cmd.generation, cmd.enabled, 0 };
             }
-            if(v.playing)
+            if(!v.playing || cmd.paused)
+            {
+                continue;
+            }
+            if(cmd.buffer.format & VoiceStream)
+            {
+                RenderStream(i, cmd, output);
+            }
+            else
             {
                 v.playing = MixVoice(cmd.buffer, v.cursor, output, read);
             }
@@ -115,6 +227,10 @@ void PlayBuffer(unsigned index, const VoiceBuffer& voice)
     const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd = { voice, cmd.generation + 1, true };
+    for(auto& list : streams[index])
+    {
+        list.completed = false;
+    }
 }
 
 void StopBuffer(unsigned index)
@@ -126,7 +242,72 @@ void StopBuffer(unsigned index)
     const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd.enabled = false;
+    streams[index] = {};
     ++cmd.generation;
+}
+
+void PauseBuffer(unsigned index, bool paused)
+{
+    if(index < state.commands.size())
+    {
+        const std::lock_guard lock(commandMutex);
+        state.commands[index].paused = paused;
+    }
+}
+
+void SetStreamDescriptor(unsigned index, bool length, unsigned value)
+{
+    if(index < descriptors.size())
+    {
+        const std::lock_guard lock(commandMutex);
+        auto& descriptor = descriptors[index];
+        (length ? descriptor.length : descriptor.physical) = value;
+    }
+}
+
+void SetStreamList(unsigned voice, unsigned bank, unsigned value)
+{
+    if(voice >= streams.size() || bank >= 2)
+    {
+        return;
+    }
+    const unsigned base = value >> 8u;
+    const unsigned count = value & 0xFFu;
+    const std::lock_guard lock(commandMutex);
+    auto& list = streams[voice][bank];
+    list.completed = false;
+    ++list.revision;
+    list.count = 0;
+    if(count <= list.segments.size() && base <= descriptors.size() - count)
+    {
+        std::copy_n(descriptors.data() + base, count, list.segments.begin());
+        list.count = count;
+    }
+}
+
+bool TakeStreamCompletion(unsigned& voice, unsigned& bank)
+{
+    if(!completionPending)
+    {
+        return false;
+    }
+    const std::lock_guard lock(commandMutex);
+    for(unsigned i = 0; i < streams.size(); ++i)
+    {
+        for(unsigned slot = 0; slot < 2; ++slot)
+        {
+            auto& list = streams[i][slot];
+            if(list.completed)
+            {
+                list.completed = false;
+                voice = i;
+                bank = slot;
+                return true;
+            }
+        }
+    }
+    completionPending = false;
+    return false;
 }
 
 void SetBufferVolume(unsigned index, unsigned volume)

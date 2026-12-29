@@ -12,7 +12,8 @@ repeat = 1
 expect = "deadline"
 record_pad = true
 audio_source = "process"
-audio = { min_active_seconds = 1 }
+# Brief menu effects alone used to pass even when all streamed voices were silent.
+audio = { min_active_seconds = 90 }
 env = { CXBX_FILEIO_TRACE = "1" }
 checkpoints = ["timed input injection active", "cuttown.gob", "tavern.gob", "timed input frame=164 "]
 input = [

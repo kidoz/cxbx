@@ -228,10 +228,16 @@ The software mixer uses stereo panning for positional voices. If the device
 cannot open or callbacks stop, guest audio timing continues silently.
 Restart the guest after restoring the endpoint to resume audible playback.
 
-The Soul Calibur 2 profile mixes supported MCPX buffer voices.
-Set `--env CXBX_APU_MUTE=1` to disable
-this output while keeping guest voice processing active. The effective
-option is recorded in `settings.options`.
+The MCPX mixer supports buffer voices and streamed PCM16 and Xbox ADPCM
+voices. For Baldur's Gate Dark Alliance, the
+[tavern scenario](../../tools/dark_alliance.example.toml) checks for
+at least 90 seconds of process audio across a 165-second run. Menu
+effects alone can play even when the stream is silent. Check the
+per-second levels during dialogue as well.
+
+Set `--env CXBX_APU_MUTE=1` to disable MCPX output. The effective option
+is recorded in `settings.options`. Stream completions depend on the mixer
+consuming the guest's buffers, so use an active endpoint for stream tests.
 
 With `--audio-source process --audio-min-present-seconds 10`, the runner
 enables both capture and presentation monitoring. `audio.start_tick_ms`

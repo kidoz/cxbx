@@ -18,6 +18,7 @@ namespace
 cxbx::audio::OutputSource render = nullptr;
 constexpr std::array<std::int16_t, 4> samples{ 16384, -16384, 8192, -8192 };
 constexpr unsigned page = 0x3000;
+constexpr unsigned compressed = 0x4000;
 } // namespace
 
 namespace cxbx::audio
@@ -31,6 +32,13 @@ bool StartAudioOutput(OutputSource voices, OutputSource apu) noexcept
 
 extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std::uint32_t bytes)
 {
+    if(physical == compressed && bytes == 72)
+    {
+        // Two constant channels, with independent ADPCM predictors.
+        std::array<std::uint8_t, 72> encoded{ 0, 0x40, 0, 0, 0, 0xc0 };
+        std::memcpy(dest, encoded.data(), bytes);
+        return true;
+    }
     if(physical != page || bytes != sizeof(samples))
     {
         return false;
@@ -110,7 +118,104 @@ try
     SetVoicePage(0, 0);
     block.fill(0);
     render(block, 0);
-    return block[0] == 0 && block[1] == 0 ? 0 : 6;
+    if(block[0] != 0 || block[1] != 0)
+    {
+        return 6;
+    }
+
+    // Two PCM segments and a second bank must play without a block of
+    // silence between them. The stream address is physical, independent
+    // of the now unmapped voice page.
+    constexpr VoiceBuffer stream{ 0x5981e0e6, 0, 0, 0, 0x20, 0, 0 };
+    for(unsigned i = 64; i < 67; ++i)
+    {
+        SetStreamDescriptor(i, false, page);
+        SetStreamDescriptor(i, true, 0x00850002);
+    }
+    SetStreamList(120, 0, (64u << 8u) | 2u);
+    PlayBuffer(120, stream);
+    SetStreamList(120, 1, (66u << 8u) | 1u);
+    PauseBuffer(120, true);
+    render(block, 0);
+    unsigned index, bank;
+    if(block[0] != 0.0f || TakeStreamCompletion(index, bank))
+    {
+        return 8;
+    }
+    PauseBuffer(120, false);
+    render(block, 0);
+    for(unsigned i = 0; i < 12; ++i)
+    {
+        if(block[i] != static_cast<float>(samples[i % 4]) / 65536.0f)
+        {
+            return 9;
+        }
+    }
+    if(block[12] != 0.0f || !TakeStreamCompletion(index, bank) || index != 120 || bank != 0 ||
+       !TakeStreamCompletion(index, bank) || index != 120 || bank != 1 || TakeStreamCompletion(index, bank))
+    {
+        return 10;
+    }
+    block.fill(0);
+    render(block, 0);
+    if(block[0] != 0.0f || TakeStreamCompletion(index, bank))
+    {
+        return 11;
+    }
+    SetStreamList(120, 0, (64u << 8u) | 1u);
+    render(block, 0);
+    StopBuffer(120);
+    if(block[0] != 0.25f || block[4] != 0.0f || TakeStreamCompletion(index, bank))
+    {
+        return 12;
+    }
+
+    // Four 64-frame ADPCM segments at 24 kHz span two 480-frame blocks.
+    constexpr VoiceBuffer adpcm{ 0xa981e0e6, 0, 0, 0, 0x20, 0, -4096 };
+    for(unsigned i = 0; i < 4; ++i)
+    {
+        SetStreamDescriptor(i, false, compressed);
+        SetStreamDescriptor(i, true, 0x00860040);
+    }
+    PlayBuffer(117, adpcm);
+    SetStreamList(117, 0, 0xffffff04);
+    block.fill(0);
+    render(block, 0);
+    if(block[0] != 0.0f || TakeStreamCompletion(index, bank))
+    {
+        return 13;
+    }
+    SetStreamList(117, 0, 4);
+    render(block, 0);
+    if(block[0] != 0.25f || block.back() != -0.25f || TakeStreamCompletion(index, bank))
+    {
+        return 14;
+    }
+    block.fill(0);
+    render(block, 0);
+    if(block[63] != -0.25f || block[64] != 0.0f || !TakeStreamCompletion(index, bank) ||
+       index != 117 || bank || TakeStreamCompletion(index, bank))
+    {
+        return 15;
+    }
+    // A failed physical read cannot advance or signal the list. Replacing
+    // the bank with a readable segment should restart at its first frame.
+    SetStreamDescriptor(0, false, 0x5000);
+    SetStreamList(117, 1, 1);
+    block.fill(0);
+    render(block, 0);
+    if(block[0] != 0.0f || TakeStreamCompletion(index, bank))
+    {
+        return 16;
+    }
+    SetStreamList(117, 1, (1u << 8u) | 1u);
+    render(block, 0);
+    if(block[0] != 0.25f || block[255] != -0.25f || block[256] != 0.0f ||
+       !TakeStreamCompletion(index, bank) || index != 117 || bank != 1)
+    {
+        return 17;
+    }
+    return 0;
 }
 catch(const std::exception& error)
 {

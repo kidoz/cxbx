@@ -67,6 +67,7 @@ namespace xboxkrnl
 #include "core/nv2a_texel.h"
 #include "core/nvnet.h"
 #include "contiguous_alias.h"
+#include "contiguous_memory.h"
 #include "physical_map.h"
 #include "x86_memory_operand.h"
 #include "mmio_dispatch.h"
@@ -430,6 +431,11 @@ static const ULONG EmuApuVpVoiceSelect = 0x000202F8;
 static const ULONG EmuApuVpVoiceOn = 0x00020124;
 static const ULONG EmuApuVpVoiceOff = 0x00020128;
 static const ULONG EmuApuVpVoiceRelease = 0x0002012C;
+static constexpr ULONG EmuApuVpVoicePause = 0x20140;
+static constexpr ULONG EmuApuVpCurrentSsl = 0x20190;
+static constexpr ULONG EmuApuVpSslA = 0x20320;
+static constexpr ULONG EmuApuVpSslB = 0x2035C;
+static constexpr ULONG EmuApuVpSegments = 0x20600;
 static ULONG g_EmuApuSelectedVoice = 0xFFFF;
 static bool g_EmuApuOutput = false;
 static std::atomic<ULONG> g_EmuApuVoiceOffPending[8]{}; // 256-bit set
@@ -606,6 +612,8 @@ ULONG EmuApuReadRegister32(ULONG Address)
 static const ULONG EmuApuInterruptStatus = 0x00001000; // NV_PAPU ISTS: W1C
 static const ULONG EmuApuIstsClaimBit = 0x00000001;    // "our interrupt"
 static const ULONG EmuApuIstsVoiceBit = 0x00000040;    // voice event pending
+static constexpr ULONG EmuApuIstsNotifyBit = 0x20;
+static constexpr ULONG EmuApuFeNotifyAddress = 0x115C;
 static constexpr ULONG EmuApuIstsTrapBit = 0x10;
 static constexpr ULONG EmuApuFeControl = 0x1100;
 static constexpr ULONG EmuApuFeMethod = 0x1300;
@@ -635,9 +643,6 @@ extern "C" ULONG EmuApuPendingVoices(ULONG Group)
     return Group < 8 ? g_EmuApuVoiceOffPending[Group].load() : 0;
 }
 
-extern "C" ULONG EmuContiguousBlockBase(ULONG HostAddress, ULONG* BlockSize);
-extern "C" ULONG EmuContiguousHostFromPhysical(ULONG PhysicalAddress);
-
 // DSOUND polls this writeback to fence submitted methods. Never treat a
 // guest-provided physical address as a host pointer or wrap a bad address.
 static void EmuApuWriteFence(ULONG Value)
@@ -655,6 +660,40 @@ static void EmuApuWriteFence(ULONG Value)
     }
 }
 
+// Signal completed stream lists from the guest CPU, alongside idle traps.
+// The audio producer never accesses the notifier table or enters the ISR.
+extern "C" bool EmuApuPublishStreamEvents()
+{
+    unsigned voice, bank;
+    bool notify = false;
+    while(cxbx::audio::TakeStreamCompletion(voice, bank))
+    {
+        const ULONG physical = EmuApuCachedRegister(EmuApuMmioBase + EmuApuFeNotifyAddress, 0);
+        const ULONG offset = (2 + voice * 4 + bank) * 16;
+        if(!physical || physical >= cxbx::runtime::alias::PhysicalEnd)
+        {
+            continue;
+        }
+        const ULONG host = EmuContiguousHostFromPhysical(physical);
+        ULONG size = 0;
+        const ULONG base = EmuContiguousBlockBase(host, &size);
+        if(base && host >= base && size >= offset + 16 && host - base <= size - offset - 16)
+        {
+            auto* entry = reinterpret_cast<BYTE*>(host + offset);
+            entry[14] = 1;
+            entry[15] = 1;
+            notify = true;
+        }
+    }
+    if(notify)
+    {
+        const ULONG status = EmuApuMmioBase + EmuApuInterruptStatus;
+        EmuStoreMmioRegister(status, EmuApuCachedRegister(status, 0) | EmuApuIstsClaimBit |
+                                         EmuApuIstsVoiceBit | EmuApuIstsNotifyBit);
+    }
+    return notify;
+}
+
 void EmuApuWriteRegister32(ULONG Address, ULONG Value)
 {
     ULONG Offset = EmuApuOffset(Address);
@@ -666,6 +705,26 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
     {
         const auto page = EmuApuCachedRegister(EmuApuMmioBase + EmuApuVpBase + 0x804, ~0u);
         cxbx::audio::SetVoicePage(page, Value);
+    }
+    else if(g_EmuApuOutput && Offset >= EmuApuVpSegments && Offset < EmuApuVpSegments + 0x200)
+    {
+        const auto page = EmuApuCachedRegister(EmuApuMmioBase + EmuApuVpCurrentSsl, 0) & 0x3FFFC0u;
+        cxbx::audio::SetStreamDescriptor(page + (Offset - EmuApuVpSegments) / 8, (Offset & 4u) != 0, Value);
+    }
+    else if(g_EmuApuOutput && (Offset == EmuApuVpSslA || Offset == EmuApuVpSslB))
+    {
+        cxbx::audio::SetStreamList(g_EmuApuSelectedVoice, Offset == EmuApuVpSslB, Value);
+    }
+    else if(g_EmuApuOutput && Offset == EmuApuVpVoicePause)
+    {
+        const auto voice = Value & 0xFFFFu;
+        const auto paused = Value & cxbx::audio::VoicePaused;
+        cxbx::audio::PauseBuffer(voice, paused != 0);
+        if(auto* state = EmuApuGetVoiceState(voice))
+        {
+            auto& flags = *reinterpret_cast<ULONG*>(state + 0x54);
+            flags = (flags & ~cxbx::audio::VoicePaused) | paused;
+        }
     }
     else if(Offset == EmuApuVpVoiceSelect)
     {

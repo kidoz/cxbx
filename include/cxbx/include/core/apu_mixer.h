@@ -52,8 +52,8 @@ struct StereoSample
 
 // Mix the first two sends of buffer voices directly into a 48 kHz host
 // stream. There is no GP DSP routing or envelope processing in this path.
-template<class Read>
-bool MixVoice(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> output, Read read)
+template <class Read>
+std::size_t MixVoiceFrames(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> output, Read read)
 {
     const unsigned container = voice.format >> 30;
     const unsigned channels = (voice.format & (1u << 27)) ? 2 : 1;
@@ -62,7 +62,7 @@ bool MixVoice(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> 
        voice.base > 0xffffff || voice.loop > voice.end ||
        (!adpcm && (container != 1 || ((voice.format >> 28) & 3) != 1)) ||
        ((voice.format >> 16) & 31) + 1 != channels)
-        return false;
+        return 0;
 
     const double step = std::exp2(voice.pitch / 4096.0);
     float left = VoiceGain((voice.volume >> 4) & 4095);
@@ -98,32 +98,40 @@ bool MixVoice(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> 
         value = { static_cast<float>(samples[i]), static_cast<float>(samples[i + channels - 1]) };
         return true;
     };
+    std::size_t produced = 0;
     for(auto& out : output)
     {
         if(cursor >= voice.end + 1.0)
         {
             if(!(voice.format & VoiceLoop))
-                return false;
+                break;
             cursor = voice.loop + std::fmod(cursor - voice.loop, voice.end + 1.0 - voice.loop);
         }
         const unsigned frame = static_cast<unsigned>(cursor);
         StereoSample current;
         if(!sample(frame, current))
-            return false;
+            break;
         // Interpolate across compressed block boundaries and the loop seam.
         const auto fraction = static_cast<float>(cursor - frame);
         if(fraction && (frame < voice.end || (voice.format & VoiceLoop)))
         {
             StereoSample next;
             if(!sample(frame == voice.end ? voice.loop : frame + 1, next))
-                return false;
+                break;
             current.left += fraction * (next.left - current.left);
             current.right += fraction * (next.right - current.right);
         }
         out.left += current.left * left;
         out.right += current.right * right;
         cursor += step;
+        ++produced;
     }
-    return true;
+    return produced;
+}
+
+template <class Read>
+bool MixVoice(const VoiceBuffer& voice, double& cursor, std::span<StereoSample> output, Read read)
+{
+    return MixVoiceFrames(voice, cursor, output, read) == output.size();
 }
 } // namespace cxbx::audio
