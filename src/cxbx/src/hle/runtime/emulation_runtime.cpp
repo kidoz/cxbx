@@ -4440,7 +4440,7 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
 
 static cxbx::nv2a::Presentation g_EmuPresentation(EmuNv2aPushHostSpan, EmuContiguousBlockBase);
 
-static bool EmuNv2aGpuTarget(int Width, int Height)
+static bool EmuNv2aGpuTarget(int Width, int Height, bool fullClear = false)
 {
     if(!cxbx::runtime::Current().gpu || EmuNv2aCaptureForFrame(g_EmuNv2aDebugFrame))
     {
@@ -4450,7 +4450,11 @@ static bool EmuNv2aGpuTarget(int Width, int Height)
     const ULONG Host = EmuNv2aInAliasWindow(Surface.colorOffset)
                            ? EmuContiguousHostFromPhysical(Surface.colorOffset)
                            : Surface.colorOffset;
-    return g_EmuPresentation.Bind(Surface, Host, Width, Height);
+    const auto& source = g_EmuNv2aTextureState.stages[0];
+    const bool shadows = cxbx::runtime::Current().profile.transientShadows && !cxbx::nv2a::trace::Active();
+    const bool sample = shadows && !fullClear && source.format == 0x07910629u &&
+                        (source.control0 & 0x40000000u) && g_EmuNv2aCombinerState.shaderStageProgram == 1;
+    return g_EmuPresentation.Bind(Surface, Host, Width, Height, shadows && fullClear, sample ? source.offset : 0);
 }
 
 // A flip can expose an untouched allocation before the first display draw.
@@ -4921,7 +4925,9 @@ static void EmuNv2aClearSurface(ULONG Flags)
     const int MaxX = ClearBounds.maxX - 1;
     const int MaxY = ClearBounds.maxY - 1;
 
-    const bool GpuTarget = EmuNv2aGpuTarget(Width, Height);
+    const bool fullClear = (Flags & 0xF0u) == 0xF0u && MinX == 0 && MinY == 0 &&
+                           MaxX + 1 == Width && MaxY + 1 == Height;
+    const bool GpuTarget = EmuNv2aGpuTarget(Width, Height, fullClear);
     if(GpuTarget)
     {
         // A depth-only clear leaves the color image unchanged.
@@ -5416,6 +5422,7 @@ EmuNv2aCollectFixedFunctionAttributes(
 struct EmuNv2aRasterTarget
 {
     bool SceneResolve;
+    bool ShadowBound;
     ULONG* Color;
     int PitchPx;
     int Width;
@@ -7744,7 +7751,7 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
                                           S->Address, Mag | (Min << 16u) };
             TextureData[Stage] = Data;
         }
-        if(!Resolve || !HostBackendSetStageRenderTargetTexture(Stage, Key))
+        if(!(Stage == 0 && T.ShadowBound) && (!Resolve || !HostBackendSetStageRenderTargetTexture(Stage, Key)))
         {
             std::array<TextureMip, 12> mips;
             if(S->Levels > 1)
@@ -8160,6 +8167,7 @@ static void EmuNv2aRasterizeDrawArrays(
     }
 
     EmuNv2aTextureModes TextureMode{};
+    EmuNv2aSampler Shadow{};
     bool SamplerReady[EmuNv2aTextureStageCount] = {};
     bool AnySamplerReady = false;
     for(ULONG Stage = 0; Stage < EmuNv2aTextureStageCount; ++Stage)
@@ -8173,6 +8181,22 @@ static void EmuNv2aRasterizeDrawArrays(
                                   TextureMode[Stage] != 0;
         if(TextureBound && (VpActive || TexStride[Stage] != 0))
         {
+            if(GpuTarget && Stage == 0 && Texture.format == 0x07910629u &&
+               g_EmuPresentation.HasShadow(Texture.offset) &&
+               cxbx::d3d8::HostBackendSetStageRenderTargetTexture(0, reinterpret_cast<void*>(Texture.offset)))
+            {
+                // The GPU already owns the decoded shadow. Keep its normalized
+                // coordinates and sampler state without decoding stale RAM.
+                Shadow.Width = 512;
+                Shadow.Height = 128;
+                Shadow.Levels = 1;
+                Shadow.Swizzled = true;
+                Shadow.Address = Texture.address;
+                Shadow.Bilinear = ((Texture.filter >> 24u) & 15u) == 2u;
+                Target.Sampler[0] = &Shadow;
+                Target.ShadowBound = SamplerReady[0] = AnySamplerReady = true;
+                continue;
+            }
             if(GpuTarget && g_EmuPresentation.SnapshotForSampling(Texture.offset))
             {
                 EmuNv2aInvalidateSampler(Stage);

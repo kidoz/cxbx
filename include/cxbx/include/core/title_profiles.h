@@ -16,6 +16,7 @@ struct Profile
     bool nativeGpu = false;
     bool nativeD3D = false;
     bool postProcessScanout = false;
+    bool transientShadows = false;
     bool depthClamp = false;
     bool paddedScene = false;
     bool snk = false;
@@ -117,6 +118,7 @@ struct Profile
         .nativeGpu = gpu,
         .nativeD3D = gpu || id == 0x534E0006u,
         .postProcessScanout = beyond || forza,
+        .transientShadows = darkAlliance,
         .depthClamp = forza,
         .paddedScene = forza,
         .snk = snk,

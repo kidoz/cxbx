@@ -26,11 +26,12 @@ ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint
 void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
 {
     resolvedSource_ = 0;
-    if(target_.Host == destination && target_.Pitch &&
+    if(!suspended_.Host && target_.Host == destination && target_.Pitch &&
        static_cast<unsigned>(target_.Height) <= bytes / target_.Pitch)
     {
         target_ = {};
         previous_ = {};
+        shadowOffset_ = 0;
         return;
     }
     Flush();
@@ -61,6 +62,17 @@ bool Presentation::SnapshotForSampling(Address offset)
 void Presentation::Flush()
 {
     resolvedSource_ = 0;
+    shadowOffset_ = 0;
+    // Unexpected surface switch or flip while drawing a shadow. Preserve
+    // both surfaces, even though only the shadow is currently bound.
+    if(suspended_.Host)
+    {
+        if(suspended_.colorDirty && map_(suspended_.Host, suspended_.Pitch * 480) == suspended_.Host)
+        {
+            d3d8::HostBackendReadMainTarget(reinterpret_cast<void*>(static_cast<std::uintptr_t>(suspended_.Host)), suspended_.Pitch);
+        }
+        suspended_ = {};
+    }
     auto& S = target_;
     if(!S.Host)
     {
@@ -103,7 +115,8 @@ bool Presentation::ReadBack()
     return false;
 }
 
-bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Width, int Height)
+bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Width, int Height,
+                        bool shadowClear, Address shadowSource)
 {
     // A cached target can be taller than a clipped pass, but an empty
     // rectangle must never be treated as a successful bind.
@@ -123,6 +136,38 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
        S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
     {
+        return true;
+    }
+    // Dark Alliance clears a separate 512x128 shadow image per actor,
+    // then immediately samples it over the same scene. Neither pass needs
+    // a guest copy between draws. Keep the scene dirty until the flip.
+    if(shadowClear && !suspended_.Host && S.mainTarget && S.Width == 640 && S.Height == 480 &&
+       S.Pitch == 2560 && S.Offset && Surface.colorOffset && S.Offset != Surface.colorOffset &&
+       Host && Width == 512 && Height == 128 &&
+       Surface.colorPitch == 2048 && Surface.format == 0x07090128u &&
+       (Host < S.Host ? S.Host - Host >= 2048 * 128 : Host - S.Host >= 2560 * 480) &&
+       map_(Host, 2048 * 128) == Host)
+    {
+        auto* key = reinterpret_cast<void*>(static_cast<std::uintptr_t>(Surface.colorOffset));
+        if(d3d8::HostBackendSetRenderTarget(key, Width, Height, nullptr, key))
+        {
+            shadowOffset_ = 0;
+            suspended_ = S;
+            S = { Host, Width, Height, Surface.colorPitch, false };
+            S.Offset = Surface.colorOffset;
+            return true;
+        }
+    }
+    if(suspended_.Host && shadowSource == S.Offset && S.colorDirty &&
+       Host == suspended_.Host && Surface.colorOffset == suspended_.Offset &&
+       Surface.colorPitch == suspended_.Pitch && Surface.format == 0x128u &&
+       Width == suspended_.Width && Height == suspended_.Height &&
+       map_(Host, Surface.colorPitch * 480) == Host &&
+       d3d8::HostBackendSetRenderTarget(nullptr, Width, Height, nullptr, nullptr))
+    {
+        shadowOffset_ = S.Offset;
+        S = suspended_;
+        suspended_ = {};
         return true;
     }
     Flush();
@@ -164,6 +209,7 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     }
     S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
     S.Offset = Surface.colorOffset;
+    S.mainTarget = Key == nullptr;
     return true;
 }
 

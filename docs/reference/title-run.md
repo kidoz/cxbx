@@ -117,6 +117,14 @@ resets, malformed records or missing intervals in the requested range.
 Check the scene visually in each run. Equal frame numbers can cover
 different opponents, camera angles and draw counts.
 
+For the [Dark Alliance tavern run](../../tools/dark_alliance.example.toml),
+compare the standing player at 125–129 seconds and movement at 129–137
+seconds. Look at `reads` in the Vulkan frame records. The game clears
+a 512×128 shadow image for each actor and samples it over the 640×480
+scene. Keeping both images on the GPU leaves one readback per frame
+in these scenes. NV2A tracing and capture can change this path, so use
+frame profiling alone for timing comparisons.
+
 For a live guest, `summary.json` also includes a `process_profile` snapshot
 taken just before cleanup. `user_ms` and `kernel_ms` count cumulative CPU
 time across guest threads, including startup. `working_set_bytes` and

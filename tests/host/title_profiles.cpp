@@ -61,6 +61,7 @@ int main()
     static_assert(taoFeng.inlineIrqlReads == 8 && taoFeng.streamFlushIrql && taoFeng.singleCpu);
     static_assert(Resolve(0x4D530014u, false) == Profile{});
     constexpr auto darkAlliance = Resolve(0x5655001Au, true);
+    static_assert(darkAlliance.transientShadows && !Resolve(0, true).transientShadows);
     static_assert(!darkAlliance.streamFlushIrql && !darkAlliance.completeDiscReadAhead);
     static_assert(darkAlliance.nativeGpu && darkAlliance.nativeD3D && darkAlliance.nativeVblank);
     static_assert(darkAlliance.nativeDsound && darkAlliance.apuVoices && darkAlliance.mirrorDspState);

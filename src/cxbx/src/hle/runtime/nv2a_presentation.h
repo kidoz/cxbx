@@ -53,7 +53,9 @@ class Presentation
     using BlockBase = Address (*)(Address, Address*);
 
     Presentation(MapSpan map, BlockBase block) : map_(map), block_(block) {}
-    bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height);
+    bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height,
+              bool shadowClear = false, Address shadowSource = 0);
+    [[nodiscard]] bool HasShadow(Address offset) const { return offset && offset == shadowOffset_; }
     [[nodiscard]] bool SnapshotForSampling(Address offset);
     void Flush();
     void FlushBeforeOverwrite(Address destination, Address bytes);
@@ -93,10 +95,13 @@ class Presentation
         bool colorDirty = false;
         Address Offset = 0;
         bool mirrored = false;
+        bool mainTarget = false;
     };
     Address resolvedSource_ = 0;
     Address resolvedDestination_ = 0;
     Target previous_{};
+    Target suspended_{};
+    Address shadowOffset_ = 0;
     Target target_{};
     MapSpan map_;
     BlockBase block_;

@@ -14,6 +14,7 @@ constexpr Address base = 0x10000;
 constexpr Address scene = 0x1000000;
 constexpr unsigned pitch = 640 * 4;
 constexpr unsigned bytes = pitch * 480;
+unsigned mainWidth = 640;
 unsigned currentWidth = 0;
 unsigned currentHeight = 0;
 unsigned binds = 0;
@@ -42,7 +43,7 @@ namespace cxbx::d3d8
 {
 bool HostBackendTargetSize(unsigned* width, unsigned* height)
 {
-    *width = 640;
+    *width = mainWidth;
     *height = 480;
     return true;
 }
@@ -68,6 +69,11 @@ bool HostBackendReadFrame(void*, unsigned stride)
     ++readbacks;
     readPitch = stride;
     return readSucceeds;
+}
+
+bool HostBackendReadMainTarget(void* dst, unsigned stride)
+{
+    return HostBackendReadFrame(dst, stride);
 }
 } // namespace cxbx::d3d8
 
@@ -251,5 +257,55 @@ int main()
     {
         return 27;
     }
+    // Alternate scene and shadow targets without a round trip through
+    // guest RAM. The scene must remain dirty through every switch.
+    PgraphSurfaceState mainSurface{};
+    mainSurface.colorOffset = base;
+    mainSurface.colorPitch = pitch;
+    mainSurface.format = 0x128;
+    PgraphSurfaceState shadow{};
+    shadow.colorOffset = scene;
+    shadow.colorPitch = 2048;
+    shadow.format = 0x07090128;
+    const unsigned start = readbacks;
+    if(!presenter.Bind(mainSurface, base, 640, 480))
+        return 28;
+    presenter.MarkDraw(15);
+    for(unsigned pass = 0; pass < 6; ++pass)
+    {
+        if(!presenter.Bind(shadow, scene, 512, 128, true) || key != scene || presenter.HasShadow(scene))
+            return 29;
+        presenter.MarkDraw(15);
+        if(!presenter.Bind(mainSurface, base, 640, 480, false, scene) || key ||
+           !presenter.HasShadow(scene) || presenter.HasShadow(base) || readbacks != start)
+            return 30;
+    }
+    presenter.Flush();
+    if(readbacks != start + 1 || readPitch != pitch || presenter.HasShadow(scene))
+        return 31;
+
+    // A different texture cannot consume the shadow. Both outstanding
+    // writes must be published before the next scene starts.
+    if(!presenter.Bind(mainSurface, base, 640, 480))
+        return 32;
+    presenter.MarkDraw(15);
+    if(!presenter.Bind(shadow, scene, 512, 128, true))
+        return 33;
+    presenter.MarkDraw(15);
+    if(!presenter.Bind(mainSurface, base, 640, 480, false, scene + 4) ||
+       presenter.HasShadow(scene) || readbacks != start + 3 || readPitch != 2048)
+        return 34;
+    // A 640x480 texture is not the main image on a wider display.
+    presenter.Flush();
+    mainWidth = 800;
+    if(!presenter.Bind(mainSurface, base, 640, 480) || key != base)
+        return 35;
+    presenter.MarkDraw(15);
+    if(!presenter.Bind(shadow, scene, 512, 128, true) || readbacks != start + 4)
+        return 36;
+    presenter.MarkDraw(15);
+    if(!presenter.Bind(mainSurface, base, 640, 480, false, scene) || key != base ||
+       presenter.HasShadow(scene) || readbacks != start + 5)
+        return 37;
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }
