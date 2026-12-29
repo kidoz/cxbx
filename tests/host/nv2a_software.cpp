@@ -80,6 +80,28 @@ int main()
             return 1;
         }
     }
+    // Window edges are inclusive. Intersect with the narrower surface in X
+    // and leave both letterbox rows clear, including the row past the end.
+    submit(PgraphRenderStateMethod::SetWindowClipHorizontal, 3u << 16u);
+    submit(PgraphRenderStateMethod::SetWindowClipVertical, (2u << 16u) | 1u);
+    submit(PgraphSurfaceMethod::ClearSurface, 0xf0);
+    submit(PgraphRenderStateMethod::SetBlendEnable, 0);
+    submit(PgraphDrawMethod::SetBeginEnd, 5);
+    submit(PgraphDrawMethod::ArrayElement16, 0x00010000);
+    submit(PgraphDrawMethod::ArrayElement16, 0x00000002);
+    submit(PgraphDrawMethod::ArrayElement16, 0x00030002);
+    submit(PgraphDrawMethod::SetBeginEnd, 0);
+    for(unsigned i = 0; i < pixels.size(); ++i)
+    {
+        const auto x = i % 5, y = i / 5;
+        const bool inside = x >= 1 && x <= 2 && y >= 1 && y <= 2;
+        if(pixels[i] != (x == 4 ? 0u : inside ? Red
+                                              : Black))
+        {
+            std::fprintf(stderr, "Unexpected clipped pixel %u = %08x\n", i, pixels[i]);
+            return 1;
+        }
+    }
     const auto before = pixels;
     submit(PgraphVertexMethod::SetVertexDataArrayOffset0, UINT32_MAX - 8);
     submit(PgraphDrawMethod::SetBeginEnd, 5);

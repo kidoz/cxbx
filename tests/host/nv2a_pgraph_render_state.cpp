@@ -38,6 +38,27 @@ int main() noexcept
     using cxbx::nv2a::PgraphRenderStateMethod;
 
     PgraphRenderState state{};
+    const auto window = [&state](int expectedTop, int expectedBottom)
+    {
+        int left = 20, right = 620, top = 0, bottom = 480;
+        state.windowClip.Intersect(left, top, right, bottom);
+        return left == 20 && right == 620 && top == expectedTop && bottom == expectedBottom;
+    };
+    if(!Expect(window(0, 480), "default window") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02B4, 0) ||
+       !ApplyPgraphRenderStateMethod(state, 0x02C0, 0x027F0000) ||
+       !ApplyPgraphRenderStateMethod(state, 0x02E0, 0x01CF0010) ||
+       !Expect(window(16, 464), "inclusive window clipped to the surface") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02E4, 0x01DF0000) ||
+       !Expect(window(0, 480), "second window extends the range") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02E0, 0x01CF0010) ||
+       !Expect(window(16, 464), "slot zero replaces all windows") ||
+       !ApplyPgraphRenderStateMethod(state, 0x02B4, 1) ||
+       !Expect(window(0, 480), "exclusive window is not an inclusive scissor"))
+    {
+        return 1;
+    }
+
     if(!Expect(!state.cullEnable && state.cullFace == 0x0405u && state.frontFace == 0x0901u,
                "default face culling") ||
        !ApplyPgraphRenderStateMethod(state, 0x0308u, 1) ||

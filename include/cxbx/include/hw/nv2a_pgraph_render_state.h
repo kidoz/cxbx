@@ -24,6 +24,9 @@ struct PgraphRenderStateMethod final
     static constexpr std::uint32_t SetFogGenMode = 0x02A0u;
     static constexpr std::uint32_t SetFogEnable = 0x02A4u;
     static constexpr std::uint32_t SetFogColor = 0x02A8u;
+    static constexpr std::uint32_t SetWindowClipType = 0x02B4u;
+    static constexpr std::uint32_t SetWindowClipHorizontal = 0x02C0u;
+    static constexpr std::uint32_t SetWindowClipVertical = 0x02E0u;
     static constexpr std::uint32_t SetFogBias = 0x09C0u;
     static constexpr std::uint32_t SetFogScale = 0x09C4u;
     static constexpr std::uint32_t SetAlphaTestEnable = 0x0300u;
@@ -84,8 +87,30 @@ struct PgraphLightingState
     std::uint32_t Shade(const std::array<float, 4>& normal, std::uint32_t color) const noexcept;
 };
 
+// A write to slot zero broadcasts to every window. A single scissor can
+// represent an inclusive range shared by all windows on the same axis.
+struct PgraphWindowClip
+{
+    static constexpr std::uint32_t Full = 0x0FFF0000u;
+    std::uint32_t horizontal = Full;
+    std::uint32_t vertical = Full;
+    bool exclusive = false;
+
+    void Intersect(int& left, int& top, int& right, int& bottom) const noexcept
+    {
+        if(!exclusive)
+        {
+            left = (std::max)(left, int(horizontal & 0xFFFu));
+            top = (std::max)(top, int(vertical & 0xFFFu));
+            right = (std::min)(right, int((horizontal >> 16u) & 0xFFFu) + 1);
+            bottom = (std::min)(bottom, int((vertical >> 16u) & 0xFFFu) + 1);
+        }
+    }
+};
+
 struct PgraphRenderState
 {
+    PgraphWindowClip windowClip{};
     PgraphLightingState lighting{};
     bool fogEnable = false;
     std::uint32_t fogMode = 0;

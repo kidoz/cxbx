@@ -98,8 +98,23 @@ bool ApplyPgraphRenderStateMethod(
     PgraphRenderState& state, std::uint32_t method,
     std::uint32_t data) noexcept
 {
-    switch(method & MethodMask)
+    using M = PgraphRenderStateMethod;
+    const auto offset = method & MethodMask;
+    if(offset >= M::SetWindowClipHorizontal && offset < M::SetWindowClipVertical + 32)
     {
+        const bool horizontal = offset < M::SetWindowClipVertical;
+        auto& range = horizontal ? state.windowClip.horizontal : state.windowClip.vertical;
+        const auto first = horizontal ? M::SetWindowClipHorizontal : M::SetWindowClipVertical;
+        // Distinct windows need a union. Do not cut off the later windows
+        // by applying the first one's limits to the whole draw.
+        range = offset == first || range == data ? data : PgraphWindowClip::Full;
+        return true;
+    }
+    switch(offset)
+    {
+        case M::SetWindowClipType:
+            state.windowClip.exclusive = (data & 1u) != 0;
+            break;
         case PgraphRenderStateMethod::SetFogMode:
             state.fogMode = data;
             break;

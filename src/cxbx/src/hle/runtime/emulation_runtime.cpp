@@ -8005,22 +8005,23 @@ static void EmuNv2aRasterizeDrawArrays(
         Height = 480;
     }
 
-    const int ClipMinX = g_EmuNv2aSurfaceState.clipWidth != 0
-                             ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipX), Width)
-                             : 0;
-    const int ClipMinY = g_EmuNv2aSurfaceState.clipHeight != 0
-                             ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipY), Height)
-                             : 0;
-    const int ClipMaxX = g_EmuNv2aSurfaceState.clipWidth != 0
-                             ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipX +
-                                                    g_EmuNv2aSurfaceState.clipWidth),
-                                   Width)
-                             : Width;
-    const int ClipMaxY = g_EmuNv2aSurfaceState.clipHeight != 0
-                             ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipY +
-                                                    g_EmuNv2aSurfaceState.clipHeight),
-                                   Height)
-                             : Height;
+    int ClipMinX = g_EmuNv2aSurfaceState.clipWidth != 0
+                       ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipX), Width)
+                       : 0;
+    int ClipMinY = g_EmuNv2aSurfaceState.clipHeight != 0
+                       ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipY), Height)
+                       : 0;
+    int ClipMaxX = g_EmuNv2aSurfaceState.clipWidth != 0
+                       ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipX +
+                                              g_EmuNv2aSurfaceState.clipWidth),
+                             Width)
+                       : Width;
+    int ClipMaxY = g_EmuNv2aSurfaceState.clipHeight != 0
+                       ? min(static_cast<int>(g_EmuNv2aSurfaceState.clipY +
+                                              g_EmuNv2aSurfaceState.clipHeight),
+                             Height)
+                       : Height;
+    g_EmuNv2aRenderState.windowClip.Intersect(ClipMinX, ClipMinY, ClipMaxX, ClipMaxY);
     if(Width <= 0 || ClipMinX >= ClipMaxX || ClipMinY >= ClipMaxY)
     {
         return;

@@ -465,10 +465,11 @@ void SoftwareRenderer::Triangle(const Target& target, const Vertex& a, const Ver
     }
     const auto& color = target.color;
     const auto& depth = target.depth;
-    const int left = std::max(int(surface.clipX), int(std::floor(std::min({ a.x, b.x, c.x }))));
-    const int top = std::max(int(surface.clipY), int(std::floor(std::min({ a.y, b.y, c.y }))));
-    const int right = std::min({ int(surface.clipX + surface.clipWidth), int(color.Width()), int(std::ceil(std::max({ a.x, b.x, c.x }))) });
-    const int bottom = std::min({ int(surface.clipY + surface.clipHeight), int(color.Height()), int(std::ceil(std::max({ a.y, b.y, c.y }))) });
+    int left = std::max(int(surface.clipX), int(std::floor(std::min({ a.x, b.x, c.x }))));
+    int top = std::max(int(surface.clipY), int(std::floor(std::min({ a.y, b.y, c.y }))));
+    int right = std::min({ int(surface.clipX + surface.clipWidth), int(color.Width()), int(std::ceil(std::max({ a.x, b.x, c.x }))) });
+    int bottom = std::min({ int(surface.clipY + surface.clipHeight), int(color.Height()), int(std::ceil(std::max({ a.y, b.y, c.y }))) });
+    render.windowClip.Intersect(left, top, right, bottom);
     for(int y = top; y < bottom; ++y)
     {
         for(int x = left; x < right; ++x)
