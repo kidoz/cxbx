@@ -206,6 +206,13 @@ supports DOT3. When specular lighting is enabled, it adds the highlight
 after texturing and before fog. Exponential fog factors stay in the
 range from zero to one.
 
+Pixel-shader texture modes, including bump environment sampling, apply to
+combiner draws only. The combiner configuration slot outlives a cleared
+pixel shader, so a fixed-function draw that followed a bump shader used to
+scale a stage's texel by the leftover luminance terms. Such draws now
+sample every stage plain; the `host-vulkan-bump` GPU test covers the
+transition.
+
 Set `CXBX_VK_DRAW_TRACE=1` to inspect the first eight draws in each command
 batch, including indexed draws. `VKDRAW|` records the index count, base
 vertex, render target and color and alpha operations for stages 0 and 1.

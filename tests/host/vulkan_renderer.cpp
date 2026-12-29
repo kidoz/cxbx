@@ -759,7 +759,24 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
-        return true;
+        // A fixed-function draw after a bump shader samples every stage
+        // plain: clearing the pixel shader must not leave stage 1 scaling its
+        // texel by the stale BUMPENVMAP_LUM terms (0 * 1.0 + 0.5 here).
+        shader[34] = 0x09200000u; // r0.rgb = t1
+        shader[54] = 0xE1u;       // stage 1 = BUMPENVMAP_LUM
+        vk::RendererSetPixelShader(shader.data());
+        vk::RendererSetPixelShader(nullptr);
+        int whiteKey = 3;
+        const std::uint32_t whiteTexel = 0xFFFFFFFFu;
+        if(!vk::RendererSetTexture(1, &whiteKey, &whiteTexel, 4, 1, 1, 21))
+        {
+            return false;
+        }
+        vk::RendererSetTextureOp(0, 0, 2); // SELECTARG1 (texture)
+        vk::RendererSetTextureOp(1, 0, 2);
+        vk::RendererSetTextureOp(0, 3, 2);
+        vk::RendererSetTextureOp(1, 3, 2);
+        return Draw(136, 8, 0xFFFFFFFFu) && Pixel(140, 16, 0xFFFFFFFFu);
     }
     if(std::strcmp(scenario, "fog") == 0)
     {

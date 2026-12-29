@@ -353,7 +353,11 @@ void main()
             sampled[set] = texCoord[set].bgra;
             continue;
         }
-        bool bump = set > 0u && (mode == 6u || mode == 7u);
+        // PS texture modes belong to combiner draws only. The config slot
+        // outlives a cleared pixel shader, and a fixed-function draw that
+        // inherited a BUMPENVMAP_LUM stage would scale its texel by the
+        // leftover luminance terms instead of sampling plain.
+        bool bump = pc.extra.x != 0u && set > 0u && (mode == 6u || mode == 7u);
         uint bumpSource = 0u;
         if(bump)
         {
