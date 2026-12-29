@@ -8,3 +8,6 @@
 
 IDirectSound8* CreateSoftwareHostDevice(std::uint64_t (*playbackClock)()) noexcept;
 IDirectSound8* CreateNullHostDevice() noexcept;
+
+// Xbox extension for buffers created by the software device, in PCM bytes.
+HRESULT SetSoftwareLoopRegion(IDirectSoundBuffer* buffer, DWORD start, DWORD length) noexcept;

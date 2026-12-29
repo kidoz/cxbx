@@ -141,6 +141,31 @@ void CheckMixedPlayback()
     require(block[0] == 0.5f && block[7] == 0.5f && block[8] == 0, "short one-shot");
     ticks += 1000;
     require(buffer->GetStatus(&status) == DS_OK && status == 0, "one-shot completed");
+    // At half speed, interpolate the last loop sample toward the loop
+    // start. Neither the attack nor the trailing sample repeats.
+    require(buffer->Lock(0, 4, &first, &head, nullptr, nullptr, 0) == DS_OK, "loop lock");
+    const std::uint8_t samples[] = { 0, 64, 192, 255 };
+    std::memcpy(first, samples, sizeof(samples));
+    require(XTL::SetSoftwareLoopRegion(buffer, 1, 2) == DS_OK &&
+                XTL::SetSoftwareLoopRegion(buffer, 2, 3) == DSERR_INVALIDPARAM,
+            "invalid loop leaves region unchanged");
+    require(buffer->SetFrequency(24000) == DS_OK && buffer->SetCurrentPosition(0) == DS_OK &&
+                buffer->Play(0, 0, DSBPLAY_LOOPING) == DS_OK,
+            "start loop with attack");
+    block.fill(0);
+    NullAudioBuffer::MixAll(block, 500000);
+    require(block[0] == -1 && block[4] == -0.5f && block[8] == 0.5f &&
+                block[10] == 0 && block[12] == -0.5f && block[16] == 0.5f,
+            "intro once and interpolation across the loop");
+    ticks = 500000;
+    DWORD write = 0;
+    require(buffer->GetCurrentPosition(&cursor, &write) == DS_OK && cursor == 2 && write == 2,
+            "play and mix cursors agree after multiple wraps");
+    require(buffer->SetCurrentPosition(0) == DS_OK && buffer->Play(0, 0, 0) == DS_OK,
+            "disable looping");
+    block.fill(0);
+    NullAudioBuffer::MixAll(block, 600000);
+    require(block[12] == 127.0f / 128 && block[16] == 0, "one-shot includes the tail");
     buffer->Release();
     device->Release();
 }

@@ -83,6 +83,9 @@ class NullAudioBuffer final
     // end starts over when it is to loop, and stays finished otherwise.
     void Play(bool looping) noexcept;
 
+    // Byte offsets within the play region. Zero length extends to its end.
+    [[nodiscard]] bool SetLoopRegion(std::uint32_t start, std::uint32_t length) noexcept;
+
     // IDirectSoundBuffer::Stop: the cursor stays where it is, a later Play
     // goes on from there, and the stop notification fires.
     void Stop() noexcept;

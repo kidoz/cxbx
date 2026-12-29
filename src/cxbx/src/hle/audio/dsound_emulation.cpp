@@ -2626,6 +2626,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         result = upload(pThis->EmuDirectSoundBuffer8);
         if(SUCCEEDED(result))
         {
+            // Reusing storage for a new bank must behave like a fresh voice.
+            result = SetSoftwareLoopRegion(pThis->EmuDirectSoundBuffer8, 0, 0);
             cxbx::dsound::ApplyVoiceState(pThis->EmuDirectSoundBuffer8, pThis->EmuMixBins, pThis->EmuMixBins.channels);
         }
     }
@@ -3226,7 +3228,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetLoopRegion(
     DWORD dwLoopStart,
     DWORD dwLoopLength)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
 
 // ******************************************************************
 // * debug trace
@@ -3243,11 +3246,25 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetLoopRegion(
     }
 #endif
 
-    // Todo: Translate params, then make the PC DirectSound call
-
-    EmuSwapFS(); // XBox FS
-
-    return DS_OK;
+    if(!pThis || !ResolveBuffer(pThis) || !pThis->EmuDirectSoundBuffer8)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    // The host buffer already represents the play region. Convert encoded
+    // block boundaries without wrapping a full-length loop back to zero.
+    if(IsStaticXboxAdpcmBuffer(pThis))
+    {
+        const auto* format = GetStaticBufferFormat(pThis);
+        const auto bytes = pThis->EmuXboxAdpcmPlayBytes;
+        if(!format || !format->nBlockAlign || dwLoopStart >= bytes || dwLoopLength > bytes - dwLoopStart ||
+           dwLoopStart % format->nBlockAlign || dwLoopLength % format->nBlockAlign)
+        {
+            return DSERR_INVALIDPARAM;
+        }
+        dwLoopStart = cxbx::audio::XboxAdpcmGuestToPcmBytes(dwLoopStart, format->nChannels);
+        dwLoopLength = cxbx::audio::XboxAdpcmGuestToPcmBytes(dwLoopLength, format->nChannels);
+    }
+    return SetSoftwareLoopRegion(pThis->EmuDirectSoundBuffer8, dwLoopStart, dwLoopLength);
 }
 
 // ******************************************************************

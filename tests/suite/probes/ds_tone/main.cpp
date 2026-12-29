@@ -157,6 +157,7 @@ void __cdecl main()
     // emulator's buffer object, so nothing is called unless all are hooked.
     const int hooked = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPitch) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetPlayRegion) &&
+                       xt_is_hle_patched((const void*)IDirectSoundBuffer_SetLoopRegion) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_SetCurrentPosition) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_GetCurrentPosition) &&
                        xt_is_hle_patched((const void*)IDirectSoundBuffer_GetStatus) &&
@@ -405,6 +406,17 @@ void __cdecl main()
         DWORD cursor = 0;
         hr = IDirectSoundBuffer_GetCurrentPosition(pBuffer, &cursor, NULL);
         xt_chk("tone.bank_cursor_restored", 1, SUCCEEDED(hr) && cursor == cueStart);
+
+        // Repeat just the last cycle of the cue. Ignoring the loop points
+        // would play one cycle and then the silent part of the bank.
+        const DWORD cycleBytes = 8 * adpcm.wfx.nBlockAlign;
+        const DWORD loop = cueStart + sizeof(blocks) - cycleBytes;
+        xt_chk("tone.loop", DS_OK, IDirectSoundBuffer_SetLoopRegion(pBuffer, loop, cycleBytes));
+        xt_chk("tone.loop_unaligned", 1, FAILED(IDirectSoundBuffer_SetLoopRegion(pBuffer, loop + 1, cycleBytes)));
+        xt_chk("tone.loop_seek", DS_OK, IDirectSoundBuffer_SetCurrentPosition(pBuffer, loop));
+        sound(pBuffer);
+        hr = IDirectSoundBuffer_GetCurrentPosition(pBuffer, &cursor, NULL);
+        xt_chk("tone.loop_cursor", 1, SUCCEEDED(hr) && cursor >= loop && cursor < loop + cycleBytes);
         IDirectSoundBuffer_Release(pBuffer);
     }
     pDS->Release();

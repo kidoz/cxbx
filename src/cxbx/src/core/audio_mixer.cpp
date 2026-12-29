@@ -94,7 +94,8 @@ Frame Decode(const std::uint8_t* src, unsigned channels, unsigned bytes) noexcep
 }
 } // namespace
 
-void PcmVoice::Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& output) noexcept
+void PcmVoice::Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& output,
+                   std::uint32_t loopStartFrame) noexcept
 {
     if(!Valid())
     {
@@ -104,7 +105,7 @@ void PcmVoice::Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& ou
     const unsigned stride = channels * bytes;
     const auto frames = pcm.size() / stride;
     const std::uint64_t length = static_cast<std::uint64_t>(frames) * OutputRate;
-    if(!length)
+    if(!length || (looping && loopStartFrame >= frames))
     {
         return;
     }
@@ -116,10 +117,11 @@ void PcmVoice::Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& ou
             {
                 return;
             }
-            phase %= length;
+            const auto start = static_cast<std::uint64_t>(loopStartFrame) * OutputRate;
+            phase = start + (phase - length) % (length - start);
         }
         const auto index = static_cast<std::size_t>(phase / OutputRate);
-        const auto next = index + 1 < frames ? index + 1 : (looping ? 0 : index);
+        const auto next = index + 1 < frames ? index + 1 : (looping ? loopStartFrame : index);
         const float fraction = static_cast<float>(phase % OutputRate) / OutputRate;
         const auto a = Decode(pcm.data() + index * stride, channels, bytes);
         const auto b = Decode(pcm.data() + next * stride, channels, bytes);

@@ -40,6 +40,9 @@ struct PcmVoice
 
     bool Valid() const noexcept;
     void SetGain(int volume, int pan) noexcept;
-    void Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& output) noexcept;
+    // For loops the span ends at the loop boundary. The prefix before
+    // loopStartFrame plays once, even when resampling across the seam.
+    void Mix(std::span<const std::uint8_t> pcm, bool looping, MixBlock& output,
+             std::uint32_t loopStartFrame = 0) noexcept;
 };
 } // namespace cxbx::audio

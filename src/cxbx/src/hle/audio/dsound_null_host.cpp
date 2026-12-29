@@ -383,6 +383,11 @@ class SoftwareBuffer final : public ReferenceCounted,
         return audio->SetPosition(newPosition) ? DS_OK : DSERR_INVALIDPARAM;
     }
 
+    HRESULT SetLoopRegion(DWORD start, DWORD length) noexcept
+    {
+        return audio->SetLoopRegion(start, length) ? DS_OK : DSERR_INVALIDPARAM;
+    }
+
     HRESULT STDMETHODCALLTYPE SetFormat(LPCWAVEFORMATEX newFormat) override
     {
         // The primary buffer's alone.
@@ -700,5 +705,10 @@ IDirectSound8* CreateSoftwareHostDevice(PlaybackClock clock) noexcept
 IDirectSound8* CreateNullHostDevice() noexcept
 {
     return CreateSoftwareHostDevice(nullptr);
+}
+
+HRESULT SetSoftwareLoopRegion(IDirectSoundBuffer* buffer, DWORD start, DWORD length) noexcept
+{
+    return buffer ? static_cast<SoftwareBuffer*>(buffer)->SetLoopRegion(start, length) : DSERR_INVALIDPARAM;
 }
 } // namespace XTL

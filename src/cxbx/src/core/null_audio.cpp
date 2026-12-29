@@ -29,6 +29,8 @@ struct NullAudioState
     // cursor never leaves them.
     std::uint32_t Bytes;
     std::uint32_t PlayableBytes;
+    std::uint32_t LoopStart = 0;
+    std::uint32_t LoopEnd;
     std::uint32_t BytesPerSecond;
     std::uint32_t BlockAlign;
 
@@ -53,7 +55,7 @@ struct NullAudioState
     NullAudioState(std::unique_ptr<std::uint8_t[]> memory, std::uint32_t bytes,
                    std::uint32_t bytesPerSecond, std::uint32_t blockAlign) noexcept
         : Memory(std::move(memory)), Bytes(bytes),
-          PlayableBytes(bytes / blockAlign * blockAlign), BytesPerSecond(bytesPerSecond),
+          PlayableBytes(bytes / blockAlign * blockAlign), LoopEnd(PlayableBytes), BytesPerSecond(bytesPerSecond),
           BlockAlign(blockAlign)
     {
     }
@@ -95,6 +97,10 @@ std::uint32_t AlignDown(std::uint64_t value, std::uint32_t alignment) noexcept
 // A cursor: inside the buffer, on a block boundary.
 std::uint32_t Wrap(const NullAudioState& state, std::uint64_t value) noexcept
 {
+    if(state.Looping && value >= state.LoopEnd)
+    {
+        value = state.LoopStart + (value - state.LoopEnd) % (state.LoopEnd - state.LoopStart);
+    }
     return AlignDown(value % state.PlayableBytes, state.BlockAlign);
 }
 
@@ -160,7 +166,7 @@ void Pass(NullAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
     if(wasPlaying)
     {
         const auto passed = current >= state.LastPolled ? current - state.LastPolled : 0;
-        const auto previous = state.LastPolled % state.PlayableBytes;
+        const auto previous = Wrap(state, state.LastPolled);
         for(std::uint32_t i = 0; i < state.NotificationCount; ++i)
         {
             const NullAudioNotification& notification = state.Notifications[i];
@@ -170,10 +176,26 @@ void Pass(NullAudioState& state, std::uint64_t now, bool wasPlaying) noexcept
                 continue;
             }
 
-            const auto distance = (static_cast<std::uint64_t>(notification.position) +
-                                   state.PlayableBytes - previous) %
-                                  state.PlayableBytes;
-            if(stop || passed >= state.PlayableBytes || (distance != 0 && distance <= passed))
+            if(stop)
+            {
+                notification.event->Signal();
+                continue;
+            }
+            const auto end = state.Looping ? state.LoopEnd : state.PlayableBytes;
+            if(notification.position >= end)
+            {
+                continue;
+            }
+            // Only offsets inside the repeated portion can be crossed again.
+            if(notification.position <= previous &&
+               (!state.Looping || notification.position < state.LoopStart))
+            {
+                continue;
+            }
+            const auto distance = notification.position > previous
+                                      ? notification.position - previous
+                                      : end - previous + (notification.position - state.LoopStart);
+            if(distance <= passed)
             {
                 notification.event->Signal();
             }
@@ -310,7 +332,9 @@ void NullAudioBuffer::MixAll(MixBlock& output, std::uint64_t endTicks) noexcept
         state->MixedUntil = endTicks;
         if(state->Playing)
         {
-            state->Voice.Mix({ state->Committed.get(), state->PlayableBytes }, state->Looping, output);
+            const auto end = state->Looping ? state->LoopEnd : state->PlayableBytes;
+            state->Voice.Mix({ state->Committed.get(), end }, state->Looping, output,
+                             state->LoopStart / state->BlockAlign);
         }
     }
 }
@@ -351,6 +375,28 @@ bool NullAudioBuffer::Lock(std::uint32_t offset, std::uint32_t bytes, std::uint3
         secondBytes = bytes - toEnd;
     }
 
+    return true;
+}
+
+bool NullAudioBuffer::SetLoopRegion(std::uint32_t start, std::uint32_t length) noexcept
+{
+    auto& state = *state_;
+    if(start >= state.PlayableBytes || length > state.PlayableBytes - start ||
+       start % state.BlockAlign != 0 || length % state.BlockAlign != 0)
+    {
+        return false;
+    }
+    const auto end = length ? start + length : state.PlayableBytes;
+    const std::lock_guard lock(state.Lock);
+    if(state.Looping && state.Playing && (state.LoopStart != start || state.LoopEnd != end))
+    {
+        const auto now = Now(state);
+        Pass(state, now, state.WasPlaying);
+        Settle(state, now);
+        state.LastPolled = state.Position;
+    }
+    state.LoopStart = start;
+    state.LoopEnd = end;
     return true;
 }
 

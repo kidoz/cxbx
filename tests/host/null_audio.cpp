@@ -141,6 +141,32 @@ bool MixedPlayback()
     return block[0] == 0;
 }
 
+bool LoopRegion()
+{
+    auto buffer = NullAudioBuffer::Create(1000, 1000, 4);
+    Event intro, loop, tail;
+    const NullAudioNotification events[] = { { 4, intro.handle }, { 20, loop.handle }, { 60, tail.handle } };
+    if(!buffer || !buffer->SetNotifications(events, 3) || !buffer->SetLoopRegion(20, 40) ||
+       buffer->SetLoopRegion(2, 40) || buffer->SetLoopRegion(20, 39) ||
+       buffer->SetLoopRegion(1000, 0) || buffer->SetLoopRegion(20, UINT32_MAX))
+    {
+        return false;
+    }
+    buffer->Play(true);
+    g_Now += Milliseconds(52);
+    buffer->Poll();
+    if(!intro.Set() || !loop.Set() || tail.Set() || !PositionIs(*buffer, 52, 20))
+    {
+        return false;
+    }
+    intro.Reset();
+    loop.Reset();
+    g_Now += Milliseconds(88);
+    buffer->Poll();
+    return !intro.Set() && loop.Set() && !tail.Set() && PositionIs(*buffer, 20, 28) &&
+           buffer->SetLoopRegion(20, 0);
+}
+
 bool ConcurrentRegistration()
 {
     auto buffer = NullAudioBuffer::Create(200, 1000, 4);
@@ -716,6 +742,11 @@ int main()
 
     buffer->Stop();
     buffer.reset();
+
+    if(!LoopRegion())
+    {
+        return 50;
+    }
 
     // On the real clock, the timer delivers the notifications.
     NullAudioBuffer::SetClock(nullptr);
