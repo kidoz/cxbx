@@ -16555,6 +16555,17 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             float maxU = vertices[0].texCoords[0][0];
             float minV = vertices[0].texCoords[0][1];
             float maxV = vertices[0].texCoords[0][1];
+            // Per-channel colour spread tells flat (ambient-only) output from
+            // Gouraud-shaded output; vertex 0 alone cannot.
+            BYTE minChannel[3] = {255, 255, 255};
+            BYTE maxChannel[3] = {0, 0, 0};
+            UINT matchingFirst = 0;
+            std::vector<DWORD> distinct;
+            bool texCoordSetsVary[4] = {};
+            float minU1 = vertices[0].texCoords[1][0];
+            float maxU1 = vertices[0].texCoords[1][0];
+            float minV1 = vertices[0].texCoords[1][1];
+            float maxV1 = vertices[0].texCoords[1][1];
             for(UINT index = 0; index < vertexCount; ++index)
             {
                 minX = (std::min)(minX, vertices[index].x);
@@ -16571,18 +16582,56 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                 {
                     ++visibleColors;
                 }
-                if((vertices[index].diffuse & 0xFF000000) != 0)
+                if((vertices[index].diffuse & 0xFF000000u) != 0)
                 {
                     ++visibleAlpha;
                 }
+                for(UINT channel = 0; channel < 3; ++channel)
+                {
+                    const BYTE value = static_cast<BYTE>(
+                        (vertices[index].diffuse >> (16u - channel * 8u)) & 0xFFu);
+                    minChannel[channel] = (std::min)(minChannel[channel], value);
+                    maxChannel[channel] = (std::max)(maxChannel[channel], value);
+                }
+                matchingFirst += vertices[index].diffuse == vertices[0].diffuse;
+                if(distinct.size() < 4096 &&
+                   std::find(distinct.begin(), distinct.end(), vertices[index].diffuse) ==
+                       distinct.end())
+                {
+                    distinct.push_back(vertices[index].diffuse);
+                }
+                for(UINT set = 0; set < 4; ++set)
+                {
+                    texCoordSetsVary[set] = texCoordSetsVary[set] ||
+                        vertices[index].texCoords[set][0] != vertices[0].texCoords[set][0] ||
+                        vertices[index].texCoords[set][1] != vertices[0].texCoords[set][1];
+                }
+                minU1 = (std::min)(minU1, vertices[index].texCoords[1][0]);
+                maxU1 = (std::max)(maxU1, vertices[index].texCoords[1][0]);
+                minV1 = (std::min)(minV1, vertices[index].texCoords[1][1]);
+                maxV1 = (std::max)(maxV1, vertices[index].texCoords[1][1]);
             }
             printf("VSH| cpu_geometry hash=%08X vertices=%u bounds=%.3f,%.3f,%.3f,%.3f "
                    "depth=%.6f,%.6f tex0=%.6f,%.6f,%.6f,%.6f "
-                   "visible_colors=%u visible_alpha=%u diffuse=%08X\n",
+                   "visible_colors=%u visible_alpha=%u diffuse=%08X "
+                   "diffuse_min=%u,%u,%u diffuse_max=%u,%u,%u distinct=%u same_as_first=%u "
+                   "tex_vary=%u,%u,%u,%u tex1=%.4f,%.4f,%.4f,%.4f tex1_zw=%.4f,%.4f specular=%08X\n",
                    static_cast<unsigned int>(metadata->hash), vertexCount,
                    minX, minY, maxX, maxY, minZ, maxZ, minU, minV, maxU, maxV,
                    visibleColors, visibleAlpha,
-                   static_cast<unsigned int>(vertices[0].diffuse));
+                   static_cast<unsigned int>(vertices[0].diffuse),
+                   static_cast<unsigned int>(minChannel[0]),
+                   static_cast<unsigned int>(minChannel[1]),
+                   static_cast<unsigned int>(minChannel[2]),
+                   static_cast<unsigned int>(maxChannel[0]),
+                   static_cast<unsigned int>(maxChannel[1]),
+                   static_cast<unsigned int>(maxChannel[2]),
+                   static_cast<unsigned int>(distinct.size()), matchingFirst,
+                   texCoordSetsVary[0] ? 1u : 0u, texCoordSetsVary[1] ? 1u : 0u,
+                   texCoordSetsVary[2] ? 1u : 0u, texCoordSetsVary[3] ? 1u : 0u,
+                   minU1, minV1, maxU1, maxV1,
+                   vertices[0].texCoords[1][2], vertices[0].texCoords[1][3],
+                   static_cast<unsigned int>(vertices[0].specular));
             DWORD zEnable = 0;
             DWORD zFunction = 0;
             DWORD cullMode = 0;
@@ -16720,6 +16769,75 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                     : g_pD3DDevice8->GetTextureStageState(
                           0, XTL::D3DTSS_TEXCOORDINDEX, &texCoordIndexState);
             const DWORD texCoordIndex = texCoordIndexState & 0xFFFFu;
+            // The fixed-function chain decides what "shaded" means once no
+            // pixel shader is bound; record every stage, not only stage 0.
+            const auto stageState = [](DWORD stage, DWORD state) -> DWORD
+            {
+                DWORD value = X_D3DRS_UNK;
+                if(cxbx::d3d8::HostBackendGetTextureStageState(
+                       stage, state, reinterpret_cast<unsigned long*>(&value)))
+                {
+                    return value;
+                }
+                value = X_D3DRS_UNK;
+                if(FAILED(g_pD3DDevice8->GetTextureStageState(
+                       stage, static_cast<XTL::D3DTEXTURESTAGESTATETYPE>(state), &value)))
+                {
+                    value = X_D3DRS_UNK;
+                }
+                return value;
+            };
+            DWORD chainColorOp[EmuXboxTextureStageCount] = {};
+            DWORD chainColorArg1[EmuXboxTextureStageCount] = {};
+            DWORD chainColorArg2[EmuXboxTextureStageCount] = {};
+            DWORD chainAlphaOp[EmuXboxTextureStageCount] = {};
+            DWORD chainTexCoord[EmuXboxTextureStageCount] = {};
+            unsigned int chainTexture[EmuXboxTextureStageCount] = {};
+            DWORD chainColorArg0[EmuXboxTextureStageCount] = {};
+            DWORD chainAlphaArg1[EmuXboxTextureStageCount] = {};
+            DWORD chainAlphaArg2[EmuXboxTextureStageCount] = {};
+            DWORD chainTextureType[EmuXboxTextureStageCount] = {};
+            DWORD chainTextureFormat[EmuXboxTextureStageCount] = {};
+            UINT chainTextureWidth[EmuXboxTextureStageCount] = {};
+            UINT chainTextureHeight[EmuXboxTextureStageCount] = {};
+            for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+            {
+                chainColorOp[stage] = stageState(stage, XTL::D3DTSS_COLOROP);
+                chainColorArg1[stage] = stageState(stage, XTL::D3DTSS_COLORARG1);
+                chainColorArg2[stage] = stageState(stage, XTL::D3DTSS_COLORARG2);
+                chainAlphaOp[stage] = stageState(stage, XTL::D3DTSS_ALPHAOP);
+                chainTexCoord[stage] = stageState(stage, XTL::D3DTSS_TEXCOORDINDEX);
+                XTL::IDirect3DBaseTexture8* bound = EmuBoundHostTexture(stage);
+                chainTexture[stage] = bound != nullptr ? 1u : 0u;
+                chainColorArg0[stage] = stageState(stage, XTL::D3DTSS_COLORARG0);
+                chainAlphaArg1[stage] = stageState(stage, XTL::D3DTSS_ALPHAARG1);
+                chainAlphaArg2[stage] = stageState(stage, XTL::D3DTSS_ALPHAARG2);
+                if(bound != nullptr)
+                {
+                    chainTextureType[stage] = static_cast<DWORD>(bound->GetType());
+                    XTL::D3DSURFACE_DESC description{};
+                    const bool described =
+                        chainTextureType[stage] == XTL::D3DRTYPE_TEXTURE
+                            ? SUCCEEDED(static_cast<XTL::IDirect3DTexture8*>(bound)
+                                        ->GetLevelDesc(0, &description))
+                        : chainTextureType[stage] == XTL::D3DRTYPE_CUBETEXTURE
+                            ? SUCCEEDED(static_cast<XTL::IDirect3DCubeTexture8*>(bound)
+                                        ->GetLevelDesc(0, &description))
+                            : false;
+                    if(described)
+                    {
+                        chainTextureFormat[stage] = static_cast<DWORD>(description.Format);
+                        chainTextureWidth[stage] = description.Width;
+                        chainTextureHeight[stage] = description.Height;
+                    }
+                }
+            }
+            DWORD textureFactor = X_D3DRS_UNK;
+            if(!cxbx::d3d8::HostBackendGetRenderState(XTL::D3DRS_TEXTUREFACTOR,
+                                                      &textureFactor))
+            {
+                g_pD3DDevice8->GetRenderState(XTL::D3DRS_TEXTUREFACTOR, &textureFactor);
+            }
             bool texCoordsFinite = SUCCEEDED(texCoordIndexResult) && texCoordIndex < 4;
             bool texCoordsVary = false;
             const UINT vertexCount = EmuRecordedDrawVertexCount(primitiveType, primitiveCount);
@@ -16764,6 +16882,41 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
                        ? "texture_modulate"
                        : "diffuse",
                    cxbx::d3d::PixelShaderFallbackName(EmuCurrentPixelShaderFallback()));
+            for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+            {
+                printf("VSH| cpu_stage hash=%08X stage=%lu texture=%u texcoord=%lu "
+                       "color_op=%lu color_arg1=%08lX color_arg2=%08lX color_arg0=%08lX "
+                       "alpha_op=%lu alpha_arg1=%08lX alpha_arg2=%08lX "
+                       "texture_type=%lu texture_format=%lu texture_size=%ux%u\n",
+                       static_cast<unsigned int>(metadata->hash), stage,
+                       chainTexture[stage], chainTexCoord[stage], chainColorOp[stage],
+                       chainColorArg1[stage], chainColorArg2[stage], chainColorArg0[stage],
+                       chainAlphaOp[stage], chainAlphaArg1[stage], chainAlphaArg2[stage],
+                       chainTextureType[stage], chainTextureFormat[stage],
+                       chainTextureWidth[stage], chainTextureHeight[stage]);
+            }
+            printf("VSH| cpu_texture_factor hash=%08X factor=%08lX\n",
+                   static_cast<unsigned int>(metadata->hash),
+                   static_cast<unsigned long>(textureFactor));
+            for(DWORD stage = 0; stage < EmuXboxTextureStageCount; ++stage)
+            {
+                const auto* linear = linearTextures.Find(EmuBoundHostTexture(stage));
+                if(EmuBoundHostTexture(stage) == nullptr)
+                {
+                    continue;
+                }
+                printf("VSH| cpu_stage_linear hash=%08X stage=%lu tracked=%u guest_data=%u "
+                       "alpha_luminance=%u shadow=%u writable=%u size=%lux%lu guest_format=%08lX\n",
+                       static_cast<unsigned int>(metadata->hash), stage,
+                       linear != nullptr ? 1u : 0u,
+                       linear && linear->pGuestData ? 1u : 0u,
+                       linear && linear->alphaLuminance ? 1u : 0u,
+                       linear && linear->shadowMap ? 1u : 0u,
+                       linear && linear->writableMapping ? 1u : 0u,
+                       linear ? static_cast<unsigned long>(linear->dwWidth) : 0ul,
+                       linear ? static_cast<unsigned long>(linear->dwHeight) : 0ul,
+                       static_cast<unsigned long>(g_EmuBoundGuestTextureDescriptors[stage].format));
+            }
             fflush(stdout);
             metadata->materialLogged = true;
         }
@@ -17122,6 +17275,45 @@ static bool EmuVshTransformCpuVertices(const XTL::VshDiagnostics::VertexStreamVi
                     "decoded_vertex_0",
                 };
                 XTL::VshDiagnostics::DumpReplayCapture(stdout, capture);
+                if(!collapsed)
+                {
+                    // The executor's own result for the captured vertex and
+                    // the colour spread of the captured draw, so the program
+                    // can be replayed offline against the same inputs.
+                    BYTE minChannel[3] = {255, 255, 255};
+                    BYTE maxChannel[3] = {0, 0, 0};
+                    std::vector<DWORD> distinct;
+                    for(UINT index = 0; index < vertexCount; ++index)
+                    {
+                        const DWORD diffuse = output[index].diffuse;
+                        for(UINT channel = 0; channel < 3; ++channel)
+                        {
+                            const BYTE value = static_cast<BYTE>(
+                                (diffuse >> (16u - channel * 8u)) & 0xFFu);
+                            minChannel[channel] = (std::min)(minChannel[channel], value);
+                            maxChannel[channel] = (std::max)(maxChannel[channel], value);
+                        }
+                        if(distinct.size() < 4096 &&
+                           std::find(distinct.begin(), distinct.end(), diffuse) == distinct.end())
+                        {
+                            distinct.push_back(diffuse);
+                        }
+                    }
+                    printf("VSH| cpu_capture_out hash=%08X vertices=%u out0_diffuse=%08X "
+                           "out0_clip=%.4f,%.4f,%.4f,%.4f diffuse_min=%u,%u,%u "
+                           "diffuse_max=%u,%u,%u distinct=%u\n",
+                           static_cast<unsigned int>(metadata->hash), vertexCount,
+                           static_cast<unsigned int>(output[0].diffuse),
+                           output[0].clipPosition[0], output[0].clipPosition[1],
+                           output[0].clipPosition[2], output[0].clipPosition[3],
+                           static_cast<unsigned int>(minChannel[0]),
+                           static_cast<unsigned int>(minChannel[1]),
+                           static_cast<unsigned int>(minChannel[2]),
+                           static_cast<unsigned int>(maxChannel[0]),
+                           static_cast<unsigned int>(maxChannel[1]),
+                           static_cast<unsigned int>(maxChannel[2]),
+                           static_cast<unsigned int>(distinct.size()));
+                }
             }
             catch(...)
             {
