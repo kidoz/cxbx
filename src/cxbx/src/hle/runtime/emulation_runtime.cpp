@@ -1454,11 +1454,33 @@ static bool EmuNv2aCanJoinStrips()
     return true;
 }
 
-static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data,
-                                       cxbx::nv2a::InlineStrips* Strips = nullptr)
+static void EmuNv2aFlushArrayStrips(cxbx::nv2a::ArrayStrips& strips)
 {
+    const auto indices = strips.Indices();
+    if(indices.empty())
+    {
+        return;
+    }
+    const auto face = g_EmuNv2aRenderState.cullFace;
+    g_EmuNv2aRenderState.cullFace = strips.Face();
+    EmuNv2aRasterizeDrawArrays(cxbx::nv2a::BuildPgraphVertexFetchPlan(g_EmuNv2aVertexState),
+                              g_EmuNv2aTransformState, 6, 0, static_cast<ULONG>(indices.size()), indices.data());
+    g_EmuNv2aRenderState.cullFace = face;
+    strips.Clear();
+}
+
+static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data,
+                                       cxbx::nv2a::InlineStrips* Strips = nullptr,
+                                       cxbx::nv2a::ArrayStrips* arrays = nullptr)
+{
+    if(arrays && !arrays->Indices().empty() && !arrays->Continues(Subchannel, Method, Data))
+    {
+        EmuNv2aFlushArrayStrips(*arrays);
+    }
     if(Strips && !Strips->Words().empty() && !Strips->Continues(Subchannel, Method, Data))
+    {
         EmuNv2aFlushStrips(*Strips);
+    }
     ULONG Class = g_EmuNv2aSubchannelClass[Subchannel & 0x07u];
 
     if(Method == 0)
@@ -1763,6 +1785,17 @@ static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data
                 if(DrawStep.kind != cxbx::nv2a::PgraphDrawStepKind::Draw)
                 {
                     break;
+                }
+                if(arrays)
+                {
+                    if(DrawStep.action.beginOp == 6 && g_EmuNv2aRenderState.cullEnable &&
+                       g_EmuNv2aTransformState.executionMode == 2 &&
+                       arrays->Append(Subchannel, DrawStep.action.startVertex,
+                                      static_cast<unsigned>(DrawStep.action.vertexCount), g_EmuNv2aRenderState.cullFace))
+                    {
+                        break;
+                    }
+                    EmuNv2aFlushArrayStrips(*arrays);
                 }
                 EmuNv2aRasterizeDrawArrays(
                     cxbx::nv2a::BuildPgraphVertexFetchPlan(
@@ -9043,7 +9076,9 @@ static void EmuNv2aRunPusher()
         return false;
     }();
     cxbx::nv2a::InlineStrips Strips;
+    cxbx::nv2a::ArrayStrips arrays;
     const bool JoinStrips = BatchPayload && cxbx::runtime::Current().gpu && !InspectDraws;
+    const bool joinArrays = JoinStrips && cxbx::runtime::Current().profile.batchArrayStrips;
     // Conker places a 768 KiB push ring after two pages of control data.
     const bool secondaryBuffers = HostMode && cxbx::runtime::Current().profile.suballocatedRing;
     cxbx::nv2a::PfifoSecondaryBuffer secondary{ BlockBase + 0x2000u, 0xC0000u };
@@ -9121,7 +9156,7 @@ static void EmuNv2aRunPusher()
                 EmuNv2aHandlePgraphMethod(
                     static_cast<ULONG>(Step.subchannel),
                     static_cast<ULONG>(Step.method),
-                    static_cast<ULONG>(Step.data), JoinStrips ? &Strips : nullptr);
+                    static_cast<ULONG>(Step.data), JoinStrips ? &Strips : nullptr, joinArrays ? &arrays : nullptr);
                 // The first payload word has already reset the callback state.
                 // Consume only complete packets within a single method bank
                 // and mapped span. Capture and method tracing stay scalar.
@@ -9226,6 +9261,7 @@ static void EmuNv2aRunPusher()
     }
 
     EmuNv2aFlushStrips(Strips);
+    EmuNv2aFlushArrayStrips(arrays);
     EmuNv2aStoreRegister(
         NV_PFIFO_CACHE1_DMA_GET, static_cast<ULONG>(PusherState.get));
 

@@ -57,6 +57,51 @@ bool ExpectKind(T actual, T expected, const char* message) noexcept
 
 int main() noexcept
 {
+    // Alternate culling directions across odd and even runs. Every
+    // bridge triangle must be degenerate and each strip starts afresh.
+    cxbx::nv2a::ArrayStrips arrays;
+    for(unsigned length : { 3u, 4u })
+    {
+        for(unsigned face : { 0x404u, 0x405u })
+        {
+            arrays.Clear();
+            if(!arrays.Append(1, 10, length, 0x404) || !arrays.Append(1, 20, 4, face) ||
+               !arrays.Append(1, 30, 3, 0x404) || arrays.Face() != 0x404)
+            {
+                return 6;
+            }
+            const auto indices = arrays.Indices();
+            unsigned triangles = 0;
+            for(std::size_t i = 0; i + 2 < indices.size(); ++i)
+            {
+                const auto a = indices[i], b = indices[i + 1], c = indices[i + 2];
+                if(a == b || b == c || a == c)
+                {
+                    continue;
+                }
+                const bool reverse = a / 10 == 2 && face == 0x405;
+                if(b != a + 1 || c != b + 1 || ((i ^ a) & 1u) != reverse)
+                {
+                    return 7;
+                }
+                ++triangles;
+            }
+            if(triangles != length + 1 || !arrays.Continues(1, 0x039C, face) ||
+               arrays.Continues(1, 0x0308, 0) || arrays.Continues(1, 0x17FC, 5) ||
+               arrays.Continues(2, 0x1810, 0) || arrays.Continues(1, 0x1818, 0))
+            {
+                return 8;
+            }
+        }
+    }
+    arrays.Clear();
+    if(arrays.Append(0, 65534, 3, 0x405) || arrays.Append(0, 1, 3, 0x408) ||
+       !arrays.Append(0, 65280, 256, 0x405) || arrays.Append(0, 0, 256, 0x405) ||
+       arrays.Indices().size() != 256 || arrays.Indices().back() != 65535)
+    {
+        return 9;
+    }
+
     // Alternate even and odd strips. Every nondegenerate triangle retains
     // its original winding, including the first after either bridge length.
     cxbx::nv2a::InlineStrips strips;
