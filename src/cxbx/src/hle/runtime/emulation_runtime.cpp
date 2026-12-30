@@ -12431,7 +12431,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             }
                         }
                     }
-                    else if(strcmp("D3D8", szLibraryName) == 0 && MajorVersion == 1 && MinorVersion == 0 && (BuildVersion == 4134 || BuildVersion == 4361 || BuildVersion == 4627))
+                    // Native D3D owns these globals. Writing HLE sentinels here
+                    // can overwrite live vertex stream pointers on XDK 4361.
+                    else if(!nativeGraphics && strcmp("D3D8", szLibraryName) == 0 && MajorVersion == 1 &&
+                            MinorVersion == 0 && (BuildVersion == 4134 || BuildVersion == 4361 || BuildVersion == 4627))
                     {
                         uint32 lower = pXbeHeader->dwBaseAddr;
                         uint32 upper = pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage;
