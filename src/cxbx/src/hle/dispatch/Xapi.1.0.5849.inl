@@ -223,6 +223,14 @@ OOVPATable XAPI_1_0_5849[] =
         "EmuXInputGetCapabilities"
         #endif
     },
+    // A native poll cannot dereference a handle returned by EmuXInputOpen.
+    {
+        (OOVPA*)&XInputPoll_1_0_4134,
+        XTL::EmuXInputPoll,
+        #ifdef _DEBUG_TRACE
+        "EmuXInputPoll"
+        #endif
+    },
     // XInputGetState
     {
         (OOVPA*)&XInputGetState_1_0_5849,
