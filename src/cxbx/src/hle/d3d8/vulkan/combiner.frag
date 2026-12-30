@@ -357,15 +357,14 @@ void main()
         // outlives a cleared pixel shader, and a fixed-function draw that
         // inherited a BUMPENVMAP_LUM stage would scale its texel by the
         // leftover luminance terms instead of sampling plain.
-        bool bump = pc.extra.x != 0u && set > 0u && (mode == 6u || mode == 7u);
-        uint bumpSource = 0u;
-        if(bump)
+        bool bump = mode == 6u || mode == 7u;
+        bool dependent = mode == 15u || mode == 16u;
+        uint sourceStage = 0u;
+        if(pc.extra.x != 0u && set > 0u && (bump || dependent))
         {
-            bumpSource = set == 1u
-                             ? 0u
-                             : (comb.meta3.y >> ((set - 2u) * 4u)) & 3u;
-            bump = bumpSource < set;
+            sourceStage = set == 1u ? 0u : (comb.meta3.y >> ((set - 2u) * 4u)) & 3u;
         }
+        bool validSource = pc.extra.x != 0u && sourceStage < set;
         if((pc.extra.w & (16u << set)) != 0u)
         {
             // NV2A shadow sampling: the unit's sampled value is the
@@ -393,9 +392,16 @@ void main()
         {
             sampled[set] = texture(cubeTextures[set], texCoord[set].xyz);
         }
-        else if(bump)
+        else if(dependent && validSource)
         {
-            vec4 source = sampled[bumpSource];
+            // DPNDNT_AR and DPNDNT_GB address the lookup texture with
+            // two channels of the selected earlier texture register.
+            vec4 source = sampled[sourceStage];
+            sampled[set] = texture(textures[set], mode == 15u ? source.ar : source.gb);
+        }
+        else if(bump && validSource)
+        {
+            vec4 source = sampled[sourceStage];
             vec4 matrix = comb.bumpMat[set - 1u];
             vec2 perturbed = stageTexCoord[set] +
                 vec2(source.r * matrix.x + source.g * matrix.z,

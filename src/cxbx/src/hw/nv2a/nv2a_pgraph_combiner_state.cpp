@@ -55,6 +55,9 @@ bool ApplyPgraphCombinerStateMethod(
         case PgraphCombinerMethod::SetShaderStageProgram:
             state.shaderStageProgram = data;
             return true;
+        case PgraphCombinerMethod::SetShaderOtherStageInput:
+            state.shaderOtherStageInput = data;
+            return true;
         default:
             break;
     }

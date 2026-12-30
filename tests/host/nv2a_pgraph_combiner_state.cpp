@@ -163,6 +163,10 @@ int main() noexcept
                    state, PgraphCombinerMethod::SetShaderStageProgram,
                    0x00064210u),
                "shader-stage-program method was not handled") ||
+       !Expect(cxbx::nv2a::ApplyPgraphCombinerStateMethod(
+                   state, 0x1E78u, 0x00210000u),
+               "shader input selection was not handled") ||
+       !ExpectEqual(state.shaderOtherStageInput, 0x00210000u, "stage 2 and 3 inputs") ||
        !ExpectEqual(state.control, 0x00000008u, "combiner control") ||
        !ExpectEqual(state.shaderStageProgram, 0x00064210u,
                     "shader-stage program"))

@@ -800,7 +800,46 @@ bool Run(const char* scenario, HWND window)
         vk::RendererSetTextureOp(1, 0, 2);
         vk::RendererSetTextureOp(0, 3, 2);
         vk::RendererSetTextureOp(1, 3, 2);
-        return Draw(136, 8, 0xFFFFFFFFu) && Pixel(140, 16, 0xFFFFFFFFu);
+        if(!Draw(136, 8, 0xFFFFFFFFu) || !Pixel(140, 16, 0xFFFFFFFFu))
+        {
+            return false;
+        }
+
+        // Dependent reads replace both coordinates. GB selects the top right
+        // texel and AR selects the bottom left, independent of the quad UVs.
+        int sourceKey = 4;
+        int lookupKey = 5;
+        const std::uint32_t source = 0x40BFBF40u;
+        const std::uint32_t lookup[] = { Red, Green, Blue, Red };
+        if(!vk::RendererSetTexture(0, &sourceKey, &source, 4, 1, 1, 21) ||
+           !vk::RendererSetTexture(1, &lookupKey, lookup, 8, 2, 2, 21))
+        {
+            return false;
+        }
+        shader[54] = 0x201u; // stage 1 = DPNDNT_GB
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(8, 40, 0xFFFFFFFFu) || !Pixel(12, 44, Green, false, 1))
+        {
+            return false;
+        }
+        shader[54] = 0x1E1u; // stage 1 = DPNDNT_AR
+        vk::RendererSetPixelShader(shader.data());
+        if(!Draw(40, 40, 0xFFFFFFFFu) || !Pixel(44, 44, Blue, false, 1))
+        {
+            return false;
+        }
+        // Stage 2 must honor PSInputTexture. Using t0's AR would give red.
+        if(!vk::RendererSetTexture(0, &bumpKey, &bumpTexel, 4, 1, 1, 21) ||
+           !vk::RendererSetTexture(1, &sourceKey, &source, 4, 1, 1, 21) ||
+           !vk::RendererSetTexture(2, &lookupKey, lookup, 8, 2, 2, 21))
+        {
+            return false;
+        }
+        shader[34] = 0x0A200000u; // r0.rgb = t2
+        shader[54] = 0x3C21u;     // stage 2 = DPNDNT_AR
+        shader[56] = 1u << 16u;   // stage 2 source = t1
+        vk::RendererSetPixelShader(shader.data());
+        return Draw(72, 40, 0xFFFFFFFFu) && Pixel(76, 44, Blue, false, 1);
     }
     if(std::strcmp(scenario, "fog") == 0)
     {

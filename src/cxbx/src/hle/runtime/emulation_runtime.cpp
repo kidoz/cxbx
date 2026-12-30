@@ -7783,6 +7783,7 @@ static void EmuNv2aSubmitGpuDraw(const EmuNv2aRasterTarget& T, ULONG BeginOp, UL
     Def[44] = State.finalFactor1;
     Def[53] = State.control;
     Def[54] = State.shaderStageProgram;
+    Def[56] = State.shaderOtherStageInput;
     HostBackendSetPixelShader(State.control ? Def : nullptr);
     for(int Stage = 0; Stage < 4; ++Stage)
     {
