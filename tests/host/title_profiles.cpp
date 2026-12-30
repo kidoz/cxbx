@@ -97,6 +97,15 @@ int main()
     static_assert(burnout1.nativeD3D && burnout1.nativeDsound && burnout1.nativeHeap && burnout1.singleCpu);
     static_assert(burnout1.streamFlushIrql && burnout1.inlineIrqlReads == 8);
     static_assert(Resolve(0x56550007u, true) == burnout1);
+    static_assert(Resolve(0x4253000Au, true) == burnout1);
+    static_assert(Resolve(0x45410083u, true) == burnout1);
+    static_assert(Resolve(0x52410008u, true) == burnout1);
+    constexpr auto turtles = Resolve(0x4B4E001Bu, true);
+    static_assert(turtles.deferGamepadEnumeration && turtles.inlineIrqlReads == 7 && !turtles.streamFlushIrql);
+    constexpr auto mansion = Resolve(0x544D000Du, true);
+    static_assert(mansion.inlineIrqlReads == 24 && !mansion.streamFlushIrql);
+    static_assert(Resolve(0x5345002Au, true) == Resolve(0x4D530027u, true));
+    static_assert(Resolve(0x55530009u, true) == Resolve(0x4D530027u, true));
     static_assert(Resolve(0x55530058u, true).bloomAtlas && !burnout1.bloomAtlas);
     static_assert(Resolve(0x4D530065u, true).sharedOverflow && !Resolve(0x4D530065u, true).batchArrayStrips);
     static_assert(Resolve(0x534E0001u, true).nativeXact && !burnout1.nativeXact);
@@ -159,7 +168,8 @@ int main()
     static_assert(snkD3D.singleCpu && !snk.singleCpu);
     constexpr std::uint32_t nativeTitles[] = {
         0x5553003Bu, 0x4D530013u, 0x454D0002u, 0x4D530051u, 0x5655001Fu, 0x49470013u, 0x54430004u,
-        0x4541007Bu, 0x4541005Au, 0x53450007u, 0x4B4E0004u, 0x53450087u
+        0x4541007Bu, 0x4541005Au, 0x53450007u, 0x4B4E0004u, 0x53450087u, 0x4253000Au, 0x45410083u,
+        0x4B4E001Bu, 0x52410008u, 0x5345002Au, 0x544D000Du, 0x55530009u
     };
     for(const auto title : nativeTitles)
     {

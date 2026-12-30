@@ -66,12 +66,15 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
     {
         case 0x41430006u: return { 8, true }; // Burnout
         case 0x41560018u: return { 25, true }; // Pitfall - The Lost Expedition
+        case 0x4253000Au: return { 8, true }; // Malice
         case 0x4343000Fu: return { 25, true }; // Street Fighter Anniversary Collection
         case 0x43430016u: return { 12, true }; // Darkwatch
+        case 0x45410083u: return { 8, true }; // Black
         case 0x454100A6u: return { 8, true }; // FIFA 07
         case 0x454D0017u: return { 8, true }; // Big Mutha Truckers 2
         case 0x46530002u: return { 7, false }; // Otogi - Myth of Demons
         case 0x49580001u: return { 12, true }; // Bard's Tale, The
+        case 0x4B4E001Bu: return { 7, false }; // Teenage Mutant Ninja Turtles
         case 0x4C41000Du: return { 8, true }; // Armed and Dangerous
         case 0x4C41001Fu: return { 8, true }; // LEGO Star Wars II - The Original Trilogy
         case 0x4D53000Cu: return { 8, true }; // Kakuto Chojin
@@ -80,12 +83,16 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         case 0x4D570016u: return { 25, true }; // Psi-Ops - The Mindgate Conspiracy
         case 0x4D570029u: return { 25, true }; // Mortal Kombat - Shaolin Monks
         case 0x4E4D000Cu: return { 7, false }; // Spawn - Armageddon
+        case 0x52410008u: return { 8, true }; // Gunmetal
         case 0x53450008u: return { 7, false }; // The House of the Dead III
+        case 0x5345002Au: return { 25, true }; // Worms 3D
         case 0x534E0001u: return { 12, true }; // SNK vs. Capcom - SVC Chaos
         case 0x5443000Du: return { 7, false }; // Ninja Gaiden Black
+        case 0x544D000Du: return { 24, false }; // Disney's The Haunted Mansion
         case 0x54510089u: return { 25, true }; // Hot Wheels - Stunt Track Challenge
         case 0x5451008Bu: return { 22, true }; // Nickelodeon Tak 2 - The Staff of Dreams
         case 0x545100F4u: return { 22, true }; // Nickelodeon Tak - The Great Juju Challenge
+        case 0x55530009u: return { 25, true }; // XIII
         case 0x55530058u: return { 8, true }; // Prince of Persia - The Two Thrones
         case 0x56550007u: return { 8, true }; // Hunter - The Reckoning
         case 0x56550034u: return { 8, true }; // Spyro - A Hero's Tail
@@ -188,7 +195,7 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .nativeHeap = nativeGames || whiteOut || panzer || ultimate || crashNitroKart,
         .mirrorDspState = nativeGames || conker || ultimate,
         // These games open the pad only when they see an insertion event.
-        .deferGamepadEnumeration = otogi || id == 0x4D53000Cu || id == 0x4D570029u ||
+        .deferGamepadEnumeration = otogi || id == 0x4B4E001Bu || id == 0x4D53000Cu || id == 0x4D570029u ||
                                    darkAlliance || darkAlliance2 || moto || heroes,
         .nativeDsoundTeardown = underground2,
         .deferMovieDecommit = darkAlliance2,
