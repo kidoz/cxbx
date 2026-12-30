@@ -46,6 +46,8 @@ class XboxRamWindow
     static constexpr std::uint32_t MinimumBegin = 0x00880000;
     static constexpr std::uint32_t Begin = 0x01000000;
     static constexpr std::uint32_t End = 0x04000000;
+    // Only the two high CPU aliases may extend into this overflow arena.
+    static constexpr std::uint32_t OverflowEnd = 0x08000000;
     static constexpr std::uint32_t PageSize = 4096;
 
     constexpr XboxRamWindow(std::uint32_t base, std::uint32_t bytes)

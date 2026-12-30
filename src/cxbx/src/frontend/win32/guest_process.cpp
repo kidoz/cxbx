@@ -4,6 +4,7 @@
 #include "core/system_memory_arena.h"
 #include "core/title_profiles.h"
 #include "core/usb_options.h"
+#include "core/xbox_memory.h"
 #include "shared_runtime_state.h"
 
 #ifndef POINTER_64
@@ -39,12 +40,12 @@ bool restricted_guest_requested()
 
 // Keep CPU access through the cached and write-combined Xbox aliases
 // coherent with the low DMA window. The kernel commits pages on demand.
-void map_ram_views(HANDLE process, ULONG base, ULONG size)
+void map_ram_views(HANDLE process, ULONG base, ULONG size, ULONG aliasSize)
 {
     using map_view_fn = void*(WINAPI*)(HANDLE, HANDLE, ULONG64, void*, SIZE_T, ULONG, ULONG, ULONG);
     const auto map_view = reinterpret_cast<map_view_fn>(
         GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "MapViewOfFileNuma2"));
-    owned_handle ram(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0, size, nullptr));
+    owned_handle ram(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE | SEC_RESERVE, 0, aliasSize, nullptr));
     if(!base || !map_view || !ram || !VirtualFreeEx(process, reinterpret_cast<void*>(base), 0, MEM_RELEASE))
     {
         throw std::runtime_error("Could not prepare shared Xbox RAM.");
@@ -52,7 +53,8 @@ void map_ram_views(HANDLE process, ULONG base, ULONG size)
     for(const ULONG alias : { 0u, 0x80000000u, 0xF0000000u })
     {
         void* address = reinterpret_cast<void*>(alias + base);
-        if(map_view(ram.get(), process, 0, address, size, 0, PAGE_READWRITE, NUMA_NO_PREFERRED_NODE) != address)
+        const ULONG viewSize = alias == 0 ? size : aliasSize;
+        if(map_view(ram.get(), process, 0, address, viewSize, 0, PAGE_READWRITE, NUMA_NO_PREFERRED_NODE) != address)
         {
             throw std::runtime_error("Could not map Xbox RAM (Win32 error " + std::to_string(GetLastError()) + ").");
         }
@@ -285,9 +287,12 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     printf("cxbx: child Xbox-RAM window 0x%08lX size 0x%lX (%s).\n",
            reserveBase, reserveSize, reserveSize != 0 ? "ok" : "failed");
     const bool sharedRam = profile.sharedRam || cxbx::usb::HidEnabled();
+    // Keep the low view inside the free span. Only the two high views
+    // need to share the overflow pages used by native texture uploads.
+    const ULONG aliasEnd = profile.sharedOverflow ? XboxRamWindow::OverflowEnd : reserveBase + reserveSize;
     if(sharedRam)
     {
-        map_ram_views(pi.hProcess, reserveBase, reserveSize);
+        map_ram_views(pi.hProcess, reserveBase, reserveSize, aliasEnd - reserveBase);
     }
     // The generated exe is large-address-aware so the emulator can back parts
     // of the Xbox physical window with real memory (EmuInit's page-0 window).
@@ -315,10 +320,9 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
             ULONG Done = 0;
             if(sharedRam && (kFences[f].Base == 0x80000000 || kFences[f].Base == 0xF0000000))
             {
-                const ULONG end = reserveBase + reserveSize;
                 if(!VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base), reserveBase, MEM_RESERVE,
                                    PAGE_NOACCESS) ||
-                   !VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base + end), kFences[f].Size - end,
+                   !VirtualAllocEx(pi.hProcess, reinterpret_cast<void*>(kFences[f].Base + aliasEnd), kFences[f].Size - aliasEnd,
                                    MEM_RESERVE, PAGE_NOACCESS))
                 {
                     throw std::runtime_error("Could not reserve Xbox RAM guard regions.");

@@ -45,6 +45,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 
 struct EmuContiguousMemoryAllocation
@@ -213,6 +214,30 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
     return p;
 }
 
+// SEC_RESERVE views stay committed when freed. Use the allocation index
+// for ownership and clear pages before handing them to the next owner.
+static void* EmuAllocateSharedOverflow(ULONG size, ULONG alignment)
+{
+    const ULONG step = std::max<ULONG>(alignment, EmuPageSize);
+    if(size % EmuPageSize || (step & (step - 1)) != 0)
+    {
+        return nullptr;
+    }
+    constexpr auto limit = std::size(g_EmuAliasPages);
+    const auto page = cxbx::FindFreeXboxPages(g_EmuAliasPages, 0, limit, size / EmuPageSize, step / EmuPageSize);
+    if(page == limit)
+    {
+        return nullptr;
+    }
+    auto* address = reinterpret_cast<void*>(EmuAliasBegin + page * EmuPageSize);
+    if(!hostPages::CommitPages(address, size, cxbx::kernel::page::ReadWrite))
+    {
+        return nullptr;
+    }
+    memset(address, 0, size);
+    return address;
+}
+
 void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
                             ULONG Lowest, ULONG Highest)
 {
@@ -247,8 +272,14 @@ void* EmuAllocateContiguous(ULONG Size, ULONG Alignment,
         return nullptr;
     }
     void* Address = EmuAllocateContiguousLow(Size, Alignment);
-    if(Address == nullptr && cxbx::runtime::Current().profile.contiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
-       Alignment <= EmuAliasEnd - EmuAliasBegin)
+    const auto& profile = cxbx::runtime::Current().profile;
+    const bool overflow = !Address && profile.contiguousAlias && Size <= EmuAliasEnd - EmuAliasBegin &&
+                          Alignment <= EmuAliasEnd - EmuAliasBegin;
+    if(overflow && profile.sharedOverflow)
+    {
+        Address = EmuAllocateSharedOverflow(Size, Alignment);
+    }
+    else if(overflow)
     {
         const ULONG Step = std::max<ULONG>(Alignment, 0x10000);
         for(ULONG Base = EmuAliasBegin; Base <= EmuAliasEnd - Size; Base += Step)
@@ -506,6 +537,11 @@ bool EmuFreeContiguous(void* BaseAddress)
         const std::lock_guard<std::mutex> Lock(g_EmuContiguousAllocationMutex);
         AllocationAddress = EmuResolveContiguousMemoryAllocation(BaseAddress);
         const ULONG Host = reinterpret_cast<ULONG>(AllocationAddress);
+        if(EmuIsContiguousAlias(Host) && cxbx::runtime::Current().profile.sharedOverflow)
+        {
+            EmuUntrackContiguousMemoryAllocation(AllocationAddress);
+            return true;
+        }
         IsAlias = EmuIsContiguousAlias(Host) || EmuIsDmaWindow(Host);
         AllocationSize = AllocationAddress ? EmuQueryContiguousMemoryAllocationSize(AllocationAddress) : 0;
         EmuUntrackContiguousMemoryAllocation(AllocationAddress);
