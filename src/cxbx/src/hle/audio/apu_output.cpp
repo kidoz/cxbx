@@ -56,6 +56,7 @@ struct MixerState
 
 std::mutex commandMutex;
 MixerState state;
+std::array<std::optional<std::uint32_t>, 256> loopPositions{};
 std::array<std::array<StreamList, 2>, 256> streams{};
 std::array<Segment, streams.size() * 2 * SegmentsPerBank> descriptors{};
 std::atomic<bool> completionPending{};
@@ -73,6 +74,27 @@ struct Mixer
         unsigned revision = 0;
     };
     std::array<Playback, 256> voices{};
+
+    void PublishLoopPosition(unsigned index, const Command& cmd) const
+    {
+        // The guest may refill everything behind this cursor. Publish
+        // only after the mixer has finished reading the block.
+        const auto& v = voices[index];
+        std::optional<std::uint32_t> position;
+        if(v.playing)
+        {
+            // MixVoice wraps at the start of the next sample, so the
+            // block can finish with the cursor just beyond the end.
+            const auto& buffer = cmd.buffer;
+            const auto frame = static_cast<std::uint32_t>(v.cursor);
+            position = AdvanceVoice(buffer.format, 0, buffer.loop, buffer.end, frame).offset;
+        }
+        const std::lock_guard lock(commandMutex);
+        if(state.commands[index].generation == cmd.generation)
+        {
+            loopPositions[index] = position;
+        }
+    }
 
     void RenderStream(unsigned index, const Command& cmd, std::span<StereoSample> output)
     {
@@ -180,9 +202,14 @@ struct Mixer
             else
             {
                 v.playing = MixVoice(cmd.buffer, v.cursor, output, read);
+                if(cmd.buffer.format & VoiceLoop)
+                {
+                    PublishLoopPosition(i, cmd);
+                    continue;
+                }
                 // Check the cursor since a short read can mean a missing
                 // page and the last sample can exactly fill the block.
-                if(!(cmd.buffer.format & (VoiceLoop | VoicePersist)) && v.cursor >= cmd.buffer.end + 1.0)
+                if(!(cmd.buffer.format & VoicePersist) && v.cursor >= cmd.buffer.end + 1.0)
                 {
                     v.playing = false;
                     const std::lock_guard lock(commandMutex);
@@ -242,6 +269,11 @@ void PlayBuffer(unsigned index, const VoiceBuffer& voice)
     const std::lock_guard lock(commandMutex);
     auto& cmd = state.commands[index];
     cmd = { voice, cmd.generation + 1, true };
+    loopPositions[index].reset();
+    if((voice.format & (VoiceLoop | VoiceStream | VoiceMultipass)) == VoiceLoop)
+    {
+        loopPositions[index] = 0;
+    }
     for(auto& list : streams[index])
     {
         list.completed = false;
@@ -258,8 +290,19 @@ void StopBuffer(unsigned index)
     auto& cmd = state.commands[index];
     cmd.enabled = false;
     cmd.completed = false;
+    loopPositions[index].reset();
     streams[index] = {};
     ++cmd.generation;
+}
+
+std::optional<std::uint32_t> LoopBufferPosition(unsigned index)
+{
+    if(index >= loopPositions.size() || !HasAudioMixer())
+    {
+        return std::nullopt;
+    }
+    const std::lock_guard lock(commandMutex);
+    return loopPositions[index];
 }
 
 bool TakeBufferCompletion(unsigned& voice)

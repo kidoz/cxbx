@@ -20,10 +20,16 @@ constexpr std::array<std::int16_t, 4> samples{ 16384, -16384, 8192, -8192 };
 constexpr unsigned page = 0x3000;
 constexpr unsigned compressed = 0x4000;
 constexpr unsigned monoPage = 0x6000;
+constexpr unsigned ringPage = 0x7000;
 } // namespace
 
 namespace cxbx::audio
 {
+bool HasAudioMixer() noexcept
+{
+    return render != nullptr;
+}
+
 bool StartAudioOutput(OutputSource voices, OutputSource apu) noexcept
 {
     render = apu;
@@ -33,6 +39,11 @@ bool StartAudioOutput(OutputSource voices, OutputSource apu) noexcept
 
 extern "C" bool EmuCopyLockedAudioBytes(std::uint32_t physical, void* dest, std::uint32_t bytes)
 {
+    if(physical >= ringPage && physical < ringPage + 4096 && bytes <= ringPage + 4096 - physical)
+    {
+        std::memset(dest, 1, bytes);
+        return true;
+    }
     if(physical == monoPage && bytes == 30 * sizeof(std::int16_t))
     {
         std::memset(dest, 1, bytes);
@@ -71,7 +82,8 @@ try
     MixBlock block{};
     block[0] = 0.125f;
     render(block, 0);
-    if(block[0] != 0.375f || block[1] != -0.25f || block[2] != 0.125f || block.back() != -0.125f)
+    if(block[0] != 0.375f || block[1] != -0.25f || block[2] != 0.125f || block.back() != -0.125f ||
+       LoopBufferPosition(0) != 1)
     {
         return 2;
     }
@@ -124,7 +136,7 @@ try
     SetVoicePage(0, 0);
     block.fill(0);
     render(block, 0);
-    if(block[0] != 0 || block[1] != 0)
+    if(block[0] != 0 || block[1] != 0 || LoopBufferPosition(0))
     {
         return 6;
     }
@@ -282,6 +294,38 @@ try
        (std::min)(index, other) != 68 || (std::max)(index, other) != 69 || TakeBufferCompletion(index))
     {
         return 23;
+    }
+    // A movie refills the circular PCM buffer behind the mixer. Polling
+    // and pausing cannot release frames that have not been mixed yet.
+    constexpr VoiceBuffer ring{ 0x5a01e0a4, 0, 0, 16383, 0x20, 0, 0 };
+    for(unsigned i = 0; i < 16; ++i)
+    {
+        SetVoicePage(i, ringPage);
+    }
+    PlayBuffer(70, ring);
+    for(unsigned i = 0; i < 36; ++i)
+    {
+        if(LoopBufferPosition(70) != (i * BlockFrames) % (ring.end + 1))
+        {
+            return 24;
+        }
+        render(block, 0);
+    }
+    PauseBuffer(70, true);
+    render(block, 0);
+    if(LoopBufferPosition(70) != 896)
+    {
+        return 25;
+    }
+    PlayBuffer(70, ring);
+    if(LoopBufferPosition(70) != 0)
+    {
+        return 26;
+    }
+    StopBuffer(70);
+    if(LoopBufferPosition(70) || LoopBufferPosition(256))
+    {
+        return 27;
     }
     return 0;
 }

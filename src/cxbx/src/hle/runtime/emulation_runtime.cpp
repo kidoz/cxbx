@@ -537,6 +537,17 @@ static void EmuApuAdvanceSelectedVoice()
     }
 
     const ULONG Format = *(ULONG*)(State + 0x04);
+    if(g_EmuApuOutput && (Format & cxbx::audio::VoiceLoop))
+    {
+        if(const auto position = cxbx::audio::LoopBufferPosition(Voice))
+        {
+            ULONG offset = 0;
+            memcpy(&offset, State + 0x58, sizeof(offset));
+            offset = (offset & 0xFF000000u) | *position;
+            memcpy(State + 0x58, &offset, sizeof(offset));
+            return;
+        }
+    }
     const int Pitch = (short)(*(ULONG*)(State + 0x7C) >> 16u);
     const unsigned ContainerBytes[] = { 1, 2, 1, 4 };
     const ULONG BytesPerSample = ContainerBytes[(Format >> 30u) & 3u];
