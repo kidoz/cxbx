@@ -229,7 +229,13 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
 }
 
 XTL::PXPP_DEVICE_TYPE XTL::EmuGamepadDeviceType = nullptr;
-static std::atomic<bool> g_GamepadEnumerationPending{};
+// Some XAPI builds initialize USB natively. Start the insertion sequence
+// on the first device query even when EmuXInitDevices never ran.
+static std::atomic<bool>& GamepadEnumerationPending()
+{
+    static std::atomic<bool> pending{ cxbx::runtime::Current().profile.deferGamepadEnumeration };
+    return pending;
+}
 
 static bool EmuIsGamepadType(XTL::PXPP_DEVICE_TYPE type)
 {
@@ -656,7 +662,7 @@ VOID WINAPI XTL::EmuXInitDevices(
     // Heroes initializes its player slots on the insertion event after
     // XInitDevices. Keep the first device query empty while USB starts.
     const bool defer = cxbx::runtime::Current().profile.deferGamepadEnumeration;
-    g_GamepadEnumerationPending = defer;
+    GamepadEnumerationPending() = defer;
     if(EmuGamepadDeviceType != nullptr)
     {
         const auto snapshot = defer ? EmuInputConnectionSnapshot{} : EmuXInputConnectionSnapshot(false, true);
@@ -695,7 +701,7 @@ DWORD WINAPI XTL::EmuXGetDevices(
 
     if(DeviceType != nullptr && EmuIsGamepadType(DeviceType))
     {
-        const auto snapshot = g_GamepadEnumerationPending.exchange(false)
+        const auto snapshot = GamepadEnumerationPending().exchange(false)
                                   ? EmuInputConnectionSnapshot{}
                                   : EmuXInputConnectionSnapshot(true, true);
         EmuXInputRefreshDeviceType(DeviceType, snapshot);
@@ -749,7 +755,7 @@ BOOL WINAPI XTL::EmuXGetDeviceChanges(
         const EmuInputConnectionSnapshot snapshot =
             EmuXInputConnectionSnapshot(true, true);
         EmuXInputRefreshDeviceType(DeviceType, snapshot);
-        g_GamepadEnumerationPending = false;
+        GamepadEnumerationPending() = false;
         if(DeviceType->ChangeConnected == 0)
         {
             *pdwInsertions = 0;
