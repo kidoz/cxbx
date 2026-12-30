@@ -43,6 +43,10 @@ bool CheckWaterfrontParticles()
 
 int main()
 {
+    constexpr auto blinx = Resolve(0x4D530013u, true);
+    static_assert(blinx.inlineIrqlReads == 7 && blinx.singleCpu);
+    static_assert(blinx.sharedOverflow && blinx.batchArrayStrips && blinx.nativeHeap && blinx.mirrorDspState);
+    static_assert(!Resolve(0x4D530014u, true).sharedOverflow && !Resolve(0x4D530014u, true).batchArrayStrips);
     static_assert(Resolve(0x4D530051u, true).lowVirtualHeap && !Resolve(0x5655001Fu, true).lowVirtualHeap);
     constexpr auto forza = Resolve(0x4D53006Eu, true);
     static_assert(forza.nativeGpu && forza.nativeD3D && forza.postProcessScanout && forza.paddedScene && forza.nativeVblank);
@@ -86,6 +90,20 @@ int main()
     static_assert(sandsOfTime.nativeDsound && sandsOfTime.apuVoices && sandsOfTime.mirrorDspState);
     static_assert(sandsOfTime.sharedRam && sandsOfTime.contiguousAlias && sandsOfTime.nativeHeap);
     static_assert(sandsOfTime.inlineIrqlReads == 7 && Resolve(0x5553001Du, false) == Profile{});
+    constexpr auto warriorWithin = Resolve(0x5553003Bu, true);
+    static_assert(warriorWithin.nativeHeap && warriorWithin.mirrorDspState && warriorWithin.bloomAtlas);
+    static_assert(warriorWithin.streamFlushIrql && warriorWithin.inlineIrqlReads == 8);
+    constexpr auto burnout1 = Resolve(0x41430006u, true);
+    static_assert(burnout1.nativeD3D && burnout1.nativeDsound && burnout1.nativeHeap && burnout1.singleCpu);
+    static_assert(burnout1.streamFlushIrql && burnout1.inlineIrqlReads == 8);
+    static_assert(Resolve(0x56550007u, true) == burnout1);
+    static_assert(Resolve(0x55530058u, true).bloomAtlas && !burnout1.bloomAtlas);
+    static_assert(Resolve(0x4D530065u, true).sharedOverflow && !Resolve(0x4D530065u, true).batchArrayStrips);
+    static_assert(Resolve(0x534E0001u, true).nativeXact && !burnout1.nativeXact);
+    static_assert(Resolve(0x4D570029u, true).deferGamepadEnumeration);
+    static_assert(Resolve(0x545100F4u, true).inlineIrqlReads == 22);
+    static_assert(Resolve(0x4D530027u, true).inlineIrqlReads == 25);
+    static_assert(Resolve(0x41430006u, false) == Profile{});
     constexpr auto moto = Resolve(0x54510016u, true);
     static_assert(moto.pentiumThreeQuery && moto.deferGamepadEnumeration && moto.inlineIrqlReads == 7);
     static_assert(!Resolve(0x54510016u, false).pentiumThreeQuery);
@@ -140,7 +158,7 @@ int main()
     static_assert(!underground2.earlyFlipQueue && !underground2.deferGamepadEnumeration);
     static_assert(snkD3D.singleCpu && !snk.singleCpu);
     constexpr std::uint32_t nativeTitles[] = {
-        0x454D0002u, 0x4D530051u, 0x5655001Fu, 0x49470013u, 0x54430004u,
+        0x5553003Bu, 0x4D530013u, 0x454D0002u, 0x4D530051u, 0x5655001Fu, 0x49470013u, 0x54430004u,
         0x4541007Bu, 0x4541005Au, 0x53450007u, 0x4B4E0004u, 0x53450087u
     };
     for(const auto title : nativeTitles)
@@ -149,7 +167,9 @@ int main()
         if(!profile.sharedRam || !profile.contiguousAlias || !profile.nativeD3D ||
            !profile.nativeGpu || !profile.nativeVblank || !profile.nativeDsound ||
            !profile.apuVoices || Resolve(title, false) != Profile{})
+        {
             return 1;
+        }
     }
     static_assert(snk.snk && !snk.nativeD3D && snkD3D.snk && snkD3D.nativeD3D && !snkD3D.nativeGpu);
     constexpr auto truckers = Resolve(0x454D0002u, true);

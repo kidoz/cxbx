@@ -11,6 +11,8 @@ struct Profile
 {
     bool sharedRam = false;
     bool contiguousAlias = false;
+    bool sharedOverflow = false;
+    bool batchArrayStrips = false;
     bool bakedViewport = false;
     bool nativeVblank = false;
     bool nativeGpu = false;
@@ -19,6 +21,7 @@ struct Profile
     bool transientShadows = false;
     bool depthClamp = false;
     bool paddedScene = false;
+    bool bloomAtlas = false;
     bool snk = false;
     bool soulCalibur = false;
     bool whiteOut = false;
@@ -49,6 +52,47 @@ struct Profile
     constexpr bool operator==(const Profile&) const = default;
 };
 
+struct NativeTitle
+{
+    std::uint8_t reads;
+    bool streamFlush;
+};
+
+// Each count includes only the recognized inline IRQL reads in the
+// executable sections. A different build must pass the runtime count check.
+constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
+{
+    switch(id)
+    {
+        case 0x41430006u: return { 8, true }; // Burnout
+        case 0x41560018u: return { 25, true }; // Pitfall - The Lost Expedition
+        case 0x4343000Fu: return { 25, true }; // Street Fighter Anniversary Collection
+        case 0x43430016u: return { 12, true }; // Darkwatch
+        case 0x454100A6u: return { 8, true }; // FIFA 07
+        case 0x454D0017u: return { 8, true }; // Big Mutha Truckers 2
+        case 0x46530002u: return { 7, false }; // Otogi - Myth of Demons
+        case 0x49580001u: return { 12, true }; // Bard's Tale, The
+        case 0x4C41000Du: return { 8, true }; // Armed and Dangerous
+        case 0x4C41001Fu: return { 8, true }; // LEGO Star Wars II - The Original Trilogy
+        case 0x4D53000Cu: return { 8, true }; // Kakuto Chojin
+        case 0x4D530027u: return { 25, true }; // Whacked!
+        case 0x4D530065u: return { 7, false }; // Blinx 2
+        case 0x4D570016u: return { 25, true }; // Psi-Ops - The Mindgate Conspiracy
+        case 0x4D570029u: return { 25, true }; // Mortal Kombat - Shaolin Monks
+        case 0x4E4D000Cu: return { 7, false }; // Spawn - Armageddon
+        case 0x53450008u: return { 7, false }; // The House of the Dead III
+        case 0x534E0001u: return { 12, true }; // SNK vs. Capcom - SVC Chaos
+        case 0x5443000Du: return { 7, false }; // Ninja Gaiden Black
+        case 0x54510089u: return { 25, true }; // Hot Wheels - Stunt Track Challenge
+        case 0x5451008Bu: return { 22, true }; // Nickelodeon Tak 2 - The Staff of Dreams
+        case 0x545100F4u: return { 22, true }; // Nickelodeon Tak - The Great Juju Challenge
+        case 0x55530058u: return { 8, true }; // Prince of Persia - The Two Thrones
+        case 0x56550007u: return { 8, true }; // Hunter - The Reckoning
+        case 0x56550034u: return { 8, true }; // Spyro - A Hero's Tail
+        default: return {};
+    }
+}
+
 [[nodiscard]] constexpr Profile Resolve(std::uint32_t id, bool enabled) noexcept
 {
     if(!enabled)
@@ -78,12 +122,17 @@ struct Profile
     const bool ghoulies = id == 0x4D530053u;
     const bool moto = id == 0x54510016u;
     const bool sandsOfTime = id == 0x5553001Du;
+    const bool warriorWithin = id == 0x5553003Bu;
     const bool ssx = id == 0x4541003Cu;
     const bool thing = id == 0x5655000Du;
     const bool taoFeng = id == 0x4D530014u;
     const bool forza = id == 0x4D53006Eu;
-    const bool nativeGames = forza || taoFeng || darkAlliance || darkAlliance2 || demonStone ||
-                             dino || ghoulies || moto || sandsOfTime || ssx || thing;
+    // Blinx swizzles and reads back textures through the physical RAM view.
+    const bool blinx = id == 0x4D530013u;
+    const bool otogi = id == 0x46530002u;
+    const auto native = NativeLibraries(id);
+    const bool nativeGames = native.reads || blinx || forza || taoFeng || darkAlliance || darkAlliance2 ||
+                             demonStone || dino || ghoulies || moto || sandsOfTime || warriorWithin || ssx || thing;
     const bool conker = id == 0x4D530051u;
     const bool crashNitroKart = id == 0x5655001Fu;
     const bool heroes = id == 0x49470013u;
@@ -99,11 +148,12 @@ struct Profile
     const bool nativeRetail = nativeGames || truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
                               mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
     const bool fiveIrqlReads = soulCalibur || thing || demonStone;
-    const bool sevenIrqlReads = darkAlliance || moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
+    const bool sevenIrqlReads = blinx || darkAlliance || moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
                                 underground2 || heroes || panzer || sandsOfTime || ultimate;
+    const bool eightIrqlReads = taoFeng || darkAlliance2 || warriorWithin;
     const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
                                                    : forza                        ? 12
-                                                   : (taoFeng || darkAlliance2)   ? 8
+                                                   : eightIrqlReads               ? 8
                                                    : sevenIrqlReads               ? 7
                                                    : (silentHill2 || dino || ssx) ? 21
                                                                                   : 0;
@@ -115,6 +165,8 @@ struct Profile
         // view of low RAM using MMX stores. It also needs the extra arena.
         .sharedRam = alias || shadow || dashboard || beyond,
         .contiguousAlias = alias,
+        .sharedOverflow = blinx || id == 0x4D530065u,
+        .batchArrayStrips = blinx,
         // The dashboard overlays and Beyond Good & Evil's scene matrices
         // already include pixel scaling. Kelvin retains the viewport scale
         // from the preceding vertex program.
@@ -126,6 +178,7 @@ struct Profile
         .transientShadows = darkAlliance,
         .depthClamp = forza,
         .paddedScene = forza,
+        .bloomAtlas = warriorWithin || id == 0x55530058u,
         .snk = snk,
         .soulCalibur = soulCalibur,
         .whiteOut = whiteOut,
@@ -134,9 +187,9 @@ struct Profile
         // guest walks the heap's segment and virtual allocation lists.
         .nativeHeap = nativeGames || whiteOut || panzer || ultimate || crashNitroKart,
         .mirrorDspState = nativeGames || conker || ultimate,
-        // Dark Alliance opens the pad on insertion. Reporting it as already
-        // connected at XInitDevices leaves the movie and menus without input.
-        .deferGamepadEnumeration = darkAlliance || darkAlliance2 || moto || heroes,
+        // These games open the pad only when they see an insertion event.
+        .deferGamepadEnumeration = otogi || id == 0x4D53000Cu || id == 0x4D570029u ||
+                                   darkAlliance || darkAlliance2 || moto || heroes,
         .nativeDsoundTeardown = underground2,
         .deferMovieDecommit = darkAlliance2,
         .preserveRaceSurface = underground2,
@@ -150,12 +203,13 @@ struct Profile
         .waitForDiscApc = silentHill2,
         .completeDiscReadAhead = taoFeng || forza,
         .forzaCache = forza,
-        .singleCpu = forza || taoFeng || ssx || thing || moto || soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
+        .singleCpu = (native.reads && !otogi) || blinx || forza || taoFeng || ssx || thing || moto ||
+                     soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
-        .streamFlushIrql = taoFeng || forza || darkAlliance2,
-        .inlineIrqlReads = irqlReads,
+        .streamFlushIrql = native.streamFlush || eightIrqlReads || forza,
+        .inlineIrqlReads = native.reads ? native.reads : irqlReads,
         .nativeDsound = nativeRetail,
-        .nativeXact = forza,
+        .nativeXact = forza || id == 0x534E0001u,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
         // SSX 3 needs room below 64 MiB for its 44.5 MiB course heap and GPU buffers.
