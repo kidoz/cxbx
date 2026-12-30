@@ -1,0 +1,63 @@
+# Copy beside games/ and run with tools/compatibility.py.
+[[scenario]]
+name = "blinx-first-stage"
+title_id = "4D530013"
+xbe = "games/Blinx - The Time Sweeper/default.xbe"
+review_goal = "Check New Game, the first stage, movement, jumping, trash collection, pause and resume."
+profile = "raw"
+seconds = 96
+shots = 48
+repeat = 1
+expect = "deadline"
+record_pad = true
+present = { max_gap_seconds = 6 }
+audio_source = "process"
+audio = { min_active_seconds = 45 }
+checkpoints = ["separated 7 inline IRQL reads", "timed input injection active", "timed input frame=78 "]
+input = [
+    [0, 0],
+    # Skip the logos and start a new game in the first slot.
+    [1100, 16], [1380, 0],
+    [2600, 16], [2880, 0],
+    [4200, 16], [4480, 0],
+    [5800, 16], [6080, 0],
+    [7400, 16], [7680, 0],
+    [9000, 0, 255], [9280, 0],
+    [10350, 0, 255], [10630, 0],
+    [11700, 0, 255], [11980, 0],
+    [13050, 0, 255], [13330, 0],
+    [14400, 0, 255], [14680, 0],
+    [15750, 0, 255], [16030, 0],
+    [17100, 0, 255], [17380, 0],
+    [18450, 0, 255], [18730, 0],
+    [19800, 0, 255], [20080, 0],
+    [21150, 0, 255], [21430, 0],
+    # Leave the platform, jump and hold the right trigger to sweep.
+    [23000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [27300, 0],
+    [27500, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [27950, 0],
+    [28100, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 32767], [34200, 0],
+    # Pause, resume and dismiss tutorial messages.
+    [35000, 16], [35450, 0],
+    [40000, 16], [40450, 0],
+    [41500, 0, 255], [41780, 0],
+    [42700, 0, 255], [42980, 0],
+    [43900, 0, 255], [44180, 0],
+    [45100, 0, 255], [45380, 0],
+    # Try the triggers, turn and move through the alley.
+    [46500, 0, 0, 0, 0, 0, 0, 0, 255], [47100, 0],
+    [47800, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22000, 28000], [49900, 0],
+    [50100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [54200, 0],
+    [54500, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [55020, 0],
+    [55200, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 32767], [60000, 0],
+    [60500, 0, 255], [60780, 0],
+    [61700, 0, 255], [61980, 0],
+    [62900, 0, 255], [63180, 0],
+    [64100, 0, 255], [64380, 0],
+    [66000, 0, 0, 0, 0, 0, 0, 0, 255], [66750, 0],
+    [68000, 0, 0, 0, 0, 0, 0, 0, 0, 0, -17000, 30000], [71400, 0],
+    [72200, 0, 0, 0, 0, 0, 0, 0, 0, 255], [74500, 0],
+    # Check pause and resume again after moving.
+    [75000, 16], [75400, 0],
+    [78500, 0, 255], [78900, 0],
+    [80000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [83800, 0],
+]
