@@ -329,5 +329,21 @@ int main()
     if(!presenter.Bind(mainSurface, base, 640, 480, false, scene) || key != base ||
        presenter.HasShadow(scene) || readbacks != start + 5)
         return 37;
+    // A clipped atlas with scanout pitch needs a distinct image. Reads
+    // from a later row must see earlier writes within the same binding.
+    presenter.Flush();
+    mainWidth = 640;
+    if(!presenter.Bind(mainSurface, base, 640, 240, false, 0, true) || key != base || currentHeight != 480)
+    {
+        return 38;
+    }
+    const auto snapshots = readbacks;
+    presenter.MarkDraw(15);
+    if(presenter.SnapshotForSampling(base - 4) || presenter.SnapshotForSampling(base + bytes) ||
+       !presenter.SnapshotForSampling(base + 240 * pitch) || !presenter.SnapshotForSampling(base + 360 * pitch) ||
+       readbacks != snapshots + 1)
+    {
+        return 39;
+    }
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }

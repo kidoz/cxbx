@@ -72,7 +72,7 @@ class Presentation
 
     Presentation(MapSpan map, BlockBase block) : map_(map), block_(block) {}
     bool Bind(const PgraphSurfaceState& surface, Address host, int width, int height,
-              bool shadowClear = false, Address shadowSource = 0);
+              bool shadowClear = false, Address shadowSource = 0, bool atlas = false);
     [[nodiscard]] bool HasShadow(Address offset) const { return offset && offset == shadowOffset_; }
     [[nodiscard]] bool SnapshotForSampling(Address offset);
     void Flush();
@@ -114,6 +114,7 @@ class Presentation
         Address Offset = 0;
         bool mirrored = false;
         bool mainTarget = false;
+        bool atlas = false;
     };
     Address resolvedSource_ = 0;
     Address resolvedDestination_ = 0;

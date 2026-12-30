@@ -4525,7 +4525,11 @@ static bool EmuNv2aGpuTarget(int Width, int Height, bool fullClear = false)
     const bool shadows = cxbx::runtime::Current().profile.transientShadows && !cxbx::nv2a::trace::Active();
     const bool sample = shadows && !fullClear && source.format == 0x07910629u &&
                         (source.control0 & 0x40000000u) && g_EmuNv2aCombinerState.shaderStageProgram == 1;
-    return g_EmuPresentation.Bind(Surface, Host, Width, Height, shadows && fullClear, sample ? source.offset : 0);
+    // Warrior Within packs successive bloom levels into a full-pitch
+    // surface, then blends them over the scene at the original address.
+    const bool atlas = cxbx::runtime::Current().profile.bloomAtlas && Surface.format == 0x128u &&
+                       Surface.colorPitch == 2560 && Surface.clipWidth <= 320 && Surface.clipHeight <= 240;
+    return g_EmuPresentation.Bind(Surface, Host, Width, Height, shadows && fullClear, sample ? source.offset : 0, atlas);
 }
 
 // A flip can expose an untouched allocation before the first display draw.

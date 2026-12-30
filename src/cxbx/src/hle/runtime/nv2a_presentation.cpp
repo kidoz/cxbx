@@ -41,7 +41,9 @@ void Presentation::FlushBeforeOverwrite(Address destination, Address bytes)
 // Refresh guest memory once before gathering any sampler data for that draw.
 bool Presentation::SnapshotForSampling(Address offset)
 {
-    if(!offset || offset != target_.Offset || !target_.Host)
+    const bool inside = target_.atlas && offset >= target_.Offset &&
+                        offset - target_.Offset < target_.Pitch * static_cast<Address>(target_.Height);
+    if(!offset || !target_.Host || (offset != target_.Offset && !inside))
     {
         return false;
     }
@@ -116,7 +118,7 @@ bool Presentation::ReadBack()
 }
 
 bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Width, int Height,
-                        bool shadowClear, Address shadowSource)
+                        bool shadowClear, Address shadowSource, bool atlas)
 {
     // A cached target can be taller than a clipped pass, but an empty
     // rectangle must never be treated as a successful bind.
@@ -134,7 +136,7 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
                            Surface.colorPitch == static_cast<Address>(Width) * (Rgb565 ? 2u : AaMode == 1 ? 8u
                                                                                                           : 4u);
     if(Supported && Host && S.Host == Host && S.Width == Width && S.Height >= Height &&
-       S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565)
+       S.Pitch == Surface.colorPitch && S.Rgb565 == Rgb565 && S.atlas == atlas)
     {
         return true;
     }
@@ -198,7 +200,9 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
             Height = static_cast<int>(H);
         }
     }
-    void* Key = Width == static_cast<int>(W) && Height == static_cast<int>(H)
+    // A clipped atlas can be as large as the display. Keep the scene
+    // intact while filtering its downsampled levels in a separate image.
+    void* Key = !atlas && Width == static_cast<int>(W) && Height == static_cast<int>(H)
                     ? nullptr
                     : reinterpret_cast<void*>(static_cast<std::uintptr_t>(Surface.colorOffset));
     if(!cxbx::d3d8::HostBackendSetRenderTarget(Key, Width, Height, nullptr, Key) ||
@@ -210,6 +214,7 @@ bool Presentation::Bind(const PgraphSurfaceState& Surface, Address Host, int Wid
     S = { Host, Width, Height, Surface.colorPitch, Rgb565 };
     S.Offset = Surface.colorOffset;
     S.mainTarget = Key == nullptr;
+    S.atlas = atlas;
     return true;
 }
 
