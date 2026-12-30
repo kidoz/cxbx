@@ -62,6 +62,28 @@ Review the screenshots alongside the automatic presentation and audio checks.
 | Tak 2 - The Staff of Dreams | `5451008B` | Reached the jump and attack prompts in the tutorial. |
 | Whacked! | `4D530027` | Reached the arena with character movement, attacks and a visible score display. |
 
+## Library retest on 2026-12-30
+
+The second release pass used fresh game data and repeated selected runs with
+keyboard input or recorded controller polls. Some timed inputs missed menus
+when multiple guests shared the host. A restart check compared files before
+and after a successful guest read. These checks cover settings and profile
+data as well as saves, so they cannot establish campaign recovery.
+
+| Game | Title ID | Observed progress and limitations |
+| --- | --- | --- |
+| Arx Fatalis | `44430002` | Press Y to generate a character, then Start. The prison rendered with a health bar and spell controls. |
+| Black | `45410083` | Reached the first mission, fired the pistol and saw the ammunition counter drop from 15 to 11. Process audio was active for 372 seconds of a 395-second run. |
+| Crash Nitro Kart | `5655001F` | Selected a single-player race and held A to accelerate. The kart collected fruit and reached a ramp on lap one. |
+| Disney's The Haunted Mansion | `544D000D` | New Game opened slot selection and confirmation. A rendered game world remains unverified. |
+| Gunmetal | `52410008` | A save space warning blocked further progress. |
+| Hot Wheels - Stunt Track Challenge | `54510089` | Confirmed a profile name and accelerated past 140 on the timed stunt course. The road appeared very dark. |
+| Malice | `4253000A` | One launch exited with an access violation. A second reached subtitled video with green and black frames. |
+| Sonic Riders | `53450087` | Reached the countdown and raced with a changing position and lap timer. |
+| Teenage Mutant Ninja Turtles | `4B4E001B` | The game polled the controller and produced audio. The picture stayed black apart from lines. |
+| Worms 3D | `5345002A` | The [controller sequence](../../tools/worms_3d.example.toml) reached the arena and showed movement, the jet pack and the turn display. |
+| XIII | `55530009` | The loading animation continued for the rest of the 92-second test. No controller polls or active audio were recorded. |
+
 ## Progress checks on 2026-12-29
 
 Shadow the Hedgehog started Westopolis in fourteen of fourteen launches:
