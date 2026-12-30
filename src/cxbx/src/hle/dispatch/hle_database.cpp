@@ -63,7 +63,8 @@ namespace XTL
 #include "Xapi.1.0.4361.inl"
 #include "Xapi.1.0.4627.inl"
 #include "Xapi.1.0.5233.inl"
-// The verified 4928 input entries reuse definitions from the 5233 table.
+// The verified 4831 and 4928 input entries reuse definitions from the 5233 table.
+#include "Xapi.1.0.4831.inl"
 #include "Xapi.1.0.4928.inl"
 #include "Xapi.1.0.5455.inl"
 #include "Xapi.1.0.5849.inl"
@@ -138,6 +139,12 @@ HLEData HLEDataBase[] = {
         1, 0, 4627,
         XAPI_1_0_4627,
         XAPI_1_0_4627_SIZE },
+    // Xapilib Version 1.0.4831: controller entry points.
+    {
+        "XAPILIB",
+        1, 0, 4831,
+        XAPI_1_0_4831,
+        XAPI_1_0_4831_SIZE },
     // Xapilib Version 1.0.4928: verified heap, input, and thread entry points.
     {
         "XAPILIB",
