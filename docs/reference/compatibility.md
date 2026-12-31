@@ -36,6 +36,30 @@ game is playable.
 | Turok - Evolution | All 15 chapter openings and a two-player match | Tested 2026-12-26 on Vulkan with `41430004`. The [opening replay](../../tools/turok_evolution.controller.toml) and a 430-second session covered movement, weapons, damage, death, pickups and pause/resume. A [fresh launch](../../tools/turok_evolution_save_reload.example.toml) read the 250-byte save. Level select reached gameplay in all 15 chapters, including flight. The [chapter replay](../../tools/turok_evolution_chapters.controller.toml) checks Chapters 13 and 6 with a copy of Game 1. A ten-minute split-screen match reached the scoreboard and returned to the title. Player two saw a flat blue-gray view when submerged. The starting view improved from 32.2 to 43.5 FPS over 512 frames on a Ryzen 9 9950X3D and RTX 5070 Ti. Continuous campaign progression and completion remain unverified. |
 | WhiteOut | Playable in Quick Race | On 2026-12-23 two 155-second Vulkan runs of `4B4E0001` reached Quick Race after the visibility report allocation fix. Both showed the snowmobile moving on lap one at 62 seconds. The timed input later left it against a barrier. In a separate 233-second session on 2026-12-22, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
 
+## SDK title checks on 2026-12-31
+
+The short [SDK checks](sdk-compatibility.md) counted controller polls.
+Longer timed inputs reached gameplay on both the baseline and the updated
+build. Each launch used isolated data and the raw graphics profile.
+
+| Replay | Evidence during the updated runs |
+| --- | --- |
+| [Darkwatch](../../tools/darkwatch.example.toml) | A 120-second run showed the first-person HUD and weapon in the train. Presentation timing samples were missing on that run. A repeat passed the timing check with a maximum gap of 2.17 seconds and 89 seconds of active audio. |
+| [Worms 3D](../../tools/worms_3d.example.toml) | A 144-second run reached an arena turn with a visible countdown. Audio was active for 134 seconds. The maximum presentation gap was 3.00 seconds. |
+
+A separate startup survey grouped 91 local games by their linked XAPILIB
+build. One title per build ran during development. Fifteen had a 40-second
+limit. Burnout 2 and Van Helsing had a 60-second limit and were retested
+on the final build. Staying open establishes only process lifetime.
+
+| Outcome | Titles and linked XAPILIB builds |
+| --- | --- |
+| Still running at 40 seconds with a visible frame | JSRF (4134), Burnout (4361), The Thing (4627), Blinx (4831), Baldur's Gate - Dark Alliance (4928), Big Mutha Truckers (5233), Disney's The Haunted Mansion (5455), Armed and Dangerous (5558), Arx Fatalis (5659), The Bard's Tale (5849) |
+| Still running at 40 seconds with almost black captures | Black Stone - Magic & Steel (5028) |
+| Returned to firmware within one second | Night Caster (4039), Barbarian (4432), Shenmue II (4721) |
+| Guest access violation | Genma Onimusha (3911) at `0x00197705` and Burnout 2 - Point of Impact (5344) at `0x00217DA9` |
+| Reached the copyright screen, then crashed | Van Helsing (5788) passed its second back-buffer query. The final run failed at `0x0015FD22` after 14 seconds. An earlier run failed at `0x001E4E86`. |
+
 ## Disc checks on 2026-12-31
 
 Each of the 27 discs ran twice on the Vulkan release build at `cac65a53`
