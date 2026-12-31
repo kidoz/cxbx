@@ -192,10 +192,15 @@ static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
 {
     auto& window = EmuXboxRamWindow();
     const auto& profile = cxbx::runtime::Current().profile;
-    const auto Base = profile.contiguousTop
-                          ? window.FindDescending(g_EmuLowContiguousPages, Size, Alignment, profile.contiguousTop,
-                                                  profile.PreferredContiguousBase(Size))
-                          : window.Find(g_EmuLowContiguousPages, Size, Alignment);
+    const auto searchSize = profile.ContiguousSearchSize(Size);
+    auto Base = profile.contiguousTop
+                    ? window.FindDescending(g_EmuLowContiguousPages, searchSize, Alignment, profile.contiguousTop,
+                                            profile.PreferredContiguousBase(Size))
+                    : window.Find(g_EmuLowContiguousPages, Size, Alignment);
+    // Placement is a preference. A fragmented arena can still satisfy
+    // the header alone. Only commit and track the guest's actual request.
+    if(!Base && searchSize != Size)
+        Base = window.FindDescending(g_EmuLowContiguousPages, Size, Alignment, profile.contiguousTop);
     if(!Base)
     {
         return nullptr;

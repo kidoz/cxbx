@@ -2,12 +2,51 @@
 #include "runtime_options.h"
 #include "soul_calibur_effects.h"
 #include "core/title_profiles.h"
+#include "core/xbox_memory.h"
 
 using cxbx::titles::Profile;
 using cxbx::titles::Resolve;
 
 namespace
 {
+bool CheckBurnoutCarLayout()
+{
+    using Ram = cxbx::XboxRamWindow;
+    constexpr auto profile = Resolve(0x41430019u, true);
+    constexpr Ram window(Ram::Begin, Ram::End - Ram::Begin);
+    bool pages[Ram::End / Ram::PageSize]{};
+    const auto allocate = [&](std::uint32_t bytes)
+    {
+        const auto base = window.FindDescending(pages, profile.ContiguousSearchSize(bytes),
+                                                Ram::PageSize, profile.contiguousTop,
+                                                profile.PreferredContiguousBase(bytes));
+        if(base)
+            for(auto offset = 0u; offset < bytes; offset += Ram::PageSize)
+                pages[(base + offset) / Ram::PageSize] = true;
+        return base;
+    };
+
+    // The course and streamed track blocks sit above the four car slots.
+    if(allocate(0x40000) != 0x03EC0000 || allocate(0x64000) != 0x0381C000 ||
+       allocate(0x640000) != 0x03880000)
+        return false;
+    for(int i = 0; i < 28; ++i)
+        if(!allocate(0x20000) || !allocate(0x1C000))
+            return false;
+
+    auto top = 0x0318C000u;
+    for(int i = 0; i < 4; ++i)
+    {
+        const auto header = allocate(0xE000);
+        const auto payload = allocate(0xF8000);
+        if(header + 0xE000 != payload || payload + 0xF8000 != top)
+            return false;
+        top = header;
+    }
+    return allocate(0x64000) == 0x02D10000 && allocate(0x5D000) == 0x02877000 &&
+           allocate(0x43C000) == 0x028D4000;
+}
+
 bool CheckWaterfrontParticles()
 {
     using cxbx::runtime::UnresolvedWaterfrontParticle;
@@ -134,7 +173,7 @@ int main()
     static_assert(ultimate.singleCpu && ultimate.nativeHeap && ultimate.nativeDsound && ultimate.mirrorDspState && ultimate.inlineIrqlReads == 7);
     static_assert(Resolve(0x53450007u, true).nativeHeap && Resolve(0x4B4E0001u, true).nativeHeap);
     static_assert(Resolve(0x4D530051u, true).directMapContiguous && Resolve(0x4D530051u, true).mirrorDspState);
-    if(!CheckWaterfrontParticles())
+    if(!CheckWaterfrontParticles() || !CheckBurnoutCarLayout())
         return 1;
     constexpr auto burnout = Resolve(0x4541005Bu, true);
     constexpr auto whiteOut = Resolve(0x4B4E0001u, true);
@@ -175,6 +214,8 @@ int main()
     static_assert(burnout2.PreferredContiguousBase(0x64000) == 0x0381C000u);
     static_assert(burnout2.PreferredContiguousBase(0x5D000) == 0x02877000u);
     static_assert(burnout2.PreferredContiguousBase(0x200000) == 0);
+    static_assert(burnout2.ContiguousSearchSize(0xF8000) == 0xF8000);
+    static_assert(burnout.ContiguousSearchSize(0xE000) == 0xE000);
     static_assert(Resolve(0, true).PreferredContiguousBase(0x64000) == 0);
     constexpr auto vanHelsing = Resolve(0x56550029u, true);
     static_assert(vanHelsing.retainLevelUntilBind && vanHelsing.guestAdpcmLocks);

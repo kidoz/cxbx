@@ -55,6 +55,14 @@ struct Profile
     // 63 MiB. The course and traffic headers precede their payloads in RAM
     // even though the game requests the smaller header allocation first.
     std::uint32_t contiguousTop = 0;
+
+    // Each car is read in one piece across its header and payload. The
+    // header must land below the next allocation, clear of the track data.
+    [[nodiscard]] constexpr std::uint32_t ContiguousSearchSize(std::uint32_t bytes) const
+    {
+        return contiguousTop && bytes == 0xE000u ? 0xE000u + 0xF8000u : bytes;
+    }
+
     [[nodiscard]] constexpr std::uint32_t PreferredContiguousBase(std::uint32_t bytes) const
     {
         if(!contiguousTop)
