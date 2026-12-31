@@ -76,6 +76,7 @@ class Presentation
               bool shadowClear = false, Address shadowSource = 0, bool atlas = false);
     [[nodiscard]] bool HasShadow(Address offset) const { return offset && offset == shadowOffset_; }
     [[nodiscard]] bool SnapshotForSampling(Address offset);
+    [[nodiscard]] bool PrepareBlitSource(Address host);
     void Flush();
     void FlushBeforeOverwrite(Address destination, Address bytes);
     void WaitForFlip();
@@ -103,6 +104,7 @@ class Presentation
     }
 
   private:
+    [[nodiscard]] bool EnsureColorReadable();
     [[nodiscard]] bool ReadBack();
     struct Target
     {

@@ -52,6 +52,23 @@ bool Presentation::SnapshotForSampling(Address offset)
     {
         return false;
     }
+    return EnsureColorReadable();
+}
+
+bool Presentation::PrepareBlitSource(Address host)
+{
+    // IMAGE_BLIT reads guest RAM. Match the resolved DMA address, including
+    // the source origin, against the active renderer image.
+    if(!target_.Host || host < target_.Host ||
+       host - target_.Host >= target_.Pitch * static_cast<Address>(target_.Height))
+    {
+        return true;
+    }
+    return EnsureColorReadable();
+}
+
+bool Presentation::EnsureColorReadable()
+{
     if(target_.colorDirty)
     {
         if(!ReadBack())

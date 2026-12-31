@@ -351,5 +351,18 @@ int main()
     {
         return 39;
     }
+    presenter.MarkDraw(15);
+    readSucceeds = false;
+    if(!presenter.PrepareBlitSource(base - 4) || !presenter.PrepareBlitSource(base + bytes) ||
+       readbacks != snapshots + 1 || presenter.PrepareBlitSource(base + pitch) || readbacks != snapshots + 2)
+    {
+        return 41;
+    }
+    readSucceeds = true;
+    if(!presenter.PrepareBlitSource(base) || !presenter.PrepareBlitSource(base + pitch) ||
+       readbacks != snapshots + 3 || presenter.Host() != base)
+    {
+        return 42;
+    }
     std::puts("NV2A scanout, clip reuse, mirrored clears, target keys and readback passed");
 }

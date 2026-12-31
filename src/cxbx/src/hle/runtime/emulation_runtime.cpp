@@ -4815,7 +4815,14 @@ static void EmuNv2aCopyImage(const cxbx::nv2a::ImageBlitState& State, ULONG Size
         }
         return { reinterpret_cast<BYTE*>(Host), Span.size };
     };
-    if(cxbx::nv2a::CopyBlitRows(Resolve(State.source, false), Resolve(State.destination, true),
+    const auto source = Resolve(State.source, false);
+    const auto destination = Resolve(State.destination, true);
+    if(source.empty() || destination.empty() ||
+       !g_EmuPresentation.PrepareBlitSource(reinterpret_cast<ULONG>(source.data())))
+    {
+        return;
+    }
+    if(cxbx::nv2a::CopyBlitRows(source, destination,
                                 State.source.pitch, State.destination.pitch, RowBytes, Height))
     {
         EmuNv2aInvalidateFrameSamplers();
