@@ -10,8 +10,14 @@ extern "C"
 
     enum
     {
-        EmuXidInputReportSize = 20
+        EmuXidInputReportSize = 20,
+        EmuXidOutputReportSize = 6
     };
+
+    // Publish from OHCI and drain from the host delivery thread.
+    int EmuXidQueueOutput(unsigned long port, const unsigned char* report, unsigned long length);
+    int EmuXidTakeOutput(unsigned long port, unsigned short* left, unsigned short* right);
+    void EmuXidStopOutput(unsigned long port);
 
     // Rebuild the cached per-port reports from the host XInput backend or the
     // CXBX_INPUT_STATE / CXBX_INPUT_STATE_SEQUENCE injection variables. PortCount

@@ -7,6 +7,7 @@
 
 #include "core/host_input.h"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 
@@ -51,6 +52,8 @@ enum class InjectionMode
 std::mutex g_ReportLock;
 unsigned char g_Reports[HostInput::MaxPorts][EmuXidInputReportSize];
 bool g_ReportsSeeded = false;
+constexpr std::uint64_t outputReady = std::uint64_t{ 1 } << 32;
+std::atomic<std::uint64_t> motors[HostInput::MaxPorts]{};
 
 struct Injection
 {
@@ -141,6 +144,12 @@ void RefreshReports(unsigned long portCount, bool allowHostPoll)
                 state = {};
             }
         }
+        unsigned short left{}, right{};
+        if(allowHostPoll && EmuXidTakeOutput(static_cast<unsigned long>(port), &left, &right) &&
+           injection.mode == InjectionMode::Off && port < portCount)
+        {
+            HostInput::SetRumble(static_cast<std::uint32_t>(port), left, right);
+        }
         BuildXidReport(state, reports[port]);
     }
 
@@ -149,6 +158,43 @@ void RefreshReports(unsigned long portCount, bool allowHostPoll)
     g_ReportsSeeded = true;
 }
 } // namespace
+
+extern "C" int EmuXidQueueOutput(unsigned long port, const unsigned char* report, unsigned long length)
+{
+    if(port >= HostInput::MaxPorts || !report || length != EmuXidOutputReportSize ||
+       report[0] != 0 || report[1] != length)
+    {
+        return 0;
+    }
+    const auto left = report[2] | (report[3] << 8);
+    const auto right = report[4] | (report[5] << 8);
+    motors[port].store(outputReady | left | (static_cast<std::uint64_t>(right) << 16));
+    return 1;
+}
+
+extern "C" int EmuXidTakeOutput(unsigned long port, unsigned short* left, unsigned short* right)
+{
+    if(port >= HostInput::MaxPorts || !left || !right)
+    {
+        return 0;
+    }
+    const auto output = motors[port].exchange(0);
+    if(!output)
+    {
+        return 0;
+    }
+    *left = static_cast<unsigned short>(output);
+    *right = static_cast<unsigned short>(output >> 16);
+    return 1;
+}
+
+extern "C" void EmuXidStopOutput(unsigned long port)
+{
+    if(port < HostInput::MaxPorts)
+    {
+        motors[port].store(outputReady);
+    }
+}
 
 extern "C" void EmuXidRefreshInputReports(unsigned long portCount)
 {

@@ -311,6 +311,7 @@ struct EmuUsb0ControlSlot
     std::uint32_t EdPhys;
     bool Active;
     bool Stalled;
+    bool outputPending;
     std::uint8_t Setup[8];
     std::uint8_t Response[64];
     std::uint32_t ResponseLength;
@@ -403,6 +404,7 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
 
     Slot->ResponseLength = 0;
     Slot->ResponseOffset = 0;
+    Slot->outputPending = false;
 
     EmuUsb0StubDeviceState* Device = EmuUsb0StubDeviceForFunction(FunctionAddress);
     if(Device == NULL)
@@ -552,9 +554,11 @@ static bool EmuUsb0StubHandleSetup(EmuUsb0ControlSlot* Slot, std::uint32_t Funct
         return true;
     }
 
-    if(!cxbx::usb::HidEnabled() && RequestType == 0x21 && Request == 9) // XID SET_REPORT (rumble) -- accept
+    if(!cxbx::usb::HidEnabled() && RequestType == 0x21 && Request == 9) // XID SET_REPORT
     {
-        return true;
+        Slot->outputPending = ValueW == 0x0200 && LengthW == EmuXidOutputReportSize &&
+                              !Slot->Setup[4] && !Slot->Setup[5];
+        return Slot->outputPending;
     }
 
     return false;
@@ -567,6 +571,10 @@ static bool g_EmuUsb0EngineBusy = false;
 void EmuUsb0Reset()
 {
     const std::lock_guard lock(controllerMutex);
+    for(unsigned long port = 0; port < EmuUsbPortCount; ++port)
+    {
+        EmuXidStopOutput(port);
+    }
     std::fill_n(g_Registers, 1024, 0);
     std::fill_n(g_EmuUsb0PortStatus, EmuUsbPortCount, 0);
     std::fill_n(g_EmuUsb0PortResetTicks, EmuUsbPortCount, 0);
@@ -630,10 +638,17 @@ static void EmuUsb0RetireTd(std::uint32_t EdPhys, std::uint32_t TdPhys, std::uin
     }
 }
 
+static bool DeliverXidOutput(const EmuUsb0StubDeviceState* device, std::uint32_t address, std::uint32_t length)
+{
+    std::uint8_t report[EmuXidOutputReportSize]{};
+    return device && length == sizeof(report) && EmuUsb0ReadGuest(address, report, length) &&
+           EmuXidQueueOutput(static_cast<unsigned long>(device - g_EmuUsb0StubDevices), report, length);
+}
+
 // Service a non-control endpoint of the stub gamepad. Interrupt IN (0x81)
 // completes one queued TD per visit with the latest gamepad report.
 // The periodic list controls the HID cadence. XID OUT (0x02, rumble)
-// TDs are accepted and their data discarded. The direction comes from the
+// TDs update the desired motor state. The direction comes from the
 // ED's D field (01 OUT / 10 IN); the 00/11 "get from TD" encodings fall back
 // to the TD's DP bits. Data toggles are not modeled: nothing in this engine
 // consumes them, and the guest driver only ever sees the carry bit it wrote.
@@ -725,7 +740,11 @@ static void EmuUsb0ProcessInterruptEndpoint(std::uint32_t EdPhys, std::uint32_t 
         return;
     }
 
-    // Validated XID interrupt OUT (rumble). Accept and discard the data.
+    if(!DeliverXidOutput(Device, Cbp, BufferLength))
+    {
+        EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true, Quiet);
+        return;
+    }
     EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], 0, EmuUsbTdCcNoError, false, Quiet);
 }
 
@@ -836,7 +855,7 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
         }
         else if(Direction == 2) // IN: data stage or status of an OUT/no-data request
         {
-            if(Slot->Stalled)
+            if(Slot->Stalled || Slot->outputPending)
             {
                 EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
                 continue;
@@ -884,6 +903,16 @@ static void EmuUsb0ProcessEndpoint(std::uint32_t EdPhys)
                 continue;
             }
 
+            if(Slot->outputPending)
+            {
+                Slot->outputPending = false;
+                if(!DeliverXidOutput(EmuUsb0StubDeviceForFunction(FunctionAddress), Cbp, BufferLength))
+                {
+                    Slot->Stalled = true;
+                    EmuUsb0RetireTd(EdPhys, TdPhys, Td[0], Cbp, EmuUsbTdCcStall, true);
+                    continue;
+                }
+            }
             if(BufferLength == 0)
             {
                 Slot->Active = false; // status stage completes the transfer
@@ -1179,6 +1208,7 @@ static void EmuUsb0WritePortStatus(std::uint32_t PortIndex, std::uint32_t Value)
         Status = (Status | EmuUsbPortPRS) & ~EmuUsbPortPES;
         g_EmuUsb0PortResetTicks[PortIndex] = 2;
         // A bus reset returns the attached device to its default state.
+        EmuXidStopOutput(PortIndex);
         g_EmuUsb0StubDevices[PortIndex] = {};
     }
     if(Value & (1u << 8u)) // SetPortPower

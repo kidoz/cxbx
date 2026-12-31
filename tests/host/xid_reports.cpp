@@ -9,6 +9,22 @@ int main(int argc, char**)
     using Report = std::array<unsigned char, EmuXidInputReportSize>;
     const Report active{ 0, EmuXidInputReportSize, static_cast<unsigned char>(argc == 1 ? 0x12 : 0x34), 0, 42 };
     const Report neutral{ 0, EmuXidInputReportSize };
+    unsigned char output[]{ 0, 6, 0x34, 0x12, 0xCD, 0xAB };
+    unsigned short left{}, right{};
+    if(EmuXidQueueOutput(4, output, 6) || EmuXidQueueOutput(1, output, 5) ||
+       !EmuXidQueueOutput(1, output, 6) || EmuXidTakeOutput(0, &left, &right) ||
+       !EmuXidTakeOutput(1, &left, &right) || left != 0x1234 || right != 0xABCD ||
+       EmuXidTakeOutput(1, &left, &right))
+    {
+        return 2;
+    }
+    EmuXidQueueOutput(1, output, 6);
+    EmuXidStopOutput(1);
+    output[0] = 1;
+    if(EmuXidQueueOutput(1, output, 6) || !EmuXidTakeOutput(1, &left, &right) || left || right)
+    {
+        return 3;
+    }
     std::barrier start(2);
     std::atomic<bool> failed = false;
     auto exercise = [&](auto refresh)
