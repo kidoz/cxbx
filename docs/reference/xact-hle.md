@@ -22,9 +22,21 @@ mix-bin assignments and volume changes into its DirectSound voice settings.
 The emulator applies the resulting volume and pan to new and active
 cues. A cue and its source must belong to the same engine.
 
+`SetPitch` accepts values from −8192 through 8191. It applies the absolute
+pitch to new and active cues. Until the first call, playback uses the wave's
+original sample rate. The host frequency is limited to 100 kHz.
+
 `StopSoundCues` stops the cues attached to that source. The last source
 release also stops its remaining cues. `SetMasterVolume` applies to the
 whole engine when the category is `XACT_CATEGORY_INDEX_UNUSED`.
+
+## Parameter controls
+
+`SetParameterControl` validates the descriptor, scope, flags and normalized
+start and end values. A cue entry requires a live cue on the same engine and
+an unused category. Global entries ignore the reserved bank pointer. The
+supported simple banks have no authored parameter bindings. Unknown names
+succeed without changing playback, including requests marked immediate.
 
 ## In-memory wave banks
 
@@ -65,6 +77,7 @@ and unregistering.
 - Compact and streaming wave banks.
 - Multichannel ADPCM beyond stereo, WMA entries and WMA playlists.
 - Multi-track and variation sounds.
-- 3D sound sources, category-specific volume and parameter controls.
+- 3D sound sources, category-specific volume, authored parameter curves
+  and stepped parameter automation.
 - Notification types other than stop, wave-bank notification filters, and
   event-backed notification delivery.

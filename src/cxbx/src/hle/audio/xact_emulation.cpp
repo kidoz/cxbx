@@ -2,6 +2,8 @@
 #define _XBOXKRNL_LOCAL_
 
 #include "fs_emulation.h"
+#include "dsound_voice.h"
+#include "guest_memory_range.h"
 
 #include <cstring>
 #include <limits>
@@ -39,6 +41,7 @@ struct XTL::X_XACTSoundSource
     X_XACTEngine* Engine = nullptr;
     ULONG ReferenceCount = 0;
     X_DSMixBinState Routing{};
+    DWORD Frequency = 0;
     X_XACTSoundSource* Next = nullptr;
 };
 
@@ -936,6 +939,10 @@ void ApplySourceRouting(XTL::X_XACTSoundCue* cue)
     cxbx::audio::HostVoiceVolume(routing, cue->Channels, volume, pan);
     cue->HostBuffer->SetVolume(volume);
     cue->HostBuffer->SetPan(pan);
+    if(cue->Source->Frequency)
+    {
+        cue->HostBuffer->SetFrequency(cue->Source->Frequency);
+    }
 }
 
 HRESULT UpdateSourceRouting(XTL::X_XACTSoundSource* source,
@@ -1342,6 +1349,72 @@ ULONG WINAPI XTL::EmuIXACTSoundSource_Release(X_XACTSoundSource* source)
     DestroyXactEngine(releasedEngine);
     EmuSwapFS();
     return count;
+}
+
+HRESULT WINAPI XTL::EmuIXACTSoundSource_SetPitch(X_XACTSoundSource* source, LONG pitch)
+{
+    EmuSwapFS();
+    HRESULT result = E_INVALIDARG;
+    {
+        const std::lock_guard lock(g_XactEngineMutex);
+        if(FindSourceLinkLocked(source) && pitch >= -8192 && pitch <= 8191)
+        {
+            source->Frequency = cxbx::dsound::PitchToFrequency(pitch);
+            result = S_OK;
+            for(auto* bank = source->Engine->SoundBanks; bank; bank = bank->Next)
+            {
+                for(auto* cue = bank->Cues; cue; cue = cue->Next)
+                {
+                    if(cue->Source == source && FAILED(cue->HostBuffer->SetFrequency(source->Frequency)))
+                    {
+                        result = E_FAIL;
+                    }
+                }
+            }
+        }
+    }
+    EmuSwapFS();
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIXACTEngine_SetParameterControl(
+    X_XACTEngine* engine, const X_XACT_PARAMETER_CONTROL_DESC* controls)
+{
+    EmuSwapFS();
+    HRESULT result = E_INVALIDARG;
+    {
+        const std::lock_guard lock(g_XactEngineMutex);
+        if(FindXactEngine(engine) && EmuIsReadableMemoryRange(controls, sizeof(*controls)) &&
+           controls->count && controls->count <= SIZE_MAX / sizeof(X_XACT_PARAMETER_ENTRY) &&
+           EmuIsReadableMemoryRange(controls->entries, controls->count * sizeof(X_XACT_PARAMETER_ENTRY)))
+        {
+            // Unrecognized controls succeed without changing the mix. The
+            // supported simple banks have no authored parameter bindings.
+            result = S_OK;
+            for(DWORD i = 0; i < controls->count; ++i)
+            {
+                const auto& entry = controls->entries[i];
+                auto* cue = entry.scope == 1 ? FindXactSoundCue(static_cast<X_XACTSoundCue*>(entry.target)) : nullptr;
+                const float end = entry.start + entry.steps * entry.step;
+                // Global entries ignore the reserved sound-bank member.
+                if(entry.scope > 1 || (entry.scope == 1 &&
+                                       (entry.category != 0xff || !cue || cue->SoundBank->Engine != engine)))
+                {
+                    result = E_INVALIDARG;
+                    break;
+                }
+                if(entry.flags > 1 || !EmuIsReadableMemoryRange(entry.name, 1) ||
+                   !(entry.start >= 0 && entry.start <= 1 && entry.step >= -1 && entry.step <= 1 &&
+                     end >= 0 && end <= 1))
+                {
+                    result = E_INVALIDARG;
+                    break;
+                }
+            }
+        }
+    }
+    EmuSwapFS();
+    return result;
 }
 
 HRESULT WINAPI XTL::EmuIXACTSoundSource_SetMixBins(X_XACTSoundSource* source, const X_DSMIXBINS* bins)

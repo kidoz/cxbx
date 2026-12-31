@@ -19,6 +19,24 @@ struct X_XACTWaveBank;
 struct X_XACTSoundBank;
 struct X_XACTSoundCue;
 struct X_XACTSoundSource;
+
+struct X_XACT_PARAMETER_ENTRY
+{
+    WORD scope;
+    WORD flags;
+    WORD category;
+    WORD steps;
+    float step;
+    float start;
+    void* target;
+    const char* name;
+};
+
+struct X_XACT_PARAMETER_CONTROL_DESC
+{
+    DWORD count;
+    const X_XACT_PARAMETER_ENTRY* entries;
+};
 struct X_DSMIXBINS;
 
 struct X_XACT_PREPARE_SOUNDCUE
@@ -71,6 +89,8 @@ HRESULT WINAPI EmuIXACTEngine_CreateSoundSource(
     X_XACTEngine* engine, DWORD flags, X_XACTSoundSource** output);
 ULONG WINAPI EmuIXACTSoundSource_AddRef(X_XACTSoundSource* source);
 ULONG WINAPI EmuIXACTSoundSource_Release(X_XACTSoundSource* source);
+HRESULT WINAPI EmuIXACTSoundSource_SetPitch(X_XACTSoundSource* source, LONG pitch);
+HRESULT WINAPI EmuIXACTEngine_SetParameterControl(X_XACTEngine* engine, const X_XACT_PARAMETER_CONTROL_DESC* controls);
 HRESULT WINAPI EmuIXACTSoundSource_SetMixBins(X_XACTSoundSource* source, const X_DSMIXBINS* bins);
 HRESULT WINAPI EmuIXACTSoundSource_SetMixBinVolumes(X_XACTSoundSource* source, const X_DSMIXBINS* bins);
 HRESULT WINAPI EmuIXACTSoundSource_StopSoundCues(X_XACTSoundSource* source);

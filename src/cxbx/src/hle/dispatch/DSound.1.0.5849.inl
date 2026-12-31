@@ -1592,7 +1592,7 @@ SOOVPA<13> CDirectSoundBuffer_SetPitch_1_0_5849 =
 // call@0x15 -> XREF_DS5849_BUF_SETPITCH)
 SOOVPA<13> IDirectSoundBuffer8_SetPitch_1_0_5849 =
 {
-    0, 13, -1, 1,
+    0, 13, XREF_DS5849_INTERFACE_SETPITCH, 1,
     {
         { 0x15, XREF_DS5849_BUF_SETPITCH },
         { 0x00, 0x8B },

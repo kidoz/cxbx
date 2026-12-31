@@ -17,7 +17,7 @@ constexpr WORD kWaveFormatExtensible = 0xFFFE;
 // The rate, in samples a second, a voice plays at. Pitch is absolute -- 4096
 // to the octave whatever the format's rate -- and host DirectSound takes
 // 100 to 100000 Hz.
-static DWORD PitchToFrequency(LONG lPitch)
+DWORD PitchToFrequency(LONG lPitch)
 {
     const double rate = 48000.0 * std::exp2(static_cast<double>(lPitch) / 4096.0);
     return static_cast<DWORD>(max(100.0, min(100000.0, rate)));

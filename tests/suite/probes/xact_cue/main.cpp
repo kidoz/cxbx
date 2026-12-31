@@ -165,6 +165,26 @@ void __cdecl main()
     xt_chk_u32("xact.notification_unregister", S_OK,
                IXACTEngine_UnRegisterNotification(engine, &notification_desc));
 
+    if(!xt_is_hle_patched((const void*)IXACTSoundSource_SetPitch) ||
+       !xt_is_hle_patched((const void*)IXACTEngine_SetParameterControl))
+    {
+        xt_chk("xact.pitch_parameter_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    XACT_PARAMETER_ENTRY entry;
+    ZeroMemory(&entry, sizeof(entry));
+    entry.wScope = eXACTParameterControlScope_Global;
+    entry.wCategoryIndex = XACT_CATEGORY_INDEX_UNUSED;
+    entry.pszFriendlyName = "absent";
+    entry.flStartValue = 0.25f;
+    XACT_PARAMETER_CONTROL_DESC control = { 1, &entry };
+    xt_chk("xact.unknown_control", S_OK, IXACTEngine_SetParameterControl(engine, &control));
+    XACTEngineDoWork();
+    entry.wFlags = XACT_FLAG_PARAMETER_CONTROL_IMMEDIATE;
+    xt_chk("xact.immediate_control", S_OK, IXACTEngine_SetParameterControl(engine, &control));
+    entry.wStepCount = 2;
+    entry.flStepSize = 0.5f;
+    xt_chk("xact.control_range", 1, FAILED(IXACTEngine_SetParameterControl(engine, &control)));
     const int source_patched = xt_is_hle_patched((const void*)IXACTEngine_CreateSoundSource) &&
         xt_is_hle_patched((const void*)IXACTEngine_SetMasterVolume) &&
         xt_is_hle_patched((const void*)IXACTSoundSource_SetMixBinVolumes) &&
@@ -179,8 +199,18 @@ void __cdecl main()
         if(SUCCEEDED(result) && source != NULL)
         {
             cue = NULL;
+            xt_chk("xact.pitch_min", S_OK, IXACTSoundSource_SetPitch(source, -8192));
             result = IXACTSoundBank_Play(sound_bank, cue_index, source, 0, &cue);
+            xt_chk("xact.pitch_max", S_OK, IXACTSoundSource_SetPitch(source, 8191));
+            xt_chk("xact.pitch_range", 1, FAILED(IXACTSoundSource_SetPitch(source, 8192)));
+            xt_chk("xact.pitch_normal", S_OK, IXACTSoundSource_SetPitch(source, 0));
             xt_chk("xact.source_play", 1, SUCCEEDED(result) && cue != NULL);
+            entry.wScope = eXACTParameterControlScope_SoundCueInstance;
+            entry.wStepCount = 0;
+            entry.u.pSoundCue = cue;
+            xt_chk("xact.cue_control", S_OK, IXACTEngine_SetParameterControl(engine, &control));
+            entry.u.pSoundCue = NULL;
+            xt_chk("xact.missing_cue", 1, FAILED(IXACTEngine_SetParameterControl(engine, &control)));
             DSMIXBINVOLUMEPAIR pair = { DSMIXBIN_FRONT_RIGHT, -300 };
             DSMIXBINS bins = { 1, &pair };
             xt_chk("xact.source_mix", 1, SUCCEEDED(IXACTSoundSource_SetMixBinVolumes(source, &bins)));

@@ -11,6 +11,8 @@ namespace XTL
 
 namespace cxbx::dsound
 {
+DWORD PitchToFrequency(LONG lPitch);
+
 // Xbox flags the buffer paths read by value: DSBCAPS_CTRL3D (which
 // DSSTREAMCAPS_CTRL3D shares) and DSBCAPS_MIXIN.
 inline constexpr DWORD kXbVoiceCtrl3D = 0x00000010;

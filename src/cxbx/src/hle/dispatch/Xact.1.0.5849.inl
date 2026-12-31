@@ -573,8 +573,50 @@ SOOVPA<13> IXACTEngine_SetMasterVolume_1_0_5849 =
     }
 };
 
+SOOVPA<13> IXACTSoundSource_SetPitch_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x1F, XREF_DS5849_INTERFACE_SETPITCH },
+        { 0x00, 0x55 }, { 0x03, 0x56 }, { 0x07, 0x8D },
+        { 0x0A, 0x50 }, { 0x0E, 0xE8 }, { 0x13, 0x8B },
+        { 0x16, 0x85 }, { 0x1E, 0xE8 }, { 0x23, 0xEB },
+        { 0x2E, 0x83 }, { 0x43, 0xC2 }, { 0x44, 0x08 }
+    }
+};
+
+// _IXACTEngine_SetParameterControl@8 (xacteng.lib, 61 bytes)
+SOOVPA<8> IXACTEngine_SetParameterControl_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x08, 0xB6 },
+        { 0x11, 0xC0 },
+        { 0x19, 0x24 },
+        { 0x20, 0xE8 },
+        { 0x2A, 0x0B },
+        { 0x31, 0x15 },
+        { 0x3C, 0x00 }
+    }
+};
+
 OOVPATable XACTENG_1_0_5849[] =
 {
+    {
+        (OOVPA*)&IXACTSoundSource_SetPitch_1_0_5849,
+        XTL::EmuIXACTSoundSource_SetPitch,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTSoundSource_SetPitch"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTEngine_SetParameterControl_1_0_5849,
+        XTL::EmuIXACTEngine_SetParameterControl,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTEngine_SetParameterControl"
+        #endif
+    },
     {
         (OOVPA*)&XACTEngineDoWork_1_0_5849,
         XTL::EmuXACTEngineDoWork,
