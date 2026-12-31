@@ -412,6 +412,7 @@ void __cdecl main()
         const DWORD cycleBytes = 8 * adpcm.wfx.nBlockAlign;
         const DWORD loop = cueStart + sizeof(blocks) - cycleBytes;
         xt_chk("tone.loop", DS_OK, IDirectSoundBuffer_SetLoopRegion(pBuffer, loop, cycleBytes));
+        xt_chk("tone.loop_short_block", 1, FAILED(IDirectSoundBuffer_SetLoopRegion(pBuffer, loop, cycleBytes - 1)));
         xt_chk("tone.loop_unaligned", 1, FAILED(IDirectSoundBuffer_SetLoopRegion(pBuffer, loop + 1, cycleBytes)));
         xt_chk("tone.loop_seek", DS_OK, IDirectSoundBuffer_SetCurrentPosition(pBuffer, loop));
         sound(pBuffer);
