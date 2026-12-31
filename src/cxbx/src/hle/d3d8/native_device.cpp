@@ -654,6 +654,8 @@ Device::Device(const BackendHooks& hooks) : m_hooks(hooks), m_state(DefaultState
 
 Device::~Device()
 {
+    if(m_secondBackBuffer)
+        m_secondBackBuffer->Release();
     // Surviving resources must not reach the device again.
     std::lock_guard<std::mutex> lock(m_resourceMutex);
     for(Resource* resource : m_resources)
@@ -719,7 +721,8 @@ void Device::FillCaps(D3DCAPS8* caps)
 }
 
 HRESULT Device::Initialize(UINT backBufferWidth, UINT backBufferHeight,
-                           D3DFORMAT backBufferFormat, D3DFORMAT depthStencilFormat)
+                           D3DFORMAT backBufferFormat, D3DFORMAT depthStencilFormat,
+                           UINT backBufferCount)
 {
     if(m_backBuffer != nullptr || backBufferWidth == 0 || backBufferHeight == 0 ||
        !LayoutOf(backBufferFormat).IsKnown())
@@ -749,6 +752,10 @@ HRESULT Device::Initialize(UINT backBufferWidth, UINT backBufferHeight,
             depthDescription.Format = depthStencilFormat;
             depthDescription.Usage = D3DUSAGE_DEPTHSTENCIL;
             m_depthStencil = new Surface(this, depthDescription, false);
+        }
+        if(backBufferCount == 2)
+        {
+            m_secondBackBuffer = new Surface(this, backBufferDescription, false);
         }
     }
     catch(...)
@@ -1232,12 +1239,13 @@ HRESULT STDMETHODCALLTYPE Device::GetBackBuffer(UINT backBuffer, D3DBACKBUFFER_T
         return D3DERR_INVALIDCALL;
     }
     *surface = nullptr;
-    if(backBuffer != 0 || type != D3DBACKBUFFER_TYPE_MONO || m_backBuffer == nullptr)
+    auto* selected = backBuffer == 0 ? m_backBuffer : m_secondBackBuffer;
+    if(backBuffer > 1 || type != D3DBACKBUFFER_TYPE_MONO || !selected)
     {
         return D3DERR_INVALIDCALL;
     }
-    *surface = m_backBuffer;
-    m_backBuffer->AddRef();
+    *surface = selected;
+    selected->AddRef();
     return D3D_OK;
 }
 
@@ -2675,7 +2683,7 @@ HRESULT STDMETHODCALLTYPE Device::DeletePatch(UINT)
 
 Device* CreateInitializedDevice(const BackendHooks& hooks, UINT backBufferWidth,
                                 UINT backBufferHeight, UINT backBufferFormat,
-                                UINT depthStencilFormat, long* result)
+                                UINT depthStencilFormat, long* result, UINT backBufferCount)
 {
     if(result == nullptr)
     {
@@ -2690,7 +2698,7 @@ Device* CreateInitializedDevice(const BackendHooks& hooks, UINT backBufferWidth,
     const HRESULT initialized =
         device->Initialize(backBufferWidth, backBufferHeight,
                            static_cast<D3DFORMAT>(backBufferFormat),
-                           static_cast<D3DFORMAT>(depthStencilFormat));
+                           static_cast<D3DFORMAT>(depthStencilFormat), backBufferCount);
     if(FAILED(initialized))
     {
         delete device;

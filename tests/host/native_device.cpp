@@ -1741,7 +1741,7 @@ void TestBridge()
     long result = E_FAIL;
     Device* device = CreateInitializedDevice(FakeBackend::Hooks(), 320, 200,
                                              D3DFMT_A8R8G8B8, D3DFMT_D24S8,
-                                             &result);
+                                             &result, 2);
     CheckHr(static_cast<HRESULT>(result), D3D_OK, "CreateInitializedDevice");
     if(device == nullptr)
     {
@@ -1757,6 +1757,15 @@ void TestBridge()
     Check(description.Width == 320 && description.Height == 200 &&
               description.Format == D3DFMT_A8R8G8B8,
           "the bridged device keeps the requested backbuffer");
+    IDirect3DSurface8* second = nullptr;
+    CheckHr(interface8->GetBackBuffer(1, D3DBACKBUFFER_TYPE_MONO, &second), D3D_OK,
+            "second surface in a two-buffer chain");
+    Check(second && second != backBuffer && SUCCEEDED(second->GetDesc(&description)) &&
+              description.Width == 320 && description.Height == 200,
+          "second buffer has independent identity and the requested extent");
+    Release(second);
+    CheckHr(interface8->GetBackBuffer(2, D3DBACKBUFFER_TYPE_MONO, &second), D3DERR_INVALIDCALL,
+            "no third backbuffer");
     SetSurfaceBackendTarget(backBuffer, nullptr);
     Check(AsSurface(backBuffer)->IsBackendTarget() &&
               AsSurface(backBuffer)->TargetKey() == nullptr,

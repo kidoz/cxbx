@@ -49,7 +49,7 @@ void __cdecl main()
     d3dpp.BackBufferWidth = 640;
     d3dpp.BackBufferHeight = 480;
     d3dpp.BackBufferFormat = D3DFMT_X8R8G8B8;
-    d3dpp.BackBufferCount = 1;
+    d3dpp.BackBufferCount = 2;
     d3dpp.SwapEffect = D3DSWAPEFFECT_DISCARD;
 
     D3DDevice* pDevice = NULL;
@@ -86,6 +86,10 @@ void __cdecl main()
 
     D3DSurface* pBB = D3DDevice_GetBackBuffer2(0);
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
+    D3DSurface* second = D3DDevice_GetBackBuffer2(1);
+    xt_chk("d3d.second_backbuffer", 1, second && second != pBB);
+    xt_chk("d3d.stable_backbuffer", 1, D3DDevice_GetBackBuffer2(1) == second &&
+           D3DDevice_GetBackBuffer2(0) == pBB);
     if(pBB != NULL)
     {
         D3DLOCKED_RECT lr;

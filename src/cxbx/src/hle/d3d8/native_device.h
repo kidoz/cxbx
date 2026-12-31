@@ -139,7 +139,8 @@ class Device final : public ::IDirect3DDevice8
     // viewport. Both surfaces refuse direct locks, as host swapchain
     // surfaces did.
     HRESULT Initialize(UINT backBufferWidth, UINT backBufferHeight,
-                       D3DFORMAT backBufferFormat, D3DFORMAT depthStencilFormat);
+                       D3DFORMAT backBufferFormat, D3DFORMAT depthStencilFormat,
+                       UINT backBufferCount = 1);
 
     ::IDirect3DDevice8* Interface()
     {
@@ -383,6 +384,7 @@ class Device final : public ::IDirect3DDevice8
     // The implicit chain. The backbuffer outlives nothing: the HLE holds it
     // for the device's whole life.
     Surface* m_backBuffer = nullptr;
+    Surface* m_secondBackBuffer = nullptr;
     Surface* m_renderTarget = nullptr;
     Surface* m_depthStencil = nullptr;
     UINT m_backBufferWidth = 0;

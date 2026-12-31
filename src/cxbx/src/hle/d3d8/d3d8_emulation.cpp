@@ -1363,6 +1363,7 @@ static HRESULT EmuLockYuy2Texture(EmuYuy2TextureInfo* pInfo,
 // ******************************************************************
 static XTL::X_D3DSurface* g_pCachedRenderTarget = NULL;
 static XTL::X_D3DSurface* g_pBackBufferSurface = nullptr;
+static XTL::X_D3DSurface* g_pSecondBackBuffer = nullptr;
 static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
 static constexpr DWORD EmuXboxTextureStageCount = 4;
@@ -2226,7 +2227,7 @@ static HRESULT EmuCreateNativeDevice(const XTL::X_D3DPRESENT_PARAMETERS* present
         presentationParameters->EnableAutoDepthStencil
             ? presentationParameters->AutoDepthStencilFormat
             : 0,
-        &result);
+        &result, presentationParameters->BackBufferCount);
     *returnedDeviceInterface = static_cast<XTL::IDirect3DDevice8*>(
         cxbx::d3d8::native::DeviceInterface(g_pNativeDevice));
     return static_cast<HRESULT>(result);
@@ -2242,6 +2243,22 @@ static void EmuCreateDeviceOnProxy(DeviceRequest& request)
     // resources that outlive it.
     if(g_pNativeDevice != NULL)
     {
+        if(g_pSecondBackBuffer)
+        {
+            // Retire the device-owned wrapper. Guest-held references keep
+            // the old resource alive until their last Release.
+            auto* old = g_pSecondBackBuffer;
+            g_pSecondBackBuffer = nullptr;
+            auto* surface = old->EmuSurface8;
+            surface->AddRef();
+            if(surface->Release() == 1)
+            {
+                cxbx::d3d8::HostBackendReleaseRenderTarget(old);
+                g_resources.ForgetHost(surface);
+                if(g_resources.ForgetGuest(old))
+                    delete old;
+            }
+        }
         printf("EmuD3D8 (0x%X): CreateDevice proxy thread releasing old Device.\n", cxbx::trace::HostThreadId());
 
         cxbx::d3d8::native::DestroyDevice(g_pNativeDevice);
@@ -2350,8 +2367,22 @@ static void EmuCreateDeviceOnProxy(DeviceRequest& request)
         g_pCachedRenderTarget = new XTL::X_D3DSurface();
         g_resources.RememberGuest(g_pCachedRenderTarget);
         g_pD3DDevice8->GetRenderTarget(&g_pCachedRenderTarget->EmuSurface8);
-        // The native device owns its main surface even while an
-        // offscreen target is bound. Both queries share one wrapper.
+        // Both implicit surfaces keep their identities while an offscreen
+        // target is bound. The second buffer is a separate render target.
+        g_pSecondBackBuffer = nullptr;
+        if(pPresentationParameters->BackBufferCount == 2)
+        {
+            XTL::IDirect3DSurface8* second = nullptr;
+            if(SUCCEEDED(g_pD3DDevice8->GetBackBuffer(1, XTL::D3DBACKBUFFER_TYPE_MONO, &second)))
+            {
+                g_pSecondBackBuffer = new XTL::X_D3DSurface();
+                g_pSecondBackBuffer->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
+                g_pSecondBackBuffer->EmuSurface8 = second;
+                g_resources.RememberGuest(g_pSecondBackBuffer);
+                g_resources.RememberHost(second);
+                second->Release(); // The implicit chain owns the surface.
+            }
+        }
         g_pBackBufferSurface = g_pCachedRenderTarget;
         g_pBackBufferSurface->Common = DWORD{ X_D3DCOMMON_TYPE_SURFACE } | 1u;
         // The guest lock word aliases the host interface throughout this ABI.
@@ -3884,15 +3915,16 @@ XTL::X_D3DSurface* WINAPI XTL::EmuIDirect3DDevice8_GetBackBuffer2(
     if(BackBuffer == -1)
         BackBuffer = 0;
     IDirect3DSurface8* surface = nullptr;
+    auto* wrapper = BackBuffer == 1 ? g_pSecondBackBuffer : g_pBackBufferSurface;
     // GetBackBuffer supplies the caller's reference. Allocating a wrapper
     // per query would leak it while the device holds its own reference.
     if(FAILED(g_pD3DDevice8->GetBackBuffer(BackBuffer, D3DBACKBUFFER_TYPE_MONO, &surface)) ||
        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-union-access)
-       !g_pBackBufferSurface || surface != g_pBackBufferSurface->EmuSurface8)
-        EmuCleanup("Unable to retrieve back buffer");
+       !wrapper || surface != wrapper->EmuSurface8)
+        EmuCleanup("Unable to retrieve back buffer %d", BackBuffer);
     EmuSwapFS(); // Xbox FS
 
-    return g_pBackBufferSurface;
+    return wrapper;
 }
 
 // ******************************************************************

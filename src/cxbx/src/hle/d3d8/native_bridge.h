@@ -66,7 +66,8 @@ struct DeviceCaps
 Device* CreateInitializedDevice(const BackendHooks& hooks, unsigned int backBufferWidth,
                                 unsigned int backBufferHeight,
                                 unsigned int backBufferFormat,
-                                unsigned int depthStencilFormat, long* result);
+                                unsigned int depthStencilFormat, long* result,
+                                unsigned int backBufferCount = 1);
 
 // Destroys a device CreateInitializedDevice returned. Resources that outlive
 // it are detached, not freed.
