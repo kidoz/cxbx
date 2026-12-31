@@ -50,7 +50,7 @@ build. Each launch used isolated data and the raw graphics profile.
 A separate startup survey grouped 91 local games by their linked XAPILIB
 build. One title per build ran during development. Fifteen had a 40-second
 limit. Burnout 2 and Van Helsing had a 60-second limit and were retested
-on the final build. Staying open establishes only process lifetime.
+at the end of that survey. Staying open establishes only process lifetime.
 
 | Outcome | Titles and linked XAPILIB builds |
 | --- | --- |
@@ -58,7 +58,22 @@ on the final build. Staying open establishes only process lifetime.
 | Still running at 40 seconds with almost black captures | Black Stone - Magic & Steel (5028) |
 | Returned to firmware within one second | Night Caster (4039), Barbarian (4432), Shenmue II (4721) |
 | Guest access violation | Genma Onimusha (3911) at `0x00197705` and Burnout 2 - Point of Impact (5344) at `0x00217DA9` |
-| Reached the copyright screen, then crashed | Van Helsing (5788) passed its second back-buffer query. The final run failed at `0x0015FD22` after 14 seconds. An earlier run failed at `0x001E4E86`. |
+| Reached the copyright screen, then crashed | Van Helsing (5788) passed its second back-buffer query. The last survey run failed at `0x0015FD22` after 14 seconds. An earlier run failed at `0x001E4E86`. |
+
+### Follow-up on the three startup crashes
+
+The release build reproduced all three startup crashes before the fixes.
+The follow-up used [isolated title runs](title-run.md), automatic profiles
+and timed Start and A presses through 56 seconds. Burnout 2 and Genma
+Onimusha each had ten screenshots. For Van Helsing, the visual evidence
+comes from an earlier run during development. The last run used the audio
+trace with screenshots disabled. None of these tests confirmed gameplay.
+
+| Game | Change exercised | Observed limit |
+| --- | --- | --- |
+| Burnout 2 - Point of Impact | The native graphics and audio libraries share physical RAM. The profile places the prelinked traffic data at physical `0x02877000`. | Reached **Press START**. After Start, the captures showed a blue band on black. The game continued polling and submitting GPU commands through the 65-second test. |
+| Genma Onimusha | Corrected the DSOUND 3936 listener and buffer hooks, enabled shared RAM and used the early flip queue with D3D8 3948. | The game processed all 30 input changes and continued submitting GPU commands through the 65-second test. All ten captures were effectively black. |
+| Van Helsing | Added stream pause and pixel shader constant hooks for 5788. The profile keeps the texture surface alive until binding and preserves the original allocation for Xbox ADPCM locks. | The Paris cutscene was visible during development. The 70-second release run processed all 30 input changes and logged 172 buffer locks without another access violation. |
 
 ## Disc checks on 2026-12-31
 
