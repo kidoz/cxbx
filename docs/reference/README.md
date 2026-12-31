@@ -12,6 +12,8 @@ Look up behavior, settings, data formats, and recorded observations.
 - [XACT 5849 HLE support](xact-hle.md): supported objects, validation, ownership,
   and unsupported features.
 - [Game compatibility](compatibility.md): dated observations with coverage limits.
+- [Xbox SDK compatibility checks](sdk-compatibility.md) covers guest APIs,
+  SDK layouts and cross-version results.
 - [Historical records](history/README.md): archived releases and development notes.
 
 For procedures, use the [how-to guides](../how-to/README.md).

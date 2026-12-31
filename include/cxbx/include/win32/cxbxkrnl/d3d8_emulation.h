@@ -476,6 +476,9 @@ struct X_D3DPushBuffer : public X_D3DResource
 {
     ULONG Size;
     ULONG AllocationSize;
+    // Reserve the late SDK tail for HLE-created objects. Guest-supplied
+    // buffers through 5344 have only the 20-byte common prefix.
+    ULONG InterruptId;
 };
 
 // ******************************************************************
