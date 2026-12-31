@@ -69,6 +69,8 @@ namespace XTL
 #include "Xapi.1.0.5455.inl"
 #include "Xapi.1.0.5849.inl"
 #include "Xapi.1.0.5659.inl"
+#include "Xapi.1.0.5344.inl"
+#include "Xapi.1.0.3729.inl"
 #include "D3D8.1.0.3925.inl"
 #include "D3D8.1.0.4034.inl"
 #include "D3D8.1.0.4361.inl"
@@ -109,6 +111,14 @@ namespace XTL
 // * HLEDataBase
 // ******************************************************************
 HLEData HLEDataBase[] = {
+    { "XAPILIB",
+      1, 0, 3729,
+      XAPI_1_0_3729,
+      XAPI_1_0_3729_SIZE },
+    { "XAPILIB",
+      1, 0, 3823,
+      XAPI_1_0_3823,
+      XAPI_1_0_3823_SIZE },
     // Xapilib Version 1.0.3911
     {
         "XAPILIB",
@@ -157,6 +167,10 @@ HLEData HLEDataBase[] = {
         1, 0, 5233,
         XAPI_1_0_5233,
         XAPI_1_0_5233_SIZE },
+    { "XAPILIB",
+      1, 0, 5344,
+      XAPI_1_0_5344,
+      XAPI_1_0_5344_SIZE },
     // Xapilib Version 1.0.5455
     {
         "XAPILIB",
@@ -175,6 +189,12 @@ HLEData HLEDataBase[] = {
         1, 0, 5659,
         XAPI_1_0_5659,
         XAPI_1_0_5659_SIZE },
+    // Retail 5788 shares the verified timer, controller and utility hooks.
+    {
+        "XAPILIB",
+        1, 0, 5788,
+        XAPI_1_0_5849,
+        XAPI_1_0_5849_SIZE },
     // Xapilib Version 1.0.5849 (generated from XDK 5849 xapilib.lib; the
     // XInput/device family only -- enables headless input via
     // CXBX_INPUT_STATE. XInitDevices deliberately unhooked, see the .inl.)

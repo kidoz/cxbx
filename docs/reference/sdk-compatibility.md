@@ -1,45 +1,52 @@
 # Xbox SDK compatibility checks
 
-[Reference](README.md) ? [Game compatibility](compatibility.md)
+[Reference](README.md) / [Game compatibility](compatibility.md)
 
 ## Windows release checks on 2026-12-31
 
 The release build passed 113 host tests with GPU testing enabled. The guest
-run passed 1,142 checks in 40 probes. Process audio capture passed another
+run passed 1,168 checks in 40 probes. Process audio capture passed another
 73 checks. The `ds_distance` probe passed its assertions without a stored
 baseline. These results describe the tested paths on one Windows machine.
 
 | Area | Observed behavior | Coverage limit |
 | --- | --- | --- |
-| D3D8 push buffers | A fixup changed the recorded draw to green. Replaying the original produced white. Invalid ranges were rejected. | Host-recorded CPU shader draws support changes to inline data and array elements. Changing command structure or resource bindings remains unsupported. |
-| Vulkan fences | Two successive fences had different handles. After a fence wait, readback returned the expected pixel before the explicit idle wait. | One batch can be in flight. Readback can also synchronize. The test allows immediate completion. |
-| Controller output | USB control and interrupt output use the same six-byte XID report decoder. Host tests checked both 16-bit motor values, reset and malformed reports. | Tests used injected input and did not measure physical vibration. |
-| Utility drives | Boot flags control mounting and formatting. The 5849 guest swapped N: and Z: both ways. A host relaunch retained the selected primary cache. | Invalid secondary mount sequences fail with `ERROR_NOT_READY`. A failed format can leave partial cleanup. |
-| XMV | Eight decoded frames had increasing timestamps. After reset the clock advanced across four frames with the audio stream selected. | Short playback does not establish long-term audio and video alignment. |
-| XACT | The [5849 source and control tests](xact-hle.md) covered pitch limits, unknown names, invalid ranges and cue ownership. | The probe checks return values. It does not measure source pitch acoustically. |
-| XNet | Both 5849 startup variants enforced a two-socket limit, reported 8 KiB receive and 16 KiB send buffers, and accepted a replacement socket after close. | These are local socket checks. Other settings such as QoS are retained for future services. |
+| D3D8 push buffers | A fixup changed white to green without modifying the original. Replay also handled split `DRAW_ARRAYS` packets, blend enable, color and depth masks and a texture stage change. | Texture offsets must identify a live texture bound when replay starts. CPU shader recordings still require the original command structure. |
+| Back buffers | With two requested buffers, indices 0 and 1 returned stable, distinct surfaces. Primary readback still worked. | Rotation of image contents across presents remains unverified. |
+| Vulkan fences | Readback after a fence wait returned the expected pixel. The host test alternated targets across 128 submissions and sampled draw and clear colors. | One batch can be in flight. Readback can also synchronize. The test allows immediate completion. |
+| Controller output | USB control and interrupt output share a six-byte XID decoder. Host tests exercised per-port motor values, stop, reconnect and malformed reports. | No physical controller was connected. |
+| Utility drives | The 5788 and 5849 guests swapped N: and Z: both ways. Host tests checked repeated launches, formatting and isolation between two titles. | A failed format can leave partial cleanup. |
+| XMV | After eight ordered frames and reset, playback reached EOF after 324 frames with audio selected. Reset after EOF returned to the first timestamp. | The clock check allows 500 ms of drift against elapsed time over one clip. Continuous looping remains untested. |
+| XACT | The [5849 control tests](xact-hle.md) covered an authored volume curve, immediate and deferred steps, source pitch limits and cue ownership. | Model tests check intermediate gain. The guest probe does not measure source pitch acoustically. |
+| XNet | Both 5849 startup variants enforced a two-socket limit and 8/12 KiB receive/send sizes. Resizing one receive buffer left the other unchanged. Reset restored 16 KiB sends. | Two host UDP sockets exchanged a datagram over loopback. Guest multiplayer remains unverified. |
 
 ## SDK versions
 
 [The version checker](../../tests/suite/check_sdk_versions.py) compiles
-layout assertions for XNet, XInput, D3D push buffers and fixups. It then
-builds and runs `xapi_video_config` in a fresh directory for each installation.
-The three guest checks cover the standard AV pack, NTSC-M and default
-video flags. The run used one 5849.17 toolchain with each SDK's own headers
-and libraries.
+layout assertions for XNet, XInput, D3D push buffers and fixups. It uses
+the 5849.17 tools with each installation's headers and libraries. All 13
+installations passed 321 guest checks in total. The log identified the
+expected XAPILIB table in every run.
 
-| SDK builds tested | XNet startup bytes | Push buffer bytes | XAPILIB table in the log |
-| --- | ---: | ---: | --- |
-| 3911 | 11 | 20 | Found |
-| 4361, 4627 | 12 | 20 | Found |
-| 5344 | 12 | 20 | Skipped |
-| 5558, 5558.2, 5659 | 12 | 24 | Found |
-| 5788 | 12 | 24 | Skipped |
-| 5849, 5849.17, 5933 | 12 | 24 | Found |
+| SDK builds tested | XNet startup bytes | Push buffer bytes | Guest checks per installation |
+| --- | ---: | ---: | ---: |
+| 3729, 3823, 3911 | 11 | 20 | 5 |
+| 4361, 4627 | 12 | 20 | 5 |
+| 5344 | 12 | 20 | 39 |
+| 5558, 5558.2, 5659 | 12 | 24 | 5 |
+| 5788 | 12 | 24 | 227 |
+| 5849, 5849.17, 5933 | 12 | 24 | 5 |
 
-All 11 installations passed. The two skipped tables mean the video results
-alone cannot confirm HLE dispatch. The later push buffer adds a trailing
-interrupt identifier. The allocation size stays at offset 16 in both layouts.
+Every installation ran `xapi_video_config` in a fresh directory. It checked
+the standard AV pack, NTSC-M, default video flags, a nondecreasing counter
+and its frequency. The checker required 3,375,000 Hz through 3911 and 733,333,333 Hz
+for the later builds tested. The push buffer allocation size stays at offset
+16 in both layouts. The larger structure adds an interrupt identifier.
+
+For 5344 and 5788 the checker also required both timer functions to be
+patched and ran 34 controller checks. The 5788 run added 24 storage and 164
+DirectSound voice checks. Finding a dispatch table alone cannot establish
+that individual functions were intercepted.
 
 From the repository root in PowerShell, replace the example paths with
 local paths. Repeat `--sdk` for each installation, using the integer build
@@ -52,6 +59,11 @@ python -I tests/suite/check_sdk_versions.py --exe 'C:\build\cxbx.exe' `
 ```
 
 ## Title comparisons
+
+See the [longer title runs](compatibility.md#sdk-title-checks-on-2026-12-31)
+for timed input and the results across 17 XAPILIB builds.
+
+### Earlier short runs
 
 Each title ran for 16 seconds before and after the changes with isolated
 data, the same controller sequence and three screenshots. Both runs stayed

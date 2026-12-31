@@ -35,6 +35,7 @@
 #define HLEDATABASE_H
 
 #include "Xapi.1.0.3911.h"
+extern SOOVPA<8> XapiInitProcess_1_0_3729;
 #include "Xapi.1.0.4034.h"
 #include "Xapi.1.0.4134.h"
 #include "Xapi.1.0.4361.h"

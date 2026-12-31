@@ -12387,37 +12387,46 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         EmuLocateDeferredStates(pXbeHeader, BuildVersion);
                     }
 
-                    // XDK 5455 moved the process-heap operands relative to
-                    // the older XapiInitProcess bodies. Capture them before
-                    // EmuInstallWrappers overwrites the function prologue.
-                    if(bXRefFirstPass &&
-                       strcmp("XAPILIB", szLibraryName) == 0 &&
-                       MajorVersion == 1 &&
-                       MinorVersion == 0 &&
-                       BuildVersion == 5455)
+                    // Capture the heap operands before replacing the startup
+                    // prologue. The call and store moved across SDK builds.
+                    const bool needsHeapOperands =
+                        strcmp("XAPILIB", szLibraryName) == 0 && MajorVersion == 1 && MinorVersion == 0 &&
+                        (BuildVersion == 3729 || BuildVersion == 3823 || BuildVersion == 5455);
+                    if(bXRefFirstPass && needsHeapOperands)
                     {
                         const uint32 lower = pXbeHeader->dwBaseAddr;
                         const uint32 upper =
                             pXbeHeader->dwBaseAddr +
                             pXbeHeader->dwSizeofImage;
-                        uint08* pFunc = (uint08*)EmuLocateFunction(
-                            (OOVPA*)&XapiInitProcess_1_0_5455,
-                            lower,
-                            upper);
-
-                        if(pFunc != NULL &&
-                           pFunc[0x49] == 0xE8 &&
-                           pFunc[0x50] == 0xA3)
+                        auto* signature = (OOVPA*)&XapiInitProcess_1_0_5455;
+                        uint32 call = 0x49;
+                        if(BuildVersion == 3729)
                         {
-                            const int32 rtlCreateHeapRelative =
-                                *(const int32*)(pFunc + 0x4A);
-                            XTL::g_pRtlCreateHeap =
-                                (XTL::pfRtlCreateHeap)(pFunc +
-                                                       0x4E +
-                                                       rtlCreateHeapRelative);
-                            XTL::EmuXapiProcessHeap =
-                                *(PVOID**)(pFunc + 0x51);
-
+                            signature = (OOVPA*)&XapiInitProcess_1_0_3729;
+                            call = 0x3C;
+                        }
+                        else if(BuildVersion == 3823)
+                        {
+                            signature = (OOVPA*)&XapiInitProcess_1_0_3911;
+                            call = 0x36;
+                        }
+                        auto* pFunc = static_cast<uint08*>(EmuLocateFunction(signature, lower, upper));
+                        if(pFunc && upper - reinterpret_cast<uint32>(pFunc) >= call + 12 &&
+                           pFunc[call] == 0xE8 && pFunc[call + 7] == 0xA3)
+                        {
+                            int32 displacement;
+                            std::memcpy(&displacement, pFunc + call + 1, sizeof(displacement));
+                            XTL::g_pRtlCreateHeap = reinterpret_cast<XTL::pfRtlCreateHeap>(
+                                reinterpret_cast<uint32>(pFunc) + call + 5 + displacement);
+                            std::memcpy(&XTL::EmuXapiProcessHeap, pFunc + call + 8, sizeof(XTL::EmuXapiProcessHeap));
+                            const auto heap = reinterpret_cast<uint32>(XTL::EmuXapiProcessHeap);
+                            const auto create = reinterpret_cast<uint32>(XTL::g_pRtlCreateHeap);
+                            if(heap < lower || heap > upper - sizeof(void*) || create < lower || create >= upper ||
+                               !EmuIsWritableMemoryRange(XTL::EmuXapiProcessHeap, sizeof(void*)))
+                            {
+                                XTL::EmuXapiProcessHeap = nullptr;
+                                XTL::g_pRtlCreateHeap = nullptr;
+                            }
                             printf(
                                 "Emu (0x%X): 0x%.08X -> "
                                 "EmuXapiProcessHeap\n",
@@ -12432,14 +12441,15 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                         {
                             XTL::EmuXapiProcessHeap = NULL;
                             XTL::g_pRtlCreateHeap = NULL;
-                            EmuWarning(
-                                "XDK 5455 XapiInitProcess operands "
-                                "were not found!");
+                            EmuWarning("XDK %u XapiInitProcess operands were not found!", BuildVersion);
                         }
                     }
 
-                    EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
-                                       Entry, pXbeHeader, profile.nativeHeap);
+                    if(!needsHeapOperands || (XTL::EmuXapiProcessHeap && XTL::g_pRtlCreateHeap))
+                    {
+                        EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
+                                           Entry, pXbeHeader, profile.nativeHeap);
+                    }
                 }
 
                 if(skipped_by_env)

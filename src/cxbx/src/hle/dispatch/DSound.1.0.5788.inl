@@ -4,6 +4,92 @@
 // runtime scanner matches what it can against this version's linked dsound.lib.
 OOVPATable DSound_1_0_5788[] =
 {
+    // 5788 shares the frequency and headroom call chains. Both wrappers
+    // have identical opcodes, so match their voice callees first.
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFrequency_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetFrequency (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFrequency_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetFrequency,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFrequency"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetHeadroom_1_0_5849, XTL::EmuIDirectSoundBuffer8_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetHeadroom"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetHeadroom_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetHeadroom"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFormat_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFormat (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFormat_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetFormat,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFormat"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetFormat_1_0_5849,
+        XTL::EmuIDirectSoundStream_SetFormat,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetFormat"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFormat_1_0_5849,
+        XTL::EmuIDirectSoundBuffer8_SetFormat,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFormat"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Release_1_0_4627,
+        XTL::EmuIDirectSoundBuffer8_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Release"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetVolume_1_0_5849,
+        XTL::EmuCDirectSoundStream_SetVolume,
+        #ifdef _DEBUG_TRACE
+        "EmuCDirectSoundStream_SetVolume"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_5849,

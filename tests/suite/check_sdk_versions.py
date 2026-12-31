@@ -1,4 +1,4 @@
-"""Check SDK layouts and run xapi_video_config against each selected XDK."""
+"""Compile SDK layout checks and run XAPI probes against each selected XDK."""
 
 import argparse
 import os
@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 
 LAYOUTS = """\
@@ -24,7 +25,7 @@ CHECK(allocation, offsetof(D3DPushBuffer, AllocationSize) == 16);
 CHECK(push, sizeof(D3DPushBuffer) == PUSHSIZE);
 """
 
-BUILDS = {3911, 4361, 4627, 5344, 5558, 5659, 5788, 5849, 5933}
+BUILDS = {3729, 3823, 3911, 4361, 4627, 5344, 5558, 5659, 5788, 5849, 5933}
 
 
 def check(exe: Path, tools: Path, build: int, sdk: Path, root: Path) -> None:
@@ -38,35 +39,54 @@ def check(exe: Path, tools: Path, build: int, sdk: Path, root: Path) -> None:
     subprocess.run(
         [
             compiler, "/nologo", "/Zs", "/ML", "/D_XBOX",
-            f"/DNETSIZE={11 if build == 3911 else 12}",
+            f"/DNETSIZE={11 if build <= 3911 else 12}",
             f"/DPUSHSIZE={20 if build <= 5344 else 24}",
             f"/I{sdk / 'xbox/include'}", source,
         ],
         check=True,
     )
-    probe = Path(__file__).parent / "probes/xapi_video_config/build.py"
+    trace = run_probe(exe, tools, build, sdk, root, "xapi_video_config", 5)
+    hz = 3375000 if build <= 3911 else 733333333
+    if f"EV   timer_hz={hz}" not in trace.splitlines():
+        raise RuntimeError(f"Unexpected timer frequency for {build}\n{trace}")
+    if build in {5344, 5788} and "EV   timer_hooks counter=1 frequency=1" not in trace.splitlines():
+        raise RuntimeError(f"Missing XAPI timer hooks for {build}\n{trace}")
+    checks = 5
+    if build in {5344, 5788}:
+        run_probe(exe, tools, build, sdk, root, "xinput_state", 34)
+        checks += 34
+    if build == 5788:
+        run_probe(exe, tools, build, sdk, root, "xapi_storage", 24)
+        run_probe(exe, tools, build, sdk, root, "ds_voice_properties", 164)
+        checks += 24 + 164
+    print(f"{build} layouts, XAPILIB dispatch and {checks} guest checks passed")
+
+
+def run_probe(exe: Path, tools: Path, build: int, sdk: Path, root: Path, name: str, checks: int) -> str:
+    probe = Path(__file__).parent / "probes" / name
+    output = root / name
     subprocess.run(
         [
-            sys.executable, probe, "--xdk", sdk, "--xdk-tools", tools,
-            "--output-dir", root,
+            sys.executable, probe / "build.py", "--xdk", sdk, "--xdk-tools", tools,
+            "--output-dir", output,
         ],
         check=True,
     )
-    log = root / "run.log"
-    env = dict(os.environ, CXBX_TITLE_DATA_ROOT=str(root), CXBX_KERNEL_SKIP_INIT="1", CXBX_FS_SWAP="1")
+    log = output / "run.log"
+    settings = tomllib.loads((probe / "probe.toml").read_text(encoding="utf-8"))
+    env = dict(os.environ, CXBX_TITLE_DATA_ROOT=str(output))
+    env.update(settings.get("env", {}))
     subprocess.run(
-        [exe, "--run", root / "default.xbe", "--log", log],
+        [exe, "--run", output / "default.xbe", "--log", log],
         env=env, timeout=25, check=True,
     )
-    trace = (root / "xapi_video_config.trace").read_text(encoding="ascii")
-    if "#result xapi_video_config verdict=PASS checks=3 fail=0" not in trace.splitlines():
-        raise RuntimeError(f"Unexpected result for {build}\n{trace}")
-    # A guest can return the correct result without a matching XAPI table.
-    prefix = f"Locating HLE Information for XAPILIB 1.0.{build}..."
-    match = next((line for line in log.read_text(errors="replace").splitlines() if prefix in line), None)
-    if not match:
-        raise RuntimeError(f"Could not verify the linked XAPILIB version for {build}")
-    print(f"{build} layouts and guest checks passed, XAPILIB table {match.split(prefix)[1]}")
+    trace = (output / f"{name}.trace").read_text(encoding="ascii")
+    if f"#result {name} verdict=PASS checks={checks} fail=0" not in trace.splitlines():
+        raise RuntimeError(f"Unexpected result for {build} {name}\n{trace}")
+    prefix = f"Locating HLE Information for XAPILIB 1.0.{build}...Found"
+    if prefix not in log.read_text(errors="replace"):
+        raise RuntimeError(f"Could not verify the linked XAPILIB version for {build} {name}")
+    return trace
 
 
 def main() -> None:
