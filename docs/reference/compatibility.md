@@ -20,6 +20,7 @@ game is playable.
 | Bloody Roar Extreme | Won a default-length Arcade match and reached Stage 2 | Rechecked 2026-12-24 with Vulkan and scripted controller input. Yugo defeated Long and fought Shenlong in Stage 2. Both fighters transformed during the first match. Training reached Yugo versus Shina at Asian Gate. Process audio recordings confirmed that music advanced through character selection and combat without the previous two-second repeat. A separate Yugo versus Uriko run averaged 60 FPS over 4,957 presentations during gameplay on the test machine. Earlier checks covered the Continue prompt, returning to the title screen and reading back a 4,096-byte save. Later stages, lighting accuracy and audio fidelity remain unverified. |
 | Burnout 3: Takedown | Completed a three-lap Single Event race | Tested 2026-12-23 with the USA release (`4541005B`) and Vulkan. The Compact Type 1 finished sixth at Silver Lake with 1,865 points and two takedowns. The game saved a profile, returned to Race Options and loaded the profile on the next launch. Pause, resume and restart also worked. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or boosts, O accelerates, U brakes and A/D steer. The first minute of racing averaged 32.5 FPS on a Ryzen 9 9950X3D and RTX 5070 Ti. Fog and lighting are approximate. Windows audio was unavailable during the full race. A later run with the audio device active verified sound during driving and successful window restoration during training and while paused. World Tour remains unverified. |
 | Capcom Fighting Evolution | Completed a match and reached new opponents | On 2026-12-22, a 315-second Vulkan run with timed input showed Ryu and Guile against Chun-Li and Hauzer. The next match showed Guile and Sakura with 50,000 points on the scoreboard. The picture filled the 1280 by 960 client area. Audio output remains unverified. |
+| Darkwatch | Playable in the opening of The Wrong Train | On 2026-12-31, a Vulkan session with `43430016` and `CXBX_KEYBOARD_PAD=1` reached the second fight in The Wrong Train. The player broke the lock, crouched under both cannons, jumped the turrets, defeated the first enemy and recovered health. Pause, resume and checkpoint restart after death worked. A fresh process loaded the saved profile and returned to the first car. The release build averaged 45.3 FPS from 75 to 210 seconds and 20.0 FPS during combat from 445 to 485 seconds on a GeForce RTX 5070 Ti. In the [120-second scenario](../../tools/darkwatch.example.toml), the player passed both cannons and process audio was active for 87 seconds. Check the screenshots because movement timing varies. Chapter completion and later saves remain unverified. |
 | Dolphin Demos | Completed a standalone session | Verified 2026-12-22 with the XDK 5849 demo on Vulkan. The dolphin, bubbles, moving light patterns, fog and seabed rendered during an 85-second session. The demo displayed about 60 FPS. With `CXBX_KEYBOARD_PAD=1`, Enter (Start) paused and resumed the scene. Space (A) closed the standalone demo cleanly. |
 | King of Fighters 2002 | Completed offline Single Play and Team Play matches | Rechecked 2026-12-21. Title ID `534E0006` uses native D3D submission and network startup with the NV2A software renderer. Single Play with Normal graphics showed the windmill stage, spectators and fighters through both rounds. After Game Over, the same session returned to Mode Select and started another fight with Arcade graphics on the garden stage. Keyboard input (`CXBX_KEYBOARD_PAD=1`) controlled movement and attacks. On a Ryzen 9 9950X3D, Practice mode on Stage A1 with Kyo and Iori standing averaged 48.1 FPS over 75 seconds, up from 29.6 FPS over 25 seconds before the rasterizer changes. Profiling and frame checksums were off. A separate 20-second run with movement and attacks averaged 47.3 FPS. An earlier Team Play run reached the result screen after three fighters, with audio during combat. |
 | Metal Slug 3 | Reached Mission 1 | On 2026-12-25, two 45-second runs of `534E0002` with the [arcade plan](../../tools/arcade_progress.example.toml) and `--swap-input` showed Marco and enemies on the beach, with a score of 500. Thin lines crossed the image. The earlier black screen and stall did not recur in these two runs. Stage completion and sound remain unverified. |
@@ -34,6 +35,49 @@ game is playable.
 | Tao Feng: Fist of the Lotus | Completed a Versus match and played the opening Quest fight | On 2026-12-28 the release build ran title `4D530014` on Vulkan. The [Versus input sequence](../../tools/tao_feng.example.toml) exercised character selection, arena loading, pause, resume and attacks. A separate match between Exile and Wulong Goth reached **Fight Again** and the rematch accepted input. A white band obscured the result graphic behind the menu. A fresh process loaded a saved Quest and reached Master Sage's first fight against Exile with keyboard input and stereo output. Later Quest progression and two-player play remain unverified. |
 | Turok - Evolution | All 15 chapter openings and a two-player match | Tested 2026-12-26 on Vulkan with `41430004`. The [opening replay](../../tools/turok_evolution.controller.toml) and a 430-second session covered movement, weapons, damage, death, pickups and pause/resume. A [fresh launch](../../tools/turok_evolution_save_reload.example.toml) read the 250-byte save. Level select reached gameplay in all 15 chapters, including flight. The [chapter replay](../../tools/turok_evolution_chapters.controller.toml) checks Chapters 13 and 6 with a copy of Game 1. A ten-minute split-screen match reached the scoreboard and returned to the title. Player two saw a flat blue-gray view when submerged. The starting view improved from 32.2 to 43.5 FPS over 512 frames on a Ryzen 9 9950X3D and RTX 5070 Ti. Continuous campaign progression and completion remain unverified. |
 | WhiteOut | Playable in Quick Race | On 2026-12-23 two 155-second Vulkan runs of `4B4E0001` reached Quick Race after the visibility report allocation fix. Both showed the snowmobile moving on lap one at 62 seconds. The timed input later left it against a barrier. In a separate 233-second session on 2026-12-22, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
+
+## Disc checks on 2026-12-31
+
+Each of the 27 discs ran twice on the Vulkan release build at `cac65a53`
+with isolated data, automatic title profiles and timed controller input.
+The first pass allowed 60 seconds per disc. Some guests ran concurrently.
+The table reports the last guest instruction address logged for each access
+violation. The cause of each fault remains unverified.
+
+| Game | Title ID | Observed progress and limitations |
+| --- | --- | --- |
+| Alien Hominid (Europe) | `5A440004` | Stopped on an XRef-only function call. |
+| Blood Omen 2 | `45530006` | Returned to firmware before the menu. |
+| Burnout Revenge | `45410076` | Access violation at `000517AF`. |
+| Call of Duty 3 | `4156005D` | Access violation at `003EF1C1`. |
+| Dead or Alive 3 | `54430001` | Access violation at `001B0E0B`. |
+| Fatal Frame II: Crimson Butterfly – Director's Cut | `5443000A` | Access violation at `00110B77`. |
+| FIFA Street 2 | `45410085` | Stopped on an unknown transform state. |
+| Grand Theft Auto III | `5454000E` | Access violation at `0009AEB1`. |
+| Guilty Gear Isuka (Japan) | `41570001` | Reached Arcade combat. Sol and Millia moved and exchanged hits. Process audio was active for 108 of 110 seconds. |
+| Gunvalkyrie | `5345000B` | Stayed on the Smilebit screen. The last logged input change was at 14.5 seconds in an 85-second run with no active audio. |
+| Jade Empire | `4D53006D` | Access violation at `002D00B5`. |
+| Jade Empire bonus disc | `4D530085` | Returned to firmware. The included demos were tested separately. |
+| Knights of the Temple: Infernal Crusade | `544D0007` | All 26 window captures were black in 78 seconds. No controller polls or active audio were recorded. |
+| Knights of the Temple II | `544D0013` | Access violation at `0014C0E2`. |
+| Legacy of Kain: Defiance | `4553000F` | Access violation at `0001F600`. |
+| The Lord of the Rings: The Return of the King (Europe) | `4541003E` | Access violations at `00131C09` and `00131BF2` on separate launches. |
+| Marvel Nemesis: Rise of the Imperfects | `4541038A` | Showed the loading logo and faulted at `001D3072`. The second process exited with `C0000409` after the same fault. |
+| Marvel vs. Capcom 2 | `43430007` | Access violation at `001E3287`. |
+| Metal Slug 3 (USA, Japan) | `534E0002` | Reached Mission 1, advanced to the beach and scored 1,200. Continue and soldier selection led back into the mission. Process audio was active for 100 of 110 seconds. |
+| Metal Slug 5 | `534E0008` | The logo rendered, then the picture broke up. A timer remained over a mostly white screen. Process audio was active for 63 of 78 seconds. |
+| Micro Machines | `4947001C` | Access violation at `001B03B8`. |
+| Need for Speed: Carbon | `4541009E` | Access violation at `003963EE`. |
+| SpongeBob SquarePants: The Movie | `54510027` | Access violation at `001756B4`. |
+| Phantasy Star Online Episode I & II | `4D53004A` | Access violation at `00321CCA`. |
+| Psychonauts | `4D4A0012` | Access violation at `001C58EE`. |
+| Silent Hill 4: The Room | `4B4E001F` | Reached difficulty selection with a corrupted title graphic, then faulted at `00175755`. |
+| Tony Hawk's Underground 2 | `4156003C` | Produced brief audio with black frames, then faulted at `0010EEB0`. |
+
+Launching the Jade Empire bonus demos directly gave different results.
+The Forza Motorsport trial (`4D53006E`) reached lap one at Laguna Seca.
+Holding the right trigger accelerated the car to 60 mph. The MechAssault 2
+demo (`4D5380CA`) produced brief audio and faulted at `0007D7A7`.
 
 ## Release checks on 2026-12-30
 
