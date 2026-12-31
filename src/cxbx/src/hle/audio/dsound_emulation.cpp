@@ -42,6 +42,7 @@ namespace xboxkrnl
 };
 
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -4385,6 +4386,34 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Unlock(
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_SetMixBins
 // ******************************************************************
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBins3936(X_CDirectSoundBuffer* buffer, DWORD mask)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    if(!ResolveBuffer(buffer))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    cxbx::audio::SetMixBinMask(buffer->EmuMixBins, mask);
+    ApplyBufferSettingsLocked(buffer);
+    return DS_OK;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes3936(X_CDirectSoundBuffer* buffer, DWORD mask, const LONG* volumes)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    std::int32_t packed[cxbx::audio::kMixBinCount]{};
+    const auto count = static_cast<std::size_t>(std::popcount(mask));
+    if(!ResolveBuffer(buffer) || (volumes && count && !EmuReadMemory(volumes, packed, count * sizeof(*packed))))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    cxbx::audio::SetMaskedVolumes(buffer->EmuMixBins, mask, std::span(packed).first(count));
+    ApplyBufferSettingsLocked(buffer);
+    return DS_OK;
+}
+
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetMixBins(
     X_CDirectSoundBuffer* pThis,
     const X_DSMIXBINS* pMixBins)

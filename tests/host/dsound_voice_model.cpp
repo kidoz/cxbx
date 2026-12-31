@@ -639,5 +639,28 @@ int main()
         if(XactVolumeCurve::Parse(bank).count)
             return 42;
     }
+    {
+        auto voice = MonoVoice();
+        constexpr auto mask = (1u << 1) | (1u << 4) | (1u << 31);
+        cxbx::audio::SetMixBinMask(voice, mask);
+        const std::int32_t levels[] = { -100, -500, -900 };
+        cxbx::audio::SetMaskedVolumes(voice, mask, levels);
+        if(voice.mixBinCount != 3 || voice.mixBins[0] != 1 || voice.mixBins[1] != 4 ||
+           voice.mixBins[2] != 31 || voice.mixBinVolume[1] != -100 ||
+           voice.mixBinVolume[4] != -500 || voice.mixBinVolume[31] != -900)
+        {
+            return 43;
+        }
+        cxbx::audio::SetMaskedVolumes(voice, 1u << 4, {});
+        if(voice.mixBinVolume[4] || voice.mixBinVolume[1] != -100)
+        {
+            return 44;
+        }
+        cxbx::audio::SetMixBinMask(voice, 0);
+        if(voice.mixBinCount != 2 || voice.mixBins[0] != MixBinFrontLeft || voice.mixBins[1] != MixBinFrontRight)
+        {
+            return 45;
+        }
+    }
     return 0;
 }

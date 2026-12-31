@@ -857,6 +857,9 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_Unlock(
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_SetMixBins
 // ******************************************************************
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetMixBins3936(X_CDirectSoundBuffer* buffer, DWORD mask);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetMixBinVolumes3936(X_CDirectSoundBuffer* buffer, DWORD mask, const LONG* volumes);
+
 HRESULT WINAPI EmuIDirectSoundBuffer8_SetMixBins(
     X_CDirectSoundBuffer* pThis,
     const X_DSMIXBINS* pMixBins);

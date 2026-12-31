@@ -411,6 +411,38 @@ void SetMixBins(VoiceSettings& voice, const MixBinVolumePair* pairs,
     }
 }
 
+void SetMixBinMask(VoiceSettings& voice, std::uint32_t mask) noexcept
+{
+    if(!mask || (voice.flags & VoiceCtrl3D))
+    {
+        SetMixBins(voice, nullptr, 0);
+        return;
+    }
+    MixBinVolumePair pairs[kVoiceMixBinCapacity]{};
+    std::uint32_t count = 0;
+    for(std::uint32_t bin = 0; bin < kMixBinCount && count < kVoiceMixBinCapacity; ++bin)
+    {
+        if(mask & (1u << bin))
+        {
+            pairs[count++] = { bin, 0 };
+        }
+    }
+    SetMixBins(voice, pairs, count);
+}
+
+void SetMaskedVolumes(VoiceSettings& voice, std::uint32_t mask, std::span<const std::int32_t> volumes) noexcept
+{
+    std::size_t index = 0;
+    for(std::uint32_t bin = 0; bin < kMixBinCount; ++bin)
+    {
+        if(mask & (1u << bin))
+        {
+            voice.mixBinVolume[bin] = index < volumes.size() ? volumes[index] : 0;
+            ++index;
+        }
+    }
+}
+
 void SetMixBinVolumes(VoiceSettings& voice, const MixBinVolumePair* pairs,
                       std::uint32_t count) noexcept
 {

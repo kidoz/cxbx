@@ -188,7 +188,7 @@ SOOVPA<10> IDirectSound8_CreateBuffer_1_0_3936 =
     // TODO: tidy up the xref names (are probably not accurate)
 
     {
-        // IDirectSound8_CreateBuffer+0x1D : call [CDirectSound::CreateSoundStream]
+        // IDirectSound8_CreateBuffer+0x1D : call [CDirectSound::CreateSoundBuffer]
         { 0x1D, XREF_DSCREATESOUNDBUFFER }, // (Offset,Value)-Pair #1
 
         // IDirectSound8_CreateBuffer+0x04 : mov eax, [esp+0x08]
@@ -209,28 +209,28 @@ SOOVPA<10> IDirectSound8_CreateBuffer_1_0_3936 =
 };
 
 // ******************************************************************
-// * IDirectSoundBuffer8_SetLoopRegionA
+// * IDirectSoundBuffer8_SetBufferDataA
 // ******************************************************************
-SOOVPA<9> IDirectSoundBuffer8_SetLoopRegionA_1_0_3936 =
+SOOVPA<9> IDirectSoundBuffer8_SetBufferDataA_1_0_3936 =
 {
     0, // Large == 0
     9, // Count == 9
 
-    XREF_DSBUFFERSETLOOPREGIONA,// XRef Is  Saved
+    XREF_DS3936_SETBUFFERDATA,  // XRef Is  Saved
     0,                          // XRef Not Used
 
     {
-        // IDirectSoundBuffer8_SetLoopRegionA+0x22 : cmp ecx, [eax+0x4C]
+        // IDirectSoundBuffer8_SetBufferDataA+0x22 : cmp ecx, [eax+0x4C]
         { 0x22, 0x3B }, // (Offset,Value)-Pair #1
         { 0x23, 0x48 }, // (Offset,Value)-Pair #2
         { 0x24, 0x4C }, // (Offset,Value)-Pair #3
         
-        // IDirectSoundBuffer8_SetLoopRegionA+0x38 : mov ecx, [esi+0x1C]
+        // IDirectSoundBuffer8_SetBufferDataA+0x38 : mov ecx, [esi+0x1C]
         { 0x38, 0x8B }, // (Offset,Value)-Pair #4
         { 0x39, 0x4E }, // (Offset,Value)-Pair #5
         { 0x3A, 0x1C }, // (Offset,Value)-Pair #6
 
-        // IDirectSoundBuffer8_SetLoopRegionA+0x71 : leave; retn 0x0C
+        // IDirectSoundBuffer8_SetBufferDataA+0x71 : leave; retn 0x0C
         { 0x71, 0xC9 }, // (Offset,Value)-Pair #7
         { 0x72, 0xC2 }, // (Offset,Value)-Pair #8
         { 0x73, 0x0C }, // (Offset,Value)-Pair #9
@@ -238,9 +238,9 @@ SOOVPA<9> IDirectSoundBuffer8_SetLoopRegionA_1_0_3936 =
 };
 
 // ******************************************************************
-// * IDirectSoundBuffer8_SetLoopRegion
+// * IDirectSoundBuffer8_SetBufferData
 // ******************************************************************
-SOOVPA<10> IDirectSoundBuffer8_SetLoopRegion_1_0_3936 =
+SOOVPA<10> IDirectSoundBuffer8_SetBufferData_1_0_3936 =
 {
     0,  // Large == 0
     10, // Count == 10
@@ -249,27 +249,61 @@ SOOVPA<10> IDirectSoundBuffer8_SetLoopRegion_1_0_3936 =
     1,  // XRef Is  Used
 
     {
-        // IDirectSoundBuffer8_SetLoopRegion+0x19 : call [IDirectSoundBuffer8_SetLoopRegionA]
-        { 0x19, XREF_DSBUFFERSETLOOPREGIONA }, // (Offset,Value)-Pair #1
+        // IDirectSoundBuffer8_SetBufferData+0x19 : call [IDirectSoundBuffer8_SetBufferDataA]
+        { 0x19, XREF_DS3936_SETBUFFERDATA }, // (Offset,Value)-Pair #1
 
-        // IDirectSoundBuffer8_SetLoopRegion+0x04 : push [esp+0x0C]
+        // IDirectSoundBuffer8_SetBufferData+0x04 : push [esp+0x0C]
         { 0x04, 0xFF }, // (Offset,Value)-Pair #2
         { 0x05, 0x74 }, // (Offset,Value)-Pair #3
         { 0x06, 0x24 }, // (Offset,Value)-Pair #4
         { 0x07, 0x0C }, // (Offset,Value)-Pair #5
 
-        // IDirectSoundBuffer8_SetLoopRegion+0x0E : add eax, 0xFFFFFFE4
+        // IDirectSoundBuffer8_SetBufferData+0x0E : add eax, 0xFFFFFFE4
         { 0x0E, 0x83 }, // (Offset,Value)-Pair #6
         { 0x0F, 0xC0 }, // (Offset,Value)-Pair #7
         { 0x10, 0xE4 }, // (Offset,Value)-Pair #8
 
-        // IDirectSoundBuffer8_SetLoopRegion+0x1D : retn 0x0C
+        // IDirectSoundBuffer8_SetBufferData+0x1D : retn 0x0C
         { 0x1D, 0xC2 }, // (Offset,Value)-Pair #9
         { 0x1E, 0x0C }, // (Offset,Value)-Pair #10
     }
 };
 
 // ******************************************************************
+// ?SetLoopRegion@CDirectSoundBuffer@@QAGJKK@Z (dsound.lib, 77 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundBuffer_SetLoopRegion_1_0_3936 =
+{
+    0, 8, XREF_DSBUFFERSETLOOPREGIONA, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x0A, 0x8B },
+        { 0x15, 0x8B },
+        { 0x20, 0x3B },
+        { 0x2C, 0x8B },
+        { 0x36, 0x85 },
+        { 0x40, 0x15 },
+        { 0x4C, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetLoopRegion@12 (dsound.lib, 32 bytes; call@0x19 -> XREF_DSBUFFERSETLOOPREGIONA)
+SOOVPA<9> IDirectSoundBuffer8_SetLoopRegion_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x19, XREF_DSBUFFERSETLOOPREGIONA },
+        { 0x00, 0x8B },
+        { 0x04, 0xFF },
+        { 0x08, 0x8B },
+        { 0x0D, 0x0C },
+        { 0x11, 0xF7 },
+        { 0x16, 0xC8 },
+        { 0x18, 0xE8 },
+        { 0x1F, 0x00 }
+    }
+};
+
 // * IDirectSoundBuffer8_Play
 // ******************************************************************
 SOOVPA<11> IDirectSoundBuffer8_Play_1_0_3936 =
@@ -313,7 +347,6 @@ SOOVPA<10> CMcpxVoiceClient_SetVolume_1_0_3936 =
     XREF_DSSTREAMSETVOLUME, // XRef Is  Saved
     0,                      // XRef Not Used
 
-    // TODO: re-use for IDirectSoundBuffer_SetVolume!
 
     {
         // CMcpxVoiceClient_SetVolume+0x14 : sub edx, [eax+0x1C]
@@ -365,107 +398,6 @@ SOOVPA<10> CDirectSoundStream_SetVolume_1_0_3936 =
         // CDirectSoundStream_SetVolume+0x11 : retn 0x08
         { 0x11, 0xC2 }, // (Offset,Value)-Pair #9
         { 0x12, 0x08 }, // (Offset,Value)-Pair #10
-    }
-};
-
-// ******************************************************************
-// * CDirectSoundStream_SetAllParametersB
-// ******************************************************************
-SOOVPA<11> CDirectSoundStream_SetAllParametersB_1_0_3936 =
-{
-    0,  // Large == 0
-    11, // Count == 11
-
-    XREF_DSSTREAMSETALLPARAMETERS1B,  // XRef Is  Saved
-    0,                                // XRef Not Used
-
-    // TODO: re-use for CDirectSoundBuffer_SetAllParametersB!?
-
-    {
-        // CDirectSoundStream_SetAllParametersB+0x10 : or byte ptr [eax+0x80], 0x80
-        { 0x10, 0x80 }, // (Offset,Value)-Pair #1
-        { 0x11, 0x88 }, // (Offset,Value)-Pair #2
-        { 0x12, 0x80 }, // (Offset,Value)-Pair #3
-        { 0x13, 0x00 }, // (Offset,Value)-Pair #4
-        { 0x14, 0x00 }, // (Offset,Value)-Pair #5
-        { 0x15, 0x00 }, // (Offset,Value)-Pair #6
-        { 0x16, 0x80 }, // (Offset,Value)-Pair #7
-
-        // CDirectSoundStream_SetAllParametersB+0x20 : push 0
-        { 0x20, 0x6A }, // (Offset,Value)-Pair #8
-        { 0x21, 0x00 }, // (Offset,Value)-Pair #9
-
-        // CDirectSoundStream_SetAllParametersB+0x2B : retn 0x08
-        { 0x2B, 0xC2 }, // (Offset,Value)-Pair #10
-        { 0x2C, 0x08 }, // (Offset,Value)-Pair #11
-    }
-};
-
-// ******************************************************************
-// * CDirectSoundStream_SetAllParametersA
-// ******************************************************************
-SOOVPA<12> CDirectSoundStream_SetAllParametersA_1_0_3936 =
-{
-    0,  // Large == 0
-    12, // Count == 12
-
-    XREF_DSSTREAMSETALLPARAMETERS1A, // XRef Is Saved
-    1,                               // XRef Is Used
-
-    // TODO: re-use for CDirectSoundBuffer_SetAllParametersA!?
-
-    {
-        // CDirectSoundStream_SetAllParametersA+0x25 : call [IDirectSoundStream::SetAllParametersB]
-        { 0x1F, XREF_DSSTREAMSETALLPARAMETERS1B }, // (Offset,Value)-Pair #1
-
-        // CDirectSoundStream_SetAllParametersA+0x09 : mov eax, [esp+0x14]
-        { 0x09, 0x8B }, // (Offset,Value)-Pair #2
-        { 0x0A, 0x44 }, // (Offset,Value)-Pair #3
-        { 0x0B, 0x24 }, // (Offset,Value)-Pair #4
-        { 0x0C, 0x14 }, // (Offset,Value)-Pair #5
-
-        // CDirectSoundStream_SetAllParametersA+0x0D : not eax; and eax, 1
-        { 0x0D, 0xF7 }, // (Offset,Value)-Pair #6
-        { 0x0E, 0xD0 }, // (Offset,Value)-Pair #7
-        { 0x0F, 0x83 }, // (Offset,Value)-Pair #8
-        { 0x10, 0xE0 }, // (Offset,Value)-Pair #9
-        { 0x11, 0x01 }, // (Offset,Value)-Pair #10
-
-        // CDirectSoundStream_SetAllParametersA+0x38 : retn 0x0C
-        { 0x38, 0xC2 }, // (Offset,Value)-Pair #11
-        { 0x39, 0x0C }, // (Offset,Value)-Pair #12
-    }
-};
-
-// ******************************************************************
-// * CDirectSoundStream_SetAllParameters
-// ******************************************************************
-SOOVPA<10> CDirectSoundStream_SetAllParameters_1_0_3936 =
-{
-    0,  // Large == 0
-    10, // Count == 10
-
-    -1, // XRef Not Saved
-    1,  // XRef Is  Used
-
-    {
-        // CDirectSoundStream_SetAllParameters+0x11 : call [IDirectSoundStream::SetAllParametersA]
-        { 0x11, XREF_DSSTREAMSETALLPARAMETERS1A }, // (Offset,Value)-Pair #1
-
-        // CDirectSoundStream_SetAllParameters+0x04 : push eax, [esp+0x08]
-        { 0x04, 0x8B }, // (Offset,Value)-Pair #2
-        { 0x05, 0x44 }, // (Offset,Value)-Pair #3
-        { 0x06, 0x24 }, // (Offset,Value)-Pair #4
-        { 0x07, 0x08 }, // (Offset,Value)-Pair #5
-
-        // CDirectSoundStream_SetAllParameters+0x0C : add eax, 0x04
-        { 0x0C, 0x83 }, // (Offset,Value)-Pair #6
-        { 0x0D, 0xC0 }, // (Offset,Value)-Pair #7
-        { 0x0E, 0x04 }, // (Offset,Value)-Pair #8
-
-        // CDirectSoundStream_SetAllParameters+0x15 : retn 0x0C
-        { 0x15, 0xC2 }, // (Offset,Value)-Pair #9
-        { 0x16, 0x0C }, // (Offset,Value)-Pair #10
     }
 };
 
@@ -1316,6 +1248,42 @@ SOOVPA<14> CDirectSoundStream_SetPositionB_1_0_3936 =
 };
 
 // ******************************************************************
+// The buffer and stream wrappers share the voice setter. The buffer
+// entry adjusts the interface pointer by 0x1C before the internal call.
+SOOVPA<9> CDirectSoundBuffer_SetPosition_1_0_3936 =
+{
+    0, 9, XREF_DS3936_BUFFER_POSITION, 1,
+    {
+        { 0x21, XREF_DSSTREAMSETPOSITION1B },
+        { 0x00, 0x55 },
+        { 0x06, 0xD9 },
+        { 0x09, 0x83 },
+        { 0x0B, 0x0C },
+        { 0x1D, 0xFF },
+        { 0x20, 0xE8 },
+        { 0x26, 0xC2 },
+        { 0x27, 0x14 }
+    }
+};
+
+SOOVPA<10> IDirectSoundBuffer8_SetPosition_1_0_3936 =
+{
+    0, 10, -1, 1,
+    {
+        { 0x2D, XREF_DS3936_BUFFER_POSITION },
+        { 0x00, 0x55 },
+        { 0x06, 0xD9 },
+        { 0x0C, 0x83 },
+        { 0x18, 0x83 },
+        { 0x1A, 0xE4 },
+        { 0x2B, 0x51 },
+        { 0x2C, 0xE8 },
+        { 0x32, 0xC2 },
+        { 0x33, 0x14 }
+    }
+};
+
+// ******************************************************************
 // * CDirectSoundStream_SetPositionA
 // ******************************************************************
 SOOVPA<9> CDirectSoundStream_SetPositionA_1_0_3936 =
@@ -1326,7 +1294,6 @@ SOOVPA<9> CDirectSoundStream_SetPositionA_1_0_3936 =
     XREF_DSSTREAMSETPOSITION1A, // XRef Is Saved
     1,                          // XRef Is Used
 
-    // TODO: re-use for CDirectSoundBuffer_SetPositionA!?
 
     {
         // CDirectSoundStream_SetPositionA+0x25 : call [IDirectSoundStream::SetPositionB]
@@ -1580,41 +1547,65 @@ SOOVPA<10> CDirectSoundStream_SetRolloffFactor_1_0_3936 =
 };
 
 // ******************************************************************
-// * IDirectSoundStream_SetI3DL2SourceA
-// ******************************************************************
-SOOVPA<11> IDirectSoundStream_SetI3DL2SourceA_1_0_3936 =
+// The stream and buffer wrappers call the same voice method. Match the
+// MCPX callee first to distinguish it from the legacy mix-bin volume API.
+// ?SetI3DL2Source@CMcpxVoiceClient@@QAEJABU_DSI3DL2BUFFER@@H@Z (dsound.lib, 46 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> CMcpxVoiceClient_SetI3DL2Source_1_0_3936 =
 {
-    0,  // Large == 0
-    11, // Count == 11
-
-    XREF_DSSETI3DL2SOURCE1A,  // XRef Is  Saved
-    0,                        // XRef Not Used
-
+    0, 12, XREF_DS3936_MCPX_I3DL2SOURCE, 0,
     {
-        // IDirectSoundStream_SetI3DL2SourceA+0x07 : call [addr]
-        { 0x07, 0xE8 }, // (Offset,Value)-Pair #1
-        
-        // IDirectSoundStream_SetI3DL2SourceA+0x16 : push 0x24
-        { 0x16, 0x6A }, // (Offset,Value)-Pair #2
-        { 0x17, 0x24 }, // (Offset,Value)-Pair #3
-
-        // IDirectSoundStream_SetI3DL2SourceA+0x23 : shl ebx, cl
-        { 0x23, 0xD3 }, // (Offset,Value)-Pair #4
-        { 0x24, 0xE3 }, // (Offset,Value)-Pair #5
-
-        // IDirectSoundStream_SetI3DL2SourceA+0x4A : cmp [ebp-0x04], 0x20
-        { 0x4A, 0x83 }, // (Offset,Value)-Pair #6
-        { 0x4B, 0x7D }, // (Offset,Value)-Pair #7
-        { 0x4C, 0xFC }, // (Offset,Value)-Pair #8
-        { 0x4D, 0x20 }, // (Offset,Value)-Pair #9
-
-        // IDirectSoundStream_SetI3DL2SourceA+0x71 : retn 0x0C
-        { 0x71, 0xC2 }, // (Offset,Value)-Pair #10
-        { 0x72, 0x0C }, // (Offset,Value)-Pair #11
+        { 0x00, 0x56 },
+        { 0x06, 0x8B },
+        { 0x0C, 0x78 },
+        // I3DL2 dirty flag distinguishes the other 3D parameter setters.
+        { 0x10, 0x80 },
+        { 0x11, 0x88 },
+        { 0x12, 0x80 },
+        { 0x13, 0x00 },
+        { 0x16, 0x80 },
+        { 0x19, 0x24 },
+        { 0x20, 0x6A },
+        { 0x24, 0xE8 },
+        { 0x2D, 0x00 }
     }
 };
 
-// ******************************************************************
+// ?SetI3DL2Source@CDirectSoundVoice@@QAGJPBU_DSI3DL2BUFFER@@K@Z (dsound.lib, 59 bytes; call@0x1F ?SetI3DL2Source@CMcpxVoiceClient@@QAEJABU_DSI3DL2BUFFER@@H@Z -> XREF_DS3936_MCPX_I3DL2SOURCE)
+// XRef chain level: saved to XREF_DS3936_VOICE_I3DL2SOURCE, discriminated by callee.
+SOOVPA<9> CDirectSoundVoice_SetI3DL2Source_1_0_3936 =
+{
+    0, 9, XREF_DS3936_VOICE_I3DL2SOURCE, 1,
+    {
+        { 0x1F, XREF_DS3936_MCPX_I3DL2SOURCE },
+        { 0x00, 0x56 },
+        { 0x08, 0xF0 },
+        { 0x10, 0xE0 },
+        { 0x18, 0x74 },
+        { 0x23, 0x85 },
+        { 0x29, 0x68 },
+        { 0x2F, 0x15 },
+        { 0x3A, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetI3DL2Source@12 (dsound.lib, 32 bytes; call@0x19 -> XREF_DS3936_VOICE_I3DL2SOURCE)
+SOOVPA<9> IDirectSoundBuffer8_SetI3DL2Source_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x19, XREF_DS3936_VOICE_I3DL2SOURCE },
+        { 0x00, 0x8B },
+        { 0x04, 0xFF },
+        { 0x08, 0x8B },
+        { 0x0D, 0x0C },
+        { 0x11, 0xF7 },
+        { 0x16, 0xC8 },
+        { 0x18, 0xE8 },
+        { 0x1F, 0x00 }
+    }
+};
+
 // * IDirectSoundStream_SetI3DL2Source
 // ******************************************************************
 SOOVPA<10> IDirectSoundStream_SetI3DL2Source_1_0_3936 =
@@ -1625,11 +1616,9 @@ SOOVPA<10> IDirectSoundStream_SetI3DL2Source_1_0_3936 =
     -1, // XRef Not Saved
     1,  // XRef Is  Used
 
-    // TODO: Tentative! (most likely incorrect, actually!)
-
     {
-        // IDirectSoundStream_SetI3DL2SourceB+0x11 : call [IDirectSoundStream_SetI3DL2SourceA]
-        { 0x11, XREF_DSSETI3DL2SOURCE1A }, // (Offset,Value)-Pair #1
+        // CDirectSoundStream::SetI3DL2Source calls the voice method.
+        { 0x11, XREF_DS3936_VOICE_I3DL2SOURCE }, // (Offset,Value)-Pair #1
 
         // IDirectSoundStream_SetI3DL2SourceB+0x04 : mov eax, [esp+0x08]
         { 0x04, 0x8B }, // (Offset,Value)-Pair #2
@@ -1649,74 +1638,74 @@ SOOVPA<10> IDirectSoundStream_SetI3DL2Source_1_0_3936 =
 };
 
 // ******************************************************************
-// * IDirectSoundStream_SetHeadroomA
-// ******************************************************************
-SOOVPA<11> IDirectSoundStream_SetHeadroomA_1_0_3936 =
+// ?SetMixBins@CDirectSoundVoice@@QAGJK@Z (dsound.lib, 88 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundVoice_SetMixBins_1_0_3936 =
 {
-    0,  // Large == 0
-    11, // Count == 11
-
-    XREF_DSSETHEADROOMA,  // XRef Is  Saved
-    0,                    // XRef Not Used
-
+    0, 8, XREF_DS3936_MIXBINS, 0,
     {
-        // IDirectSoundStream_SetHeadroomA+0x09 : call [addr]
-        { 0x09, 0xE8 }, // (Offset,Value)-Pair #1
-        
-        // IDirectSoundStream_SetHeadroomA+0x17 : cmp edi, [ecx+0x20]
-        { 0x17, 0x3B }, // (Offset,Value)-Pair #2
-        { 0x18, 0x79 }, // (Offset,Value)-Pair #3
-        { 0x19, 0x20 }, // (Offset,Value)-Pair #4
-
-        // IDirectSoundStream_SetHeadroomA+0x1D : jz +0x1F
-        { 0x1D, 0x74 }, // (Offset,Value)-Pair #5
-        { 0x1E, 0x1F }, // (Offset,Value)-Pair #6
-
-        // IDirectSoundStream_SetHeadroomA+0x3E : cmp [ebp-0x04], 0
-        { 0x3E, 0x83 }, // (Offset,Value)-Pair #7
-        { 0x3F, 0x7D }, // (Offset,Value)-Pair #8
-        { 0x40, 0xFC }, // (Offset,Value)-Pair #9
-
-        // IDirectSoundStream_SetHeadroomA+0x55 : retn 0x08
-        { 0x55, 0xC2 }, // (Offset,Value)-Pair #10
-        { 0x56, 0x08 }, // (Offset,Value)-Pair #11
+        { 0x00, 0x55 },
+        { 0x0E, 0x8B },
+        { 0x18, 0x79 },
+        { 0x25, 0x8B },
+        { 0x31, 0x7C },
+        { 0x3E, 0x83 },
+        { 0x4A, 0x15 },
+        { 0x57, 0x00 }
     }
 };
 
-// ******************************************************************
-// * IDirectSoundStream_SetHeadroom
-// ******************************************************************
-SOOVPA<10> IDirectSoundStream_SetHeadroom_1_0_3936 =
+// _IDirectSoundBuffer_SetMixBins@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DS3936_MIXBINS)
+SOOVPA<9> IDirectSoundBuffer8_SetMixBins_1_0_3936 =
 {
-    0,  // Large == 0
-    10, // Count == 10
-
-    -1, // XRef Not Saved
-    1,  // XRef Is  Used
-
-    // TODO: Tentative! (most likely incorrect, actually!)
+    0, 9, -1, 1,
     {
-        // IDirectSoundStream_SetHeadroomB+0x0D : call [IDirectSoundStream_SetHeadroomA]
-        { 0x0D, XREF_DSSETHEADROOMA }, // (Offset,Value)-Pair #1
-
-        // IDirectSoundStream_SetHeadroomB+0x04 : mov eax, [esp+0x08]
-        { 0x04, 0x8B }, // (Offset,Value)-Pair #2
-        { 0x05, 0x44 }, // (Offset,Value)-Pair #3
-        { 0x06, 0x24 }, // (Offset,Value)-Pair #4
-        { 0x07, 0x08 }, // (Offset,Value)-Pair #5
-
-        // IDirectSoundStream_SetHeadroomB+0x08 : add eax, 0x04
-        { 0x08, 0x83 }, // (Offset,Value)-Pair #6
-        { 0x09, 0xC0 }, // (Offset,Value)-Pair #7
-        { 0x0A, 0x04 }, // (Offset,Value)-Pair #8
-
-        // IDirectSoundStream_SetHeadroomB+0x11 : retn 0x08
-        { 0x11, 0xC2 }, // (Offset,Value)-Pair #9
-        { 0x12, 0x08 }, // (Offset,Value)-Pair #10
+        { 0x15, XREF_DS3936_MIXBINS },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
     }
 };
 
-// ******************************************************************
+// ?SetMixBinVolumes@CDirectSoundVoice@@QAGJKPBJ@Z (dsound.lib, 116 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundVoice_SetMixBinVolumes_1_0_3936 =
+{
+    0, 8, XREF_DS3936_MIXBINVOLUMES, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x10, 0x8B },
+        { 0x20, 0x33 },
+        { 0x31, 0x8B },
+        { 0x41, 0x20 },
+        { 0x52, 0x14 },
+        { 0x61, 0x68 },
+        { 0x73, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetMixBinVolumes@12 (dsound.lib, 32 bytes; call@0x19 -> XREF_DS3936_MIXBINVOLUMES)
+SOOVPA<9> IDirectSoundBuffer8_SetMixBinVolumes_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x19, XREF_DS3936_MIXBINVOLUMES },
+        { 0x00, 0x8B },
+        { 0x04, 0xFF },
+        { 0x08, 0x8B },
+        { 0x0D, 0x0C },
+        { 0x11, 0xF7 },
+        { 0x16, 0xC8 },
+        { 0x18, 0xE8 },
+        { 0x1F, 0x00 }
+    }
+};
+
 // * IDirectSound8_SetOrientation
 // ******************************************************************
 SOOVPA<13> IDirectSound8_SetOrientation_1_0_3936 =
@@ -2354,23 +2343,75 @@ SOOVPA<11> IDirectSound8_SetVelocity_1_0_3936 =
 };
 
 // ******************************************************************
-// * CDirectSound::SetAllParametersB
+// SetAllParameters copies 16 words. SetI3DL2Listener copies 12 and
+// marks different fields dirty. Their public wrappers look identical.
+SOOVPA<10> CMcpxAPU_Set3dParameters_1_0_3936 =
+{
+    0, 10, XREF_DSSETALLPARAMETERSB, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x08, 0x6A },
+        { 0x09, 0x10 },
+        { 0x0D, 0x44 },
+        { 0x11, 0xF3 },
+        { 0x12, 0xA5 },
+        { 0x13, 0x80 },
+        { 0x15, 0xB4 },
+        { 0x19, 0xFF },
+        { 0x2E, 0xC2 }
+    }
+};
+
+SOOVPA<9> CDirectSound_SetAllParameters_1_0_3936 =
+{
+    0, 9, XREF_DSSETALLPARAMETERSA, 1,
+    {
+        { 0x1F, XREF_DSSETALLPARAMETERSB },
+        { 0x00, 0x56 },
+        { 0x01, 0x57 },
+        { 0x0D, 0xF7 },
+        { 0x11, 0x01 },
+        { 0x1D, 0x0C },
+        { 0x1E, 0xE8 },
+        { 0x38, 0xC2 },
+        { 0x39, 0x0C }
+    }
+};
+
+SOOVPA<9> IDirectSound8_SetAllParameters_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x19, XREF_DSSETALLPARAMETERSA },
+        { 0x00, 0x8B },
+        { 0x04, 0xFF },
+        { 0x07, 0x0C },
+        { 0x10, 0xF8 },
+        { 0x13, 0x1B },
+        { 0x18, 0xE8 },
+        { 0x1D, 0xC2 },
+        { 0x1E, 0x0C }
+    }
+};
+
 // ******************************************************************
-SOOVPA<13> CDirectSound_SetAllParametersB_1_0_3936 =
+// * CDirectSound::SetI3DL2ListenerB
+// ******************************************************************
+SOOVPA<13> CDirectSound_SetI3DL2ListenerB_1_0_3936 =
 {
     0,  // Large == 0
     13, // Count == 13
 
-    XREF_DSSETALLPARAMETERSB,   // XRef Is Saved
+    XREF_DS3936_I3DL2LISTENER_B,   // XRef Is Saved
     0,                          // XRef Not Used
 
     {
-        // CDirectSound_SetAllParametersB+0x08 : push 0x0C; pop ecx
+        // CDirectSound_SetI3DL2ListenerB+0x08 : push 0x0C; pop ecx
         { 0x08, 0x6A }, // (Offset,Value)-Pair #1
         { 0x09, 0x0C }, // (Offset,Value)-Pair #2
         { 0x0A, 0x59 }, // (Offset,Value)-Pair #3
 
-        // CDirectSound_SetAllParametersB+0x13 : or word ptr [ecx+0x01B4], 0x0180
+        // CDirectSound_SetI3DL2ListenerB+0x13 : or word ptr [ecx+0x01B4], 0x0180
         { 0x13, 0x66 }, // (Offset,Value)-Pair #4
         { 0x14, 0x81 }, // (Offset,Value)-Pair #5
         { 0x15, 0x88 }, // (Offset,Value)-Pair #6
@@ -2380,48 +2421,48 @@ SOOVPA<13> CDirectSound_SetAllParametersB_1_0_3936 =
         { 0x1A, 0x80 }, // (Offset,Value)-Pair #10
         { 0x1B, 0x01 }, // (Offset,Value)-Pair #11
 
-        // CDirectSound_SetAllParametersB+0x30 : retn 0x08
+        // CDirectSound_SetI3DL2ListenerB+0x30 : retn 0x08
         { 0x30, 0xC2 }, // (Offset,Value)-Pair #12
         { 0x31, 0x08 }, // (Offset,Value)-Pair #13
     }
 };
 
 // ******************************************************************
-// * CDirectSound::SetAllParametersA
+// * CDirectSound::SetI3DL2ListenerA
 // ******************************************************************
-SOOVPA<10> CDirectSound_SetAllParametersA_1_0_3936 =
+SOOVPA<10> CDirectSound_SetI3DL2ListenerA_1_0_3936 =
 {
     0,  // Large == 0
     10, // Count == 10
 
-    XREF_DSSETALLPARAMETERSA,   // XRef Is Saved
+    XREF_DS3936_I3DL2LISTENER_A,   // XRef Is Saved
     1,                          // XRef Is Used
 
     {
-        // CDirectSound_SetAllParametersA+0x2F : call [CDirectSound::SetAllParametersB]
-        { 0x2F, XREF_DSSETALLPARAMETERSB }, // (Offset,Value)-Pair #1
+        // CDirectSound_SetI3DL2ListenerA+0x2F : call [CDirectSound::SetI3DL2ListenerB]
+        { 0x2F, XREF_DS3936_I3DL2LISTENER_B }, // (Offset,Value)-Pair #1
 
-        // CDirectSound_SetAllParametersA+0x00 : push esi; push edi
+        // CDirectSound_SetI3DL2ListenerA+0x00 : push esi; push edi
         { 0x00, 0x56 }, // (Offset,Value)-Pair #2
         { 0x01, 0x57 }, // (Offset,Value)-Pair #3
 
-        // CDirectSound_SetAllParametersA+0x21 : not ecx; and ecx, 1
+        // CDirectSound_SetI3DL2ListenerA+0x21 : not ecx; and ecx, 1
         { 0x21, 0xF7 }, // (Offset,Value)-Pair #4
         { 0x22, 0xD1 }, // (Offset,Value)-Pair #5
         { 0x23, 0x83 }, // (Offset,Value)-Pair #6
         { 0x24, 0xE1 }, // (Offset,Value)-Pair #7
         { 0x25, 0x01 }, // (Offset,Value)-Pair #8
 
-        // CDirectSound_SetAllParametersA+0x48 : retn 0x0C
+        // CDirectSound_SetI3DL2ListenerA+0x48 : retn 0x0C
         { 0x48, 0xC2 }, // (Offset,Value)-Pair #9
         { 0x49, 0x0C }, // (Offset,Value)-Pair #10
     }
 };
 
 // ******************************************************************
-// * IDirectSound8_SetAllParameters
+// * IDirectSound8_SetI3DL2Listener
 // ******************************************************************
-SOOVPA<12> IDirectSound8_SetAllParameters_1_0_3936 =
+SOOVPA<12> IDirectSound8_SetI3DL2Listener_1_0_3936 =
 {
     0,  // Large == 0
     12, // Count == 12
@@ -2430,25 +2471,25 @@ SOOVPA<12> IDirectSound8_SetAllParameters_1_0_3936 =
     1,  // XRef Is  Used
 
     {
-        // IDirectSound8_SetAllParameters+0x19 : call [CDirectSound::SetAllParametersA]
-        { 0x19, XREF_DSSETALLPARAMETERSA },  // (Offset,Value)-Pair #1
+        // IDirectSound8_SetI3DL2Listener+0x19 : call [CDirectSound::SetI3DL2ListenerA]
+        { 0x19, XREF_DS3936_I3DL2LISTENER_A },  // (Offset,Value)-Pair #1
 
-        // IDirectSound8_SetAllParameters+0x04 : push [esp+0x0C]
+        // IDirectSound8_SetI3DL2Listener+0x04 : push [esp+0x0C]
         { 0x04, 0xFF }, // (Offset,Value)-Pair #2
         { 0x05, 0x74 }, // (Offset,Value)-Pair #3
         { 0x06, 0x24 }, // (Offset,Value)-Pair #4
         { 0x07, 0x0C }, // (Offset,Value)-Pair #5
 
-        // IDirectSound8_SetAllParameters+0x0E : add eax, 0xFFFFFFF8
+        // IDirectSound8_SetI3DL2Listener+0x0E : add eax, 0xFFFFFFF8
         { 0x0E, 0x83 }, // (Offset,Value)-Pair #6
         { 0x0F, 0xC0 }, // (Offset,Value)-Pair #7
         { 0x10, 0xF8 }, // (Offset,Value)-Pair #8
 
-        // IDirectSound8_SetAllParameters+0x13 : sbb ecx, ecx
+        // IDirectSound8_SetI3DL2Listener+0x13 : sbb ecx, ecx
         { 0x13, 0x1B }, // (Offset,Value)-Pair #9
         { 0x14, 0xC9 }, // (Offset,Value)-Pair #10
 
-        // IDirectSound8_SetAllParameters+0x1D : retn 0x0C
+        // IDirectSound8_SetI3DL2Listener+0x1D : retn 0x0C
         { 0x1D, 0xC2 }, // (Offset,Value)-Pair #11
         { 0x1E, 0x0C }, // (Offset,Value)-Pair #12
     }
@@ -2490,8 +2531,485 @@ SOOVPA<11> IDirectSound8_DownloadEffectsImage_1_0_3936 =
 // ******************************************************************
 // * DirectSoundCreate_1_0_3936
 // ******************************************************************
+// ?Set3dDopplerFactor@CMcpxAPU@@QAEJMH@Z (dsound.lib, 36 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CMcpxAPU_Set3dDopplerFactor_1_0_3936 =
+{
+    0, 8, XREF_DS3936_SETDOPPLERFACTOR_T, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x05, 0x89 },
+        { 0x0A, 0x40 },
+        { 0x0F, 0x00 },
+        { 0x14, 0x00 },
+        { 0x19, 0x00 },
+        { 0x1F, 0x33 },
+        { 0x23, 0x00 }
+    }
+};
+
+// ?SetDopplerFactor@CDirectSound@@QAGJMK@Z (dsound.lib, 63 bytes; call@0x23 ?Set3dDopplerFactor@CMcpxAPU@@QAEJMH@Z -> XREF_DS3936_SETDOPPLERFACTOR_T)
+// XRef chain level: saved to XREF_DS3936_SETDOPPLERFACTOR, discriminated by callee.
+SOOVPA<9> CDirectSound_SetDopplerFactor_1_0_3936 =
+{
+    0, 9, XREF_DS3936_SETDOPPLERFACTOR, 1,
+    {
+        { 0x23, XREF_DS3936_SETDOPPLERFACTOR_T },
+        { 0x00, 0x56 },
+        { 0x08, 0x44 },
+        { 0x11, 0xF7 },
+        { 0x1A, 0x10 },
+        { 0x22, 0xE8 },
+        { 0x2C, 0x0B },
+        { 0x33, 0x15 },
+        { 0x3E, 0x00 }
+    }
+};
+
+// _IDirectSound_SetDopplerFactor@12 (dsound.lib, 36 bytes; call@0x1D -> XREF_DS3936_SETDOPPLERFACTOR)
+SOOVPA<9> IDirectSound8_SetDopplerFactor_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x1D, XREF_DS3936_SETDOPPLERFACTOR },
+        { 0x00, 0xFF },
+        { 0x05, 0x44 },
+        { 0x0A, 0x24 },
+        { 0x0F, 0xD9 },
+        { 0x14, 0xF8 },
+        { 0x19, 0x23 },
+        { 0x1C, 0xE8 },
+        { 0x23, 0x00 }
+    }
+};
+
+// ?Stop@CDirectSoundBuffer@@QAGJXZ (dsound.lib, 48 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundBuffer_Stop_1_0_3936 =
+{
+    0, 8, XREF_DS3936_BUFFER_STOP, 0,
+    {
+        { 0x00, 0x53 },
+        { 0x07, 0x6A },
+        { 0x0D, 0xFF },
+        { 0x13, 0xE8 },
+        { 0x1A, 0x8B },
+        { 0x23, 0xFF },
+        { 0x29, 0x5E },
+        { 0x2F, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_Stop@4 (dsound.lib, 24 bytes; call@0x11 -> XREF_DS3936_BUFFER_STOP)
+SOOVPA<9> IDirectSoundBuffer8_Stop_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x11, XREF_DS3936_BUFFER_STOP },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x06, 0x83 },
+        { 0x09, 0xF7 },
+        { 0x0D, 0x23 },
+        { 0x10, 0xE8 },
+        { 0x15, 0xC2 },
+        { 0x17, 0x00 }
+    }
+};
+
+// Shared with 4627, whose table depends on several 3936 signatures.
+extern SOOVPA<10> IDirectSound8_Release_1_0_4627;
+extern SOOVPA<8> IDirectSoundBuffer_Release_1_0_4627;
+
+// _IDirectSoundBuffer_SetVolume@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DSSTREAMSETVOLUME)
+SOOVPA<9> IDirectSoundBuffer8_SetVolume_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x15, XREF_DSSTREAMSETVOLUME },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetFrequency@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DSSTREAMSETFREQUENCY1A)
+SOOVPA<9> IDirectSoundBuffer8_SetFrequency_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x15, XREF_DSSTREAMSETFREQUENCY1A },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// ?GetCurrentPosition@CMcpxBuffer@@QAEJPAK0@Z (dsound.lib, 203 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CMcpxBuffer_GetCurrentPosition_1_0_3936 =
+{
+    0, 8, XREF_DS3936_GETCURRENTPOSITION_T, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x1C, 0x8B },
+        { 0x39, 0xE8 },
+        { 0x56, 0x46 },
+        { 0x73, 0xF7 },
+        { 0x90, 0x4C },
+        { 0xAD, 0x28 },
+        { 0xCA, 0x00 }
+    }
+};
+
+// ?GetCurrentPosition@CDirectSoundBuffer@@QAGJPAK0@Z (dsound.lib, 53 bytes; call@0x19 ?GetCurrentPosition@CMcpxBuffer@@QAEJPAK0@Z -> XREF_DS3936_GETCURRENTPOSITION_T)
+// XRef chain level: saved to XREF_DS3936_GETCURRENTPOSITION, discriminated by callee.
+SOOVPA<9> CDirectSoundBuffer_GetCurrentPosition_1_0_3936 =
+{
+    0, 9, XREF_DS3936_GETCURRENTPOSITION, 1,
+    {
+        { 0x19, XREF_DS3936_GETCURRENTPOSITION_T },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0E, 0x44 },
+        { 0x16, 0x48 },
+        { 0x1D, 0x85 },
+        { 0x23, 0x68 },
+        { 0x2E, 0x8B },
+        { 0x34, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_GetCurrentPosition@12 (dsound.lib, 32 bytes; call@0x19 -> XREF_DS3936_GETCURRENTPOSITION)
+SOOVPA<9> IDirectSoundBuffer8_GetCurrentPosition_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x19, XREF_DS3936_GETCURRENTPOSITION },
+        { 0x00, 0x8B },
+        { 0x04, 0xFF },
+        { 0x08, 0x8B },
+        { 0x0D, 0x0C },
+        { 0x11, 0xF7 },
+        { 0x16, 0xC8 },
+        { 0x18, 0xE8 },
+        { 0x1F, 0x00 }
+    }
+};
+
+// ?SetCurrentPosition@CMcpxBuffer@@QAEJK@Z (dsound.lib, 229 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CMcpxBuffer_SetCurrentPosition_1_0_3936 =
+{
+    0, 8, XREF_DS3936_SETCURRENTPOSITION_T, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x20, 0x13 },
+        { 0x41, 0x89 },
+        { 0x61, 0x8B },
+        { 0x82, 0x10 },
+        { 0xA2, 0xE0 },
+        { 0xC3, 0xFF },
+        { 0xE4, 0x00 }
+    }
+};
+
+// ?SetCurrentPosition@CDirectSoundBuffer@@QAGJK@Z (dsound.lib, 49 bytes; call@0x15 ?SetCurrentPosition@CMcpxBuffer@@QAEJK@Z -> XREF_DS3936_SETCURRENTPOSITION_T)
+// XRef chain level: saved to XREF_DS3936_SETCURRENTPOSITION, discriminated by callee.
+SOOVPA<9> CDirectSoundBuffer_SetCurrentPosition_1_0_3936 =
+{
+    0, 9, XREF_DS3936_SETCURRENTPOSITION, 1,
+    {
+        { 0x15, XREF_DS3936_SETCURRENTPOSITION_T },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0D, 0x8B },
+        { 0x14, 0xE8 },
+        { 0x1B, 0x8B },
+        { 0x24, 0xFF },
+        { 0x2A, 0x8B },
+        { 0x30, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetCurrentPosition@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DS3936_SETCURRENTPOSITION)
+SOOVPA<9> IDirectSoundBuffer8_SetCurrentPosition_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x15, XREF_DS3936_SETCURRENTPOSITION },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// ?GetStatus@CMcpxBuffer@@QAEJPAK@Z (dsound.lib, 75 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CMcpxBuffer_GetStatus_1_0_3936 =
+{
+    0, 8, XREF_DS3936_GETSTATUS_T, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x0A, 0xF8 },
+        { 0x15, 0x00 },
+        { 0x1F, 0x46 },
+        { 0x2A, 0x46 },
+        { 0x34, 0x00 },
+        { 0x3F, 0xFF },
+        { 0x4A, 0x00 }
+    }
+};
+
+// ?GetStatus@CDirectSoundBuffer@@QAGJPAK@Z (dsound.lib, 49 bytes; call@0x15 ?GetStatus@CMcpxBuffer@@QAEJPAK@Z -> XREF_DS3936_GETSTATUS_T)
+// XRef chain level: saved to XREF_DS3936_GETSTATUS, discriminated by callee.
+SOOVPA<9> CDirectSoundBuffer_GetStatus_1_0_3936 =
+{
+    0, 9, XREF_DS3936_GETSTATUS, 1,
+    {
+        { 0x15, XREF_DS3936_GETSTATUS_T },
+        { 0x00, 0x56 },
+        { 0x07, 0xFF },
+        { 0x0D, 0x8B },
+        { 0x14, 0xE8 },
+        { 0x1B, 0x8B },
+        { 0x24, 0xFF },
+        { 0x2A, 0x8B },
+        { 0x30, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_GetStatus@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DS3936_GETSTATUS)
+SOOVPA<9> IDirectSoundBuffer8_GetStatus_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x15, XREF_DS3936_GETSTATUS },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
+// ?Lock@CDirectSoundBuffer@@QAGJKKPAPAXPAK01K@Z (dsound.lib, 166 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundBuffer_Lock_1_0_3936 =
+{
+    0, 8, XREF_DS3936_LOCK, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x17, 0x45 },
+        { 0x2F, 0x45 },
+        { 0x46, 0x4D },
+        { 0x5E, 0x8B },
+        { 0x75, 0x73 },
+        { 0x8D, 0x83 },
+        { 0xA5, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_Lock@32 (dsound.lib, 48 bytes; call@0x28 -> XREF_DS3936_LOCK)
+SOOVPA<9> IDirectSoundBuffer8_Lock_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x28, XREF_DS3936_LOCK },
+        { 0x00, 0x55 },
+        { 0x06, 0x8B },
+        { 0x0D, 0xC8 },
+        { 0x14, 0xFF },
+        { 0x1A, 0x75 },
+        { 0x21, 0x23 },
+        { 0x27, 0xE8 },
+        { 0x2F, 0x00 }
+    }
+};
+
+// ?SetHeadroom@CDirectSoundVoice@@QAGJK@Z (dsound.lib, 63 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> CDirectSoundVoice_SetHeadroom_1_0_3936 =
+{
+    0, 8, XREF_DS3936_SETHEADROOM, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x08, 0x54 },
+        { 0x11, 0x8B },
+        { 0x1A, 0x48 },
+        { 0x22, 0xE8 },
+        { 0x2C, 0x0B },
+        { 0x33, 0x15 },
+        { 0x3E, 0x00 }
+    }
+};
+
+// _IDirectSoundBuffer_SetHeadroom@8 (dsound.lib, 28 bytes; call@0x15 -> XREF_DS3936_SETHEADROOM)
+SOOVPA<9> IDirectSoundBuffer8_SetHeadroom_1_0_3936 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x15, XREF_DS3936_SETHEADROOM },
+        { 0x00, 0x8B },
+        { 0x03, 0x04 },
+        { 0x07, 0x08 },
+        { 0x0B, 0xC0 },
+        { 0x0F, 0x1B },
+        { 0x13, 0x51 },
+        { 0x19, 0xC2 },
+        { 0x1B, 0x00 }
+    }
+};
+
 OOVPATable DSound_1_0_3936[] =
 {
+    {
+        (OOVPA*)&CMcpxBuffer_GetCurrentPosition_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxBuffer_GetCurrentPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_GetCurrentPosition_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_GetCurrentPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_GetCurrentPosition_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_GetCurrentPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetCurrentPosition"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxBuffer_SetCurrentPosition_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxBuffer_SetCurrentPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetCurrentPosition_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetCurrentPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetCurrentPosition_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetCurrentPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetCurrentPosition"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxBuffer_GetStatus_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxBuffer_GetStatus (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_GetStatus_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_GetStatus (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_GetStatus_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_GetStatus,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_GetStatus"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_Lock_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_Lock (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_Lock_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_Lock,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Lock"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetHeadroom_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetHeadroom_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetHeadroom"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound8_Release_1_0_4627,
+        XTL::EmuIDirectSound8_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_Release"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_Release_1_0_4627,
+        XTL::EmuIDirectSoundBuffer8_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Release"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_Stop_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_Stop (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_Stop_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_Stop,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Stop"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxAPU_Set3dDopplerFactor_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxAPU_Set3dDopplerFactor (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSound_SetDopplerFactor_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSound_SetDopplerFactor (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSound8_SetDopplerFactor_1_0_3936,
+        XTL::EmuIDirectSound8_SetDopplerFactor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_SetDopplerFactor"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_3936,
@@ -2538,12 +3056,23 @@ OOVPATable DSound_1_0_3936[] =
         "EmuIDirectSound8_CreateBuffer" 
         #endif
     },
-    // IDirectSoundBuffer8::SetLoopRegion (XREF)
     {
-        (OOVPA*)&IDirectSoundBuffer8_SetLoopRegionA_1_0_3936, 0,
-
+        (OOVPA*)&IDirectSoundBuffer8_SetBufferDataA_1_0_3936, 0,
         #ifdef _DEBUG_TRACE
-        "IDirectSoundBuffer8_SetLoopRegionA (XRef)"
+        "IDirectSoundBuffer8_SetBufferDataA (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetBufferData_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetBufferData,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetBufferData"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetLoopRegion_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetLoopRegion (XREF)"
         #endif
     },
     // IDirectSoundBuffer8::SetLoopRegion
@@ -2572,6 +3101,13 @@ OOVPATable DSound_1_0_3936[] =
 
         #ifdef _DEBUG_TRACE
         "CMcpxVoiceClient::SetVolume (XREF)" 
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetVolume_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetVolume,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetVolume"
         #endif
     },
     // CDirectSoundStream_SetVolume
@@ -2634,32 +3170,6 @@ OOVPATable DSound_1_0_3936[] =
 
         #ifdef _DEBUG_TRACE
         "EmuCDirectSoundStream_SetConeOutsideVolume" 
-        #endif
-    },
-    // CDirectSoundStream::SetAllParametersB (XREF)
-    {
-        (OOVPA*)&CDirectSoundStream_SetAllParametersB_1_0_3936, 0,
-
-        #ifdef _DEBUG_TRACE
-        "CDirectSoundStream_SetAllParametersB (XRef)"
-        #endif
-    },
-    // CDirectSoundStream::SetAllParametersA (XREF)
-    {
-        (OOVPA*)&CDirectSoundStream_SetAllParametersA_1_0_3936, 0,
-
-        #ifdef _DEBUG_TRACE
-        "CDirectSoundStream_SetAllParametersA (XRef)"
-        #endif
-    },
-    // CDirectSoundStream::SetAllParameters
-    {
-        (OOVPA*)&CDirectSoundStream_SetAllParameters_1_0_3936,
-
-        XTL::EmuCDirectSoundStream_SetAllParameters,
-
-        #ifdef _DEBUG_TRACE
-        "EmuCDirectSoundStream_SetAllParameters" 
         #endif
     },
     // CDirectSoundStream::SetMaxDistanceC (XREF)
@@ -2814,7 +3324,20 @@ OOVPATable DSound_1_0_3936[] =
         "CDirectSoundStream_SetPositionB (XRef)"
         #endif
     },
-    // CDirectSoundStream::SetPositionA (XREF)
+    // Buffer and stream position setters
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetPosition_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetPosition_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPosition"
+        #endif
+    },
     {
         (OOVPA*)&CDirectSoundStream_SetPositionA_1_0_3936, 0,
 
@@ -2846,6 +3369,13 @@ OOVPATable DSound_1_0_3936[] =
 
         #ifdef _DEBUG_TRACE
         "CDirectSoundStream_SetFrequencyA (XRef)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetFrequency_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetFrequency,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFrequency"
         #endif
     },
     // CDirectSoundStream::SetFrequency
@@ -2884,12 +3414,24 @@ OOVPATable DSound_1_0_3936[] =
         "EmuCDirectSoundStream_SetRolloffFactor" 
         #endif
     },
-    // IDirectSoundStream::SetI3DL2SourceA (XREF)
     {
-        (OOVPA*)&IDirectSoundStream_SetI3DL2SourceA_1_0_3936, 0,
-
+        (OOVPA*)&CMcpxVoiceClient_SetI3DL2Source_1_0_3936, 0,
         #ifdef _DEBUG_TRACE
-        "IDirectSoundStream_SetI3DL2SourceA (XRef)"
+        "CMcpxVoiceClient_SetI3DL2Source (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetI3DL2Source_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetI3DL2Source (XREF)"
+        #endif
+    },
+    // Buffer and stream wrappers share the voice implementation above.
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetI3DL2Source_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetI3DL2Source,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetI3DL2Source"
         #endif
     },
     // IDirectSoundStream::SetI3DL2Source
@@ -2902,22 +3444,30 @@ OOVPATable DSound_1_0_3936[] =
         "EmuIDirectSoundStream_SetI3DL2Source" 
         #endif
     },
-    // IDirectSoundStream::SetHeadroomA (XREF)
     {
-        (OOVPA*)&IDirectSoundStream_SetHeadroomA_1_0_3936, 0,
-
+        (OOVPA*)&CDirectSoundVoice_SetMixBins_1_0_3936, 0,
         #ifdef _DEBUG_TRACE
-        "IDirectSoundStream_SetHeadroomA (XRef)"
+        "CDirectSoundVoice_SetMixBins (XREF)"
         #endif
     },
-    // IDirectSoundStream::SetHeadroom
     {
-        (OOVPA*)&IDirectSoundStream_SetHeadroom_1_0_3936,
-
-        XTL::EmuIDirectSoundStream_SetHeadroom,
-
+        (OOVPA*)&IDirectSoundBuffer8_SetMixBins_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetMixBins3936,
         #ifdef _DEBUG_TRACE
-        "EmuIDirectSoundStream_SetHeadroom" 
+        "EmuIDirectSoundBuffer8_SetMixBins3936"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMixBinVolumes_1_0_3936, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMixBinVolumes (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetMixBinVolumes_1_0_3936,
+        XTL::EmuIDirectSoundBuffer8_SetMixBinVolumes3936,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMixBinVolumes3936"
         #endif
     },
     // IDirectSound8::SetOrientation
@@ -3086,30 +3636,49 @@ OOVPATable DSound_1_0_3936[] =
         "EmuIDirectSound8_SetVelocity" 
         #endif
     },
-    // CDirectSound::SetVelocityB (XREF)
+    // Listener parameters and environmental reverb
     {
-        (OOVPA*)&CDirectSound_SetAllParametersB_1_0_3936, 0,
-
+        (OOVPA*)&CMcpxAPU_Set3dParameters_1_0_3936, 0,
         #ifdef _DEBUG_TRACE
-        "CDirectSound_SetAllParametersB (XRef)"
+        "CMcpxAPU_Set3dParameters (XREF)"
         #endif
     },
-    // CDirectSound::SetAllParametersA (XREF)
     {
-        (OOVPA*)&CDirectSound_SetAllParametersA_1_0_3936, 0,
-
+        (OOVPA*)&CDirectSound_SetAllParameters_1_0_3936, 0,
         #ifdef _DEBUG_TRACE
-        "CDirectSound_SetAllParametersA (XRef)"
+        "CDirectSound_SetAllParameters (XREF)"
         #endif
     },
-    // IDirectSound8::SetAllParameters
     {
         (OOVPA*)&IDirectSound8_SetAllParameters_1_0_3936,
-
         XTL::EmuIDirectSound8_SetAllParameters,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_SetAllParameters"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSound_SetI3DL2ListenerB_1_0_3936, 0,
 
         #ifdef _DEBUG_TRACE
-        "EmuIDirectSound8_SetAllParameters" 
+        "CDirectSound_SetI3DL2ListenerB (XRef)"
+        #endif
+    },
+    // CDirectSound::SetI3DL2ListenerA (XREF)
+    {
+        (OOVPA*)&CDirectSound_SetI3DL2ListenerA_1_0_3936, 0,
+
+        #ifdef _DEBUG_TRACE
+        "CDirectSound_SetI3DL2ListenerA (XRef)"
+        #endif
+    },
+    // IDirectSound8::SetI3DL2Listener
+    {
+        (OOVPA*)&IDirectSound8_SetI3DL2Listener_1_0_3936,
+
+        XTL::EmuIDirectSound8_SetI3DL2Listener,
+
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSound8_SetI3DL2Listener"
         #endif
     },
     // IDirectSound8::DownloadEffectsImage

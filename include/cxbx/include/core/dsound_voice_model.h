@@ -235,6 +235,10 @@ void SetMixBins(VoiceSettings& voice, const MixBinVolumePair* pairs,
 void SetMixBinVolumes(VoiceSettings& voice, const MixBinVolumePair* pairs,
                       std::uint32_t count) noexcept;
 
+// Early DirectSound passes a bit mask, with one packed volume per set bit.
+void SetMixBinMask(VoiceSettings& voice, std::uint32_t mask) noexcept;
+void SetMaskedVolumes(VoiceSettings& voice, std::uint32_t mask, std::span<const std::int32_t> volumes) noexcept;
+
 // CDirectSoundVoiceSettings::SetOutputBuffer. Routing a voice into a mix-in
 // buffer resets its assignment to that buffer's input mixbin, one copy per
 // channel, at the volume of a channel's share of the voice's power; a null
