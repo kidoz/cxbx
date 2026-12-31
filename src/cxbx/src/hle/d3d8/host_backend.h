@@ -252,7 +252,7 @@ void HostBackendStateBlockDelete(unsigned int token);
 // the key has no target).
 bool HostBackendSetRenderTarget(void* key, unsigned int width,
                                 unsigned int height, void* depthKey,
-                                void* textureKey);
+                                void* textureKey, bool secondBackBuffer = false);
 // Snapshot the current main color image for linear texture sampling.
 bool HostBackendSetBackbufferTexture(unsigned int stage, bool opaque);
 bool HostBackendSetStageRenderTargetTexture(unsigned int stage, void* key);

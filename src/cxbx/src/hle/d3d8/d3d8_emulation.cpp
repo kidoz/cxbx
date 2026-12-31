@@ -19214,7 +19214,7 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
             void* targetKey = EmuRenderTargetKey(pRenderTarget);
             cxbx::d3d8::HostBackendSetRenderTarget(
                 targetKey, RTDesc.Width, RTDesc.Height, pDepthKey,
-                pTextureKey);
+                pTextureKey, pRenderTarget == g_pSecondBackBuffer);
             XTL::X_D3DPixelContainer surfaceHeader{};
             if(EmuD3DReadGuest(pRenderTarget, &surfaceHeader, sizeof(surfaceHeader),
                               EmuReadKind::Texture))

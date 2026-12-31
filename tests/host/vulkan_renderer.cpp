@@ -1913,6 +1913,19 @@ bool Run(const char* scenario, HWND window)
                 return false;
             }
         }
+        // A second back buffer presents its own pixels without replacing
+        // buffer zero. Rebinding the same key as a texture resets that role.
+        int second = 0;
+        std::vector<std::uint32_t> displayed(Width * Height);
+        if(!vk::RendererSetRenderTarget(&second, Width, Height, nullptr, nullptr, true) ||
+           !vk::RendererClear(1, Red, 1, 0) || !vk::PresentFrame(nullptr, 0, 0, 0) ||
+           !vk::RendererReadPresentationTarget(displayed.data(), Width * 4) ||
+           displayed[100 * Width + 100] != Red || !Pixel(100, 100, Green) ||
+           !vk::RendererSetRenderTarget(&second, Width, Height, nullptr, &second) ||
+           !vk::RendererReadPresentationTarget(displayed.data(), Width * 4) ||
+           displayed[100 * Width + 100] != Green ||
+           !vk::RendererSetRenderTarget(nullptr, 0, 0, nullptr, nullptr))
+            return false;
         // A zero-size client can outlive several present calls. Restoring
         // it must recreate the swapchain without losing guest pixels.
         if(!SetWindowPos(window, nullptr, 0, 0, 0, 0,

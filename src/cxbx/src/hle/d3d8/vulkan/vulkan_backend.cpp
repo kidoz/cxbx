@@ -274,7 +274,7 @@ void CaptureVisualFrame(const void* pixels, unsigned int width,
     if(mainTarget)
     {
         readback.reset(new(std::nothrow) unsigned char[pitch * height]);
-        if(!readback || !RendererReadMainTarget(readback.get(), pitch))
+        if(!readback || !RendererReadPresentationTarget(readback.get(), pitch))
         {
             return;
         }

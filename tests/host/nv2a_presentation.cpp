@@ -70,7 +70,7 @@ bool HostBackendTargetSize(unsigned* width, unsigned* height)
     return true;
 }
 
-bool HostBackendSetRenderTarget(void* target, unsigned width, unsigned height, void*, void* texture)
+bool HostBackendSetRenderTarget(void* target, unsigned width, unsigned height, void*, void* texture, bool)
 {
     ++binds;
     key = reinterpret_cast<std::uintptr_t>(target);

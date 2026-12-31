@@ -214,6 +214,7 @@ struct RendererState
         // up by this key. Null for plain surfaces (nothing ever binds them
         // as textures).
         void* textureKey = nullptr;
+        bool secondBackBuffer = false;
         unsigned int width = 0;
         unsigned int height = 0;
     };
@@ -1123,6 +1124,19 @@ struct PresentTarget
     PresentPacing* pacing;
 };
 
+// Only the two implicit back buffers can be displayed. An ordinary
+// render-to-texture pass must leave the main image as the present source.
+VkImage PresentationImage()
+{
+    if(g_R.rtCurrent >= 0)
+    {
+        const auto& current = g_R.rtTargets[g_R.rtCurrent];
+        if(current.secondBackBuffer && current.width == g_R.width && current.height == g_R.height)
+            return current.image;
+    }
+    return g_R.target;
+}
+
 void RecordPresentation(const PresentTarget& target)
 {
     const VkImage swapchainImage = target.image;
@@ -1147,7 +1161,7 @@ void RecordPresentation(const PresentTarget& target)
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = region.srcSubresource;
         region.extent = {g_R.width, g_R.height, 1};
-        vkCmdCopyImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL,
+        vkCmdCopyImage(g_R.commandBuffer, PresentationImage(), VK_IMAGE_LAYOUT_GENERAL,
                        swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     }
     else
@@ -1171,7 +1185,7 @@ void RecordPresentation(const PresentTarget& target)
         blit.srcOffsets[1] = {static_cast<int>(g_R.width), static_cast<int>(g_R.height), 1};
         blit.dstOffsets[0] = {static_cast<int>(area.x), static_cast<int>(area.y), 0};
         blit.dstOffsets[1] = {static_cast<int>(area.x + area.width), static_cast<int>(area.y + area.height), 1};
-        vkCmdBlitImage(g_R.commandBuffer, g_R.target, VK_IMAGE_LAYOUT_GENERAL, swapchainImage,
+        vkCmdBlitImage(g_R.commandBuffer, PresentationImage(), VK_IMAGE_LAYOUT_GENERAL, swapchainImage,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
     }
 
@@ -4718,7 +4732,7 @@ static bool RemoveRenderTarget(unsigned int i)
 
 bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
-                             void* textureKey)
+                             void* textureKey, bool secondBackBuffer)
 {
     RendererLockScope rendererLock;
     if(!g_R.valid)
@@ -4764,6 +4778,7 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
             g_R.rtCurrent = static_cast<int>(i);
             BindTargetDepth(g_R.rtTargets[i], depthKey);
             g_R.rtTargets[i].textureKey = textureKey;
+            g_R.rtTargets[i].secondBackBuffer = secondBackBuffer;
             return true;
         }
     }
@@ -4777,6 +4792,7 @@ bool RendererSetRenderTarget(void* key, unsigned int width,
     g_R.rtCurrent = static_cast<int>(g_R.rtTargetCount) - 1;
     BindTargetDepth(g_R.rtTargets[g_R.rtTargetCount - 1], depthKey);
     g_R.rtTargets[g_R.rtTargetCount - 1].textureKey = textureKey;
+    g_R.rtTargets[g_R.rtTargetCount - 1].secondBackBuffer = secondBackBuffer;
     return true;
 }
 
@@ -5588,6 +5604,12 @@ bool RendererReadTarget(void* dst, unsigned int pitch)
                                pitch);
     }
     return ReadTargetImage(g_R.target, g_R.width, g_R.height, dst, pitch);
+}
+
+bool RendererReadPresentationTarget(void* dst, unsigned int pitch)
+{
+    RendererLockScope rendererLock;
+    return ReadTargetImage(PresentationImage(), g_R.width, g_R.height, dst, pitch);
 }
 
 bool RendererReadMainTarget(void* dst, unsigned int pitch)

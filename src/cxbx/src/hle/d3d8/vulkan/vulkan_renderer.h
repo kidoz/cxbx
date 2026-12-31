@@ -124,7 +124,7 @@ unsigned int RendererTargetHeight();
 // (nullptr clears).
 bool RendererSetRenderTarget(void* key, unsigned int width,
                              unsigned int height, void* depthKey,
-                             void* textureKey);
+                             void* textureKey, bool secondBackBuffer = false);
 
 // Binds a registered render target as a stage texture (render-to-texture
 // sampling): key is the OWNING TEXTURE's guest pointer (the entry's
@@ -225,7 +225,10 @@ bool RendererReadTarget(void* dst, unsigned int pitch);
 // Dimensions of the target RendererReadTarget reads.
 void RendererCurrentTargetSize(unsigned int* width, unsigned int* height);
 
-// Submits the pending batch, then copies the main (present-source) target
+// Read the image selected for swapchain presentation at the main extent.
+bool RendererReadPresentationTarget(void* dst, unsigned int pitch);
+
+// Submits the pending batch, then copies the main target
 // into dst regardless of the bound render target.
 bool RendererReadMainTarget(void* dst, unsigned int pitch);
 
