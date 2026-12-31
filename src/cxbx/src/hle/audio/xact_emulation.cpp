@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include "core/xbox_adpcm_decoder.h"
+#include "core/xact_parameter.h"
 #include <new>
 
 namespace XTL
@@ -59,6 +60,8 @@ struct XTL::X_XACTSoundBank
     const BYTE* Data;
     DWORD Size;
     ULONG ReferenceCount;
+    cxbx::audio::XactVolumeCurve Curve;
+    cxbx::audio::XactParameter Parameter;
     X_XACTSoundCue* Cues;
     X_XACTSoundBank* Next;
 };
@@ -71,6 +74,7 @@ struct XTL::X_XACTSoundCue
     X_XACTSoundSource* Source;
     WORD Channels;
     IDirectSoundBuffer* HostBuffer;
+    cxbx::audio::XactParameter Parameter;
     bool Playing;
     X_XACTSoundCue* Next;
 };
@@ -472,11 +476,15 @@ bool ResolveSoundCueAudio(
            soundBank->Size,
            soundEntryOffset,
            &packedWaveIndex) ||
-       soundBank->Data[soundEntryOffset + 8] != 1 ||
-       (soundBank->Data[soundEntryOffset + 0x0B] &
-        XactSoundBankSoundFlagMask) != XactSoundBankDirectSoundFlag)
+       soundBank->Data[soundEntryOffset + 8] != 1)
     {
         return false;
+    }
+    if((soundBank->Data[soundEntryOffset + 0x0B] & XactSoundBankSoundFlagMask) != XactSoundBankDirectSoundFlag)
+    {
+        if(!soundBank->Curve.count || soundIndex != 0)
+            return false;
+        packedWaveIndex = soundBank->Curve.wave;
     }
 
     const DWORD waveEntryIndex = packedWaveIndex & 0xFFFFu;
@@ -931,8 +939,15 @@ XTL::X_XACTSoundSource** FindSourceLinkLocked(XTL::X_XACTSoundSource* source)
 
 void ApplySourceRouting(XTL::X_XACTSoundCue* cue)
 {
+    const LONG gain = (std::max)(static_cast<LONG>(DSBVOLUME_MIN),
+                                 cue->SoundBank->Engine->MasterVolume + cue->Parameter.volume);
+    if(!cue->Source)
+    {
+        cue->HostBuffer->SetVolume(gain);
+        return;
+    }
     auto routing = cue->Source->Routing;
-    routing.volume = cue->Source->Engine->MasterVolume;
+    routing.volume = gain;
     routing.channels = cue->Channels;
     std::int32_t volume = 0;
     std::int32_t pan = 0;
@@ -1062,15 +1077,13 @@ HRESULT CreateXactCueLocked(
 
     HRESULT result = XTL::EmuDSoundCreateHostBuffer(
         &format, audioData, audioSize, &cue->HostBuffer);
-    if(SUCCEEDED(result) && source)
+    if(SUCCEEDED(result))
     {
+        cue->SoundBank = soundBank;
+        cue->Parameter = soundBank->Parameter;
         cue->Source = source;
         cue->Channels = format.nChannels;
         ApplySourceRouting(cue);
-    }
-    if(SUCCEEDED(result) && !source)
-    {
-        cue->HostBuffer->SetVolume(soundBank->Engine->MasterVolume);
     }
     if(SUCCEEDED(result) && play)
     {
@@ -1086,7 +1099,6 @@ HRESULT CreateXactCueLocked(
         return result;
     }
 
-    cue->SoundBank = soundBank;
     cue->CueIndex = prepareData->dwCueIndex;
     cue->Flags = prepareData->dwFlags;
     cue->Playing = play;
@@ -1161,10 +1173,13 @@ VOID WINAPI XTL::EmuXACTEngineDoWork()
                 soundBank != nullptr;
                 soundBank = soundBank->Next)
             {
+                soundBank->Parameter.Advance(soundBank->Curve);
                 X_XACTSoundCue** link = &soundBank->Cues;
                 while(*link != nullptr)
                 {
                     X_XACTSoundCue* cue = *link;
+                    if(cue->Parameter.Advance(soundBank->Curve))
+                        ApplySourceRouting(cue);
                     DWORD status = 0;
                     if(!cue->Playing || cue->HostBuffer == nullptr ||
                        FAILED(cue->HostBuffer->GetStatus(&status)) ||
@@ -1253,14 +1268,7 @@ HRESULT WINAPI XTL::EmuIXACTEngine_SetMasterVolume(X_XACTEngine* engine, WORD ca
                 {
                     for(auto* cue = bank->Cues; cue; cue = cue->Next)
                     {
-                        if(cue->Source)
-                        {
-                            ApplySourceRouting(cue);
-                        }
-                        else
-                        {
-                            cue->HostBuffer->SetVolume(volume);
-                        }
+                        ApplySourceRouting(cue);
                     }
                 }
                 result = S_OK;
@@ -1388,8 +1396,7 @@ HRESULT WINAPI XTL::EmuIXACTEngine_SetParameterControl(
            controls->count && controls->count <= SIZE_MAX / sizeof(X_XACT_PARAMETER_ENTRY) &&
            EmuIsReadableMemoryRange(controls->entries, controls->count * sizeof(X_XACT_PARAMETER_ENTRY)))
         {
-            // Unrecognized controls succeed without changing the mix. The
-            // supported simple banks have no authored parameter bindings.
+            // Validate the entire array before updating any live cue.
             result = S_OK;
             for(DWORD i = 0; i < controls->count; ++i)
             {
@@ -1409,6 +1416,30 @@ HRESULT WINAPI XTL::EmuIXACTEngine_SetParameterControl(
                 {
                     result = E_INVALIDARG;
                     break;
+                }
+            }
+            for(DWORD i = 0; SUCCEEDED(result) && i < controls->count; ++i)
+            {
+                const auto& entry = controls->entries[i];
+                auto* target = entry.scope ? static_cast<X_XACTSoundCue*>(entry.target) : nullptr;
+                for(auto* bank = engine->SoundBanks; bank; bank = bank->Next)
+                {
+                    const auto& curve = bank->Curve;
+                    const auto length = std::strlen(curve.name.data()) + 1;
+                    if(!curve.count || entry.category != 0xff ||
+                       !EmuIsReadableMemoryRange(entry.name, length) ||
+                       std::memcmp(entry.name, curve.name.data(), length))
+                        continue;
+                    if(!target)
+                        bank->Parameter.Set(curve, entry.start, entry.step, entry.steps, entry.flags != 0);
+                    for(auto* cue = bank->Cues; cue; cue = cue->Next)
+                    {
+                        if(target && target != cue)
+                            continue;
+                        cue->Parameter.Set(curve, entry.start, entry.step, entry.steps, entry.flags != 0);
+                        if(entry.flags)
+                            ApplySourceRouting(cue);
+                    }
                 }
             }
         }
@@ -1557,7 +1588,7 @@ HRESULT WINAPI XTL::EmuIXACTEngine_CreateSoundBank(
 
     const BYTE* data = static_cast<const BYTE*>(pvData);
     DWORD soundBankSize = 0;
-    if(!GetSoundBankSize(data, dwSize, &soundBankSize))
+    if(!EmuIsReadableMemoryRange(data, dwSize) || !GetSoundBankSize(data, dwSize, &soundBankSize))
     {
         EmuSwapFS(); // Xbox FS
         return E_INVALIDARG;
@@ -1578,6 +1609,7 @@ HRESULT WINAPI XTL::EmuIXACTEngine_CreateSoundBank(
         {
             soundBank->Engine = engine;
             soundBank->Data = data;
+            soundBank->Curve = cxbx::audio::XactVolumeCurve::Parse({ data, dwSize });
             soundBank->Size = soundBankSize;
             soundBank->ReferenceCount = 1;
             soundBank->Next = engine->SoundBanks;

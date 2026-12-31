@@ -57,6 +57,32 @@ Sound Bank
                 }
             }
         }
+
+        Parameter Control
+        {
+            Name = Gain;
+
+            Mapping
+            {
+                Type = 0;
+                Track Index = 0;
+                Deviation = 0;
+                Deviation = 0;
+                Deviation = 0;
+
+                Coordinates
+                {
+                    X = 0;
+                    Y = -6000;
+                }
+
+                Coordinates
+                {
+                    X = 65535;
+                    Y = 0;
+                }
+            }
+        }
     }
 
     Cue

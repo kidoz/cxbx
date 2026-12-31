@@ -185,6 +185,13 @@ void __cdecl main()
     entry.wStepCount = 2;
     entry.flStepSize = 0.5f;
     xt_chk("xact.control_range", 1, FAILED(IXACTEngine_SetParameterControl(engine, &control)));
+    entry.pszFriendlyName = "Gain";
+    entry.flStartValue = 0.0f;
+    entry.wFlags = 0;
+    xt_chk("xact.gain_deferred", S_OK, IXACTEngine_SetParameterControl(engine, &control));
+    XACTEngineDoWork();
+    XACTEngineDoWork();
+    XACTEngineDoWork();
     const int source_patched = xt_is_hle_patched((const void*)IXACTEngine_CreateSoundSource) &&
         xt_is_hle_patched((const void*)IXACTEngine_SetMasterVolume) &&
         xt_is_hle_patched((const void*)IXACTSoundSource_SetMixBinVolumes) &&
@@ -206,9 +213,14 @@ void __cdecl main()
             xt_chk("xact.pitch_normal", S_OK, IXACTSoundSource_SetPitch(source, 0));
             xt_chk("xact.source_play", 1, SUCCEEDED(result) && cue != NULL);
             entry.wScope = eXACTParameterControlScope_SoundCueInstance;
-            entry.wStepCount = 0;
+            entry.wFlags = XACT_FLAG_PARAMETER_CONTROL_IMMEDIATE;
+            entry.flStartValue = 1.0f;
+            entry.flStepSize = -0.5f;
+            entry.wStepCount = 2;
             entry.u.pSoundCue = cue;
             xt_chk("xact.cue_control", S_OK, IXACTEngine_SetParameterControl(engine, &control));
+            XACTEngineDoWork();
+            XACTEngineDoWork();
             entry.u.pSoundCue = NULL;
             xt_chk("xact.missing_cue", 1, FAILED(IXACTEngine_SetParameterControl(engine, &control)));
             DSMIXBINVOLUMEPAIR pair = { DSMIXBIN_FRONT_RIGHT, -300 };

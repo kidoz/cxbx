@@ -34,9 +34,20 @@ whole engine when the category is `XACT_CATEGORY_INDEX_UNUSED`.
 
 `SetParameterControl` validates the descriptor, scope, flags and normalized
 start and end values. A cue entry requires a live cue on the same engine and
-an unused category. Global entries ignore the reserved bank pointer. The
-supported simple banks have no authored parameter bindings. Unknown names
-succeed without changing playback, including requests marked immediate.
+an unused category. Global entries ignore the reserved bank pointer. Unknown
+names succeed without changing playback.
+
+For a version 11 bank with one sound, one track and a single volume mapping,
+the emulator interpolates two to four points over the normalized input
+range. A global control updates matching loaded banks and their cues. New
+cues inherit the bank's current value and remaining steps. A cue control
+affects only its target.
+
+An immediate request applies the starting value on submission. A deferred
+request applies it on the next `XACTEngineDoWork`. Each subsequent call
+advances one step. The resulting gain combines with master volume and the
+source's mix-bin settings. The `xact_cue` fixture uses a control named
+`Gain`. Host tests check the intermediate volume values and invalid curves.
 
 ## In-memory wave banks
 
@@ -77,7 +88,7 @@ and unregistering.
 - Compact and streaming wave banks.
 - Multichannel ADPCM beyond stereo, WMA entries and WMA playlists.
 - Multi-track and variation sounds.
-- 3D sound sources, category-specific volume, authored parameter curves
-  and stepped parameter automation.
+- 3D sound sources, category-specific volume, multiple mappings and
+  parameter targets other than volume.
 - Notification types other than stop, wave-bank notification filters, and
   event-backed notification delivery.

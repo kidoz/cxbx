@@ -1,4 +1,5 @@
 #include "core/apu_voice.h"
+#include "core/xact_parameter.h"
 #include "core/dsound_voice_model.h"
 
 #include <cmath>
@@ -602,5 +603,41 @@ int main()
         }
     }
 
+    {
+        using namespace cxbx::audio;
+        // A single linear gain control, no variation and one play event.
+        std::array<std::uint8_t, 0xE4> bank{};
+        bank[0x1C] = bank[0x1E] = bank[0x20] = bank[0x54] = 1;
+        bank[0x4C] = 0xA4;
+        bank[0xA4] = 1;
+        bank[0xA5] = 0xA8;
+        bank[0xAC] = 4;
+        bank[0xB0] = 2;
+        bank[0x14] = 0xB4;
+        bank[0xB7] = 1;
+        bank[0xB8] = 0xCC;
+        bank[0xBC] = 'G';
+        bank[0xD2] = 0x90;
+        bank[0xD3] = 0xE8;
+        bank[0xD4] = bank[0xD5] = 0xFF;
+        const auto curve = XactVolumeCurve::Parse(bank);
+        if(curve.count != 2 || curve.wave != 2 || curve.Volume(0.5f) != -3000)
+            return 38;
+        XactParameter param;
+        param.Set(curve, 0, 0.5f, 2, false);
+        if(param.volume || !param.Advance(curve) || param.volume != -6000 ||
+           !param.Advance(curve) || param.volume != -3000 ||
+           !param.Advance(curve) || param.volume || param.Advance(curve))
+            return 39;
+        param.Set(curve, 0.5f, -0.5f, 1, true);
+        if(param.volume != -3000 || !param.Advance(curve) || param.volume != -6000 || param.Advance(curve))
+            return 40;
+        for(std::size_t n = 0; n < bank.size(); ++n)
+            if(XactVolumeCurve::Parse(std::span(bank).first(n)).count)
+                return 41;
+        bank[0xB8] = 0xEB;
+        if(XactVolumeCurve::Parse(bank).count)
+            return 42;
+    }
     return 0;
 }
