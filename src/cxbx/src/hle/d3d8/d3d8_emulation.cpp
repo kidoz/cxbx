@@ -12132,6 +12132,8 @@ static XTL::X_D3DFORMAT EmuSurfaceXboxFormat(const XTL::D3DSURFACE_DESC& desc)
 // ******************************************************************
 // * func: EmuGet2DSurfaceDesc
 // ******************************************************************
+static XTL::X_D3DResource* EmuResolveAliasedResource(XTL::X_D3DResource* resource);
+
 VOID WINAPI XTL::EmuGet2DSurfaceDesc(
     X_D3DPixelContainer* pPixelContainer,
     DWORD dwLevel,
@@ -12155,7 +12157,33 @@ VOID WINAPI XTL::EmuGet2DSurfaceDesc(
     }
 #endif
 
+    // Texture level queries can receive the same physical alias as
+    // Surface_GetDesc. Preserve movie handles before translating the header.
+    if(!EmuIsWritableMemoryRange(pDesc, sizeof(*pDesc)))
+    {
+        EmuSwapFS();
+        return;
+    }
+    if(g_Yuy2Textures.Find(pPixelContainer))
+    {
+        EmuSwapFS();
+        EmuIDirect3DSurface8_GetDesc(pPixelContainer, pDesc);
+        return;
+    }
+    pPixelContainer = static_cast<X_D3DPixelContainer*>(EmuResolveAliasedResource(pPixelContainer));
+    if(!pPixelContainer || !EmuIsReadableMemoryRange(pPixelContainer, sizeof(*pPixelContainer)))
+    {
+        *pDesc = {};
+        EmuSwapFS();
+        return;
+    }
     EmuVerifyResourceIsRegistered(pPixelContainer);
+    if(!g_resources.KnowsHost(reinterpret_cast<void*>(pPixelContainer->Lock)))
+    {
+        *pDesc = {};
+        EmuSwapFS();
+        return;
+    }
 
     D3DSURFACE_DESC SurfaceDesc;
 
