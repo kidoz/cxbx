@@ -271,6 +271,31 @@ bool Run(const char* scenario, HWND window)
         {
             return false;
         }
+        // Alternate targets while the last submission may still be pending.
+        // On sampled frames check the active offscreen target after waiting.
+        int targets[2]{};
+        std::vector<std::uint32_t> sample(Width * Height);
+        auto previous = second;
+        for(unsigned int i = 0; i < 128; ++i)
+        {
+            auto* target = &targets[i % 2];
+            vk::RendererSetRenderTarget(target, Width, Height, nullptr, target);
+            vk::RendererSetViewport({ .width = Width, .height = Height });
+            const auto color = i % 2 ? Green : Red;
+            vk::RendererClear(1, Blue, 1, 0);
+            if(!Draw(8, 8, color))
+                return false;
+            const auto fence = vk::RendererInsertFence();
+            if(!fence || fence == previous || vk::RendererFencePending(previous) ||
+               !vk::RendererWaitFence(previous))
+                return false;
+            if((i % 7 == 0 || i == 127) &&
+               (!vk::RendererWaitFence(fence) || vk::RendererFencePending(fence) ||
+                !vk::RendererReadTarget(sample.data(), Width * 4) ||
+                sample[16 * Width + 16] != color || sample[80 * Width + 80] != Blue))
+                return false;
+            previous = fence;
+        }
         // Exercise the lower half of a vertically supersampled target.
         vk::RendererSetRenderTarget(&key, Width, Height * 2, nullptr, &key);
         vk::RendererSetViewport({ .width = Width, .height = Height * 2 });
