@@ -1,9 +1,141 @@
-// DSound Version 1.0.5344 OOVPA table.
-// Mirrors the 5849 DSound registration array: the 5849 signatures (both plain
-// and XRef-consuming) are version-agnostic at the registration level -- the
-// runtime scanner matches what it can against this version's linked dsound.lib.
+// DirectSound 5344 uses the later public wrapper ABI and build-specific listener state.
+// Distinguish the 5344 listener setters by both their destination field
+// and the flag marking it dirty. These offsets changed in later builds.
+SOOVPA<9> CDirectSound_SetDistanceFactor_1_0_5344 =
+{
+    0, 9, XREF_DS5849_SETDISTANCEFACTOR, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x0D, 0x0F },
+        { 0x1B, 0xFF },
+        { 0x28, 0x8B },
+        { 0x35, 0x6C },
+        { 0x3C, 0x08 },
+        { 0x43, 0x06 },
+        { 0x4E, 0x68 },
+        { 0x5E, 0x00 }
+    }
+};
+
+SOOVPA<9> CDirectSound_SetDopplerFactor_1_0_5344 =
+{
+    0, 9, XREF_DS5849_SETDOPPLERFACTOR, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x0D, 0x0F },
+        { 0x1B, 0xFF },
+        { 0x28, 0x8B },
+        { 0x35, 0x74 },
+        { 0x3C, 0x20 },
+        { 0x43, 0x06 },
+        { 0x4E, 0x68 },
+        { 0x5E, 0x00 }
+    }
+};
+
+SOOVPA<9> CDirectSound_SetRolloffFactor_1_0_5344 =
+{
+    0, 9, XREF_DS5849_SETROLLOFFFACTOR, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x0D, 0x0F },
+        { 0x1B, 0xFF },
+        { 0x28, 0x8B },
+        { 0x35, 0x70 },
+        { 0x3C, 0x10 },
+        { 0x43, 0x06 },
+        { 0x4E, 0x68 },
+        { 0x5E, 0x00 }
+    }
+};
+
+SOOVPA<11> CDirectSound_SetPosition_1_0_5344 =
+{
+    0, 11, XREF_DS5849_SETPOSITION, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x10, 0x0F },
+        { 0x1F, 0x15 },
+        { 0x30, 0x08 },
+        { 0x39, 0x3C },
+        { 0x41, 0x40 },
+        { 0x49, 0x44 },
+        { 0x4F, 0x01 },
+        { 0x51, 0x45 },
+        { 0x61, 0x68 },
+        { 0x72, 0x00 }
+    }
+};
+
+SOOVPA<11> CDirectSound_SetVelocity_1_0_5344 =
+{
+    0, 11, XREF_DS5849_SETVELOCITY, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x10, 0x0F },
+        { 0x1F, 0x15 },
+        { 0x30, 0x08 },
+        { 0x39, 0x48 },
+        { 0x41, 0x4C },
+        { 0x49, 0x50 },
+        { 0x4F, 0x02 },
+        { 0x51, 0x45 },
+        { 0x61, 0x68 },
+        { 0x72, 0x00 }
+    }
+};
+
+// ?CommitDeferredSettings@CDirectSound@DirectSound@@QAGJXZ (dsound.lib, 155 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<12> CDirectSound_CommitDeferredSettingsI_1_0_5344 =
+{
+    0, 12, XREF_DS5849_COMMITDEFERRED, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x10, 0x00 },
+        { 0x1C, 0x0B },
+        { 0x2A, 0x40 },
+        { 0x3A, 0x8B },
+        { 0x46, 0xE8 },
+        { 0x54, 0x5E },
+        { 0x63, 0x8B },
+        { 0x70, 0x34 },
+        { 0x7D, 0xE8 },
+        { 0x8A, 0x68 },
+        { 0x9A, 0x00 }
+    }
+};
+
+// _IDirectSound_CommitDeferredSettings@4 (dsound.lib, 24 bytes; call@0x11 -> XREF_DS5849_COMMITDEFERRED)
+SOOVPA<13> CDirectSound_CommitDeferredSettings_1_0_5344 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x11, XREF_DS5849_COMMITDEFERRED },
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x04, 0x8B },
+        { 0x06, 0x83 },
+        { 0x08, 0xF8 },
+        { 0x0A, 0xD9 },
+        { 0x0C, 0xC9 },
+        { 0x0E, 0xC8 },
+        { 0x10, 0xE8 },
+        { 0x15, 0xC2 },
+        { 0x17, 0x00 }
+    }
+};
+
 OOVPATable DSound_1_0_5344[] =
 {
+    {
+        (OOVPA*)&IDirectSoundBuffer_Release_1_0_4627,
+        XTL::EmuIDirectSoundBuffer8_Release,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_Release"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_5849,
@@ -114,7 +246,7 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::SetDistanceFactor (XREF save)
     {
-        (OOVPA*)&CDirectSound_SetDistanceFactor_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_SetDistanceFactor_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::SetDistanceFactor (XREF)"
         #endif
@@ -129,7 +261,7 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::SetRolloffFactor (XREF save)
     {
-        (OOVPA*)&CDirectSound_SetRolloffFactor_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_SetRolloffFactor_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::SetRolloffFactor (XREF)"
         #endif
@@ -144,7 +276,7 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::SetDopplerFactor (XREF save)
     {
-        (OOVPA*)&CDirectSound_SetDopplerFactor_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_SetDopplerFactor_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::SetDopplerFactor (XREF)"
         #endif
@@ -159,7 +291,7 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::SetPosition (XREF save)
     {
-        (OOVPA*)&CDirectSound_SetPosition_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_SetPosition_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::SetPosition (XREF)"
         #endif
@@ -174,7 +306,7 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::SetVelocity (XREF save)
     {
-        (OOVPA*)&CDirectSound_SetVelocity_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_SetVelocity_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::SetVelocity (XREF)"
         #endif
@@ -189,14 +321,14 @@ OOVPATable DSound_1_0_5344[] =
     },
     // CDirectSound::CommitDeferredSettings internal (XREF save)
     {
-        (OOVPA*)&CDirectSound_CommitDeferredSettingsI_1_0_5849, 0,
+        (OOVPA*)&CDirectSound_CommitDeferredSettingsI_1_0_5344, 0,
         #ifdef _DEBUG_TRACE
         "CDirectSound::CommitDeferredSettings (XREF)"
         #endif
     },
     // IDirectSound::CommitDeferredSettings
     {
-        (OOVPA*)&CDirectSound_CommitDeferredSettings_1_0_5849,
+        (OOVPA*)&CDirectSound_CommitDeferredSettings_1_0_5344,
         XTL::EmuCDirectSound_CommitDeferredSettings,
         #ifdef _DEBUG_TRACE
         "EmuCDirectSound_CommitDeferredSettings"

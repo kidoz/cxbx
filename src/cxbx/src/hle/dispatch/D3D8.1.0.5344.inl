@@ -345,8 +345,271 @@ LOOVPA<8> IDirect3DDevice8_UpdateOverlay_1_0_5344 =
     }
 };
 
+// _D3DDevice_SetRenderState_TwoSidedLighting@4 (d3d8.lib, 128 bytes)
+SOOVPA<8> IDirect3DDevice8_SetRenderState_TwoSidedLighting_1_0_5344 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x14, 0x8B },
+        { 0x24, 0x85 },
+        { 0x35, 0x35 },
+        { 0x48, 0x3B },
+        { 0x5A, 0x8B },
+        { 0x6C, 0x04 },
+        { 0x7F, 0x00 }
+    }
+};
+
+// _D3DDevice_SetRenderState_MultiSampleMode@4 (d3d8.lib, 48 bytes)
+SOOVPA<20> IDirect3DDevice8_SetRenderState_MultiSampleMode_1_0_5344 =
+{
+    0, 20, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x04, 0x8B },
+        { 0x05, 0x0D },
+        { 0x0A, 0xA3 },
+        { 0x0F, 0x8B },
+        { 0x11, 0xE4 },
+        { 0x13, 0x00 },
+        { 0x16, 0x91 },
+        { 0x18, 0x15 },
+        { 0x1B, 0x75 },
+        { 0x1D, 0x33 },
+        { 0x1F, 0xE8 },
+        { 0x24, 0xC2 },
+        { 0x25, 0x04 },
+        { 0x27, 0x90 },
+        { 0x2A, 0x90 },
+        { 0x2C, 0x90 },
+        { 0x2F, 0x90 }
+    }
+};
+
+// _D3DDevice_SetRenderState_MultiSampleRenderTargetMode@4 (d3d8.lib, 48 bytes)
+SOOVPA<20> IDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode_1_0_5344 =
+{
+    0, 20, -1, 0,
+    {
+        { 0x00, 0x8B },
+        { 0x01, 0x44 },
+        { 0x02, 0x24 },
+        { 0x04, 0x8B },
+        { 0x05, 0x0D },
+        { 0x0A, 0xA3 },
+        { 0x0F, 0x8B },
+        { 0x11, 0xE4 },
+        { 0x13, 0x00 },
+        { 0x16, 0x91 },
+        { 0x18, 0x15 },
+        { 0x1B, 0x74 },
+        { 0x1D, 0x33 },
+        { 0x1F, 0xE8 },
+        { 0x24, 0xC2 },
+        { 0x25, 0x04 },
+        { 0x27, 0x90 },
+        { 0x2A, 0x90 },
+        { 0x2C, 0x90 },
+        { 0x2F, 0x90 }
+    }
+};
+
+// ?SetFence@D3D@@YGKK@Z (d3d8.lib, 176 bytes)
+// XRef-save signature (chain leaf, byte-unique).
+SOOVPA<8> SetFence_1_0_5344 =
+{
+    0, 8, XREF_SETFENCE, 0,
+    {
+        { 0x00, 0x56 },
+        { 0x19, 0x89 },
+        { 0x32, 0x10 },
+        { 0x4B, 0x4C },
+        { 0x64, 0x6E },
+        { 0x7D, 0x29 },
+        { 0x96, 0x8B },
+        { 0xAF, 0x90 }
+    }
+};
+
+// _D3DDevice_InsertFence@0 (d3d8.lib, 16 bytes; call@0x03 -> XREF_SETFENCE)
+SOOVPA<9> D3DDevice_InsertFence_1_0_5344 =
+{
+    0, 9, -1, 1,
+    {
+        { 0x03, XREF_SETFENCE },
+        { 0x00, 0x6A },
+        { 0x01, 0x00 },
+        { 0x02, 0xE8 },
+        { 0x07, 0xC3 },
+        { 0x08, 0x90 },
+        { 0x0A, 0x90 },
+        { 0x0C, 0x90 },
+        { 0x0F, 0x90 }
+    }
+};
+
 OOVPATable D3D8_1_0_5344[] =
 {
+    {
+        (OOVPA*)&D3DDevice_IsFencePending_1_0_5849,
+        XTL::EmuIDirect3DDevice8_IsFencePending,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_IsFencePending"
+        #endif
+    },
+    {
+        (OOVPA*)&SetFence_1_0_5344, 0,
+        #ifdef _DEBUG_TRACE
+        "SetFence (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_InsertFence_1_0_5344,
+        XTL::EmuIDirect3DDevice8_InsertFence,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_InsertFence"
+        #endif
+    },
+    {
+        (OOVPA*)&BlockOnTime_1_0_4928,
+        XTL::EmuD3D_BlockOnTime,
+        #ifdef _DEBUG_TRACE
+        "EmuD3D_BlockOnTime"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_BlockOnFence_1_0_4928,
+        XTL::EmuIDirect3DDevice8_BlockOnFence,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_BlockOnFence"
+        #endif
+    },
+    // Two culling and three ROP optimization setters share the same host
+    // behavior. Each family differs only in relocated operands.
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_CullControl_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_CullControl,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_CullControl",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_RopControl_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_CullControl,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_RopControl",
+        #endif
+        OOVPA_FLAG_PATCH_ALL
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_MultiSampleMode_1_0_5344,
+        XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMode,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_MultiSampleMode"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode_1_0_5344,
+        XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_MultiSampleRenderTargetMode"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_StencilFail_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_StencilFail,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_StencilFail"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_MultiSampleMask_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_MultiSampleMask,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_MultiSampleMask"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_SampleAlpha_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_SampleAlpha,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_SampleAlpha"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_PSTextureModes_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_PSTextureModes,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_PSTextureModes"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_BackFillMode_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_BackFillMode,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_BackFillMode"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_TwoSidedLighting_1_0_5344,
+        XTL::EmuIDirect3DDevice8_SetRenderState_TwoSidedLighting,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_TwoSidedLighting"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_LogicOp_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_LogicOp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_LogicOp"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_FrontFace_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_FrontFace,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_FrontFace"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_LineWidth_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetRenderState_LineWidth,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_LineWidth"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_BorderColor_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetTextureState_BorderColor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_BorderColor"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_BumpEnv_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetTextureState_BumpEnv,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_BumpEnv"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetTextureState_ColorKeyColor_1_0_4627,
+        XTL::EmuIDirect3DDevice8_SetTextureState_ColorKeyColor,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetTextureState_ColorKeyColor"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_SetRenderState_VertexBlend_1_0_4361,
+        XTL::EmuIDirect3DDevice8_SetRenderState_VertexBlend,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetRenderState_VertexBlend"
+        #endif
+    },
     // shape as the public 4627-era SetTileNoWait API)
     {
         (OOVPA*)&IDirect3DDevice8_SetTileNoWait_1_0_5344,
