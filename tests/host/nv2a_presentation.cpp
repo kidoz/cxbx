@@ -132,6 +132,12 @@ int main()
     {
         return 1;
     }
+    // Burnout 2 finishes its menu with a 26-line clip on alternating buffers.
+    if(Scanout(pitch, 26, 2 * bytes, 0x12, 0, 480).height != 480 ||
+       Scanout(pitch, 26, 2 * bytes, 0x12, bytes, 480).height != 480 ||
+       Scanout(pitch, 26, 2 * bytes, 0x12, pitch, 480).height != 26 ||
+       Scanout(pitch, 26, bytes / 2, 0x12, 0, 480).height != 26)
+        return 40;
     PgraphSurfaceState surface{};
     surface.colorPitch = pitch;
     surface.colorOffset = base;

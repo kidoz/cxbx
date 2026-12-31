@@ -59,7 +59,8 @@ struct ScanoutGeometry
     bool rgb565;
 };
 
-[[nodiscard]] ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes, std::uint32_t format = 0);
+[[nodiscard]] ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes, std::uint32_t format = 0,
+                                      std::uint32_t offset = 0, std::uint32_t displayHeight = 0);
 
 // Single owner on the synchronous PFIFO path. The runtime supplies the two
 // address queries. Only the guest offset is used as the backend texture key.

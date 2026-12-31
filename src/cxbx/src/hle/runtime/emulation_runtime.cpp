@@ -4397,10 +4397,14 @@ static void EmuNv2aDumpScanout(ULONG PhysicalAddress)
     // so the masked PCRTC_START value maps straight back to the host surface.
     ULONG BlockSize = 0;
     ULONG Host = EmuNv2aHostPointer(PhysicalAddress);
-    if(Host != 0)
-        EmuContiguousBlockBase(Host, &BlockSize);
-
-    const auto geometry = cxbx::nv2a::Scanout(g_EmuDisplayPitch, g_EmuNv2aSurfaceState.clipHeight, BlockSize, g_EmuDisplayFormat);
+    const ULONG Base = Host ? EmuContiguousBlockBase(Host, &BlockSize) : 0;
+    unsigned DisplayWidth = 0, DisplayHeight = 0;
+    const ULONG PixelBytes = g_EmuDisplayFormat == 0x11u ? 2u : 4u;
+    if(!Base || !cxbx::d3d8::HostBackendTargetSize(&DisplayWidth, &DisplayHeight) ||
+       DisplayWidth * PixelBytes != g_EmuDisplayPitch)
+        DisplayHeight = 0;
+    const auto geometry = cxbx::nv2a::Scanout(g_EmuDisplayPitch, g_EmuNv2aSurfaceState.clipHeight, BlockSize,
+                                              g_EmuDisplayFormat, Host - Base, DisplayHeight);
     if(!geometry.width)
     {
         return;

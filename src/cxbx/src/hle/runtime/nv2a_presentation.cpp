@@ -7,7 +7,8 @@
 
 namespace cxbx::nv2a
 {
-ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes, std::uint32_t format)
+ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint32_t allocationBytes, std::uint32_t format,
+                        std::uint32_t offset, std::uint32_t displayHeight)
 {
     const bool rgb565 = format == 0x11u; // D3DFMT_LIN_R5G6B5
     const auto bytesPerPixel = rgb565 ? 2u : 4u;
@@ -17,6 +18,10 @@ ScanoutGeometry Scanout(std::uint32_t pitch, std::uint32_t clipHeight, std::uint
     {
         return {};
     }
+    // A HUD pass can leave a narrow clip at flip time. The display still
+    // scans a full buffer when the allocation contains aligned frames.
+    if(clipHeight < displayHeight && IsScanoutBuffer(allocationBytes, offset, pitch, displayHeight))
+        clipHeight = displayHeight;
     const auto height = clipHeight ? clipHeight : allocationBytes / pitch;
     return { width, (std::min)(height ? height : 480u, 2048u), pitch, rgb565 };
 }
