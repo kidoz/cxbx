@@ -180,6 +180,84 @@ void __cdecl main()
     *push++ = 0x000417FC;
     *push++ = 0;
     D3DDevice_EndPush(push);
+    // Register a static green quad. Patch only its inline vertices for
+    // a second draw beside it, sampling a white texel in the same atlas.
+    if(!xt_is_hle_patched((const void*)D3DResource_Register) ||
+       !xt_is_hle_patched((const void*)D3DDevice_RunPushBuffer))
+    {
+        xt_chk("push.register_replay_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    DWORD program[5 + words];
+    DWORD patches[3 + words];
+    program[0] = 0x000417FC;
+    program[1] = D3DPT_TRIANGLELIST;
+    program[2] = 0x40001818 | (words << 18);
+    program[3 + words] = 0x000417FC;
+    program[4 + words] = 0;
+    patches[0] = sizeof(right);
+    patches[1] = 3 * sizeof(DWORD);
+    patches[2 + words] = 0xFFFFFFFF;
+    for(int n = 0; n < 6; ++n)
+    {
+        right[n].position[0] = quad[n].position[0] * 0.25f;
+        right[n].position[1] = quad[n].position[1];
+    }
+    memcpy(program + 3, right, sizeof(right));
+    D3DPushBuffer registered;
+    ZeroMemory(&registered, sizeof(registered));
+    registered.Common = D3DCOMMON_TYPE_PUSHBUFFER | 1;
+    registered.Size = registered.AllocationSize = sizeof(program);
+    D3DResource_Register(&registered, program);
+    D3DDevice_RunPushBuffer(&registered, NULL);
+    for(int m = 0; m < 6; ++m)
+    {
+        right[m].position[0] += 0.25f;
+        right[m].texCoord[0] = 1.5f;
+    }
+    memcpy(patches + 2, right, sizeof(right));
+    D3DFixup fixup;
+    ZeroMemory(&fixup, sizeof(fixup));
+    fixup.Data = (DWORD)patches;
+    fixup.Next = fixup.Size = sizeof(patches);
+    D3DDevice_RunPushBuffer(&registered, &fixup);
+
+    // Reuse an HLE recording, changing the position and texel before the
+    // vertex shader runs. Neither replay may modify the saved source.
+    if(!xt_is_hle_patched((const void*)D3DDevice_CreatePushBuffer2) ||
+       !xt_is_hle_patched((const void*)D3DDevice_BeginPushBuffer) ||
+       !xt_is_hle_patched((const void*)D3DDevice_EndPushBuffer) ||
+       !xt_is_hle_patched((const void*)D3DDevice_GetPushBufferOffset))
+    {
+        xt_chk("push.record_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    D3DPushBuffer* recorded = D3DDevice_CreatePushBuffer2(4096, TRUE);
+    if(!recorded)
+    {
+        xt_chk("push.record_create", 1, 0);
+        xt_end_and_exit();
+    }
+    for(int a = 0; a < 6; ++a)
+    {
+        right[a].position[1] -= 1.0f;
+    }
+    D3DDevice_BeginPushBuffer(recorded);
+    DWORD start = 0, end = 0;
+    D3DDevice_GetPushBufferOffset(&start);
+    D3DDevice_DrawVerticesUP(D3DPT_TRIANGLELIST, 6, right, sizeof(VERTEX));
+    D3DDevice_GetPushBufferOffset(&end);
+    xt_chk("push.record_length", 1, end - start >= sizeof(right) + 12);
+    xt_chk("push.record_end", S_OK, D3DDevice_EndPushBuffer());
+    patches[1] = start + 12;
+    for(int b = 0; b < 6; ++b)
+    {
+        right[b].position[0] -= 0.25f;
+        right[b].texCoord[0] = 16.5f;
+    }
+    memcpy(patches + 2, right, sizeof(right));
+    D3DDevice_RunPushBuffer(recorded, &fixup);
+    D3DDevice_RunPushBuffer(recorded, NULL);
     D3DDevice_SetPixelShader(0);
 
     // A fixed-function inline quad must use the active FVF after the switch.
@@ -240,6 +318,14 @@ void __cdecl main()
                        read_pixel(locked.pBits, locked.Pitch, 160, 120));
             xt_chk_u32("vsh.registered_atlas", COL_GREEN & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 480, 120));
+            xt_chk_u32("vsh.original_push", COL_GREEN & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 280, 120));
+            xt_chk_u32("vsh.fixed_push", COL_WHITE & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 360, 120));
+            xt_chk_u32("vsh.record_patched", COL_GREEN & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 280, 360));
+            xt_chk_u32("vsh.record_original", COL_WHITE & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 360, 360));
             xt_chk_u32("vsh.inline_atlas", COL_GREEN & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 480, 360));
             xt_chk_u32("vsh.inline_fvf", COL_WHITE & 0x00FFFFFF,

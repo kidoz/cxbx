@@ -89,6 +89,33 @@ void __cdecl main()
              offset_before, offset_after, offset_after - offset_before);
 
     D3DDevice_RunPushBuffer(pb, NULL);
+    // The public SDK wrapper discards the HLE result. Check the patched
+    // entry directly to distinguish a rejected run from a skipped replay.
+    typedef HRESULT (WINAPI *RunHook)(D3DPushBuffer*, D3DFixup*);
+    RunHook run = (RunHook)D3DDevice_RunPushBuffer;
+    DWORD commands[] = { 0xFFFFFFFF, 0 };
+    D3DPushBuffer raw;
+    ZeroMemory(&raw, sizeof(raw));
+    raw.Common = 0x80000000;
+    raw.Data = (DWORD)commands;
+    raw.Size = raw.AllocationSize = sizeof(commands);
+    DWORD records[] = { 0xFFFFFFFF, 4, 0, 0x00040100, 0xFFFFFFFF };
+    D3DFixup fixup;
+    ZeroMemory(&fixup, sizeof(fixup));
+    fixup.Data = (DWORD)records;
+    fixup.Run = sizeof(DWORD);
+    fixup.Next = fixup.Size = sizeof(records);
+    xt_chk("push.unpatched_invalid", 1, FAILED(run(&raw, NULL)));
+    xt_chk("push.fixup_repairs_packet", 1, SUCCEEDED(run(&raw, &fixup)));
+    xt_chk_u32("push.fixup_private", 0xFFFFFFFF, commands[0]);
+    raw.Common = 0;
+    xt_chk("push.guest_fixup", 1, SUCCEEDED(run(&raw, &fixup)));
+    xt_chk("push.guest_reuse", 1, FAILED(run(&raw, NULL)));
+    records[2] = sizeof(commands);
+    xt_chk("push.fixup_bounds", 1, FAILED(run(&raw, &fixup)));
+    fixup.Next = fixup.Size + 4;
+    xt_chk("push.fixup_capacity", 1, FAILED(run(&raw, &fixup)));
+
     D3DDevice_KickPushBuffer();
     D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET, 0xFF125644, 1.0f, 0);
     DWORD fence = D3DDevice_InsertFence();

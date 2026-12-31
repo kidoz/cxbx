@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 #include "hw/nv2a_pgraph_transform_state.h"
@@ -12,6 +13,39 @@ namespace cxbx::d3d
 
 constexpr std::uint32_t PushBufferCpuCopy = 0x80000000u;
 constexpr std::uint32_t PushBufferMaxBytes = 16u * 1024u * 1024u;
+
+// Only the active run is supplied. Each record patches bytes in a private
+// replay copy. Discard that copy if the run has no final terminator.
+inline bool ApplyPushBufferFixups(std::span<std::byte> commands,
+                                  std::span<const std::byte> run) noexcept
+{
+    constexpr auto word = sizeof(std::uint32_t);
+    while(run.size() >= word)
+    {
+        std::uint32_t count;
+        std::memcpy(&count, run.data(), word);
+        if(count == UINT32_MAX)
+        {
+            return run.size() == word;
+        }
+        if(run.size() < 2 * word || count % word || count > run.size() - 2 * word)
+        {
+            return false;
+        }
+        std::uint32_t offset;
+        std::memcpy(&offset, run.data() + word, word);
+        if(offset % word || offset > commands.size() || count > commands.size() - offset)
+        {
+            return false;
+        }
+        if(count)
+        {
+            std::memcpy(commands.data() + offset, run.data() + 2 * word, count);
+        }
+        run = run.subspan(2 * word + count);
+    }
+    return false;
+}
 
 // Inline constant uploads reserve a load index and one or more complete
 // vectors together. Only consume that packet form from HLE scratch space.

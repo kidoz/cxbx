@@ -111,7 +111,7 @@ namespace XTL
 #include <vector>
 
 extern "C" bool EmuNv2aExecutePushBuffer(const DWORD* Buffer, DWORD Size);
-extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size);
+extern "C" bool EmuNv2aProcessGuestPushBuffer(DWORD GuestAddress, DWORD Size, DWORD* Copy);
 extern "C" void EmuNv2aEnableHleRaster();
 extern "C" void EmuNv2aSetTransformConstant(ULONG HardwareIndex, const float* Value);
 extern "C" bool EmuNv2aSetRenderState(ULONG Method, ULONG Value);
@@ -1386,6 +1386,15 @@ struct EmuRecordedPushBufferDraw
     std::array<cxbx::d3d::RecordedTextureDescriptor, EmuXboxTextureStageCount>
         guestTextureDescriptors = {};
     std::vector<BYTE> vertices;
+    // Keep the source format separate from the projected Vulkan vertices.
+    UINT offset = 0;
+    UINT sourceCount = 0;
+    UINT sourceStride = 0;
+    UINT base = 0;
+    bool quad = false;
+    XTL::D3DPRIMITIVETYPE sourceType{};
+    UINT sourcePrimitives = 0;
+    std::vector<BYTE> streamZero;
 };
 
 struct EmuRecordedPushBuffer
@@ -1394,6 +1403,7 @@ struct EmuRecordedPushBuffer
     const DWORD* registeredData = nullptr;
     DWORD registeredBytes = 0;
     std::vector<EmuRecordedPushBufferDraw> draws;
+    std::vector<DWORD> commands;
     std::size_t byteCount = 0;
 };
 
@@ -1528,6 +1538,9 @@ static EmuRecordedPushBuffer* EmuResetRecordedPushBuffer(XTL::X_D3DPushBuffer* p
     {
         EmuReleaseRecordedPushBufferState(*recording);
         recording->draws.clear();
+        recording->commands.clear();
+        recording->registeredData = nullptr;
+        recording->registeredBytes = 0;
         recording->byteCount = 0;
         return recording;
     }
@@ -1586,9 +1599,23 @@ static cxbx::d3d::RecordedTextureDescriptor EmuCaptureRecordedTextureDescriptor(
         texture.Common, texture.Data, texture.Format, texture.Size);
 }
 
+struct EmuDrawSource
+{
+    bool quad;
+    XTL::D3DPRIMITIVETYPE type;
+    UINT primitives;
+    UINT count;
+    const void* data;
+    UINT stride;
+    UINT base = 0;
+    const void* streamZero = nullptr;
+    std::size_t streamBytes = 0;
+    UINT streamStride = 0;
+};
+
 static void EmuAppendRecordedDraw(EmuRecordedPushBuffer& recording,
                                   XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
-                                  const void* vertices, UINT stride)
+                                  const void* vertices, UINT stride, const EmuDrawSource& source)
 {
     if(vertices == NULL || stride == 0 || recording.draws.size() >= EMU_RECORDED_DRAW_LIMIT)
     {
@@ -1602,11 +1629,24 @@ static void EmuAppendRecordedDraw(EmuRecordedPushBuffer& recording,
         return;
     }
     const std::size_t byteCount = static_cast<std::size_t>(vertexCount) * stride;
-    if(byteCount > EMU_RECORDED_BYTE_LIMIT - recording.byteCount)
+    const auto offset = recording.pushBuffer->Size;
+    const auto wordCount = source.stride ? source.stride / sizeof(DWORD) : 1;
+    if(!source.count || !wordCount || source.stride % sizeof(DWORD) ||
+       source.count > EMU_RECORDED_BYTE_LIMIT / sizeof(DWORD) / wordCount ||
+       source.streamBytes > EMU_RECORDED_BYTE_LIMIT - recording.byteCount ||
+       byteCount > EMU_RECORDED_BYTE_LIMIT - recording.byteCount - source.streamBytes)
+    {
+        return;
+    }
+    const auto words = source.count * wordCount;
+    const auto end = offset + (4ull + words + (words + 2046) / 2047) * sizeof(DWORD);
+    if(end + sizeof(DWORD) > recording.pushBuffer->AllocationSize || end > EMU_RECORDED_BYTE_LIMIT ||
+       offset % sizeof(DWORD) || (source.data && !EmuD3DIsReadableRange(source.data, words * sizeof(DWORD))))
     {
         return;
     }
 
+    const auto originalWords = recording.commands.size();
     EmuRecordedPushBufferDraw draw;
     draw.primitiveType = primitiveType;
     draw.primitiveCount = primitiveCount;
@@ -1619,11 +1659,52 @@ static void EmuAppendRecordedDraw(EmuRecordedPushBuffer& recording,
     {
         const BYTE* vertexBytes = static_cast<const BYTE*>(vertices);
         draw.vertices.assign(vertexBytes, vertexBytes + byteCount);
+        draw.offset = offset;
+        draw.sourceCount = source.count;
+        draw.sourceStride = source.stride;
+        draw.base = source.base;
+        draw.quad = source.quad;
+        draw.sourceType = source.type;
+        draw.sourcePrimitives = source.primitives;
+        if(source.streamZero)
+        {
+            const auto* stream = static_cast<const BYTE*>(source.streamZero);
+            draw.streamZero.assign(stream, stream + source.streamBytes);
+            draw.sourceStride = source.streamStride;
+        }
+        // Encode the input as NV097 inline data or 32-bit array elements.
+        // Large draws need multiple non-incrementing method packets.
+        recording.commands.resize(end / sizeof(DWORD));
+        auto* out = recording.commands.data() + offset / sizeof(DWORD);
+        *out++ = 0x000417FC;
+        *out++ = source.quad ? 8u : static_cast<DWORD>(source.type) + (source.type > XTL::D3DPT_LINELIST);
+        for(std::size_t first = 0; first < words;)
+        {
+            const auto count = (std::min)(words - first, std::size_t{ 2047 });
+            *out++ = (source.stride ? 0x40001818u : 0x40001808u) | (static_cast<DWORD>(count) << 18);
+            if(source.data)
+            {
+                std::memcpy(out, static_cast<const BYTE*>(source.data) + first * sizeof(DWORD), count * sizeof(DWORD));
+            }
+            else
+            {
+                for(std::size_t i = 0; i < count; ++i)
+                {
+                    out[i] = static_cast<DWORD>(first + i);
+                }
+            }
+            out += count;
+            first += count;
+        }
+        *out++ = 0x000417FC;
+        *out = 0;
         recording.draws.push_back(std::move(draw));
-        recording.byteCount += byteCount;
+        recording.pushBuffer->Size = static_cast<DWORD>(end);
+        recording.byteCount += byteCount + source.streamBytes;
     }
     catch(...)
     {
+        recording.commands.resize(originalWords);
         if(draw.stateBlock != 0)
         {
             EmuDeleteD3DStateBlock(draw.stateBlock);
@@ -1638,7 +1719,7 @@ constexpr unsigned int kEmuVshCpuVertexSpecularOffset = 24;
 constexpr unsigned int kEmuVshCpuVertexFogOffset = 140;
 
 static void EmuRecordPushBufferDraw(XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
-                                    const void* vertices, UINT stride)
+                                    const void* vertices, UINT stride, const EmuDrawSource& source)
 {
     if(g_pRecordingPushBuffer == NULL)
     {
@@ -1647,7 +1728,7 @@ static void EmuRecordPushBufferDraw(XTL::D3DPRIMITIVETYPE primitiveType, UINT pr
     EmuRecordedPushBuffer* recording = EmuFindRecordedPushBuffer(g_pRecordingPushBuffer);
     if(recording != NULL)
     {
-        EmuAppendRecordedDraw(*recording, primitiveType, primitiveCount, vertices, stride);
+        EmuAppendRecordedDraw(*recording, primitiveType, primitiveCount, vertices, stride, source);
     }
 }
 
@@ -15874,85 +15955,173 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_EndPush(DWORD* end)
     EmuSwapFS();
 }
 
+static bool EmuPreparePushFixup(const void* fixup, cxbx::d3d::PushBufferReplay replay,
+                                DWORD address, DWORD size, const DWORD* source,
+                                std::vector<DWORD>& copy)
+{
+    struct Fixup
+    {
+        DWORD common, data, lock, run, next, capacity;
+    } descriptor;
+    if(!EmuD3DIsReadableRange(fixup, sizeof(descriptor)))
+    {
+        return false;
+    }
+    std::memcpy(&descriptor, fixup, sizeof(descriptor));
+    if(!descriptor.data || descriptor.run >= descriptor.next ||
+       descriptor.next > descriptor.capacity || descriptor.data > MAXDWORD - descriptor.next ||
+       (descriptor.run | descriptor.next) % sizeof(DWORD))
+    {
+        return false;
+    }
+    const DWORD length = descriptor.next - descriptor.run;
+    const auto* start = reinterpret_cast<const std::byte*>(descriptor.data + descriptor.run);
+    if(length > cxbx::d3d::PushBufferMaxBytes || !EmuD3DIsReadableRange(start, length))
+    {
+        return false;
+    }
+    const std::span run{ start, length };
+    if(length == sizeof(DWORD))
+    {
+        return cxbx::d3d::ApplyPushBufferFixups({}, run);
+    }
+
+    using Replay = cxbx::d3d::PushBufferReplay;
+    if((replay != Replay::Decode && replay != Replay::GuestDecode) ||
+       !size || size > cxbx::d3d::PushBufferMaxBytes || size % sizeof(DWORD))
+    {
+        return false;
+    }
+    try
+    {
+        copy.resize(size / sizeof(DWORD));
+    }
+    catch(const std::bad_alloc&)
+    {
+        return false;
+    }
+    if(replay == Replay::GuestDecode)
+    {
+        if(!EmuNv2aProcessGuestPushBuffer(address, size, copy.data()))
+        {
+            return false;
+        }
+    }
+    else
+    {
+        if(!EmuD3DIsReadableRange(source, size))
+        {
+            return false;
+        }
+        std::memcpy(copy.data(), source, size);
+    }
+    return cxbx::d3d::ApplyPushBufferFixups(std::as_writable_bytes(std::span(copy)), run);
+}
+
+static bool EmuReplayPatchedDraws(const EmuRecordedPushBuffer& recording, std::span<const DWORD> words);
+
+static HRESULT EmuRunPushBuffer(XTL::X_D3DPushBuffer* pPushBuffer, const void* pFixup,
+                                std::vector<DWORD>& patched)
+{
+    if(!pPushBuffer || g_pRecordingPushBuffer)
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    const DWORD size = pPushBuffer->Size;
+    const DWORD address = pPushBuffer->Data;
+    EmuRecordedPushBuffer* recording = EmuFindRecordedPushBuffer(pPushBuffer);
+    const bool hasRegisteredData =
+        recording != nullptr && recording->registeredData != nullptr;
+    if(hasRegisteredData && size > recording->registeredBytes)
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    const bool hasRecordedDraws = recording != nullptr && !recording->draws.empty();
+    const cxbx::d3d::PushBufferReplay replay = cxbx::d3d::SelectPushBufferReplay(
+        hasRegisteredData, hasRecordedDraws, pPushBuffer->Common,
+        address, size, pPushBuffer->AllocationSize);
+    const DWORD* commandData = hasRegisteredData
+                                   ? recording->registeredData
+                                   : reinterpret_cast<const DWORD*>(address);
+    if(pFixup && replay == cxbx::d3d::PushBufferReplay::RecordedOnly && hasRecordedDraws)
+    {
+        const std::span commands(recording->commands);
+        if(commands.empty() || commands.size_bytes() > EMU_RECORDED_BYTE_LIMIT ||
+           !EmuPreparePushFixup(pFixup, cxbx::d3d::PushBufferReplay::Decode, 0,
+                                static_cast<DWORD>(commands.size_bytes()), commands.data(), patched))
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        if(!patched.empty())
+        {
+            return EmuReplayPatchedDraws(*recording, patched) ? D3D_OK : D3DERR_INVALIDCALL;
+        }
+        pFixup = nullptr;
+    }
+    if(replay == cxbx::d3d::PushBufferReplay::Invalid ||
+       (pFixup && !EmuPreparePushFixup(pFixup, replay, address,
+                                       size, commandData, patched)))
+    {
+        return D3DERR_INVALIDCALL;
+    }
+    if(replay == cxbx::d3d::PushBufferReplay::Decode || !patched.empty())
+    {
+        if(!patched.empty())
+        {
+            commandData = patched.data();
+        }
+        if(hasRegisteredData && XTL::VshShaderRegistry::Current() != nullptr)
+        {
+            if(!EmuReplayHlePushBuffer(commandData, size, recording))
+            {
+                printf("*Warning* RunPushBuffer rejected an invalid HLE command stream\n");
+                return D3DERR_INVALIDCALL;
+            }
+        }
+        else
+        {
+            if(hasRegisteredData)
+            {
+                EmuNv2aEnableHleRaster();
+            }
+            if(!EmuNv2aExecutePushBuffer(commandData, size))
+            {
+                printf("*Warning* RunPushBuffer rejected an invalid command stream\n");
+                return D3DERR_INVALIDCALL;
+            }
+        }
+        return D3D_OK;
+    }
+    if(replay == cxbx::d3d::PushBufferReplay::GuestDecode &&
+       !EmuNv2aProcessGuestPushBuffer(address, size, nullptr))
+    {
+        static std::atomic<long> warningCount{ 0 };
+        if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 4)
+        {
+            printf("*Warning* RunPushBuffer rejected an unmapped or invalid GPU command stream\n");
+        }
+        return D3DERR_INVALIDCALL;
+    }
+
+    if(!EmuReplayRecordedPushBuffer(pPushBuffer))
+    {
+        printf("*Warning* RunPushBuffer failed to replay recorded host draws\n");
+        return D3DERR_INVALIDCALL;
+    }
+    return D3D_OK;
+}
+
 HRESULT WINAPI XTL::EmuIDirect3DDevice8_RunPushBuffer(
     X_D3DPushBuffer* pPushBuffer,
     PVOID pFixup)
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("RunPushBuffer");
-
-    HRESULT Result = D3D_OK;
-
-    if(!cxbx::platform::TryNativeCall([&]
-                                      {
-        if(pPushBuffer == NULL)
-        {
-            Result = D3DERR_INVALIDCALL;
-        }
-        else if(pFixup != NULL)
-        {
-            printf("*Warning* RunPushBuffer fixups are not yet implemented\n");
-        }
-        else
-        {
-            EmuRecordedPushBuffer* recording = EmuFindRecordedPushBuffer(pPushBuffer);
-            const bool hasRegisteredData =
-                recording != nullptr && recording->registeredData != nullptr &&
-                pPushBuffer->Size <= recording->registeredBytes;
-            const bool hasRecordedDraws = recording != nullptr && !recording->draws.empty();
-            const cxbx::d3d::PushBufferReplay replay = cxbx::d3d::SelectPushBufferReplay(
-                hasRegisteredData, hasRecordedDraws, pPushBuffer->Common,
-                pPushBuffer->Data, pPushBuffer->Size, pPushBuffer->AllocationSize);
-            if(replay == cxbx::d3d::PushBufferReplay::Invalid)
-            {
-                Result = D3DERR_INVALIDCALL;
-            }
-            else if(replay == cxbx::d3d::PushBufferReplay::Decode)
-            {
-                const DWORD* commandData = hasRegisteredData
-                                               ? recording->registeredData
-                                               : reinterpret_cast<const DWORD*>(
-                                                     pPushBuffer->Data);
-                if(hasRegisteredData && XTL::VshShaderRegistry::Current() != nullptr)
-                {
-                    if(!EmuReplayHlePushBuffer(commandData, pPushBuffer->Size, recording))
-                    {
-                        printf("*Warning* RunPushBuffer rejected an invalid HLE command stream\n");
-                        Result = D3DERR_INVALIDCALL;
-                    }
-                }
-                else
-                {
-                    if(hasRegisteredData)
-                    {
-                        EmuNv2aEnableHleRaster();
-                    }
-                    if(!EmuNv2aExecutePushBuffer(commandData, pPushBuffer->Size))
-                    {
-                        printf("*Warning* RunPushBuffer rejected an invalid command stream\n");
-                        Result = D3DERR_INVALIDCALL;
-                    }
-                }
-            }
-            else if(replay == cxbx::d3d::PushBufferReplay::GuestDecode &&
-                    !EmuNv2aExecuteGuestPushBuffer(pPushBuffer->Data, pPushBuffer->Size))
-            {
-                static std::atomic<long> warningCount{ 0 };
-                if(warningCount.fetch_add(1, std::memory_order_relaxed) + 1 <= 4)
-                {
-                    printf("*Warning* RunPushBuffer could not map an in-place GPU command stream\n");
-                }
-            }
-
-            if(SUCCEEDED(Result) && replay != cxbx::d3d::PushBufferReplay::Decode &&
-               !EmuReplayRecordedPushBuffer(pPushBuffer))
-            {
-                printf("*Warning* RunPushBuffer failed to replay recorded host draws\n");
-                Result = D3DERR_INVALIDCALL;
-            }
-        } }))
+    HRESULT Result;
     {
-        Result = D3DERR_INVALIDCALL;
+        std::vector<DWORD> patched;
+        Result = cxbx::platform::NativeCallOr<HRESULT>(D3DERR_INVALIDCALL, [&]
+                                                       { return EmuRunPushBuffer(pPushBuffer, pFixup, patched); });
     }
 
     EmuSwapFS(); // Xbox FS
@@ -16511,7 +16680,7 @@ static HRESULT EmuVshGetViewport(XTL::D3DVIEWPORT8* viewport)
 }
 
 static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT primitiveCount,
-                                     EmuVshCpuVertex* vertices)
+                                     EmuVshCpuVertex* vertices, const EmuDrawSource& source)
 {
     cxbx::ProfileTime fpStart;
     EmuFrameProfileStart(fpStart);
@@ -16934,7 +17103,7 @@ static HRESULT EmuVshDrawPrimitiveUp(XTL::D3DPRIMITIVETYPE primitiveType, UINT p
             // replaying every CPU fallback draw again at Present would move it after
             // later UI draws and cover title logos or text.
             EmuRecordPushBufferDraw(primitiveType, primitiveCount, vertices,
-                                    sizeof(EmuVshCpuVertex));
+                                    sizeof(EmuVshCpuVertex), source);
 
             EmuDumpCpuRenderTarget();
         } }))
@@ -17364,6 +17533,8 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
                                std::size_t streamZeroBytes = 0,
                                UINT streamZeroStride = 0)
 {
+    const EmuDrawSource source{ quadList, primitiveType, primitiveCount, vertexCount, indices, 0,
+                                firstVertex, streamZeroData, streamZeroBytes, streamZeroStride };
     XTL::VshDiagnostics::VertexDrawRange range{};
     if(!XTL::VshDiagnostics::GetVertexDrawRange(firstVertex, vertexCount, indices, range))
         return false;
@@ -17455,12 +17626,13 @@ static bool EmuVshDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveTyp
         return false;
     }
     return vertices.empty() ||
-           SUCCEEDED(EmuVshDrawPrimitiveUp(primitiveType, primitiveCount, vertices.data()));
+           SUCCEEDED(EmuVshDrawPrimitiveUp(primitiveType, primitiveCount, vertices.data(), source));
 }
 
 static bool EmuVshDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
                             UINT primitiveCount, UINT vertexCount, const void* data, UINT stride)
 {
+    const EmuDrawSource source{ quadList, primitiveType, primitiveCount, vertexCount, data, stride };
     const UINT sourceVertexCount = vertexCount;
     if(data == nullptr || stride == 0 ||
        sourceVertexCount > (std::numeric_limits<std::size_t>::max)() / stride)
@@ -17484,7 +17656,82 @@ static bool EmuVshDrawCpuUp(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,
         return false;
     }
     return vertices.empty() ||
-           SUCCEEDED(EmuVshDrawPrimitiveUp(primitiveType, primitiveCount, vertices.data()));
+           SUCCEEDED(EmuVshDrawPrimitiveUp(primitiveType, primitiveCount, vertices.data(), source));
+}
+
+static bool EmuReplayPatchedDraws(const EmuRecordedPushBuffer& recording, std::span<const DWORD> words)
+try
+{
+    // Reject structural edits before issuing any draw. State blocks and
+    // stream snapshots correspond one-to-one with the recorded packets.
+    const auto& original = recording.commands;
+    std::vector<std::vector<std::uint32_t>> inputs(recording.draws.size());
+    std::size_t cursor = 0;
+    for(std::size_t i = 0; i < recording.draws.size(); ++i)
+    {
+        const auto& draw = recording.draws[i];
+        const auto first = draw.offset / sizeof(DWORD);
+        if(first < cursor || first + 2 > words.size() ||
+           !std::equal(words.begin() + cursor, words.begin() + first + 2, original.begin() + cursor))
+        {
+            return false;
+        }
+        cursor = first + 2;
+        auto& input = inputs[i];
+        while(cursor < words.size() && original[cursor] != 0x000417FC)
+        {
+            const auto count = (original[cursor] >> 18) & 2047u;
+            if(words[cursor] != original[cursor] || count >= words.size() - cursor)
+            {
+                return false;
+            }
+            ++cursor;
+            input.insert(input.end(), words.begin() + cursor, words.begin() + cursor + count);
+            cursor += count;
+        }
+        if(cursor + 2 > words.size() || words[cursor] != 0x000417FC || words[cursor + 1])
+        {
+            return false;
+        }
+        cursor += 2;
+    }
+    if(cursor != words.size())
+    {
+        return false;
+    }
+    for(std::size_t i = 0; i < recording.draws.size(); ++i)
+    {
+        const auto& draw = recording.draws[i];
+        if(draw.stateBlock)
+        {
+            if(FAILED(g_pD3DDevice8->ApplyStateBlock(draw.stateBlock)))
+            {
+                return false;
+            }
+            cxbx::d3d8::HostBackendStateBlockApply(draw.stateBlock);
+        }
+        EmuRestoreRecordedGuestTextures(draw);
+        const auto* data = inputs[i].data();
+        if(draw.sourceStride && draw.streamZero.empty())
+        {
+            if(!EmuVshDrawCpuUp(draw.quad, draw.sourceType, draw.sourcePrimitives,
+                                draw.sourceCount, data, draw.sourceStride))
+            {
+                return false;
+            }
+        }
+        else if(!EmuVshDrawCpuBound(draw.quad, draw.sourceType, draw.sourcePrimitives, draw.base,
+                                    draw.sourceCount, data, draw.streamZero.empty() ? nullptr : draw.streamZero.data(),
+                                    draw.streamZero.size(), draw.sourceStride))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+catch(const std::bad_alloc&)
+{
+    return false;
 }
 
 static bool EmuVshTryDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,

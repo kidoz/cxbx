@@ -1,3 +1,3 @@
 #suite xbox-conformance v1
 #probe d3d_pushbuffer
-#result d3d_pushbuffer verdict=PASS checks=26 fail=0
+#result d3d_pushbuffer verdict=PASS checks=33 fail=0

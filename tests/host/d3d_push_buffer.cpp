@@ -133,9 +133,35 @@ bool CheckPushStreamConstants()
     return true;
 }
 
+bool CheckFixups()
+{
+    using Words = std::vector<std::uint32_t>;
+    const Words original{ 0x00040100, 0x11, 0x00040104, 0x22 };
+    auto copy = original;
+    const auto apply = [&](const Words& run)
+    {
+        copy = original;
+        return cxbx::d3d::ApplyPushBufferFixups(std::as_writable_bytes(std::span(copy)),
+                                                std::as_bytes(std::span(run)));
+    };
+    constexpr auto end = UINT32_MAX;
+    if(!apply({ 8, 8, 0x00040108, 0x33, 4, 4, 0x44, 4, 4, 0x55, end }) ||
+       !CheckWalk(copy, { { 0x100, 0x55 }, { 0x108, 0x33 } }, "patched") ||
+       !apply({ end }) || copy != original ||
+       apply({}) || apply({ end, end }) || apply({ 4 }) || apply({ 4, 4, 1 }) ||
+       apply({ 8, 4, 1, end }) || apply({ 4, 3, 1, end }) || apply({ 1, 4, 1, end }) ||
+       apply({ 4, end - 3, 1, end }) || apply({ end - 3, 0, end }) ||
+       apply({ 4, 4, 1, 4, 16, 2, end }))
+    {
+        std::fputs("push buffer fixup mismatch\n", stderr);
+        return false;
+    }
+    return true;
+}
+
 int RunPushBufferTest()
 {
-    bool passed = CheckInlineConstants();
+    bool passed = CheckInlineConstants() && CheckFixups();
     passed &= CheckPushStreamConstants();
     constexpr std::uint32_t textureType = 0x00040000u;
     constexpr std::uint32_t dxt1_256x256 =

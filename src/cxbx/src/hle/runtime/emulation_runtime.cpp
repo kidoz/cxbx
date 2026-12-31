@@ -2111,7 +2111,8 @@ static ULONG EmuNv2aPushHostSpan(ULONG GuestAddress, ULONG Size)
     return 0;
 }
 
-extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size)
+// A fixup run needs a private copy before packet validation and execution.
+extern "C" bool EmuNv2aProcessGuestPushBuffer(DWORD GuestAddress, DWORD Size, DWORD* Copy)
 {
     if(GuestAddress == 0 || Size < sizeof(DWORD) ||
        Size > cxbx::d3d::PushBufferMaxBytes ||
@@ -2120,14 +2121,20 @@ extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size)
         return false;
     }
 
-    const ULONG HostAddress = EmuNv2aPushHostSpan(GuestAddress, Size);
-    if(HostAddress != 0)
+    ULONG HostAddress = EmuNv2aPushHostSpan(GuestAddress, Size);
+    if(!HostAddress && EmuIsReadableRange(GuestAddress, Size))
     {
-        return EmuNv2aExecutePushBuffer(reinterpret_cast<const DWORD*>(HostAddress), Size);
+        HostAddress = GuestAddress;
     }
-    if(EmuIsReadableRange(GuestAddress, Size))
+    if(HostAddress)
     {
-        return EmuNv2aExecutePushBuffer(reinterpret_cast<const DWORD*>(GuestAddress), Size);
+        const auto* words = reinterpret_cast<const DWORD*>(HostAddress);
+        if(Copy)
+        {
+            std::memcpy(Copy, words, Size);
+            return true;
+        }
+        return EmuNv2aExecutePushBuffer(words, Size);
     }
 
     ULONG PhysicalAddress = 0;
@@ -2161,6 +2168,19 @@ extern "C" bool EmuNv2aExecuteGuestPushBuffer(DWORD GuestAddress, DWORD Size)
             Word = static_cast<std::uint32_t>(RawWord);
             return true;
         };
+        if(Copy)
+        {
+            for(DWORD offset = 0; offset < Size; offset += sizeof(DWORD))
+            {
+                std::uint32_t word;
+                if(!ReadWord(offset, word))
+                {
+                    return false;
+                }
+                Copy[offset / sizeof(DWORD)] = word;
+            }
+            return true;
+        }
         if(!cxbx::d3d::ValidatePushBuffer(Size, ReadWord))
         {
             return false;
