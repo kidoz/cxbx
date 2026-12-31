@@ -25,6 +25,18 @@ int main(int argc, char**)
     {
         return 3;
     }
+    // Disconnect cancels an outstanding command on that port only. A
+    // reconnect must start silent and accept new output independently.
+    output[0] = 0;
+    if(!EmuXidQueueOutput(0, output, 6) || !EmuXidQueueOutput(2, output, 6))
+        return 4;
+    EmuXidStopOutput(0);
+    if(!EmuXidTakeOutput(0, &left, &right) || left || right || EmuXidTakeOutput(0, &left, &right) ||
+       !EmuXidTakeOutput(2, &left, &right) || left != 0x1234 || right != 0xABCD)
+        return 5;
+    output[2] = 1;
+    if(!EmuXidQueueOutput(0, output, 6) || !EmuXidTakeOutput(0, &left, &right) || left != 0x1201)
+        return 6;
     std::barrier start(2);
     std::atomic<bool> failed = false;
     auto exercise = [&](auto refresh)

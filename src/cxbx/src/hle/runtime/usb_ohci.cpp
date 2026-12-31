@@ -1216,6 +1216,13 @@ static void EmuUsb0WritePortStatus(std::uint32_t PortIndex, std::uint32_t Value)
     if(Value & (1u << 9u)) // ClearPortPower
         Status &= ~EmuUsbPortPPS;
 
+    // A disabled or unpowered port must not leave the last motor command
+    // running until the next report or device reset.
+    if((Value & ((1u << 0u) | (1u << 9u))) &&
+       (Status & (EmuUsbPortPES | EmuUsbPortPPS)) != (EmuUsbPortPES | EmuUsbPortPPS))
+    {
+        EmuXidStopOutput(PortIndex);
+    }
     Status &= ~(Value & EmuUsbPortChangeMask); // write-1-to-clear change bits
     g_EmuUsb0PortStatus[PortIndex] = Status;
 }
