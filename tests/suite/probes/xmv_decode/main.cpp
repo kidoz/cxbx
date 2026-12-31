@@ -18,6 +18,31 @@
 #include "xdk_xtrace.h"
 #include <xmv.h>
 
+static bool snapshot(IDirect3DSurface8* surface, BYTE* bytes, bool compare)
+{
+    D3DLOCKED_RECT lock;
+    ZeroMemory(&lock, sizeof(lock));
+    if(!surface || FAILED(surface->LockRect(&lock, NULL, D3DLOCK_READONLY)) || !lock.pBits)
+    {
+        return false;
+    }
+    bool ok = lock.Pitch >= 1280;
+    for(int row = 0; ok && row < 480; ++row)
+    {
+        BYTE* pixels = (BYTE*)lock.pBits + row * lock.Pitch;
+        if(compare)
+        {
+            ok = memcmp(bytes + row * 1280, pixels, 1280) == 0;
+        }
+        else
+        {
+            memcpy(bytes + row * 1280, pixels, 1280);
+        }
+    }
+    surface->UnlockRect();
+    return ok;
+}
+
 void __cdecl main()
 {
     xt_begin("xmv_decode");
@@ -123,46 +148,84 @@ void __cdecl main()
     }
     xt_chk("xmv.surface_ok", 1, pSurface != NULL);
 
-    // Pump the decoder until it hands back a real frame (or we give up). Guard
-    // it: a target whose WMV decoder faults reports a clean FAIL instead of
-    // taking the probe down (this Cxbx access-violations inside the decoder).
+    // With a timestamp destination the caller manages presentation time.
+    static BYTE previous[640 * 480 * 2];
     XMVRESULT xr = XMV_NOFRAME;
-    int gotFrame = 0;
-    DWORD frameTime = 0xFFFFFFFF;
+    DWORD times[8];
+    memset(times, 0xFF, sizeof(times));
+    int frames = 0;
+    int waiting = 0;
+    bool unchanged = true;
     __try
     {
-        for(int i = 0; i < 800 && !gotFrame; i++)
+        for(int i = 0; i < 800 && frames < 8; ++i)
         {
             DirectSoundDoWork();
-            XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, &frameTime);
+            if(!snapshot(pSurface, previous, false))
+            {
+                unchanged = false;
+                break;
+            }
+            hr = XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, &times[frames]);
+            if(FAILED(hr) || (xr != XMV_NEWFRAME && xr != XMV_NOFRAME))
+            {
+                break;
+            }
             if(xr == XMV_NEWFRAME)
             {
-                gotFrame = 1;
+                ++frames;
             }
-            Sleep(2);
+            else
+            {
+                ++waiting;
+                unchanged = unchanged && times[frames] == 0xFFFFFFFF &&
+                            snapshot(pSurface, previous, true);
+                Sleep(2);
+            }
         }
     }
     __except(EXCEPTION_EXECUTE_HANDLER)
     {
-        gotFrame = 0; // decoder faulted -> no frame produced
+        hr = E_FAIL;
     }
-    xt_chk("xmv.frame_decoded", 1, gotFrame);
-    xt_chk("xmv.frame_time_written", 1, gotFrame && frameTime != 0xFFFFFFFF);
+    xt_emitf("EV   xmv frames=%d waiting=%d first_ms=%u second_ms=%u", frames, waiting, times[0], times[1]);
+    xt_chk("xmv.decode_hr", S_OK, hr);
+    xt_chk("xmv.no_frame_preserved", 1, unchanged);
+    xt_chk("xmv.frame_decoded", 8, frames);
+    bool ordered = frames == 8;
+    for(int f = 1; f < frames; ++f)
+    {
+        ordered = ordered && times[f] != 0xFFFFFFFF && times[f] > times[f - 1];
+    }
+    xt_chk("xmv.ordered_times", 1, ordered);
+    xt_chk("xmv.frame_time_written", 1, times[0] != 0xFFFFFFFF && times[1] != 0xFFFFFFFF);
+    xt_chk("xmv.time_advances", 1, times[1] > times[0]);
 
     hr = XMVDecoder_Reset(pDecoder);
     xt_chk_u32("xmv.reset", S_OK, hr);
 
     xr = XMV_NOFRAME;
     int gotFrameAfterReset = 0;
+    DWORD clockStart = 0;
+    DWORD clockEnd = 0;
     __try
     {
-        for(int i = 0; i < 800 && !gotFrameAfterReset; i++)
+        for(int i = 0; i < 800 && gotFrameAfterReset < 4; i++)
         {
             DirectSoundDoWork();
-            XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, NULL);
+            hr = XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, NULL);
+            if(FAILED(hr) || (xr != XMV_NEWFRAME && xr != XMV_NOFRAME))
+            {
+                break;
+            }
             if(xr == XMV_NEWFRAME)
             {
-                gotFrameAfterReset = 1;
+                clockEnd = XMVDecoder_GetTimeFromStart(pDecoder);
+                if(!gotFrameAfterReset)
+                {
+                    clockStart = clockEnd;
+                }
+                ++gotFrameAfterReset;
             }
             Sleep(2);
         }
@@ -171,7 +234,10 @@ void __cdecl main()
     {
         gotFrameAfterReset = 0;
     }
-    xt_chk("xmv.frame_after_reset", 1, gotFrameAfterReset);
+    xt_chk("xmv.reset_decode_hr", S_OK, hr);
+    xt_chk("xmv.frame_after_reset", 4, gotFrameAfterReset);
+    xt_emitf("EV   sync clock_start=%u clock_end=%u", clockStart, clockEnd);
+    xt_chk("xmv.audio_clock_progress", 1, clockEnd > clockStart && clockEnd - clockStart < 1600);
 
     XMVDecoder_DisableAudioStream(pDecoder, 0);
     pQueriedStream = (IDirectSoundStream*)1;
