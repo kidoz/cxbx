@@ -1248,6 +1248,18 @@ SOOVPA<14> CDirectSoundStream_SetPositionB_1_0_3936 =
 };
 
 // ******************************************************************
+// The historical rolloff anchor also identifies the 3936 voice mode
+// setter. The buffer thunk adjusts the interface by -0x1C and pops 12 bytes.
+SOOVPA<11> IDirectSoundBuffer8_SetMode_1_0_3936 =
+{
+    0, 11, -1, 1,
+    {
+        { 0x19, XREF_DSSTREAMSETROLLOFFFACTOR1A }, { 0x00, 0x8B }, { 0x07, 0x0C }, { 0x0D, 0x0C },
+        { 0x0E, 0x83 }, { 0x10, 0xE4 }, { 0x12, 0xD9 }, { 0x17, 0x51 },
+        { 0x18, 0xE8 }, { 0x1D, 0xC2 }, { 0x1E, 0x0C }
+    }
+};
+
 // The buffer and stream wrappers share the voice setter. The buffer
 // entry adjusts the interface pointer by 0x1C before the internal call.
 SOOVPA<9> CDirectSoundBuffer_SetPosition_1_0_3936 =
@@ -3402,6 +3414,13 @@ OOVPATable DSound_1_0_3936[] =
 
         #ifdef _DEBUG_TRACE
         "CDirectSoundStream_SetRolloffFactorA (XRef)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetMode_1_0_3936,
+        XTL::EmuCDirectSoundBuffer_SetDeferred3dParam,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMode"
         #endif
     },
     // CDirectSoundStream::SetRolloffFactor
