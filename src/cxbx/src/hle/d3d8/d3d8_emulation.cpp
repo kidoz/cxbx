@@ -4141,8 +4141,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_GetTile(
     }
 #endif
 
-    if(pTile != NULL)
-        memcpy(pTile, &EmuD3DTileCache[Index], sizeof(X_D3DTILE));
+    if(!pTile || Index >= std::size(EmuD3DTileCache))
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    *pTile = EmuD3DTileCache[Index];
 
     EmuSwapFS(); // XBox FS
 
@@ -4173,8 +4177,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTileNoWait(
     }
 #endif
 
-    if(pTile != NULL)
-        memcpy(&EmuD3DTileCache[Index], pTile, sizeof(X_D3DTILE));
+    if(Index >= std::size(EmuD3DTileCache))
+    {
+        EmuSwapFS();
+        return D3DERR_INVALIDCALL;
+    }
+    EmuD3DTileCache[Index] = pTile && pTile->pMemory ? *pTile : X_D3DTILE{};
 
     EmuSwapFS(); // XBox FS
 

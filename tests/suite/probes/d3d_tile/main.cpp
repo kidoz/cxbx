@@ -11,8 +11,9 @@ void __cdecl main()
 
     const int hooked = xt_is_hle_patched((const void*)&D3D::SetTileNoWait);
     xt_chk("tile.nested_setter_hle", 1, hooked);
-    xt_chk("tile.getter_hle", 1, xt_is_hle_patched((const void*)D3DDevice_GetTile));
-    if(!hooked)
+    const int getter = xt_is_hle_patched((const void*)D3DDevice_GetTile);
+    xt_chk("tile.getter_hle", 1, getter);
+    if(!hooked || !getter)
     {
         xt_end_and_exit();
     }
@@ -39,6 +40,16 @@ void __cdecl main()
     D3DDevice_SetTile(2, &input);
     D3DDevice_GetTile(2, &output);
     xt_chk("tile.roundtrip", 1, memcmp(&input, &output, sizeof(input)) == 0);
+    D3DDevice_SetTile(2, NULL);
+    D3DDevice_GetTile(2, &output);
+    xt_chk("tile.disable_null", 1, output.pMemory == NULL);
+    D3DDevice_SetTile(2, &input);
+    D3DDevice_GetTile(2, &output);
+    xt_chk("tile.enabled_again", 1, output.pMemory == input.pMemory);
+    input.pMemory = NULL;
+    D3DDevice_SetTile(2, &input);
+    D3DDevice_GetTile(2, &output);
+    xt_chk("tile.disable_memory", 1, output.pMemory == NULL);
 
     xt_end_and_exit();
 }
