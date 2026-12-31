@@ -1,11 +1,10 @@
 // xinput_state -- end-to-end XAPI input HLE with headless injection: the
-// runner sets CXBX_INPUT_STATE (see probe.toml), the emulator's
-// EmuXInputGetState returns that synthetic pad state instead of polling host
-// the host controller backend, and the probe asserts the exact injected values arrive
+// runner sets CXBX_INPUT_POLL_SEQUENCE (see probe.toml). The probe checks
+// that automatic reads and explicit manual polls consume reports
 // through the genuine XDK 5849 xapilib entry points.
 //
 // Injected state (probe.toml must match):
-//   CXBX_INPUT_STATE = "0x0004,255,0,0,0,0,0,0,0"
+//   The first four samples have buttons=0x0004, followed by 0x0008 and 0x0002.
 //   -> wButtons = 0x0004 (D-pad left), analog A = 255.
 // This is the same mechanism scripted menu navigation will use.
 #include "xdk_xtrace.h"
@@ -87,20 +86,62 @@ void __cdecl main()
            hReconnectedPad != NULL &&
                XInputGetState(hReconnectedPad, &state) == ERROR_SUCCESS);
 
-    XINPUT_FEEDBACK feedback;
-    ZeroMemory(&feedback, sizeof(feedback));
-    feedback.Header.dwStatus = 0xFFFFFFFF;
+    if(!xt_is_hle_patched((const void*)XInputPoll) ||
+       !xt_is_hle_patched((const void*)XInputSetState))
+    {
+        xt_chk("xi.feedback_poll_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    xt_chk("xi.auto_poll", ERROR_SUCCESS, XInputPoll(hReconnectedPad));
+    xt_chk("xi.null_feedback", ERROR_INVALID_PARAMETER, XInputSetState(hReconnectedPad, NULL));
+    static XINPUT_FEEDBACK feedback;
+    xt_chk("xi.stale_feedback", 1, XInputSetState(hPad, &feedback) == ERROR_DEVICE_NOT_CONNECTED);
+    feedback.Header.hEvent = INVALID_HANDLE_VALUE;
+    xt_chk("xi.bad_event", ERROR_INVALID_HANDLE, XInputSetState(hReconnectedPad, &feedback));
+    feedback.Header.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+    xt_chk("xi.feedback_event", 1, feedback.Header.hEvent != NULL);
     ret = XInputSetState(hReconnectedPad, &feedback);
-    xt_chk("xi.rumble_zero", 1,
-           ret == ERROR_SUCCESS && feedback.Header.dwStatus == ERROR_SUCCESS);
+    xt_chk("xi.feedback_pending", ERROR_IO_PENDING, ret);
+    const DWORD wait = WaitForSingleObject(feedback.Header.hEvent, 1000);
+    xt_chk("xi.feedback_signal", WAIT_OBJECT_0, wait);
+    xt_chk("xi.feedback_complete", ERROR_SUCCESS, feedback.Header.dwStatus);
+    if(wait != WAIT_OBJECT_0 && ret == ERROR_IO_PENDING)
+    {
+        xt_end_and_exit();
+    }
+    CloseHandle(feedback.Header.hEvent);
+    feedback.Header.hEvent = NULL;
+    ret = XInputSetState(hReconnectedPad, &feedback);
+    xt_chk("xi.feedback_poll_pending", ERROR_IO_PENDING, ret);
+    volatile DWORD* status = &feedback.Header.dwStatus;
+    for(int i = 0; i < 200 && *status == ERROR_IO_PENDING; ++i)
+    {
+        Sleep(5);
+    }
+    xt_chk("xi.feedback_poll_complete", ERROR_SUCCESS, *status);
 
     // A delayed close from the old connection must leave the new handle usable.
     XInputClose(hPad);
     xt_chk("xi.live_after_stale_close", 1,
            hReconnectedPad != NULL &&
                XInputGetState(hReconnectedPad, &state) == ERROR_SUCCESS);
+    XINPUT_POLLING_PARAMETERS manual;
+    ZeroMemory(&manual, sizeof(manual));
+    manual.bInputInterval = 8;
+    manual.bOutputInterval = 8;
+    HANDLE pad = XInputOpen(XDEVICE_TYPE_GAMEPAD, XDEVICE_PORT0, XDEVICE_NO_SLOT, &manual);
+    xt_chk("xi.manual_poll", ERROR_SUCCESS, XInputPoll(pad));
+    xt_chk("xi.manual_read", 1, XInputGetState(pad, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == 8);
+    const DWORD packet = state.dwPacketNumber;
+    xt_chk("xi.manual_cached", 1, XInputGetState(pad, &state) == ERROR_SUCCESS &&
+           state.dwPacketNumber == packet && state.Gamepad.wButtons == 8);
+    xt_chk("xi.manual_next", 1, XInputPoll(pad) == ERROR_SUCCESS &&
+           XInputGetState(pad, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == 2);
+    xt_chk("xi.independent_handles", 1, pad != hReconnectedPad);
     XInputClose(hReconnectedPad);
-    xt_chk("xi.close_survived", 1, 1);
+    xt_chk("xi.closed_invalid", ERROR_INVALID_HANDLE, XInputGetState(hReconnectedPad, &state));
+    xt_chk("xi.manual_still_open", ERROR_SUCCESS, XInputGetState(pad, &state));
+    XInputClose(pad);
 
     xt_end_and_exit();
 }

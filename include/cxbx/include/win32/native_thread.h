@@ -23,6 +23,7 @@ struct NativeThread
 {
     void* handle;
     using Entry = unsigned long(__stdcall*)(void*);
+    static bool QueueWork(Entry entry, void* parameter);
     static NativeThread CreateGuest(Entry entry, void* parameter, bool suspended,
                                     unsigned long& id, unsigned long& error);
     static NativeThread Current();

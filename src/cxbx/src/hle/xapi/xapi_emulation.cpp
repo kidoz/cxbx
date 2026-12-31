@@ -45,11 +45,15 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
+#include <new>
 #include <mutex>
 
 #include "emulation_runtime.h"
 #include "../runtime/runtime_options.h"
 #include "win32/native_thread.h"
+#include "win32/native_sync.h"
 #include "win32/native_call.h"
 #include "win32/native_memory.h"
 #include "win32/native_status.h"
@@ -177,6 +181,8 @@ static void EmuXInputInitializeInjectedConnections()
 static EmuInputConnectionSnapshot EmuXInputInjectedConnectionSnapshot(
     bool advance, bool consumeChanges)
 {
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
     EmuXInputInitializeInjectedConnections();
     if(advance)
     {
@@ -201,7 +207,7 @@ static EmuInputConnectionSnapshot EmuXInputInjectedConnectionSnapshot(
 }
 
 static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
-    bool advanceInjectedMask, bool consumeChanges)
+    bool advanceInjectedMask, bool consumeChanges, bool refreshHost = true)
 {
     if(EmuXInputInjectionConfigured())
     {
@@ -212,7 +218,7 @@ static EmuInputConnectionSnapshot EmuXInputConnectionSnapshot(
     EmuInputConnectionSnapshot snapshot = {};
     unsigned long fault{};
     if(!cxbx::platform::TryNativeCall([&]
-                                      { XTL::EmuDInputGetConnectionSnapshot(TRUE, consumeChanges ? TRUE : FALSE,
+                                      { XTL::EmuDInputGetConnectionSnapshot(refreshHost, consumeChanges ? TRUE : FALSE,
                                                                             &snapshot.currentMask,
                                                                             &snapshot.changedMask,
                                                                             snapshot.generations); }, &fault))
@@ -253,44 +259,40 @@ static void EmuXInputRefreshDeviceType(
     deviceType->ChangeConnected |= observedChanges;
 }
 
-static DWORD EmuXInputEncodedGeneration(DWORD generation)
+// Separate opens of one port can have different polling policies. The guest
+// receives an opaque number, never a pointer to the host record.
+struct EmuInputDevice
 {
-    constexpr std::uintptr_t PortBits = 3;
-    const std::uintptr_t generationMask = UINTPTR_MAX >> PortBits;
-    DWORD encodedGeneration =
-        generation & static_cast<DWORD>(generationMask);
-    if(encodedGeneration == 0)
+    DWORD port;
+    DWORD generation;
+    bool manual;
+    std::mutex mutex;
+    XTL::XINPUT_STATE sample{};
+};
+
+static std::mutex g_InputHandlesMutex;
+static std::map<HANDLE, std::shared_ptr<EmuInputDevice>> g_InputHandles;
+
+static HANDLE EmuXInputMakeHandle(DWORD port, DWORD generation, bool manual)
+try
+{
+    auto device = std::make_shared<EmuInputDevice>();
+    device->port = port;
+    device->generation = generation;
+    device->manual = manual;
+    const std::lock_guard lock(g_InputHandlesMutex);
+    static DWORD next = 0;
+    HANDLE handle;
+    do
     {
-        encodedGeneration = 1;
-    }
-    return encodedGeneration;
+        handle = reinterpret_cast<HANDLE>(++next);
+    } while(!handle || handle == INVALID_HANDLE_VALUE || g_InputHandles.contains(handle));
+    g_InputHandles.emplace(handle, std::move(device));
+    return handle;
 }
-
-static HANDLE EmuXInputMakeHandle(DWORD port, DWORD generation)
+catch(const std::bad_alloc&)
 {
-    constexpr std::uintptr_t PortBits = 3;
-    const std::uintptr_t encodedGeneration =
-        EmuXInputEncodedGeneration(generation);
-    const std::uintptr_t value =
-        (encodedGeneration << PortBits) | static_cast<std::uintptr_t>(port + 1);
-    return reinterpret_cast<HANDLE>(value);
-}
-
-static bool EmuXInputHandleToPort(HANDLE handle, DWORD* port, DWORD* generation)
-{
-    constexpr std::uintptr_t PortMask = 0x07u;
-    const std::uintptr_t handleValue = reinterpret_cast<std::uintptr_t>(handle);
-    const std::uintptr_t portValue = handleValue & PortMask;
-    const std::uintptr_t generationValue = handleValue >> 3u;
-    if(port == nullptr || generation == nullptr || portValue < 1 ||
-       portValue > 4 || generationValue == 0)
-    {
-        return false;
-    }
-
-    *port = static_cast<DWORD>(portValue - 1);
-    *generation = static_cast<DWORD>(generationValue);
-    return true;
+    return nullptr;
 }
 
 enum class EmuInputHandleStatus
@@ -300,22 +302,31 @@ enum class EmuInputHandleStatus
     Connected,
 };
 
-static EmuInputHandleStatus EmuXInputValidateHandle(HANDLE handle, DWORD* port)
+static EmuInputHandleStatus EmuXInputValidateHandle(HANDLE handle, DWORD* port,
+                                                    std::shared_ptr<EmuInputDevice>* result = nullptr,
+                                                    bool refreshHost = true)
 {
-    DWORD handleGeneration = 0;
-    if(!EmuXInputHandleToPort(handle, port, &handleGeneration))
+    std::shared_ptr<EmuInputDevice> device;
     {
-        return EmuInputHandleStatus::Invalid;
+        const std::lock_guard lock(g_InputHandlesMutex);
+        const auto it = g_InputHandles.find(handle);
+        if(it == g_InputHandles.end())
+        {
+            return EmuInputHandleStatus::Invalid;
+        }
+        device = it->second;
     }
-
-    const EmuInputConnectionSnapshot snapshot =
-        EmuXInputConnectionSnapshot(false, false);
-    const DWORD currentGeneration =
-        EmuXInputEncodedGeneration(snapshot.generations[*port]);
-    if((snapshot.currentMask & (1u << *port)) == 0 ||
-       currentGeneration != handleGeneration)
+    *port = device->port;
+    // State reads and polls sample the host only through EmuXInputReadSample.
+    // Refreshing here would poll every port, even on a manual cached read.
+    const auto snapshot = EmuXInputConnectionSnapshot(false, false, refreshHost);
+    if((snapshot.currentMask & (1u << *port)) == 0 || snapshot.generations[*port] != device->generation)
     {
         return EmuInputHandleStatus::Disconnected;
+    }
+    if(result)
+    {
+        *result = std::move(device);
     }
     return EmuInputHandleStatus::Connected;
 }
@@ -820,7 +831,8 @@ HANDLE WINAPI XTL::EmuXInputOpen(
             EmuXInputConnectionSnapshot(false, false);
         if((snapshot.currentMask & (1u << dwPort)) != 0)
         {
-            ret = EmuXInputMakeHandle(dwPort, snapshot.generations[dwPort]);
+            ret = EmuXInputMakeHandle(dwPort, snapshot.generations[dwPort],
+                                      pPollingParameters && !pPollingParameters->fAutoPoll);
         }
     }
 
@@ -850,7 +862,10 @@ VOID WINAPI XTL::EmuXInputClose(
     }
 #endif
 
-    // TODO: Actually clean up the device when/if necessary
+    {
+        const std::lock_guard lock(g_InputHandlesMutex);
+        g_InputHandles.erase(hDevice);
+    }
 
     EmuSwapFS(); // XBox FS
 
@@ -1102,8 +1117,57 @@ static void RecordPortZeroState(const XTL::XINPUT_STATE& state)
 }
 
 // ******************************************************************
-// * func: EmuInputGetState
+// * func: EmuXInputReadSample
 // ******************************************************************
+static DWORD EmuXInputReadSample(DWORD port, XTL::XINPUT_STATE* state)
+{
+    if(port == 0 && EmuXInputInjectState(state))
+    {
+        return ERROR_SUCCESS;
+    }
+    const bool connected = cxbx::platform::NativeCallOr(false, [&]
+                                                        { return XTL::EmuDInputPoll(port, state); });
+    return connected ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+}
+
+static DWORD EmuXInputRead(HANDLE handle, XTL::XINPUT_STATE* output)
+{
+    DWORD port{};
+    std::shared_ptr<EmuInputDevice> device;
+    const auto status = EmuXInputValidateHandle(handle, &port, &device, false);
+    if(status != EmuInputHandleStatus::Connected)
+    {
+        return status == EmuInputHandleStatus::Disconnected ? ERROR_DEVICE_NOT_CONNECTED : ERROR_INVALID_HANDLE;
+    }
+    // A null output is an explicit XInputPoll. Auto-poll devices ignore it.
+    if(!output && !device->manual)
+    {
+        return ERROR_SUCCESS;
+    }
+    if(device->manual)
+    {
+        const std::lock_guard lock(device->mutex);
+        if(!output)
+        {
+            return EmuXInputReadSample(port, &device->sample);
+        }
+        *output = device->sample;
+    }
+    else
+    {
+        const auto error = EmuXInputReadSample(port, output);
+        if(error != ERROR_SUCCESS)
+        {
+            return error;
+        }
+    }
+    if(port == 0)
+    {
+        RecordPortZeroState(*output);
+    }
+    return ERROR_SUCCESS;
+}
+
 DWORD WINAPI XTL::EmuXInputGetState(
     IN HANDLE hDevice,
     OUT PXINPUT_STATE pState)
@@ -1124,48 +1188,8 @@ DWORD WINAPI XTL::EmuXInputGetState(
     }
 #endif
 
-    DWORD ret = ERROR_INVALID_HANDLE;
-    DWORD port = 0;
+    const DWORD ret = pState ? EmuXInputRead(hDevice, pState) : ERROR_INVALID_PARAMETER;
 
-    if(pState == nullptr)
-    {
-        ret = ERROR_INVALID_PARAMETER;
-    }
-    else
-    {
-        const EmuInputHandleStatus status =
-            EmuXInputValidateHandle(hDevice, &port);
-        if(status == EmuInputHandleStatus::Disconnected)
-        {
-            ret = ERROR_DEVICE_NOT_CONNECTED;
-        }
-        else if(status == EmuInputHandleStatus::Connected &&
-                port == 0 && EmuXInputInjectState(pState))
-        {
-            ret = ERROR_SUCCESS;
-        }
-        else if(status == EmuInputHandleStatus::Connected)
-        {
-            if(!cxbx::platform::TryNativeCall([&]
-                                              {
-                if(EmuDInputPoll(port, pState))
-                {
-                    ret = ERROR_SUCCESS;
-                }
-                else
-                {
-                    ret = ERROR_DEVICE_NOT_CONNECTED;
-                } }))
-            {
-                ret = ERROR_DEVICE_NOT_CONNECTED;
-            }
-        }
-    }
-
-    if(ret == ERROR_SUCCESS && port == 0 && pState != nullptr)
-    {
-        RecordPortZeroState(*pState);
-    }
     EmuSwapFS(); // XBox FS
 
     return ret;
@@ -1189,29 +1213,7 @@ DWORD WINAPI XTL::EmuXInputPoll(
     }
 #endif
 
-    DWORD ret = ERROR_INVALID_HANDLE;
-    DWORD port = 0;
-    const EmuInputHandleStatus status =
-        EmuXInputValidateHandle(hDevice, &port);
-
-    if(status == EmuInputHandleStatus::Disconnected)
-    {
-        ret = ERROR_DEVICE_NOT_CONNECTED;
-    }
-    else if(status == EmuInputHandleStatus::Connected &&
-            port == 0 && EmuXInputInjectionConfigured())
-    {
-        ret = ERROR_SUCCESS;
-    }
-    else if(status == EmuInputHandleStatus::Connected)
-    {
-        XINPUT_STATE state = {};
-        if(!cxbx::platform::TryNativeCall([&]
-                                          { ret = EmuDInputPoll(port, &state) ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED; }))
-        {
-            ret = ERROR_DEVICE_NOT_CONNECTED;
-        }
-    }
+    const DWORD ret = EmuXInputRead(hDevice, nullptr);
 
     EmuSwapFS(); // XBox FS
 
@@ -1219,8 +1221,75 @@ DWORD WINAPI XTL::EmuXInputPoll(
 }
 
 // ******************************************************************
-// * func: EmuInputGetState
+// * XInput feedback completion
 // ******************************************************************
+struct EmuFeedbackRequest
+{
+    HANDLE device;
+    XTL::PXINPUT_FEEDBACK_HEADER header;
+    std::shared_ptr<void> event;
+    WORD left;
+    WORD right;
+};
+
+static DWORD WINAPI EmuCompleteFeedback(void* context)
+{
+    const std::unique_ptr<EmuFeedbackRequest> request(static_cast<EmuFeedbackRequest*>(context));
+    DWORD port{};
+    DWORD result = ERROR_DEVICE_NOT_CONNECTED;
+    if(EmuXInputValidateHandle(request->device, &port) == EmuInputHandleStatus::Connected)
+    {
+        result = port == 0 && EmuXInputInjectionConfigured()
+                     ? ERROR_SUCCESS
+                     : XTL::EmuDInputSetState(port, request->left, request->right);
+    }
+    // The title can reuse the feedback storage as soon as status changes.
+    // Pin the guest event independently and publish status before signaling.
+    cxbx::platform::TryNativeCall([&]
+                                  {
+        // The guest header is byte packed. Avoid binding an atomic_ref to
+        // a potentially unaligned DWORD. x86 issues a single status store.
+        std::atomic_thread_fence(std::memory_order_release);
+        request->header->dwStatus = result; });
+    if(request->event)
+    {
+        cxbx::platform::NativeSync{ request->event.get() }.Set();
+    }
+    return 0;
+}
+
+static DWORD EmuSubmitFeedback(HANDLE handle, XTL::PXINPUT_FEEDBACK feedback)
+{
+    if(!feedback)
+    {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto& header = feedback->Header;
+    DWORD port{};
+    const auto status = EmuXInputValidateHandle(handle, &port);
+    if(status != EmuInputHandleStatus::Connected)
+    {
+        return header.dwStatus = status == EmuInputHandleStatus::Disconnected
+                                     ? ERROR_DEVICE_NOT_CONNECTED
+                                     : ERROR_INVALID_HANDLE;
+    }
+    auto event = EmuPinSyncHandle(header.hEvent);
+    if(header.hEvent && !event)
+    {
+        return header.dwStatus = ERROR_INVALID_HANDLE;
+    }
+    auto* request = new(std::nothrow) EmuFeedbackRequest{
+        handle, &header, std::move(event), feedback->Rumble.wLeftMotorSpeed, feedback->Rumble.wRightMotorSpeed
+    };
+    header.dwStatus = ERROR_IO_PENDING;
+    if(!request || !cxbx::platform::NativeThread::QueueWork(EmuCompleteFeedback, request))
+    {
+        delete request;
+        return header.dwStatus = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    return ERROR_IO_PENDING;
+}
+
 DWORD WINAPI XTL::EmuXInputSetState(
     IN HANDLE hDevice,
     IN OUT PXINPUT_FEEDBACK pFeedback)
@@ -1241,33 +1310,7 @@ DWORD WINAPI XTL::EmuXInputSetState(
     }
 #endif
 
-    DWORD ret = ERROR_INVALID_HANDLE;
-    DWORD port = 0;
-
-    if(pFeedback == nullptr)
-    {
-        ret = ERROR_INVALID_PARAMETER;
-    }
-    else
-    {
-        const EmuInputHandleStatus status =
-            EmuXInputValidateHandle(hDevice, &port);
-        if(status == EmuInputHandleStatus::Disconnected)
-        {
-            ret = ERROR_DEVICE_NOT_CONNECTED;
-        }
-        else if(status == EmuInputHandleStatus::Connected &&
-                port == 0 && EmuXInputInjectionConfigured())
-        {
-            ret = ERROR_SUCCESS;
-        }
-        else if(status == EmuInputHandleStatus::Connected)
-        {
-            ret = EmuDInputSetState(port, pFeedback->Rumble.wLeftMotorSpeed,
-                                    pFeedback->Rumble.wRightMotorSpeed);
-        }
-        pFeedback->Header.dwStatus = ret;
-    }
+    const DWORD ret = EmuSubmitFeedback(hDevice, pFeedback);
 
     EmuSwapFS(); // XBox FS
 

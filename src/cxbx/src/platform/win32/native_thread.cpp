@@ -40,6 +40,11 @@ NativeThread NativeThread::CreateGuest(Entry entry, void* parameter, bool suspen
     return { result };
 }
 
+bool NativeThread::QueueWork(Entry entry, void* parameter)
+{
+    return QueueUserWorkItem(entry, parameter, WT_EXECUTEDEFAULT) != 0;
+}
+
 NativeThread NativeThread::Current()
 {
     return { GetCurrentThread() };
