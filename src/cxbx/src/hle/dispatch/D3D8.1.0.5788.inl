@@ -654,6 +654,21 @@ OOVPATable D3D8_1_0_5788[] =
         "EmuIDirect3DTexture8_LockRect"
         #endif
     },
+    // The 5788 and 5849 retail bodies match after relocation.
+    {
+        (OOVPA*)&D3D5849_CommonSetMultiSampleModeAndScale,
+        XTL::EmuD3DCommonSetMultiSampleModeAndScale,
+        #ifdef _DEBUG_TRACE
+        "EmuD3DCommonSetMultiSampleModeAndScale"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirect3DDevice8_GetViewportOffsetAndScale_1_0_5849,
+        XTL::EmuIDirect3DDevice8_GetViewportOffsetAndScale,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetViewportOffsetAndScale"
+        #endif
+    },
 };
 
 uint32 D3D8_1_0_5788_SIZE = sizeof(D3D8_1_0_5788);

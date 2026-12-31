@@ -25,7 +25,7 @@ baseline. These results describe the tested paths on one Windows machine.
 [The version checker](../../tests/suite/check_sdk_versions.py) compiles
 layout assertions for XNet, XInput, D3D push buffers and fixups. It uses
 the 5849.17 tools with each installation's headers and libraries. All 13
-installations passed 356 guest checks in total. The log identified the
+installations passed 384 guest checks in total. The log identified the
 expected XAPILIB table in every run.
 
 | SDK builds tested | XNet startup bytes | Push buffer bytes | Guest checks per installation |
@@ -34,7 +34,7 @@ expected XAPILIB table in every run.
 | 4361, 4627 | 12 | 20 | 5 |
 | 5344 | 12 | 20 | 69 |
 | 5558, 5558.2, 5659 | 12 | 24 | 5 |
-| 5788 | 12 | 24 | 232 |
+| 5788 | 12 | 24 | 260 |
 | 5849, 5849.17, 5933 | 12 | 24 | 5 |
 
 Every installation ran `xapi_video_config` in a fresh directory. It checked
@@ -48,13 +48,25 @@ patched and ran 34 controller checks. The 5788 run added 24 storage and 164
 DirectSound voice checks.
 
 The [startup probe](../../tests/suite/sdk/startup_hooks/main.cpp) checked
-30 entry points on 5344 and five on 5788. The checker verified the linked
+30 entry points on 5344 and seven on 5788. The checker verified the linked
 D3D8 and DSOUND versions in both logs. The 5344 checks covered render and
 texture states, fences, listener settings and buffer release. The 5788
-checks covered stream pause, pixel shader constants, buffer position and
-the minimum and maximum buffer distances. The probe checks
-for an installed hook without calling it. It cannot verify the handler's
-behavior or the native path used by Burnout 2.
+checks covered stream pause, buffer position and distances, pixel shader
+constants, texture coordinate selection and culling. These checks verify
+hook installation without executing the handlers.
+
+Three more checks on 5788 read the guest state arrays through inline
+getters. Before CXBX located the arrays, all three returned zero. At HLE
+startup, stage 0 now reports `MODULATE`, stage 1 reports `DISABLE` and
+`FOGEND` reads as `1.0f`. This probe does not exercise the native GPU path
+used by Burnout 2.
+
+The 5788 run also includes seven [default state checks](../../tests/suite/probes/d3d_default_state/main.cpp)
+and 16 [device state checks](../../tests/suite/probes/d3d_state/main.cpp).
+These cover a diffuse-colored draw with lighting disabled, multisample
+mode readback and the viewport transform before and after a size change.
+The multisample helper and viewport getter match the 5849 implementations
+after accounting for relocations.
 
 Genma Onimusha links XAPILIB 3911, D3D8 3948 and DSOUND 3936. The 3911
 SDK guest checks cover XAPI only. Separate host tests check the early

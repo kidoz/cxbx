@@ -11945,7 +11945,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuCleanThread()
     EmuFinishGuestThread(0);
 }
 
-// Retail 5233, 5659 and 5849 inline deferred writes into the title. Recover the two
+// Retail 5233, 5659, 5788 and 5849 inline deferred writes into the title. Recover the two
 // arrays from the stores in the non-inline setters before installing HLE.
 static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int build)
 {
@@ -12391,7 +12391,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                     printf("Found\n");
 
-                    if(bXRefFirstPass && (BuildVersion == 5233 || BuildVersion == 5659 || BuildVersion == 5849) &&
+                    if(bXRefFirstPass && (BuildVersion == 5233 || BuildVersion == 5659 || BuildVersion == 5788 || BuildVersion == 5849) &&
                        strcmp(szLibraryName, "D3D8") == 0 &&
                        !XTL::EmuD3DDeferredTextureState && !XTL::EmuD3DDeferredRenderState)
                     {

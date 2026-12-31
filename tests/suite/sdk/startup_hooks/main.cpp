@@ -44,6 +44,17 @@ void __cdecl main()
     HOOK(IDirectSoundBuffer_SetMinDistance);
     HOOK(IDirectSoundBuffer_SetMaxDistance);
     HOOK(D3DDevice_SetPixelShaderConstant);
+    HOOK(D3DDevice_SetTextureState_TexCoordIndex);
+    HOOK(D3DDevice_SetRenderState_CullMode);
+
+    // Both getters are inline reads of the guest arrays seeded at HLE startup.
+    DWORD value = 0;
+    D3DDevice_GetTextureStageState(0, D3DTSS_COLOROP, &value);
+    xt_chk("stage0_color", D3DTOP_MODULATE, value);
+    D3DDevice_GetTextureStageState(1, D3DTSS_COLOROP, &value);
+    xt_chk("stage1_color", D3DTOP_DISABLE, value);
+    D3DDevice_GetRenderState(D3DRS_FOGEND, &value);
+    xt_chk("fog_end", 0x3F800000, value);
 #else
 #error Unknown startup ABI
 #endif

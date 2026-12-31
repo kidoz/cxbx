@@ -57,9 +57,11 @@ def check(exe: Path, tools: Path, build: int, sdk: Path, root: Path) -> None:
         checks += 34
         checks += check_startup_hooks(exe, tools, build, sdk, root)
     if build == 5788:
+        run_probe(exe, tools, build, sdk, root, "d3d_default_state", 7)
+        run_probe(exe, tools, build, sdk, root, "d3d_state", 16)
         run_probe(exe, tools, build, sdk, root, "xapi_storage", 24)
         run_probe(exe, tools, build, sdk, root, "ds_voice_properties", 164)
-        checks += 24 + 164
+        checks += 7 + 16 + 24 + 164
     print(f"{build} layouts, XAPILIB dispatch and {checks} guest checks passed")
 
 
@@ -80,7 +82,7 @@ def check_startup_hooks(exe: Path, tools: Path, build: int, sdk: Path, root: Pat
         compiler_flags=("/O2", "/DNDEBUG", "/ML", f"/DSDK_BUILD={build}"),
     )
     xdk_build.build(source, output, sdk, spec, False, xdk_tools=tools)
-    checks = {5344: 30, 5788: 5}[build]
+    checks = {5344: 30, 5788: 10}[build]
     run_image(exe, build, output, checks, {"CXBX_KERNEL_SKIP_INIT": "1", "CXBX_FS_SWAP": "1"})
     return checks
 
@@ -112,6 +114,8 @@ def run_image(exe: Path, build: int, output: Path, checks: int, settings: dict[s
     if f"#result {name} verdict=PASS checks={checks} fail=0" not in trace.splitlines():
         raise RuntimeError(f"Unexpected result for {build} {name}\n{trace}")
     libraries = ("XAPILIB", "D3D8", "DSOUND") if name == "startup_hooks" else ("XAPILIB",)
+    if name in {"d3d_default_state", "d3d_state"}:
+        libraries = ("XAPILIB", "D3D8")
     messages = log.read_text(errors="replace")
     for library in libraries:
         if f"Locating HLE Information for {library} 1.0.{build}...Found" not in messages:
