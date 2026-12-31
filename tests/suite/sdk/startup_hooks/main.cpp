@@ -40,6 +40,9 @@ void __cdecl main()
     HOOK(IDirectSoundBuffer_Release);
 #elif SDK_BUILD == 5788
     HOOK(IDirectSoundStream_Pause);
+    HOOK(IDirectSoundBuffer_SetPosition);
+    HOOK(IDirectSoundBuffer_SetMinDistance);
+    HOOK(IDirectSoundBuffer_SetMaxDistance);
     HOOK(D3DDevice_SetPixelShaderConstant);
 #else
 #error Unknown startup ABI

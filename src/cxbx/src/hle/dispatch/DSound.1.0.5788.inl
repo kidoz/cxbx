@@ -701,6 +701,61 @@ OOVPATable DSound_1_0_5788[] =
         "EmuIDirectSoundStream_FlushEx"
         #endif
     },
+    // Buffer 3D parameters use voice and buffer anchors before the public redirect.
+    {
+        (OOVPA*)&CDirectSoundVoice_SetPosition_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetPosition_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetPosition (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetPosition_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetPosition,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetPosition"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMinDistance_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMinDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMinDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMinDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMinDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMinDistance"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMaxDistance_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMaxDistance_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer_SetMaxDistance (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMaxDistance_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetMaxDistance,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMaxDistance"
+        #endif
+    },
     // XAudioDownloadEffectsImage
     {
         (OOVPA*)&XAudioDownloadEffectsImage_1_0_5849,

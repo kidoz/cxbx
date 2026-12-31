@@ -80,7 +80,7 @@ def check_startup_hooks(exe: Path, tools: Path, build: int, sdk: Path, root: Pat
         compiler_flags=("/O2", "/DNDEBUG", "/ML", f"/DSDK_BUILD={build}"),
     )
     xdk_build.build(source, output, sdk, spec, False, xdk_tools=tools)
-    checks = {5344: 30, 5788: 2}[build]
+    checks = {5344: 30, 5788: 5}[build]
     run_image(exe, build, output, checks, {"CXBX_KERNEL_SKIP_INIT": "1", "CXBX_FS_SWAP": "1"})
     return checks
 
