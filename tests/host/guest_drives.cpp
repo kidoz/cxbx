@@ -97,5 +97,23 @@ int main(int argc, char** argv)
     {
         return 19;
     }
+    // A second title starts with a different primary selection. Its clean
+    // boot must leave both caches and the retained selection of the first intact.
+    std::filesystem::create_directory(marker);
+    if(EmuInitializeGuestDrives(root, root, 0x1234ABCF, 42, true, true) ||
+       EmuHandleForGuestRoot(Root::Partition5) != EmuHandleForGuestRoot(Root::ZCache) ||
+       !EmuMountSecondaryUtilityDrive() || EmuMountSecondaryUtilityDrive() || !EmuSwapUtilityDrives())
+        return 20;
+    const auto other = marker.parent_path().parent_path() / "1234abcf/retained";
+    std::filesystem::create_directory(other);
+    for(int launch = 0; launch < 3; ++launch)
+    {
+        if(EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42, true, false) ||
+           EmuHandleForGuestRoot(Root::Partition5) == EmuHandleForGuestRoot(Root::ZCache) ||
+           !std::filesystem::exists(marker) || !std::filesystem::exists(other))
+            return 21;
+    }
+    if(!EmuMountUtilityDrive(true) || std::filesystem::exists(marker) || !std::filesystem::exists(other))
+        return 22;
     return 0;
 }
