@@ -53,6 +53,7 @@ namespace xboxkrnl
 #include <utility>
 
 #include "emulation_runtime.h"
+#include "../runtime/runtime_options.h"
 #include "fs_emulation.h"
 #include "stable_page_buffers.h"
 #include "guest_memory_range.h"
@@ -137,8 +138,8 @@ HRESULT UploadStaticXboxAdpcmRegion(XTL::X_CDirectSoundBuffer* buffer,
 
     if(!cxbx::audio::DecodeXboxAdpcm(
            buffer->EmuXboxAdpcmBuffer + start, length,
-           format->nChannels, buffer->EmuXboxAdpcmDecodedBuffer,
-           hostBytes))
+           format->nChannels, buffer->EmuXboxAdpcmDecodedBuffer, hostBytes,
+           buffer->EmuGuestAdpcmBank ? cxbx::audio::InvalidAdpcmBlock::Silence : cxbx::audio::InvalidAdpcmBlock::Reject))
     {
         return DSERR_BADFORMAT;
     }
@@ -187,6 +188,11 @@ HRESULT CommitStaticXboxAdpcmBuffer(XTL::X_CDirectSoundBuffer* buffer)
         return DS_OK;
     }
 
+    if(buffer->EmuGuestAdpcmBank &&
+       !EmuReadMemory(buffer->EmuGuestAdpcmBank, buffer->EmuXboxAdpcmBuffer, buffer->EmuGuestBufferBytes))
+    {
+        return DSERR_INVALIDPARAM;
+    }
     const HRESULT result = UploadStaticXboxAdpcmRegion(
         buffer, buffer->EmuDirectSoundBuffer8, buffer->EmuXboxAdpcmPlayStart,
         buffer->EmuXboxAdpcmPlayBytes, buffer->EmuBufferBytes);
@@ -2574,6 +2580,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
 
     if(dwBufferBytes == 0)
     {
+        pThis->EmuGuestAdpcmBank = nullptr;
         pThis->EmuPcmBank = nullptr;
         pThis->EmuPcmBankBytes = 0;
         return DS_OK;
@@ -2588,6 +2595,7 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     const WAVEFORMATEX* guestFormat = GetStaticBufferFormat(pThis);
     WAVEFORMATEX hostFormat = {};
     const WAVEFORMATEX* replacementFormat = guestFormat;
+    const bool guestLocks = cxbx::runtime::Current().profile.guestAdpcmLocks;
     const void* hostData = pvBufferData;
     DWORD hostDataBytes = dwBufferBytes;
     std::unique_ptr<std::uint8_t[]> decodedData;
@@ -2614,7 +2622,8 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
         std::memcpy(encodedData.get(), pvBufferData, dwBufferBytes);
         if(!cxbx::audio::DecodeXboxAdpcm(
                encodedData.get(), dwBufferBytes,
-               guestFormat->nChannels, decodedData.get(), decodedBytes))
+               guestFormat->nChannels, decodedData.get(), decodedBytes,
+               guestLocks ? cxbx::audio::InvalidAdpcmBlock::Silence : cxbx::audio::InvalidAdpcmBlock::Reject))
         {
             return DSERR_BADFORMAT;
         }
@@ -2674,6 +2683,10 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetBufferData(
     if(guestFormat && guestFormat->wFormatTag == cxbx::dsound::kWaveFormatXboxAdpcm)
     {
         g_StaticAdpcm.Install(pThis, dwBufferBytes, std::move(encodedData), std::move(decodedData), false);
+        // Van Helsing recovers the allocation with Lock(ENTIREBUFFER)
+        // and frees it through its own allocator after releasing the voice.
+        if(guestLocks)
+            pThis->EmuGuestAdpcmBank = static_cast<BYTE*>(pvBufferData);
     }
     else
     {
@@ -4259,12 +4272,19 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Lock(
             return DSERR_INVALIDPARAM;
         }
 
-        *ppvAudioPtr1 = pThis->EmuXboxAdpcmBuffer + dwOffset;
+        BYTE* bank = pThis->EmuXboxAdpcmBuffer;
+        if(pThis->EmuGuestAdpcmBank)
+        {
+            bank = pThis->EmuGuestAdpcmBank;
+            if(!EmuIsWritableMemoryRange(bank, pThis->EmuGuestBufferBytes))
+                return DSERR_INVALIDPARAM;
+        }
+        *ppvAudioPtr1 = bank + dwOffset;
         *pdwAudioBytes1 = firstBytes;
         if(ppvAudioPtr2 != NULL)
         {
             *ppvAudioPtr2 =
-                secondBytes != 0 ? pThis->EmuXboxAdpcmBuffer : NULL;
+                secondBytes != 0 ? bank : NULL;
         }
         if(pdwAudioBytes2 != NULL)
         {

@@ -137,6 +137,7 @@ class StaticAdpcmBuffers
         Unregister(buffer);
         delete[] buffer->EmuXboxAdpcmBuffer;
         delete[] buffer->EmuXboxAdpcmDecodedBuffer;
+        buffer->EmuGuestAdpcmBank = nullptr;
         buffer->EmuXboxAdpcmBuffer = nullptr;
         buffer->EmuXboxAdpcmDecodedBuffer = nullptr;
         buffer->EmuGuestBufferBytes = 0;

@@ -161,5 +161,13 @@ int main()
         return 8;
     }
 
+    // A bad block must not shift the next block or mask size errors.
+    twoBlocks[2] = 89;
+    const auto silence = cxbx::audio::InvalidAdpcmBlock::Silence;
+    auto* samples = reinterpret_cast<std::uint8_t*>(twoBlockPcm.data());
+    if(!cxbx::audio::DecodeXboxAdpcm(twoBlocks.data(), twoBlocks.size(), 1, samples, sizeof(twoBlockPcm), silence) ||
+       twoBlockPcm.front() != 0 || twoBlockPcm[63] != 0 || twoBlockPcm[64] != 20 || twoBlockPcm.back() != 20 ||
+       cxbx::audio::DecodeXboxAdpcm(twoBlocks.data(), twoBlocks.size(), 1, samples, sizeof(twoBlockPcm) - 1, silence))
+        return 16;
     return 0;
 }

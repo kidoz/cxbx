@@ -185,6 +185,8 @@ struct X_CDirectSoundBuffer
     // addresses the entire guest bank.
     DWORD EmuXboxAdpcmPlayStart;
     DWORD EmuXboxAdpcmPlayBytes;
+    // A non-owning SetBufferData binding. The decoder owns its separate copy.
+    BYTE* EmuGuestAdpcmBank = nullptr;
     BYTE* EmuXboxAdpcmBuffer;
     BYTE* EmuXboxAdpcmDecodedBuffer;
     BOOL EmuXboxAdpcmDirty;

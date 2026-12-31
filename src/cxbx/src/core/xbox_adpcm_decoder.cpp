@@ -320,7 +320,8 @@ bool DecodeXboxAdpcm(const std::uint8_t* source,
                      std::size_t sourceBytes,
                      std::size_t channels,
                      std::uint8_t* destination,
-                     std::size_t destinationBytes) noexcept
+                     std::size_t destinationBytes,
+                     InvalidAdpcmBlock invalidBlock) noexcept
 {
     const std::size_t decodedBytes = XboxAdpcmDecodedBytes(sourceBytes, channels);
     if(source == nullptr || destination == nullptr || decodedBytes == 0 ||
@@ -337,7 +338,13 @@ bool DecodeXboxAdpcm(const std::uint8_t* source,
                                  ? DecodeMonoBlock(source + offset, output)
                                  : DecodeStereoBlock(source + offset, output);
         if(!decoded)
-            return false;
+        {
+            if(invalidBlock == InvalidAdpcmBlock::Reject)
+                return false;
+            const auto bytes = XboxAdpcmDecodedBlockBytes(channels);
+            std::memset(output, 0, bytes);
+            output += bytes;
+        }
     }
     return true;
 }
