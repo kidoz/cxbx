@@ -25,16 +25,16 @@ baseline. These results describe the tested paths on one Windows machine.
 [The version checker](../../tests/suite/check_sdk_versions.py) compiles
 layout assertions for XNet, XInput, D3D push buffers and fixups. It uses
 the 5849.17 tools with each installation's headers and libraries. All 13
-installations passed 321 guest checks in total. The log identified the
+installations passed 353 guest checks in total. The log identified the
 expected XAPILIB table in every run.
 
 | SDK builds tested | XNet startup bytes | Push buffer bytes | Guest checks per installation |
 | --- | ---: | ---: | ---: |
 | 3729, 3823, 3911 | 11 | 20 | 5 |
 | 4361, 4627 | 12 | 20 | 5 |
-| 5344 | 12 | 20 | 39 |
+| 5344 | 12 | 20 | 69 |
 | 5558, 5558.2, 5659 | 12 | 24 | 5 |
-| 5788 | 12 | 24 | 227 |
+| 5788 | 12 | 24 | 229 |
 | 5849, 5849.17, 5933 | 12 | 24 | 5 |
 
 Every installation ran `xapi_video_config` in a fresh directory. It checked
@@ -45,8 +45,26 @@ for the later builds tested. The push buffer allocation size stays at offset
 
 For 5344 and 5788 the checker also required both timer functions to be
 patched and ran 34 controller checks. The 5788 run added 24 storage and 164
-DirectSound voice checks. Finding a dispatch table alone cannot establish
-that individual functions were intercepted.
+DirectSound voice checks.
+
+The [startup probe](../../tests/suite/sdk/startup_hooks/main.cpp) checked
+30 entry points on 5344 and two on 5788. The checker verified the linked
+D3D8 and DSOUND versions in both logs. The 5344 checks covered render and
+texture states, fences, listener settings and buffer release. The 5788
+checks covered stream pause and pixel shader constants. The probe checks
+for an installed hook without calling it. It cannot verify the handler's
+behavior or the native path used by Burnout 2.
+
+Genma Onimusha links XAPILIB 3911, D3D8 3948 and DSOUND 3936. The 3911
+SDK guest checks cover XAPI only. Separate host tests check the early
+DirectSound speaker mask, packed volume order and default routing.
+
+Van Helsing uses guest-owned Xbox ADPCM buffers. Its profile lets the
+game recover the original allocation through a full-buffer lock. An
+unwritten block with an invalid step index produces silence for that
+block. The [decoder test](../../tests/host/xbox_adpcm.cpp) checks that the
+next valid block stays at its original sample offset. The default decoder
+still rejects invalid step indices. Both modes reject undersized output.
 
 From the repository root in PowerShell, replace the example paths with
 local paths. Repeat `--sdk` for each installation, using the integer build
@@ -55,7 +73,7 @@ number even for a point release.
 ```powershell
 python -I tests/suite/check_sdk_versions.py --exe 'C:\build\cxbx.exe' `
     --xdk-tools 'C:\kits\5849.17\XDK' `
-    --sdk 3911 'C:\kits\3911\XDK' --sdk 5849 'C:\kits\5849.17\XDK'
+    --sdk 5344 'C:\kits\5344\XDK' --sdk 5788 'C:\kits\5788\XDK'
 ```
 
 ## Title comparisons

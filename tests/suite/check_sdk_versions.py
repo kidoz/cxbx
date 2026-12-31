@@ -1,4 +1,4 @@
-"""Compile SDK layout checks and run XAPI probes against each selected XDK."""
+"""Compile SDK layout checks and run guest probes against each selected XDK."""
 
 import argparse
 import os
@@ -55,11 +55,34 @@ def check(exe: Path, tools: Path, build: int, sdk: Path, root: Path) -> None:
     if build in {5344, 5788}:
         run_probe(exe, tools, build, sdk, root, "xinput_state", 34)
         checks += 34
+        checks += check_startup_hooks(exe, tools, build, sdk, root)
     if build == 5788:
         run_probe(exe, tools, build, sdk, root, "xapi_storage", 24)
         run_probe(exe, tools, build, sdk, root, "ds_voice_properties", 164)
         checks += 24 + 164
     print(f"{build} layouts, XAPILIB dispatch and {checks} guest checks passed")
+
+
+def check_startup_hooks(exe: Path, tools: Path, build: int, sdk: Path, root: Path) -> int:
+    # Separate from the normal probe selection because each kit links a
+    # different set of entry points into this image.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    try:
+        import xdk_build
+    finally:
+        sys.path.pop(0)
+
+    source = Path(__file__).resolve().parent / "sdk" / "startup_hooks"
+    output = root / source.name
+    spec = xdk_build.BuildSpec(
+        test_id="0xFFFF00AF",
+        libraries=("xapilib.lib", "d3d8.lib", "dsound.lib", "xboxkrnl.lib"),
+        compiler_flags=("/O2", "/DNDEBUG", "/ML", f"/DSDK_BUILD={build}"),
+    )
+    xdk_build.build(source, output, sdk, spec, False, xdk_tools=tools)
+    checks = {5344: 30, 5788: 2}[build]
+    run_image(exe, build, output, checks, {"CXBX_KERNEL_SKIP_INIT": "1", "CXBX_FS_SWAP": "1"})
+    return checks
 
 
 def run_probe(exe: Path, tools: Path, build: int, sdk: Path, root: Path, name: str, checks: int) -> str:
@@ -72,10 +95,15 @@ def run_probe(exe: Path, tools: Path, build: int, sdk: Path, root: Path, name: s
         ],
         check=True,
     )
-    log = output / "run.log"
     settings = tomllib.loads((probe / "probe.toml").read_text(encoding="utf-8"))
+    return run_image(exe, build, output, checks, settings.get("env", {}))
+
+
+def run_image(exe: Path, build: int, output: Path, checks: int, settings: dict[str, str]) -> str:
+    name = output.name
+    log = output / "run.log"
     env = dict(os.environ, CXBX_TITLE_DATA_ROOT=str(output))
-    env.update(settings.get("env", {}))
+    env.update(settings)
     subprocess.run(
         [exe, "--run", output / "default.xbe", "--log", log],
         env=env, timeout=25, check=True,
@@ -83,9 +111,11 @@ def run_probe(exe: Path, tools: Path, build: int, sdk: Path, root: Path, name: s
     trace = (output / f"{name}.trace").read_text(encoding="ascii")
     if f"#result {name} verdict=PASS checks={checks} fail=0" not in trace.splitlines():
         raise RuntimeError(f"Unexpected result for {build} {name}\n{trace}")
-    prefix = f"Locating HLE Information for XAPILIB 1.0.{build}...Found"
-    if prefix not in log.read_text(errors="replace"):
-        raise RuntimeError(f"Could not verify the linked XAPILIB version for {build} {name}")
+    libraries = ("XAPILIB", "D3D8", "DSOUND") if name == "startup_hooks" else ("XAPILIB",)
+    messages = log.read_text(errors="replace")
+    for library in libraries:
+        if f"Locating HLE Information for {library} 1.0.{build}...Found" not in messages:
+            raise RuntimeError(f"Could not verify the linked {library} version for {build} {name}")
     return trace
 
 
