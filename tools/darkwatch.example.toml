@@ -1,0 +1,71 @@
+# Set xbe to your disc installation. Use compatibility.py with timed input.
+# This uses a fresh profile. Review the screenshots to confirm progress.
+[[scenario]]
+name = "darkwatch-wrong-train"
+title_id = "43430016"
+xbe = "games/Darkwatch/default.xbe"
+review_goal = "Check the camera movement, pistol fire, broken lock and passage under the cannons in The Wrong Train."
+profile = "raw"
+seconds = 120
+shots = 120
+repeat = 1
+expect = "deadline"
+record_pad = true
+present = { max_gap_seconds = 15 }
+audio_source = "process"
+audio = { min_active_seconds = 30 }
+env = { CXBX_KEYBOARD_PAD = "1" }
+checkpoints = ["separated 12 inline IRQL reads", "timed input injection active", "timed input frame=92 "]
+input = [
+    # Skip intros, create a profile and accept the default chapter and difficulty.
+    [0, 0],
+    [1300, 16], [1540, 0],
+    [2640, 0, 255], [2880, 0],
+    [3980, 0, 255], [4220, 0],
+    [5320, 0, 255], [5560, 0],
+    [6660, 16], [6900, 0],
+    [8000, 0, 255], [8240, 0],
+    [9340, 0, 255], [9580, 0],
+    [10680, 0, 255], [10920, 0],
+    [12020, 16], [12260, 0],
+    [13360, 0, 255], [13600, 0],
+    [14700, 0, 255], [14940, 0],
+    [16040, 0, 255], [16280, 0],
+    [17380, 16], [17620, 0],
+    [18720, 0, 255], [18960, 0],
+    [20060, 0, 255], [20300, 0],
+    [21400, 0, 255], [21640, 0],
+    [22740, 16], [22980, 0],
+    [24080, 0, 255], [24320, 0],
+    [25420, 0, 255], [25660, 0],
+    [26760, 0, 255], [27000, 0],
+    [28100, 16], [28340, 0],
+    [29440, 0, 255], [29680, 0],
+    [30780, 0, 255], [31020, 0],
+    [32120, 0, 255], [32360, 0],
+    [33460, 16], [33700, 0],
+    [36000, 0, 255], [36240, 0],
+    [42000, 0, 255], [42240, 0],
+    [49000, 0, 255], [49240, 0],
+    [56000, 0, 255], [56240, 0],
+    [63000, 0, 255], [63240, 0],
+    [70000, 0, 255], [70240, 0],
+    # Look up and down, fire and reload.
+    [75000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [75600, 0],
+    [76500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -32767], [77100, 0],
+    [78000, 0, 0, 0, 0, 0, 0, 0, 0, 255], [78200, 0],
+    [79000, 0, 0, 255], [79200, 0],
+    # Walk past the wheel, step right and strike the lock with X.
+    [81000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [83700, 0],
+    [84000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16000], [84340, 0],
+    [84700, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [86200, 0],
+    [86500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -16000], [86900, 0],
+    [87200, 0, 0, 0, 255], [87450, 0],
+    [88200, 0, 0, 0, 255], [88450, 0],
+    [89400, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [92600, 0],
+    # Crouch with the left stick pressed in. Pass the first cannon on the left and the second on the right.
+    [93000, 0, 0, 0, 0, 0, 0, 0, 0, 0, -32767], [93900, 0],
+    [94100, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [97700, 0],
+    [98000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [99300, 0],
+    [99500, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32767], [103500, 0],
+]

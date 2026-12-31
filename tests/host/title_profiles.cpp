@@ -93,6 +93,11 @@ int main()
     constexpr auto warriorWithin = Resolve(0x5553003Bu, true);
     static_assert(warriorWithin.nativeHeap && warriorWithin.mirrorDspState && warriorWithin.bloomAtlas);
     static_assert(warriorWithin.streamFlushIrql && warriorWithin.inlineIrqlReads == 8);
+    constexpr auto darkwatch = Resolve(0x43430016u, true);
+    static_assert(darkwatch.nativeD3D && darkwatch.nativeDsound && darkwatch.apuVoices);
+    static_assert(darkwatch.nativeHeap && darkwatch.singleCpu && darkwatch.mirrorDspState);
+    static_assert(darkwatch.streamFlushIrql && darkwatch.inlineIrqlReads == 12);
+    static_assert(Resolve(0x43430016u, false) == Profile{});
     constexpr auto burnout1 = Resolve(0x41430006u, true);
     static_assert(burnout1.nativeD3D && burnout1.nativeDsound && burnout1.nativeHeap && burnout1.singleCpu);
     static_assert(burnout1.streamFlushIrql && burnout1.inlineIrqlReads == 8);
