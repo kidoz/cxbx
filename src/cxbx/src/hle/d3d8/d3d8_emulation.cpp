@@ -9346,11 +9346,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_GetRasterStatus(D3DRASTER_STATUS* status)
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetTexture
 // ******************************************************************
-HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
-    DWORD Stage,
-    X_D3DResource* pTexture)
+namespace XTL
 {
-    EmuSwapFS(); // Win2k/XP FS
+static HRESULT ApplySetTexture(DWORD Stage, X_D3DResource* pTexture)
+{
     D3D_TRACE("SetTexture");
 
 // ******************************************************************
@@ -9374,7 +9373,6 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
     if(!EmuReadTextureBinding(pTexture, descriptor))
     {
         EmuWarning("SetTexture rejected invalid texture header at %p", pTexture);
-        EmuSwapFS();
         return D3DERR_INVALIDCALL;
     }
 
@@ -9438,9 +9436,19 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
                static_cast<unsigned long>(hRet));
     }
 
-    EmuSwapFS(); // XBox FS
 
     return hRet;
+}
+} // namespace XTL
+
+HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetTexture(
+    DWORD Stage,
+    X_D3DResource* pTexture)
+{
+    EmuSwapFS(); // Win2k/XP FS
+    const HRESULT result = XTL::ApplySetTexture(Stage, pTexture);
+    EmuSwapFS(); // XBox FS
+    return result;
 }
 
 // ******************************************************************
@@ -13712,11 +13720,10 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetRenderState_Dxt1NoiseEnable(
 // ******************************************************************
 // * func: EmuIDirect3DDevice8_SetRenderState_Simple
 // ******************************************************************
-VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
-    DWORD Method,
-    DWORD Value)
+namespace XTL
 {
-    EmuSwapFS(); // Win2k/XP FS
+static VOID ApplySetRenderState_Simple(DWORD Method, DWORD Value)
+{
     const bool Nv2aTracked = EmuNv2aSetRenderState(Method, Value);
 
     // XDK 5849 D3DSIMPLERENDERSTATEENCODE entries for D3DRS_PSALPHAINPUTS0..56
@@ -13731,7 +13738,6 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
             cxbx::d3d8::HostBackendSetPixelShader(
                 g_EmuPixelShaderCombinerState.data());
         }
-        EmuSwapFS(); // XBox FS
         return;
     }
 
@@ -13849,9 +13855,18 @@ VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
         }
     }
 
-    EmuSwapFS(); // XBox FS
 
     return;
+}
+} // namespace XTL
+
+VOID __fastcall XTL::EmuIDirect3DDevice8_SetRenderState_Simple(
+    DWORD Method,
+    DWORD Value)
+{
+    EmuSwapFS(); // Win2k/XP FS
+    XTL::ApplySetRenderState_Simple(Method, Value);
+    EmuSwapFS(); // XBox FS
 }
 
 // ******************************************************************
@@ -15750,6 +15765,10 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
     std::uint32_t beginEndOperation = 0;
     std::vector<std::uint32_t> inlineWords;
     std::size_t drawIndex = 0;
+    // Keep the entry bindings available even after a packet switches stages.
+    // A guest offset is a resource identity, never a host texture pointer.
+    const auto resources = g_EmuBoundGuestTextures;
+    const auto descriptors = g_EmuBoundGuestTextureDescriptors;
     try
     {
         const bool walked = cxbx::d3d::WalkPushBuffer(
@@ -15760,7 +15779,7 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                             sizeof(word));
                 return true;
             },
-            [&indices, &inlineWords, &beginEndOperation, &drawIndex, recording](
+            [&indices, &inlineWords, &beginEndOperation, &drawIndex, recording, &resources, &descriptors](
                 std::uint32_t, std::uint32_t method, std::uint32_t data)
             {
                 constexpr std::uint32_t setBeginEnd = 0x17FCu;
@@ -15768,6 +15787,28 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                 constexpr std::uint32_t arrayElement32 = 0x1808u;
                 constexpr std::size_t maximumIndices = 65536;
 
+                if(!beginEndOperation && (method == 0x304 || method == 0x358 || method == 0x35C))
+                {
+                    // Blend enable, color mask and depth write mask use the
+                    // same conversion and mirror as the XDK state setters.
+                    XTL::ApplySetRenderState_Simple(0x40000u | method, data);
+                    return true;
+                }
+                if(!beginEndOperation && method >= 0x1B00 && method <= 0x1BC0 && method % 0x40 == 0)
+                {
+                    const DWORD stage = (method - 0x1B00) / 0x40;
+                    for(std::size_t i = 0; i < resources.size(); ++i)
+                    {
+                        const auto& descriptor = descriptors[i];
+                        if(descriptor.valid && descriptor.dataAddress == data &&
+                           cxbx::d3d::CanRefreshRecordedTexture(descriptor,
+                                                                EmuCaptureRecordedTextureDescriptor(resources[i])))
+                        {
+                            return SUCCEEDED(XTL::ApplySetTexture(stage, resources[i]));
+                        }
+                    }
+                    return false;
+                }
                 if(method == setBeginEnd)
                 {
                     if(data != 0)
@@ -15881,6 +15922,19 @@ static bool EmuReplayHlePushBuffer(const DWORD* commandData, DWORD size,
                     if(inlineWords.size() >= cxbx::d3d::PushBufferMaxBytes / sizeof(DWORD))
                         return false;
                     inlineWords.push_back(data);
+                }
+                else if(beginEndOperation != 0 && method == 0x1810u) // NV097_DRAW_ARRAYS
+                {
+                    const auto first = data & 0x00FFFFFFu;
+                    const auto count = (data >> 24u) + 1u;
+                    if(!inlineWords.empty() || indices.size() > maximumIndices - count)
+                    {
+                        return false;
+                    }
+                    for(std::uint32_t i = 0; i < count; ++i)
+                    {
+                        indices.push_back(first + i);
+                    }
                 }
                 else if(beginEndOperation != 0 && method == arrayElement16)
                 {

@@ -258,6 +258,64 @@ void __cdecl main()
     memcpy(patches + 2, right, sizeof(right));
     D3DDevice_RunPushBuffer(recorded, &fixup);
     D3DDevice_RunPushBuffer(recorded, NULL);
+    // Resolve a patched NV097 texture offset against another live stage.
+    // The mask writes red and blue only, turning the white texel magenta.
+    D3DDevice_SetTexture(0, texture);
+    D3DDevice_SetTexture(1, atlas);
+    DWORD packet[11 + words];
+    packet[0] = 0x00041B00;
+    packet[1] = texture->Data;
+    packet[2] = 0x00040358;
+    packet[3] = 0x00010001;
+    memcpy(packet + 4, program, sizeof(program));
+    packet[9 + words] = 0x00040358;
+    packet[10 + words] = 0x01010101;
+    for(int f = 0; f < 6; ++f)
+    {
+        right[f].position[0] += 0.75f;
+        right[f].position[1] += 0.5f;
+        right[f].texCoord[0] = 1.5f;
+    }
+    memcpy(packet + 7, right, sizeof(right));
+    D3DPushBuffer state;
+    ZeroMemory(&state, sizeof(state));
+    state.Common = D3DCOMMON_TYPE_PUSHBUFFER | 1;
+    state.Size = state.AllocationSize = sizeof(packet);
+    D3DResource_Register(&state, packet);
+    DWORD change[] = { 4, 4, atlas->Data, 0xFFFFFFFF };
+    fixup.Data = (DWORD)change;
+    fixup.Next = fixup.Size = sizeof(change);
+    typedef HRESULT (WINAPI *RunHook)(D3DPushBuffer*, D3DFixup*);
+    RunHook run = (RunHook)D3DDevice_RunPushBuffer;
+    xt_chk("push.texture_ref", S_OK, run(&state, &fixup));
+    xt_chk("push.texture_private", 1, packet[1] == texture->Data);
+    change[2] = 0xDEADBEEF;
+    xt_chk("push.unknown_texture", 1, FAILED(run(&state, &fixup)));
+    D3DDevice_SetTexture(1, NULL);
+    // Split a pair of triangles across two DRAW_ARRAYS packets.
+    for(int q = 0; q < 6; ++q)
+    {
+        right[q].position[0] -= 1.25f;
+        right[q].texCoord[0] = 16.5f;
+    }
+    BYTE* vbBlock = (BYTE*)D3D_AllocContiguousMemory(128 + sizeof(right), 128);
+    if(!vbBlock)
+        xt_end_and_exit();
+    ZeroMemory(vbBlock, 128);
+    memcpy(vbBlock + 128, right, sizeof(right));
+    IDirect3DVertexBuffer8* vb = (IDirect3DVertexBuffer8*)vbBlock;
+    XGSetVertexBufferHeader(sizeof(right), 0, 0, D3DPOOL_DEFAULT, vb, 128);
+    D3DVertexBuffer_Register(vb, vbBlock);
+    D3DDevice_SetStreamSource(0, vb, sizeof(VERTEX));
+    DWORD arrays[] = { 0x000417FC, D3DPT_TRIANGLELIST, 0x40081810, 0x01000000,
+                       0x03000002, 0x000417FC, 0 };
+    D3DPushBuffer bound;
+    ZeroMemory(&bound, sizeof(bound));
+    bound.Common = D3DCOMMON_TYPE_PUSHBUFFER | 1;
+    bound.Size = bound.AllocationSize = sizeof(arrays);
+    D3DResource_Register(&bound, arrays);
+    xt_chk("push.draw_arrays", S_OK, run(&bound, NULL));
+    D3DDevice_SetStreamSource(0, NULL, 0);
     D3DDevice_SetPixelShader(0);
 
     // A fixed-function inline quad must use the active FVF after the switch.
@@ -332,6 +390,10 @@ void __cdecl main()
                        read_pixel(locked.pBits, locked.Pitch, 56, 310));
             xt_chk_u32("vsh.inline_object_fvf", COL_GREEN & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 240, 270));
+            xt_chk_u32("vsh.draw_arrays", COL_GREEN & 0x00FFFFFF,
+                       read_pixel(locked.pBits, locked.Pitch, 120, 240));
+            xt_chk_u32("vsh.texture_mask", 0x00FF00FF,
+                       read_pixel(locked.pBits, locked.Pitch, 520, 240));
             xt_chk_u32("vsh.clear", COL_CLEAR & 0x00FFFFFF,
                        read_pixel(locked.pBits, locked.Pitch, 160, 360));
         }
