@@ -12208,7 +12208,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
         }
         const auto* pCertificate = reinterpret_cast<const Xbe::Certificate*>(
             reinterpret_cast<const BYTE*>(pXbeHeader) + offset);
-        if(const char* error = EmuInitializeGuestDrives(xbeDirectory, szBuffer, pCertificate->dwTitleId, pCertificate->dwVersion))
+        if(const char* error = EmuInitializeGuestDrives(xbeDirectory, szBuffer, pCertificate->dwTitleId, pCertificate->dwVersion,
+                                                        pXbeHeader->dwInitFlags.bMountUtilityDrive, pXbeHeader->dwInitFlags.bFormatUtilityDrive))
             EmuCleanup("%s", error);
         if(pCertificate->dwTitleId == 0xFFFE0000u &&
            !cxbx::settings::ConsoleStore().AttachPreferences(szBuffer))

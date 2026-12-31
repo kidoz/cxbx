@@ -189,6 +189,38 @@ SOOVPA<13> XMountUtilityDrive_1_0_5849 =
     }
 };
 
+// _XMountSecondaryUtilityDrive@0 (xapilib.lib, 603 bytes)
+SOOVPA<8> XMountSecondaryUtilityDrive_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x24, 0x01 },
+        { 0x48, 0xF8 },
+        { 0x6D, 0x45 },
+        { 0x91, 0x15 },
+        { 0xB6, 0x81 },
+        { 0xDA, 0x0F },
+        { 0xFF, 0x95 }
+    }
+};
+
+// _XSwapUtilityDrives@0 (xapilib.lib, 545 bytes)
+SOOVPA<8> XSwapUtilityDrives_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x25, 0x33 },
+        { 0x48, 0x40 },
+        { 0x6D, 0x8D },
+        { 0x91, 0xDE },
+        { 0xB6, 0xBD },
+        { 0xDA, 0x8D },
+        { 0xFF, 0xA1 }
+    }
+};
+
 OOVPATable XAPI_1_0_5849[] =
 {
     // XGetDevices
@@ -276,6 +308,20 @@ OOVPATable XAPI_1_0_5849[] =
         XTL::EmuQueryPerformanceFrequency,
         #ifdef _DEBUG_TRACE
         "EmuQueryPerformanceFrequency"
+        #endif
+    },
+    {
+        (OOVPA*)&XMountSecondaryUtilityDrive_1_0_5849,
+        XTL::EmuXMountSecondaryUtilityDrive,
+        #ifdef _DEBUG_TRACE
+        "EmuXMountSecondaryUtilityDrive"
+        #endif
+    },
+    {
+        (OOVPA*)&XSwapUtilityDrives_1_0_5849,
+        XTL::EmuXSwapUtilityDrives,
+        #ifdef _DEBUG_TRACE
+        "EmuXSwapUtilityDrives"
         #endif
     },
     // XMountUtilityDrive

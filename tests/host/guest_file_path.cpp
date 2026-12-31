@@ -81,9 +81,9 @@ int main()
                   GuestFileRoot::SystemPartition, "data\\x") ||
        !Translate("\\Device\\Harddisk0\\Partition3\\data", result, path, GuestFileRoot::XCache, "data") ||
        !Translate("\\Device\\Harddisk0\\Partition4\\data", result, path, GuestFileRoot::YCache, "data") ||
-       !Translate("\\Device\\Harddisk0\\Partition5\\data", result, path, GuestFileRoot::ZCache, "data") ||
+       !Translate("\\Device\\Harddisk0\\Partition5\\data", result, path, GuestFileRoot::Partition5, "data") ||
        !Translate("\\device\\harddisk0\\partition1\\CACHE\\save", result, path,
-                  GuestFileRoot::ZCache, "CACHE\\save") ||
+                  GuestFileRoot::Partition5, "CACHE\\save") ||
        !Translate("\\Device\\Harddisk0\\Partition9\\a", result, path,
                   GuestFileRoot::XbeDirectory, "a"))
     {

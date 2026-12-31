@@ -43,7 +43,9 @@ enum class GuestFileRoot : std::uint8_t
     SystemPartition,
     TData,
     UData,
+    Partition5,
     ZCache,
+    NCache,
     XCache,
     YCache,
 };
@@ -138,6 +140,9 @@ struct GuestFilePathTranslation
             case 'U':
                 result.root = GuestFileRoot::UData;
                 break;
+            case 'N':
+                result.root = GuestFileRoot::NCache;
+                break;
             case 'Z':
                 result.root = GuestFileRoot::ZCache;
                 break;
@@ -179,7 +184,7 @@ struct GuestFilePathTranslation
             result.root = GuestFileRoot::XbeDirectory;
             if(partition == '1')
             {
-                result.root = cachePath ? GuestFileRoot::ZCache : GuestFileRoot::UserPartition;
+                result.root = cachePath ? GuestFileRoot::Partition5 : GuestFileRoot::UserPartition;
             }
             else if(partition == '2')
             {
@@ -188,7 +193,7 @@ struct GuestFilePathTranslation
             else if(partition >= '3' && partition <= '5')
             {
                 constexpr GuestFileRoot caches[]{ GuestFileRoot::XCache, GuestFileRoot::YCache,
-                                                 GuestFileRoot::ZCache };
+                                                  GuestFileRoot::Partition5 };
                 result.root = caches[partition - '3'];
             }
             result.is_partition_root = relativeLength == 0;
@@ -352,7 +357,7 @@ struct GuestFilePathTranslation
     if(mount.root == GuestFileRoot::UserPartition &&
        StartsWithIgnoreCase(relative, prefixLength + length, "CACHE\\"))
     {
-        translation.root = GuestFileRoot::ZCache;
+        translation.root = GuestFileRoot::Partition5;
     }
     return true;
 }

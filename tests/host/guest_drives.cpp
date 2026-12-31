@@ -37,6 +37,11 @@ int main(int argc, char** argv)
         return 14;
     }
 
+    if(!EmuMountUtilityDrive(true) || !EmuMountUtilityDrive(true))
+    {
+        return 15;
+    }
+
     DWORD before = 0, after = 0;
     if(!GetProcessHandleCount(GetCurrentProcess(), &before))
         return 5;
@@ -68,5 +73,29 @@ int main(int argc, char** argv)
         return 12;
     if(!GetProcessHandleCount(GetCurrentProcess(), &after) || after != before + 1)
         return 13;
+    SetEnvironmentVariableA("CXBX_SYSTEM_PARTITION", nullptr);
+    if(EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42, false, false) ||
+       !EmuHandleForGuestRoot(Root::Partition5) || EmuHandleForGuestRoot(Root::ZCache) || EmuMountSecondaryUtilityDrive() ||
+       !EmuMountUtilityDrive(false) || EmuSwapUtilityDrives() || !EmuMountSecondaryUtilityDrive())
+    {
+        return 17;
+    }
+    const auto oldZ = EmuHandleForGuestRoot(Root::ZCache);
+    const auto oldN = EmuHandleForGuestRoot(Root::NCache);
+    if(!oldN || oldN == oldZ || !EmuSwapUtilityDrives() ||
+       EmuHandleForGuestRoot(Root::ZCache) != oldN || EmuHandleForGuestRoot(Root::NCache) != oldZ)
+    {
+        return 18;
+    }
+    const auto marker = std::filesystem::path(root) / "CxbxCacheN/1234abcd/retained";
+    std::filesystem::create_directory(marker);
+    if(EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42, true, false) ||
+       EmuHandleForGuestRoot(Root::NCache) || !EmuMountSecondaryUtilityDrive() ||
+       !std::filesystem::exists(marker) ||
+       EmuInitializeGuestDrives(root, root, 0x1234ABCD, 42, true, true) ||
+       std::filesystem::exists(marker))
+    {
+        return 19;
+    }
     return 0;
 }

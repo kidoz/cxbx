@@ -644,7 +644,38 @@ BOOL WINAPI XTL::EmuXMountUtilityDrive(
     }
 #endif
 
-    return TRUE;
+    EmuSwapFS();
+    const BOOL mounted = EmuMountUtilityDrive(fFormatClean != FALSE);
+    if(!mounted)
+    {
+        SetLastError(ERROR_ACCESS_DENIED);
+    }
+    EmuSwapFS();
+    return mounted;
+}
+
+BOOL WINAPI XTL::EmuXMountSecondaryUtilityDrive()
+{
+    EmuSwapFS();
+    const BOOL mounted = EmuMountSecondaryUtilityDrive();
+    if(!mounted)
+    {
+        SetLastError(ERROR_NOT_READY);
+    }
+    EmuSwapFS();
+    return mounted;
+}
+
+BOOL WINAPI XTL::EmuXSwapUtilityDrives()
+{
+    EmuSwapFS();
+    const BOOL swapped = EmuSwapUtilityDrives();
+    if(!swapped)
+    {
+        SetLastError(ERROR_NOT_READY);
+    }
+    EmuSwapFS();
+    return swapped;
 }
 
 // ******************************************************************

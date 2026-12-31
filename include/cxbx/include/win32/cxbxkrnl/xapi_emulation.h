@@ -317,6 +317,8 @@ BOOL WINAPI EmuQueryPerformanceFrequency(
 // ******************************************************************
 BOOL WINAPI EmuXMountUtilityDrive(
     BOOL fFormatClean);
+BOOL WINAPI EmuXMountSecondaryUtilityDrive();
+BOOL WINAPI EmuXSwapUtilityDrives();
 
 // ******************************************************************
 // * func: EmuXInitDevices

@@ -54,8 +54,45 @@ void __cdecl main()
         xt_chk("storage.utility_readback", 1,
                read && transferred == sizeof(actual) && actual == expected);
         CloseHandle(file);
-        xt_chk("storage.utility_cleanup", 1, DeleteFile(path));
+        xt_chk("storage.remount", 1, XMountUtilityDrive(FALSE));
+        xt_chk("storage.preserved", 1, GetFileAttributes(path) != 0xFFFFFFFF);
+        const char* nested = "Z:\\CACHE\\test.bin";
+        file = CreateFile(nested, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        xt_chk("storage.nested_create", 1, file != INVALID_HANDLE_VALUE);
+        if(file != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(file);
+        }
+        xt_chk("storage.format", 1, XMountUtilityDrive(TRUE));
+        xt_chk("storage.cleared", 1, GetFileAttributes(path) == 0xFFFFFFFF);
+        xt_chk("storage.nested_cleared", 1, GetFileAttributes(nested) == 0xFFFFFFFF);
+        DWORD attributes = GetFileAttributes("Z:\\CACHE");
+        xt_chk("storage.cache_directory", 1, attributes != 0xFFFFFFFF &&
+               (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
     }
 
+    if(!xt_is_hle_patched((const void*)XMountSecondaryUtilityDrive) ||
+       !xt_is_hle_patched((const void*)XSwapUtilityDrives))
+    {
+        xt_chk("storage.secondary_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    xt_chk("storage.secondary", 1, XMountSecondaryUtilityDrive());
+    const char* scratch = "N:\\secondary.tmp";
+    const char* promoted = "Z:\\secondary.tmp";
+    xt_chk("storage.fresh_secondary", 0xFFFFFFFF, GetFileAttributes(scratch));
+    file = CreateFile(scratch, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    xt_chk("storage.secondary_write", 1, file != INVALID_HANDLE_VALUE);
+    if(file != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(file);
+    }
+    xt_chk("storage.separate", 0xFFFFFFFF, GetFileAttributes(promoted));
+    xt_chk("storage.swap", 1, XSwapUtilityDrives());
+    xt_chk("storage.promoted", 1, GetFileAttributes(promoted) != 0xFFFFFFFF &&
+           GetFileAttributes(scratch) == 0xFFFFFFFF);
+    xt_chk("storage.swap_back", 1, XSwapUtilityDrives());
+    xt_chk("storage.demoted", 1, GetFileAttributes(scratch) != 0xFFFFFFFF &&
+           GetFileAttributes(promoted) == 0xFFFFFFFF);
     xt_end_and_exit();
 }
