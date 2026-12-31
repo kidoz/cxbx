@@ -43,6 +43,8 @@ struct Profile
     bool forzaCache = false;
     bool singleCpu = false;
     bool lockableArgbTargets = false;
+    bool retainLevelUntilBind = false;
+    bool guestAdpcmLocks = false;
     bool streamFlushIrql = false;
     std::uint8_t inlineIrqlReads = 0;
     bool nativeDsound = false;
@@ -110,6 +112,7 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
     const bool soulCalibur = id == 0x4E4D0003u;
     const bool whiteOut = id == 0x4B4E0001u;
     const bool truckers = id == 0x454D0002u;
+    const bool burnout2 = id == 0x41430019u;
     const bool burnout3 = id == 0x4541005Bu;
     // Shadow the Hedgehog reads disc data directly into the physical RAM
     // view. Host file I/O needs mapped pages even when D3D runs through HLE.
@@ -148,29 +151,33 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
     const bool mostWanted = id == 0x4541007Bu;
     const bool underground2 = id == 0x4541005Au;
     const bool panzer = id == 0x53450007u;
+    const bool vanHelsing = id == 0x56550029u;
+    const bool genmaOnimusha = id == 0x43430001u;
     const bool silentHill2 = id == 0x4B4E0004u;
     const bool sonicRiders = id == 0x53450087u;
     // Keep resources and voice objects with the guest libraries that
     // created them. These titles submit directly to both GPU and APU.
-    const bool nativeRetail = nativeGames || truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
+    const bool nativeRetail = nativeGames || burnout2 || truckers || conker || ultimate || crashNitroKart || heroes || fatalFrame ||
                               mostWanted || underground2 || panzer || silentHill2 || sonicRiders;
     const bool fiveIrqlReads = soulCalibur || thing || demonStone;
     const bool sevenIrqlReads = blinx || darkAlliance || moto || shadow || mostWanted || sonicRiders || crashNitroKart ||
                                 underground2 || heroes || panzer || sandsOfTime || ultimate;
     const bool eightIrqlReads = taoFeng || darkAlliance2 || warriorWithin;
     const std::uint8_t irqlReads = fiveIrqlReads ? 5 : (conker || ghoulies)       ? 10
-                                                   : forza                        ? 12
+                                                   : (forza || burnout2)          ? 12
                                                    : eightIrqlReads               ? 8
                                                    : sevenIrqlReads               ? 7
                                                    : (silentHill2 || dino || ssx) ? 21
                                                                                   : 0;
     const bool alias = whiteOut || burnout3 || soulCalibur || nativeRetail;
-    // Underground submits commands through native CDevice::KickOff.
-    const bool gpu = alias || id == 0x45410047u || dashboard || beyond;
+    // Genma uses native D3D8 3948. Underground submits through native CDevice::KickOff.
+    const bool gpu = alias || genmaOnimusha || id == 0x45410047u || dashboard || beyond;
     return {
         // Soul Calibur II's movie decoder writes directly to the physical
         // view of low RAM using MMX stores. It also needs the extra arena.
-        .sharedRam = alias || shadow || dashboard || beyond,
+        // Burnout 2 streams disc data into physical memory. Genma writes
+        // vertex data into the same view with x87 stores.
+        .sharedRam = alias || shadow || dashboard || beyond || genmaOnimusha,
         .contiguousAlias = alias,
         .sharedOverflow = blinx || id == 0x4D530065u,
         .batchArrayStrips = blinx,
@@ -205,7 +212,7 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .directMapContiguous = conker || forza || taoFeng,
         // Forza indexes a page bitmap with a signed address shift.
         .lowVirtualHeap = conker || forza,
-        .earlyFlipQueue = silentHill2,
+        .earlyFlipQueue = silentHill2 || genmaOnimusha,
         .nativeSwapNotification = ghoulies,
         .waitForDiscApc = silentHill2,
         .completeDiscReadAhead = taoFeng || forza,
@@ -213,15 +220,20 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .singleCpu = (native.reads && !otogi) || blinx || forza || taoFeng || ssx || thing || moto ||
                      soulCalibur || truckers || shadow || crashNitroKart || conker || ultimate || id == 0x534E0006u,
         .lockableArgbTargets = truckers,
-        .streamFlushIrql = native.streamFlush || eightIrqlReads || forza,
+        .retainLevelUntilBind = vanHelsing,
+        .guestAdpcmLocks = vanHelsing,
+        .streamFlushIrql = native.streamFlush || eightIrqlReads || forza || burnout2,
         .inlineIrqlReads = native.reads ? native.reads : irqlReads,
         .nativeDsound = nativeRetail,
-        .nativeXact = forza || id == 0x534E0001u,
+        .nativeXact = forza || burnout2 || id == 0x534E0001u,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
         // SSX 3 needs room below 64 MiB for its 44.5 MiB course heap and GPU buffers.
-        .contiguousStart = fatalFrame ? 0x02540000u : (ssx || forza) ? 0x00880000u
-                                                          : 0x01000000u,
+        // Burnout 2 allocates 0x011F0000 bytes before its traffic data,
+        // whose embedded pointers require the physical base 0x02877000.
+        .contiguousStart = burnout2 ? 0x01687000u : fatalFrame   ? 0x02540000u
+                                                : (ssx || forza) ? 0x00880000u
+                                                                 : 0x01000000u,
     };
 }
 
