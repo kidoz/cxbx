@@ -51,6 +51,22 @@ struct Profile
     bool nativeXact = false;
     bool apuVoices = false;
     std::uint32_t contiguousStart = 0x01000000u;
+    // Burnout 2 streams prelinked resources into a descending arena below
+    // 63 MiB. The course and traffic headers precede their payloads in RAM
+    // even though the game requests the smaller header allocation first.
+    std::uint32_t contiguousTop = 0;
+    [[nodiscard]] constexpr std::uint32_t PreferredContiguousBase(std::uint32_t bytes) const
+    {
+        if(!contiguousTop)
+            return 0;
+        switch(bytes)
+        {
+            case 0x64000: return 0x0381C000u;
+            case 0x5D000: return 0x02877000u;
+            default: return 0;
+        }
+    }
+
     constexpr bool operator==(const Profile&) const = default;
 };
 
@@ -201,9 +217,9 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         // guest walks the heap's segment and virtual allocation lists.
         .nativeHeap = nativeGames || whiteOut || panzer || ultimate || crashNitroKart,
         .mirrorDspState = nativeGames || conker || ultimate,
-        // These games open the pad only when they see an insertion event.
+        // These games rely on an insertion event to finish connecting the pad.
         .deferGamepadEnumeration = otogi || id == 0x4B4E001Bu || id == 0x4D53000Cu || id == 0x4D570029u ||
-                                   darkAlliance || darkAlliance2 || moto || heroes,
+                                   darkAlliance || darkAlliance2 || moto || heroes || genmaOnimusha,
         .nativeDsoundTeardown = underground2,
         .deferMovieDecommit = darkAlliance2,
         .preserveRaceSurface = underground2,
@@ -229,11 +245,9 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
         // SSX 3 needs room below 64 MiB for its 44.5 MiB course heap and GPU buffers.
-        // Burnout 2 allocates 0x011F0000 bytes before its traffic data,
-        // whose embedded pointers require the physical base 0x02877000.
-        .contiguousStart = burnout2 ? 0x01687000u : fatalFrame   ? 0x02540000u
-                                                : (ssx || forza) ? 0x00880000u
-                                                                 : 0x01000000u,
+        .contiguousStart = fatalFrame ? 0x02540000u : (ssx || forza) ? 0x00880000u
+                                                                     : 0x01000000u,
+        .contiguousTop = burnout2 ? 0x03F00000u : 0u,
     };
 }
 
