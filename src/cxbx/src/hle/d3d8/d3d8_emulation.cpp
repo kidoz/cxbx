@@ -1363,6 +1363,10 @@ static HRESULT EmuLockYuy2Texture(EmuYuy2TextureInfo* pInfo,
 // ******************************************************************
 static XTL::X_D3DSurface* g_pCachedRenderTarget = NULL;
 static XTL::X_D3DSurface* g_pBackBufferSurface = nullptr;
+// Van Helsing releases the level returned by GetSurfaceLevel2 immediately
+// before binding it. Keep one reference until the bind takes its own or
+// a subsequent level request replaces this one.
+static XTL::X_D3DSurface* g_pendingLevelSurface = nullptr;
 static XTL::X_D3DSurface* g_pSecondBackBuffer = nullptr;
 static XTL::X_D3DSurface* g_pCachedZStencilSurface = NULL;
 static XTL::X_D3DPushBuffer* g_pRecordingPushBuffer = NULL;
@@ -13074,7 +13078,15 @@ HRESULT WINAPI XTL::EmuIDirect3DTexture8_GetSurfaceLevel(
 
         hRet = pTexture8->GetSurfaceLevel(Level, &((*ppSurfaceLevel)->EmuSurface8));
         if(SUCCEEDED(hRet))
+        {
             g_resources.RememberHost((*ppSurfaceLevel)->EmuSurface8);
+            if(cxbx::runtime::Current().profile.retainLevelUntilBind)
+            {
+                (*ppSurfaceLevel)->EmuSurface8->AddRef();
+                if(auto* previous = std::exchange(g_pendingLevelSurface, *ppSurfaceLevel))
+                    EmuReleaseHostBackedResource(previous);
+            }
+        }
 
         // Surface writes to a swizzled texture level must trigger the same
         // Morton-order commit as texture locks; remember the association.
@@ -19215,6 +19227,8 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_SetRenderTarget(
         }
     }
 
+    if(auto* pending = std::exchange(g_pendingLevelSurface, nullptr))
+        EmuReleaseHostBackedResource(pending);
     if(oldColor != nullptr && oldColor != g_pCachedRenderTarget)
         EmuReleaseHostBackedResource(oldColor);
     if(oldDepth != nullptr && oldDepth != g_pCachedZStencilSurface)
