@@ -6913,7 +6913,9 @@ XBSYSAPI EXPORTNUM(218) NTSTATUS NTAPI xboxkrnl::NtQueryVolumeInformationFile(
     // backend report unsupported classes and short buffers to the caller.
     const NTSTATUS ret = NativeFile{ FileHandle }.Query(IoStatusBlock, FileInformation, Length, FileInformationClass, true);
     if(EmuFileIoTraceEnabled())
-        printf("FIO| volume class=%lu length=%lu status=0x%08lX.\n", static_cast<ULONG>(FileInformationClass), Length, static_cast<ULONG>(ret));
+    {
+        printf("FIO| volume class=%lu length=%lu status=0x%08lX\n", static_cast<ULONG>(FileInformationClass), Length, static_cast<ULONG>(ret));
+    }
     EmuSwapFS(); // Xbox FS
 
     return ret;
