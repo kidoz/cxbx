@@ -87,8 +87,30 @@ from Vulkan presentation captures for Van Helsing.
 | Game | What changed | What the captures showed |
 | --- | --- | --- |
 | Genma Onimusha | Image blits read pending color writes back into guest memory. The profile reports controller insertion. The DSOUND 3936 buffer mode hook acknowledges the call without applying the 3D mode. | Moving forward changed the camera view in the opening area. Start opened the pause menu and A resumed play. Large stray polygons obscured parts of the scene. |
-| Burnout 2 - Point of Impact | A final 26-line HUD clip no longer limits the display to a narrow strip. The profile allocates downward below 63 MiB and places the prelinked traffic and course headers at `0x02877000` and `0x0381C000`. | After **Don?t Save ? Yes ? Offensive Driving 101 ? Oncoming Traffic**, the speedometer rose from 0 to 71 mph and the transmission shifted into fourth gear. Pause and resume worked. Heavy striping obscured the car and road. |
+| Burnout 2 - Point of Impact | A final 26-line HUD clip no longer limits the display to a narrow strip. The profile allocates downward below 63 MiB and places the prelinked traffic and course headers at `0x02877000` and `0x0381C000`. | After **Don't Save** > **Yes** > **Offensive Driving 101** > **Oncoming Traffic**, the speedometer rose from 0 to 71 mph and the transmission shifted into fourth gear. Pause and resume worked. Heavy striping obscured the car and road. |
 | Van Helsing | The DSOUND 5788 table redirects buffer position and minimum and maximum distance. Vulkan presents the second back buffer when the game binds it. Previously the display stayed on the first buffer while the game continued drawing. | The Paris scene showed the HUD and a power glyph pickup message. Start opened the pause screen and a second press returned to gameplay. The game later showed the tutorial for checking doors and objects. The scene was very dark, the ground was partly missing and the pause menu was washed out. |
+
+### Rendering follow-up
+
+The same release configuration and capture methods were used for the
+following checks. Each run ended at its time limit with the guest still
+running. The results cover the opening scenes only.
+
+- **Burnout 2 (138 seconds).** The game streams a car file across two
+  allocations. CXBX now leaves room above the `0xE000`-byte header for the
+  `0xF8000`-byte payload. The driving school car occupied `0x03086000` up to
+  the start of track data at `0x0318C000`. The car, road and traffic stayed
+  visible through the countdown, acceleration past 70 mph, pause and resume.
+- **Genma Onimusha (95 seconds).** The profile now maps overflow allocations
+  through the physical alias so that GPU addresses stay distinct. The
+  opening forest, pause menu and next camera view rendered without the
+  large stray polygons seen earlier.
+- **Van Helsing (171 seconds).** CXBX now locates the D3D8 5788 texture and
+  render state arrays used by inline setters. The Paris scene showed lit
+  columns, a tiled floor and reflections. The pause menu labels were
+  readable, and Start resumed gameplay. The coat still showed distorted
+  colors in close-ups. The [5788 SDK checks](sdk-compatibility.md) also
+  cover multisample mode and viewport calculations.
 
 ## Disc checks on 2026-12-31
 
