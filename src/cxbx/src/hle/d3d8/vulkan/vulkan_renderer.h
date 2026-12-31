@@ -283,6 +283,11 @@ bool RendererCopyToSwapchain(std::uint64_t swapchainImage,
                              unsigned int imageHeight,
                              std::uint64_t acquireSemaphore, std::uint64_t readySemaphore, PresentPacing* pacing);
 bool RendererFinishPresentation();
+std::uint32_t RendererInsertFence();
+bool RendererFencePending(std::uint32_t fence);
+bool RendererWaitFence(std::uint32_t fence);
+bool RendererWaitIdle();
+bool RendererBusy();
 
 // P6 state blocks: capture/restore the guest-visible renderer state under a
 // caller-chosen token (the device's state-block token; 0 is rejected).

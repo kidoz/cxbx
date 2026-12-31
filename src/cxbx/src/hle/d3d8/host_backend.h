@@ -48,6 +48,11 @@ bool HostBackendPresentExternalFrame(const void* pixels, unsigned int width,
 // backend's own color target (presented through the swapchain), and
 // backbuffer reads are served from that target. When it is false (the
 // Vulkan device could not be created) every seam call is a no-op.
+unsigned int HostBackendInsertFence();
+bool HostBackendFencePending(unsigned int fence);
+bool HostBackendWaitFence(unsigned int fence);
+bool HostBackendWaitIdle();
+bool HostBackendBusy();
 bool HostBackendRenders();
 
 // Composite a converted BGRA movie frame over the main backbuffer, scaled to

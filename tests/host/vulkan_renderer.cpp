@@ -259,6 +259,18 @@ bool Run(const char* scenario, HWND window)
             return false;
         }
         int key = 0;
+        const auto first = vk::RendererInsertFence();
+        if(!first || !vk::RendererWaitFence(first) || vk::RendererFencePending(first) ||
+           !Pixel(16, 16, Red) || !Draw(80, 8, Green))
+        {
+            return false;
+        }
+        const auto second = vk::RendererInsertFence();
+        if(!second || second == first || vk::RendererFencePending(first) ||
+           !vk::RendererWaitIdle() || vk::RendererBusy() || !Pixel(88, 16, Green))
+        {
+            return false;
+        }
         // Exercise the lower half of a vertically supersampled target.
         vk::RendererSetRenderTarget(&key, Width, Height * 2, nullptr, &key);
         vk::RendererSetViewport({ .width = Width, .height = Height * 2 });

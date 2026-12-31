@@ -90,6 +90,7 @@ void __cdecl main()
 
     D3DDevice_RunPushBuffer(pb, NULL);
     D3DDevice_KickPushBuffer();
+    D3DDevice_Clear(0, NULL, D3DCLEAR_TARGET, 0xFF125644, 1.0f, 0);
     DWORD fence = D3DDevice_InsertFence();
     xt_chk("fence.handle_nonzero", 1, fence != 0);
     BOOL pending_before = D3DDevice_IsFencePending(fence);
@@ -98,8 +99,6 @@ void __cdecl main()
     xt_chk("fence.completed_after_block", 0, pending_after);
     xt_emitf("EV   fence handle=%u pending_before=%d pending_after=%d",
              fence, pending_before, pending_after);
-    D3DDevice_BlockUntilIdle();
-
     D3DFIELD_STATUS field;
     ZeroMemory(&field, sizeof(field));
     D3DDevice_GetDisplayFieldStatus(&field);
@@ -121,11 +120,16 @@ void __cdecl main()
         xt_chk("d3d.lock_ok", 1, lr.pBits != NULL);
         if(lr.pBits != NULL)
         {
-            DWORD expected = CLEAR_COLOR & 0x00FFFFFF;
+            DWORD expected = 0x00125644;
             xt_chk_u32("d3d.pixel_center", expected,
                        read_pixel(lr.pBits, lr.Pitch, 320, 240));
         }
     }
 
+    DWORD next = D3DDevice_InsertFence();
+    xt_chk("fence.distinct", 1, next != 0 && next != fence);
+    xt_chk("fence.old_completed", 0, D3DDevice_IsFencePending(fence));
+    D3DDevice_BlockUntilIdle();
+    xt_chk("fence.idle", 0, D3DDevice_IsFencePending(next));
     xt_end_and_exit();
 }

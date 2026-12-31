@@ -189,6 +189,31 @@ bool HostBackendPresents()
     return g_PresenterReady;
 }
 
+unsigned int HostBackendInsertFence()
+{
+    return vulkan::RendererInsertFence();
+}
+
+bool HostBackendFencePending(unsigned int fence)
+{
+    return vulkan::RendererFencePending(fence);
+}
+
+bool HostBackendWaitFence(unsigned int fence)
+{
+    return vulkan::RendererWaitFence(fence);
+}
+
+bool HostBackendWaitIdle()
+{
+    return vulkan::RendererWaitIdle();
+}
+
+bool HostBackendBusy()
+{
+    return vulkan::RendererBusy();
+}
+
 bool HostBackendRenders()
 {
     return HostBackendPresents() && vulkan::RendererValid();

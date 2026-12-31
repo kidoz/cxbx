@@ -3189,7 +3189,7 @@ VOID WINAPI XTL::EmuIDirect3D8_KickOffAndWaitForIdle()
     }
 #endif
 
-    // TODO: Actually do something here?
+    cxbx::d3d8::HostBackendWaitIdle();
 
     EmuSwapFS(); // XBox FS
 
@@ -15441,15 +15441,7 @@ DWORD WINAPI XTL::EmuIDirect3DDevice8_InsertFence(VOID)
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("InsertFence");
 
-    // On real hardware, InsertFence inserts a fence token into the GPU command
-    // stream and returns a handle. The host runtime has no equivalent fence
-    // mechanism accessible through IDirect3DDevice8, so we return a monotonically
-    // increasing handle that IsFencePending always reports as completed (not
-    // pending). This is correct for titles that use fences only to wait for GPU
-    // completion -- the host GPU processes commands synchronously within each
-    // Present/Clear, so by the time InsertFence returns the prior work is done.
-    static DWORD s_NextFence = 1;
-    DWORD fence = s_NextFence++;
+    const DWORD fence = cxbx::d3d8::HostBackendInsertFence();
 
     EmuSwapFS(); // XBox FS
 
@@ -15464,10 +15456,7 @@ BOOL WINAPI XTL::EmuIDirect3DDevice8_IsFencePending(DWORD Fence)
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("IsFencePending");
 
-    // The host GPU processes commands synchronously within each Present/Clear,
-    // so by the time a title checks IsFencePending the prior work is already
-    // complete. Report FALSE (not pending) for all fences.
-    BOOL pending = FALSE;
+    const BOOL pending = cxbx::d3d8::HostBackendFencePending(Fence);
     cxbx::trace::RecordD3dWait(cxbx::trace::D3dWaitReason::Fence, 0,
                                static_cast<std::uint32_t>(Fence), pending != FALSE);
 
@@ -15484,17 +15473,16 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BlockOnFence(DWORD Fence)
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("BlockOnFence");
 
-    // The host GPU processes synchronously, so there is nothing to block on.
+    const bool completed = cxbx::d3d8::HostBackendWaitFence(Fence);
     cxbx::trace::RecordD3dWait(cxbx::trace::D3dWaitReason::Fence, 0,
                                static_cast<std::uint32_t>(Fence), false);
 
     EmuSwapFS(); // XBox FS
 
-    return D3D_OK;
+    return completed ? D3D_OK : D3DERR_DEVICELOST;
 }
 
-// Internal resource waits also pass flags. The callee must pop both words
-// even though the synchronous host path has no pending work to wait for.
+// Internal resource waits also pass flags. The callee must pop both words.
 VOID WINAPI XTL::EmuD3D_BlockOnTime(DWORD time, DWORD /*flags*/)
 {
     EmuIDirect3DDevice8_BlockOnFence(time);
@@ -15508,12 +15496,9 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_KickPushBuffer(VOID)
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("KickPushBuffer");
 
-    // KickPushBuffer tells the GPU to start processing the current push buffer.
-    // The host runtime submits commands immediately, so this is a no-op.
-
+    const auto submitted = cxbx::d3d8::HostBackendInsertFence();
     EmuSwapFS(); // XBox FS
-
-    return D3D_OK;
+    return submitted ? D3D_OK : D3DERR_DEVICELOST;
 }
 
 // ******************************************************************
@@ -15523,8 +15508,9 @@ BOOL WINAPI XTL::EmuIDirect3DDevice8_IsBusy(VOID)
 {
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("IsBusy");
+    const BOOL busy = cxbx::d3d8::HostBackendBusy();
     EmuSwapFS(); // XBox FS
-    return FALSE;
+    return busy;
 }
 
 // ******************************************************************
@@ -15535,27 +15521,12 @@ HRESULT WINAPI XTL::EmuIDirect3DDevice8_BlockUntilIdle(VOID)
     EmuSwapFS(); // Win2k/XP FS
     D3D_TRACE("BlockUntilIdle");
 
-    // BlockUntilIdle waits for the GPU to finish all pending work. The host
-    // runtime processes synchronously, so use the D3D single-step pusher
-    // idle barrier if available, otherwise this is a no-op.
-    if(g_pD3DSingleStepPusher != NULL && (*g_pD3DSingleStepPusher & 1u) != 0)
-    {
-        IDirect3DSurface8* pRT = NULL;
-        if(SUCCEEDED(g_pD3DDevice8->GetRenderTarget(&pRT)) && pRT != NULL)
-        {
-            D3DLOCKED_RECT lr;
-            RECT px = { 0, 0, 1, 1 };
-            if(SUCCEEDED(pRT->LockRect(&lr, &px, D3DLOCK_READONLY)))
-                pRT->UnlockRect();
-            pRT->Release();
-        }
-    }
-
+    const bool completed = cxbx::d3d8::HostBackendWaitIdle();
     cxbx::trace::RecordD3dWait(cxbx::trace::D3dWaitReason::Idle, 0, 0, false);
 
     EmuSwapFS(); // XBox FS
 
-    return D3D_OK;
+    return completed ? D3D_OK : D3DERR_DEVICELOST;
 }
 
 static bool EmuVshTryDrawCpuBound(bool quadList, XTL::D3DPRIMITIVETYPE primitiveType,

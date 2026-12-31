@@ -241,7 +241,8 @@ struct RendererState
 
     VkCommandPool commandPool = VK_NULL_HANDLE;
     VkFence batchComplete = VK_NULL_HANDLE;
-    bool presentationPending = false;
+    bool batchPending = false;
+    std::uint32_t guestFence = 0;
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
 
     StagingBuffer vertex;
@@ -397,9 +398,9 @@ bool WaitForBatch()
     return true;
 }
 
-bool FinishPresentationLocked()
+bool FinishBatchLocked()
 {
-    if(!g_R.presentationPending)
+    if(!g_R.batchPending)
     {
         return true;
     }
@@ -408,7 +409,8 @@ bool FinishPresentationLocked()
         return false;
     }
     RecycleBatch();
-    g_R.presentationPending = false;
+    g_R.batchPending = false;
+    g_R.guestFence = 0;
     return true;
 }
 
@@ -420,7 +422,7 @@ struct RendererLockScope
     std::lock_guard<std::recursive_mutex> lock{ QueueMutex };
     RendererLockScope()
     {
-        FinishPresentationLocked();
+        FinishBatchLocked();
     }
 };
 
@@ -1216,7 +1218,8 @@ bool FinishTransfer()
     return true;
 }
 
-bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* target = nullptr)
+bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* target = nullptr,
+                 std::uint32_t guestFence = 0)
 {
     if(!g_R.frameOpen)
     {
@@ -1292,12 +1295,13 @@ bool SubmitFrame(const TargetReadback* readback = nullptr, const PresentTarget* 
     // through completion. Only a presenting Swap has a pacing deadline.
     if(target && target->pacing)
         target->pacing->Wait();
-    if(target && !profile.enabled && !VkDrawTraceEnabled())
+    if((target || guestFence) && !profile.enabled && !VkDrawTraceEnabled())
     {
-        // The per-image semaphore orders display. Keep the batch intact
-        // until the next GPU resource access, allowing guest work to overlap.
+        // Preserve the single submission's resources until a wait or the
+        // next renderer access. Fence queries must not implicitly wait.
+        g_R.guestFence = guestFence;
         g_R.frameOpen = false;
-        g_R.presentationPending = true;
+        g_R.batchPending = true;
         return true;
     }
     if(!WaitForBatch())
@@ -5384,6 +5388,69 @@ bool RendererHasPendingFrame()
     return g_R.frameOpen;
 }
 
+// A single command buffer and completion fence are shared by all batches.
+// Reusing either retires the previous token under QueueMutex.
+std::uint32_t RendererInsertFence()
+{
+    const std::lock_guard lock(QueueMutex);
+    static std::uint32_t next = 0;
+    if(++next == 0)
+    {
+        ++next;
+    }
+    if(!g_R.valid)
+    {
+        return next;
+    }
+    if(!FinishBatchLocked() || !SubmitFrame(nullptr, nullptr, next))
+    {
+        return 0;
+    }
+    return next;
+}
+
+static bool BatchPendingLocked()
+{
+    if(!g_R.valid || !g_R.batchPending)
+    {
+        return false;
+    }
+    const auto status = vkGetFenceStatus(g_R.device, g_R.batchComplete);
+    if(status == VK_NOT_READY)
+    {
+        return true;
+    }
+    if(!diagnostics.Check(status, "vkGetFenceStatus(render)"))
+    {
+        g_R.valid = false;
+    }
+    return false;
+}
+
+bool RendererFencePending(std::uint32_t fence)
+{
+    const std::lock_guard lock(QueueMutex);
+    return fence && fence == g_R.guestFence && BatchPendingLocked();
+}
+
+bool RendererBusy()
+{
+    const std::lock_guard lock(QueueMutex);
+    return g_R.valid && (g_R.frameOpen || BatchPendingLocked());
+}
+
+bool RendererWaitFence(std::uint32_t fence)
+{
+    const std::lock_guard lock(QueueMutex);
+    return !fence || fence != g_R.guestFence || FinishBatchLocked();
+}
+
+bool RendererWaitIdle()
+{
+    const std::lock_guard lock(QueueMutex);
+    return !g_R.valid || (FinishBatchLocked() && SubmitFrame());
+}
+
 bool RendererEndFrameForPresent()
 {
     RendererLockScope rendererLock;
@@ -5703,7 +5770,7 @@ bool RendererComposeOverlay(const void* pixels, unsigned int width,
 bool RendererFinishPresentation()
 {
     const std::lock_guard lock(QueueMutex);
-    return FinishPresentationLocked();
+    return FinishBatchLocked();
 }
 
 bool RendererCopyToSwapchain(std::uint64_t swapchainImageHandle,
