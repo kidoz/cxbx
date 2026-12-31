@@ -61,8 +61,77 @@ SOOVPA<13> WSAStartup_1_0_5849 =
     }
 };
 
+// ?socket@CXnSock@@QAEIHHH@Z (xonline.lib, 311 bytes)
+SOOVPA<8> CXnSock_socket_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x51 },
+        { 0x24, 0x83 },
+        { 0x48, 0x01 },
+        { 0x6D, 0x3B },
+        { 0x91, 0x0B },
+        { 0xB8, 0x83 },
+        { 0xDA, 0x00 },
+        { 0xFF, 0x05 }
+    }
+};
+
+// ?closesocket@CXnSock@@QAEHI@Z (xonline.lib, 145 bytes)
+SOOVPA<8> CXnSock_closesocket_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x57 },
+        { 0x14, 0x00 },
+        { 0x2A, 0x8B },
+        { 0x3D, 0x46 },
+        { 0x52, 0x68 },
+        { 0x68, 0x8B },
+        { 0x79, 0x15 },
+        { 0x90, 0x00 }
+    }
+};
+
+// ?getsockopt@CXnSock@@QAEHIHHPADPAH@Z (xonline.lib, 396 bytes)
+SOOVPA<8> CXnSock_getsockopt_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x24, 0x59 },
+        { 0x48, 0x0C },
+        { 0x6D, 0xE9 },
+        { 0x91, 0xF8 },
+        { 0xB6, 0x42 },
+        { 0xDA, 0x42 },
+        { 0xFF, 0x06 }
+    }
+};
+
 OOVPATable XOnline_1_0_5849[] =
 {
+    {
+        (OOVPA*)&CXnSock_socket_1_0_5849,
+        MFPtoFP<XTL::EmuThis>(&XTL::EmuThis::Emusocket),
+        #ifdef _DEBUG_TRACE
+        "Emusocket"
+        #endif
+    },
+    {
+        (OOVPA*)&CXnSock_closesocket_1_0_5849,
+        MFPtoFP<XTL::EmuThis>(&XTL::EmuThis::Emuclosesocket),
+        #ifdef _DEBUG_TRACE
+        "Emuclosesocket"
+        #endif
+    },
+    {
+        (OOVPA*)&CXnSock_getsockopt_1_0_5849,
+        MFPtoFP<XTL::EmuThis>(&XTL::EmuThis::Emugetsockopt),
+        #ifdef _DEBUG_TRACE
+        "Emugetsockopt"
+        #endif
+    },
     {
         (OOVPA*)&XNetStartup_1_0_5849,
         XTL::EmuXNetStartup,

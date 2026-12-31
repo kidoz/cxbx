@@ -258,7 +258,7 @@ OOVPATable XOnline_1_0_4361[] =
     {
         (OOVPA*)&XNetStartup_1_0_4361,
             
-        XTL::EmuXNetStartup,
+        XTL::EmuXNetStartup4361,
 
         #ifdef _DEBUG_TRACE
         "EmuXNetStartup"

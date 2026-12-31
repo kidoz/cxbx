@@ -57,6 +57,8 @@ class EmuThis
     // * func: Emusocket
     // ******************************************************************
     SOCKET Emusocket(int af, int type, int protocol);
+    int Emuclosesocket(SOCKET handle);
+    int Emugetsockopt(SOCKET handle, int level, int option, char* value, int* length);
 
     // ******************************************************************
     // * func: Emubind
@@ -84,8 +86,9 @@ int WINAPI EmuWSAStartup(
 // ******************************************************************
 // * func: EmuXNetStartup
 // ******************************************************************
-INT WINAPI EmuXNetStartup(
-    const PVOID pDummy);
+INT WINAPI EmuXNetStartup(const void* parameters);
+INT WINAPI EmuXNetStartup3911(const void* parameters);
+INT WINAPI EmuXNetStartup4361(const void* parameters);
 
 // ******************************************************************
 // * func: EmuXNetGetEthernetLinkStatus

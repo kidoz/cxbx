@@ -17,8 +17,15 @@ void __cdecl main()
         xt_end_and_exit();
     }
 
-    const INT xnet_result = XNetStartup(NULL);
-    xt_chk_u32("xonline.xnet_startup_result", 0, (DWORD)xnet_result);
+    XNetStartupParams params;
+    ZeroMemory(&params, sizeof(params));
+    xt_chk("xonline.size_required", 1, XNetStartup(&params) != 0);
+    params.cfgSizeOfStruct = sizeof(params) - 1;
+    xt_chk("xonline.short_struct", 1, XNetStartup(&params) != 0);
+    params.cfgSizeOfStruct = sizeof(params);
+    params.cfgSockMaxSockets = 2;
+    params.cfgSockDefaultRecvBufsizeInK = 8;
+    xt_chk("xonline.custom_params", 0, XNetStartup(&params));
 
     WSADATA data;
     ZeroMemory(&data, sizeof(data));
@@ -26,5 +33,29 @@ void __cdecl main()
     xt_chk_u32("xonline.wsa_startup_result", 0, (DWORD)wsa_result);
     xt_chk_u32("xonline.wsa_version", MAKEWORD(2, 2), data.wVersion);
 
+    // These 5849 wrappers load the network instance before a tail jump.
+    if(!xt_is_hle_patched((const BYTE*)socket + 6) ||
+       !xt_is_hle_patched((const BYTE*)closesocket + 6) ||
+       !xt_is_hle_patched((const BYTE*)getsockopt + 10))
+    {
+        xt_chk("xonline.socket_hooks", 1, 0);
+        xt_end_and_exit();
+    }
+    SOCKET first = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    SOCKET second = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    xt_chk("xonline.socket_pair", 1, first != INVALID_SOCKET && second != INVALID_SOCKET);
+    xt_chk("xonline.limit", 1, socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) == INVALID_SOCKET);
+    int size = 0;
+    int length = sizeof(size);
+    xt_chk("xonline.receive", 1, getsockopt(first, SOL_SOCKET, SO_RCVBUF, (char*)&size, &length) == 0 &&
+           size == 8192 && length == sizeof(size));
+    xt_chk("xonline.send", 1, getsockopt(first, SOL_SOCKET, SO_SNDBUF, (char*)&size, &length) == 0 &&
+           size == 16384);
+    xt_chk("xonline.close", 0, closesocket(first));
+    SOCKET third = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    xt_chk("xonline.reopen", 1, third != INVALID_SOCKET);
+    closesocket(second);
+    closesocket(third);
+    xt_chk_u32("xonline.xnet_startup_result", 0, (DWORD)XNetStartup(NULL));
     xt_end_and_exit();
 }

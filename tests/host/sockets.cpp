@@ -2,10 +2,41 @@
 #include "core/host_sockets.h"
 
 #include <array>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
 
 int main()
 {
     using namespace cxbx::net;
+    constexpr auto current = XNetVersion::Xdk5849;
+    constexpr std::array<std::uint8_t, 11> legacy{ 11 };
+    constexpr std::array<std::uint8_t, 12> options{ 12, 0, 0, 0, 0, 0, 2, 8, 24 };
+    constexpr std::array<std::uint8_t, 12> badSize{ 13 };
+    const auto config = DecodeXNetConfig(current, options);
+    const auto defaults = DecodeXNetConfig(current, {});
+    const auto old = DecodeXNetConfig(XNetVersion::Xdk3911, legacy);
+    const auto march = DecodeXNetConfig(XNetVersion::Xdk4361, options);
+    if(!config || !defaults || !old || !march || old->qosWords || march->qosWords != 128 ||
+       defaults->qosWords != 64 || defaults->maxSockets != 64 || defaults->receiveKiB != 16 ||
+       config->poolPages != 12 || config->maxSockets != 2 || config->receiveKiB != 8 || config->sendKiB != 24 ||
+       DecodeXNetConfig(current, badSize) || DecodeXNetConfig(current, legacy) ||
+       DecodeXNetConfig(XNetVersion::Xdk3911, options))
+    {
+        return 3;
+    }
+    constexpr std::array<std::uint8_t, 12> all{ 12, 1, 16, 5, 6, 9, 3, 10, 11, 12, 13, 14 };
+    const auto custom = DecodeXNetConfig(current, all);
+    if(!custom || custom->flags != 1 || custom->poolPages != 16 || custom->receiveQueue != 5 ||
+       custom->fragmentCount != 6 || custom->fragmentSize256 != 9 || custom->maxSockets != 3 ||
+       custom->receiveKiB != 10 || custom->sendKiB != 11 || custom->keyLimit != 12 ||
+       custom->associationLimit != 13 || custom->qosWords != 14)
+    {
+        return 9;
+    }
+    Configure(*config);
     StartupData data{};
     if(Startup(0x0200, data))
     {
@@ -23,7 +54,45 @@ int main()
                          Bind(datagram, local.data(), local.size()) == 0 &&
                          Control(datagram, NonBlocking, &enabled) == 0 &&
                          Control(datagram, Available, &bytes) == 0 && bytes == 0;
+    if(Open(2, 2, 0) != Invalid)
+    {
+        return 4;
+    }
+    int receive{}, send{};
+#ifdef _WIN32
+    const SOCKET native = stream;
+    int length = sizeof(int);
+    constexpr int multiplier = 1;
+#else
+    const int native = static_cast<int>(stream);
+    socklen_t length = sizeof(int);
+    // Linux accounts for the kernel's bookkeeping in the returned size.
+#ifdef __linux__
+    constexpr int multiplier = 2;
+#else
+    constexpr int multiplier = 1;
+#endif
+#endif
+    if(getsockopt(native, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char*>(&receive), &length) ||
+       getsockopt(native, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<char*>(&send), &length) ||
+       receive != multiplier * 8192 || send != multiplier * 24576)
+    {
+        return 5;
+    }
+    if(BufferSize(stream, true) != 8192 || BufferSize(stream, false) != 24576)
+    {
+        return 7;
+    }
     const int closeStream = Close(stream);
+    if(Close(stream) != -1 || BufferSize(stream, false) != -1)
+    {
+        return 8;
+    }
+    const Socket replacement = Open(2, 2, 0);
+    if(replacement == Invalid || Close(replacement) != 0)
+    {
+        return 6;
+    }
     const int closeDatagram = Close(datagram);
     Cleanup();
     return success && !closeStream && !closeDatagram ? 0 : 2;

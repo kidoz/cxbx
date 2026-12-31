@@ -717,6 +717,7 @@ cxbx_hle_xonline = static_library(
   'cxbx_hle_xonline',
   'src/hle/xonline/xonline_emulation.cpp',
   include_directories : [
+    kernel_inc,
     cxbx_public_inc,
     cxbx_win32_inc,
     cxbx_krnl_inc,

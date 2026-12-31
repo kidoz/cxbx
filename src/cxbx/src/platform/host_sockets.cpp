@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "core/host_sockets.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <mutex>
 #ifdef _WIN32
 #include <winsock2.h>
 #else
@@ -14,6 +17,56 @@
 
 namespace cxbx::net
 {
+namespace
+{
+std::mutex socketMutex;
+XNetConfig settings;
+std::array<Socket, UINT8_MAX> sockets{};
+std::size_t openCount = 0;
+} // namespace
+
+std::optional<XNetConfig> DecodeXNetConfig(XNetVersion version, std::span<const std::uint8_t> bytes)
+{
+    XNetConfig config;
+    if(version == XNetVersion::Xdk3911)
+    {
+        config.qosWords = 0;
+    }
+    else if(version == XNetVersion::Xdk4361)
+    {
+        config.qosWords = 128;
+    }
+    if(bytes.empty())
+    {
+        return config;
+    }
+    if(bytes.size() != XNetParameterSize(version) || bytes.front() != bytes.size())
+    {
+        return std::nullopt;
+    }
+    // Zero selects the library default for an individual field. These
+    // flags describe guest options and never change host network policy.
+    std::uint8_t* fields[] = {
+        &config.flags, &config.poolPages, &config.receiveQueue, &config.fragmentCount,
+        &config.fragmentSize256, &config.maxSockets, &config.receiveKiB, &config.sendKiB,
+        &config.keyLimit, &config.associationLimit, &config.qosWords
+    };
+    for(std::size_t i = 1; i < bytes.size(); ++i)
+    {
+        if(bytes[i])
+        {
+            *fields[i - 1] = bytes[i];
+        }
+    }
+    return config;
+}
+
+void Configure(const XNetConfig& config)
+{
+    const std::lock_guard lock(socketMutex);
+    settings = config;
+}
+
 int Startup(std::uint16_t requested, StartupData& data)
 {
 #ifdef _WIN32
@@ -53,17 +106,49 @@ void Cleanup()
 
 Socket Open(int family, int type, int protocol)
 {
-#ifndef _WIN32
-    // Map only the guest IPv4 stream and datagram socket types.
-    if(family != 2 || (type != 1 && type != 2))
+    if(family != 2 || (type != 1 && type != 2) ||
+       (protocol && protocol != (type == 1 ? IPPROTO_TCP : IPPROTO_UDP)))
     {
+#ifdef _WIN32
+        WSASetLastError(WSAEAFNOSUPPORT);
+#else
         errno = EAFNOSUPPORT;
+#endif
         return Invalid;
     }
+#ifndef _WIN32
     family = AF_INET;
     type = type == 1 ? SOCK_STREAM : SOCK_DGRAM;
 #endif
-    return static_cast<Socket>(::socket(family, type, protocol));
+    const std::lock_guard lock(socketMutex);
+    if(openCount >= settings.maxSockets)
+    {
+#ifdef _WIN32
+        WSASetLastError(WSAEMFILE);
+#else
+        errno = EMFILE;
+#endif
+        return Invalid;
+    }
+    const auto handle = ::socket(family, type, protocol);
+    if(static_cast<Socket>(handle) == Invalid)
+    {
+        return Invalid;
+    }
+    const int receive = settings.receiveKiB * 1024;
+    const int send = settings.sendKiB * 1024;
+    if(setsockopt(handle, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&receive), sizeof(receive)) ||
+       setsockopt(handle, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&send), sizeof(send)))
+    {
+#ifdef _WIN32
+        closesocket(handle);
+#else
+        ::close(handle);
+#endif
+        return Invalid;
+    }
+    sockets[openCount++] = static_cast<Socket>(handle);
+    return static_cast<Socket>(handle);
 }
 
 int Bind(Socket handle, const void* address, int size)
@@ -122,12 +207,51 @@ int Control(Socket handle, std::uint32_t command, IoValue* value)
 #endif
 }
 
+int BufferSize(Socket handle, bool receive)
+{
+    const std::lock_guard lock(socketMutex);
+    auto active = std::span(sockets).first(openCount);
+    if(std::find(active.begin(), active.end(), handle) == active.end())
+    {
+        return -1;
+    }
+    int bytes = 0;
+#ifdef _WIN32
+    int length = sizeof(bytes);
+    const SOCKET native = handle;
+#else
+    socklen_t length = sizeof(bytes);
+    const int native = static_cast<int>(handle);
+#endif
+    if(getsockopt(native, SOL_SOCKET, receive ? SO_RCVBUF : SO_SNDBUF,
+                  reinterpret_cast<char*>(&bytes), &length))
+    {
+        return -1;
+    }
+#ifdef __linux__
+    bytes /= 2; // Linux includes kernel bookkeeping in this value.
+#endif
+    return bytes;
+}
+
 int Close(Socket handle)
 {
+    const std::lock_guard lock(socketMutex);
+    auto active = std::span(sockets).first(openCount);
+    const auto it = std::find(active.begin(), active.end(), handle);
+    if(it == active.end())
+    {
+        return -1;
+    }
 #ifdef _WIN32
-    return closesocket(handle);
+    const auto result = closesocket(handle);
 #else
-    return ::close(static_cast<int>(handle));
+    const auto result = ::close(static_cast<int>(handle));
 #endif
+    if(!result)
+    {
+        *it = sockets[--openCount];
+    }
+    return result;
 }
 } // namespace cxbx::net

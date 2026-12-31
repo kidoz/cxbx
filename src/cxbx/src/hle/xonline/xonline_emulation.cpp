@@ -39,6 +39,9 @@
 #endif
 #include "fs_emulation.h"
 #include "core/host_sockets.h"
+#include "guest_memory_range.h"
+#include "win32/native_call.h"
+#include <array>
 #include <cstring>
 
 // ******************************************************************
@@ -88,28 +91,47 @@ int WINAPI XTL::EmuWSAStartup(
 // ******************************************************************
 // * func: EmuXNetStartup
 // ******************************************************************
-INT WINAPI XTL::EmuXNetStartup(
-    const PVOID pDummy)
+static int StartNetwork(const void* parameters, cxbx::net::XNetVersion version)
 {
-    EmuSwapFS(); // Win2k/XP FS
+    EmuSwapFS();
+    constexpr int invalid = 10022; // WSAEINVAL
+    constexpr int fault = 10014;   // WSAEFAULT
+    const int result = cxbx::platform::NativeCallOr(fault, [&]
+                                                    {
+        std::array<std::uint8_t, cxbx::net::XNetParameterSize(cxbx::net::XNetVersion::Xdk5849)> bytes{};
+        const auto size = parameters ? cxbx::net::XNetParameterSize(version) : 0;
+        if(parameters)
+        {
+            if(*static_cast<const std::uint8_t*>(parameters) != size)
+            {
+                return invalid;
+            }
+            std::memcpy(bytes.data(), parameters, size);
+        }
+        const auto config = cxbx::net::DecodeXNetConfig(version, std::span(bytes).first(size));
+        if(!config)
+        {
+            return invalid;
+        }
+        cxbx::net::Configure(*config);
+        return 0; });
+    EmuSwapFS();
+    return result;
+}
 
-// ******************************************************************
-// * debug trace
-// ******************************************************************
-#ifdef _DEBUG_TRACE
-    {
-        printf("EmuXapi (0x%X): EmuXNetStartup\n"
-               "(\n"
-               "   pDummy              : 0x%p\n"
-               ");\n",
-               cxbx::trace::HostThreadId(), pDummy);
-    }
-#endif
+INT WINAPI XTL::EmuXNetStartup(const void* parameters)
+{
+    return StartNetwork(parameters, cxbx::net::XNetVersion::Xdk5849);
+}
 
-    EmuSwapFS(); // XBox FS
+INT WINAPI XTL::EmuXNetStartup3911(const void* parameters)
+{
+    return StartNetwork(parameters, cxbx::net::XNetVersion::Xdk3911);
+}
 
-    // Fake Successfull...hehehe...sucker...hehehehehe
-    return 0;
+INT WINAPI XTL::EmuXNetStartup4361(const void* parameters)
+{
+    return StartNetwork(parameters, cxbx::net::XNetVersion::Xdk4361);
 }
 
 // ******************************************************************
@@ -165,6 +187,34 @@ SOCKET XTL::EmuThis::Emusocket(
     EmuSwapFS(); // XBox FS
 
     return ret;
+}
+
+int XTL::EmuThis::Emuclosesocket(SOCKET handle)
+{
+    EmuSwapFS();
+    const int result = cxbx::net::Close(handle);
+    EmuSwapFS();
+    return result;
+}
+
+int XTL::EmuThis::Emugetsockopt(SOCKET handle, int level, int option, char* value, int* length)
+{
+    EmuSwapFS();
+    int result = -1;
+    if(level == 0xffff && (option == 0x1001 || option == 0x1002) &&
+       EmuIsWritableMemoryRange(length, sizeof(int)) && *length >= static_cast<int>(sizeof(int)) &&
+       EmuIsWritableMemoryRange(value, sizeof(int)))
+    {
+        const int size = cxbx::net::BufferSize(handle, option == 0x1002);
+        if(size >= 0)
+        {
+            std::memcpy(value, &size, sizeof(size));
+            *length = sizeof(size);
+            result = 0;
+        }
+    }
+    EmuSwapFS();
+    return result;
 }
 
 // ******************************************************************

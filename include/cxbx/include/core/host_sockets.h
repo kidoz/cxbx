@@ -2,9 +2,41 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <span>
 
 namespace cxbx::net
 {
+enum class XNetVersion
+{
+    Xdk3911,
+    Xdk4361,
+    Xdk5849,
+};
+
+struct XNetConfig
+{
+    std::uint8_t flags = 0;
+    std::uint8_t poolPages = 12;
+    std::uint8_t receiveQueue = 8;
+    std::uint8_t fragmentCount = 4;
+    std::uint8_t fragmentSize256 = 8;
+    std::uint8_t maxSockets = 64;
+    std::uint8_t receiveKiB = 16;
+    std::uint8_t sendKiB = 16;
+    std::uint8_t keyLimit = 4;
+    std::uint8_t associationLimit = 32;
+    std::uint8_t qosWords = 64;
+};
+
+constexpr std::size_t XNetParameterSize(XNetVersion version)
+{
+    return version == XNetVersion::Xdk3911 ? 11 : 12;
+}
+
+std::optional<XNetConfig> DecodeXNetConfig(XNetVersion version, std::span<const std::uint8_t> bytes);
+void Configure(const XNetConfig& config);
+
 // Xbox uses the 32-bit Winsock layout even on a 64-bit host.
 struct StartupData
 {
@@ -35,5 +67,6 @@ Socket Open(int family, int type, int protocol);
 int Bind(Socket handle, const void* address, int size);
 int Listen(Socket handle, int backlog);
 int Control(Socket handle, std::uint32_t command, IoValue* value);
+int BufferSize(Socket handle, bool receive);
 int Close(Socket handle);
 } // namespace cxbx::net
