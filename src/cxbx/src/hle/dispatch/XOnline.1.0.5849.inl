@@ -109,6 +109,22 @@ SOOVPA<8> CXnSock_getsockopt_1_0_5849 =
     }
 };
 
+// ?setsockopt@CXnSock@@QAEHIHHPBDH@Z (xonline.lib, 571 bytes)
+SOOVPA<8> CXnSock_setsockopt_1_0_5849 =
+{
+    0, 8, -1, 0,
+    {
+        { 0x00, 0x55 },
+        { 0x24, 0xF8 },
+        { 0x48, 0x8B },
+        { 0x6D, 0x15 },
+        { 0x91, 0xFF },
+        { 0xB6, 0x0C },
+        { 0xDA, 0x95 },
+        { 0xFF, 0x04 }
+    }
+};
+
 OOVPATable XOnline_1_0_5849[] =
 {
     {
@@ -123,6 +139,13 @@ OOVPATable XOnline_1_0_5849[] =
         MFPtoFP<XTL::EmuThis>(&XTL::EmuThis::Emuclosesocket),
         #ifdef _DEBUG_TRACE
         "Emuclosesocket"
+        #endif
+    },
+    {
+        (OOVPA*)&CXnSock_setsockopt_1_0_5849,
+        MFPtoFP<XTL::EmuThis>(&XTL::EmuThis::Emusetsockopt),
+        #ifdef _DEBUG_TRACE
+        "Emusetsockopt"
         #endif
     },
     {

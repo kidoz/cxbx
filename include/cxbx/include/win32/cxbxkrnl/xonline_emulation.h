@@ -58,6 +58,7 @@ class EmuThis
     // ******************************************************************
     SOCKET Emusocket(int af, int type, int protocol);
     int Emuclosesocket(SOCKET handle);
+    int Emusetsockopt(SOCKET handle, int level, int option, const char* value, int length);
     int Emugetsockopt(SOCKET handle, int level, int option, char* value, int* length);
 
     // ******************************************************************

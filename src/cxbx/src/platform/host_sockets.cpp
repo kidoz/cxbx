@@ -234,6 +234,21 @@ int BufferSize(Socket handle, bool receive)
     return bytes;
 }
 
+int SetBufferSize(Socket handle, bool receive, int bytes)
+{
+    const std::lock_guard lock(socketMutex);
+    auto active = std::span(sockets).first(openCount);
+    if(bytes < 0 || std::find(active.begin(), active.end(), handle) == active.end())
+        return -1;
+#ifdef _WIN32
+    const SOCKET native = handle;
+#else
+    const int native = static_cast<int>(handle);
+#endif
+    return setsockopt(native, SOL_SOCKET, receive ? SO_RCVBUF : SO_SNDBUF,
+                      reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+}
+
 int Close(Socket handle)
 {
     const std::lock_guard lock(socketMutex);

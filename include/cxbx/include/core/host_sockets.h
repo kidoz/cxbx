@@ -68,5 +68,6 @@ int Bind(Socket handle, const void* address, int size);
 int Listen(Socket handle, int backlog);
 int Control(Socket handle, std::uint32_t command, IoValue* value);
 int BufferSize(Socket handle, bool receive);
+int SetBufferSize(Socket handle, bool receive, int bytes);
 int Close(Socket handle);
 } // namespace cxbx::net

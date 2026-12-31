@@ -25,6 +25,7 @@ void __cdecl main()
     params.cfgSizeOfStruct = sizeof(params);
     params.cfgSockMaxSockets = 2;
     params.cfgSockDefaultRecvBufsizeInK = 8;
+    params.cfgSockDefaultSendBufsizeInK = 12;
     xt_chk("xonlines.custom_params", 0, XNetStartup(&params));
 
     WSADATA data;
@@ -50,12 +51,29 @@ void __cdecl main()
     xt_chk("xonlines.receive", 1, getsockopt(first, SOL_SOCKET, SO_RCVBUF, (char*)&size, &length) == 0 &&
            size == 8192 && length == sizeof(size));
     xt_chk("xonlines.send", 1, getsockopt(first, SOL_SOCKET, SO_SNDBUF, (char*)&size, &length) == 0 &&
-           size == 16384);
+           size == 12288);
+    if(!xt_is_hle_patched((const BYTE*)setsockopt + 10))
+    {
+        xt_chk("xonlines.setsockopt_hook", 1, 0);
+        xt_end_and_exit();
+    }
+    int requested = 4096;
+    xt_chk("xonlines.resize", 0, setsockopt(first, SOL_SOCKET, SO_RCVBUF, (const char*)&requested, sizeof(requested)));
+    xt_chk("xonlines.resized", 1, getsockopt(first, SOL_SOCKET, SO_RCVBUF, (char*)&size, &length) == 0 &&
+           size == requested);
+    xt_chk("xonlines.independent", 1, getsockopt(second, SOL_SOCKET, SO_RCVBUF, (char*)&size, &length) == 0 &&
+           size == 8192);
     xt_chk("xonlines.close", 0, closesocket(first));
+    xt_chk("xonlines.closed_option", 1, setsockopt(first, SOL_SOCKET, SO_RCVBUF, (const char*)&requested,
+           sizeof(requested)) == SOCKET_ERROR);
     SOCKET third = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     xt_chk("xonlines.reopen", 1, third != INVALID_SOCKET);
     closesocket(second);
     closesocket(third);
     xt_chk_u32("xonlines.xnet_startup_result", 0, (DWORD)XNetStartup(NULL));
+    SOCKET reset = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    xt_chk("xonlines.default_send", 1, reset != INVALID_SOCKET &&
+           getsockopt(reset, SOL_SOCKET, SO_SNDBUF, (char*)&size, &length) == 0 && size == 16384);
+    closesocket(reset);
     xt_end_and_exit();
 }

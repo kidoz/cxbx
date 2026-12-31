@@ -6,6 +6,8 @@
 #include <winsock2.h>
 #else
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <sys/select.h>
 #endif
 
 int main()
@@ -89,7 +91,38 @@ int main()
         return 8;
     }
     const Socket replacement = Open(2, 2, 0);
-    if(replacement == Invalid || Close(replacement) != 0)
+    if(replacement == Invalid || Bind(replacement, local.data(), local.size()) ||
+       SetBufferSize(replacement, true, 8192) || BufferSize(replacement, true) != 8192 ||
+       SetBufferSize(replacement, false, -1) != -1)
+        return 10;
+
+    // Two local players, bound to ephemeral loopback ports. Verify packet
+    // boundaries and the guest's pending-byte count without a remote peer.
+#ifdef _WIN32
+    const SOCKET sender = replacement, receiver = datagram;
+    int addressSize = sizeof(sockaddr_in);
+#else
+    const int sender = static_cast<int>(replacement), receiver = static_cast<int>(datagram);
+    socklen_t addressSize = sizeof(sockaddr_in);
+#endif
+    sockaddr_in peer{};
+    auto* address = reinterpret_cast<sockaddr*>(&peer);
+    constexpr std::array<char, 4> packet{ 'p', 'a', 'd', 1 };
+    if(getsockname(receiver, address, &addressSize) ||
+       peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+       sendto(sender, packet.data(), packet.size(), 0, address, addressSize) != 4)
+        return 11;
+    fd_set ready;
+    FD_ZERO(&ready);
+    FD_SET(receiver, &ready);
+    timeval timeout{ 1, 0 };
+    std::array<char, 4> message{};
+    if(select(static_cast<int>(receiver + 1), &ready, nullptr, nullptr, &timeout) != 1 ||
+       Control(datagram, Available, &bytes) || bytes != packet.size() ||
+       recv(receiver, message.data(), message.size(), 0) != 4 || message != packet ||
+       Control(datagram, Available, &bytes) || bytes != 0)
+        return 12;
+    if(Close(replacement) != 0 || SetBufferSize(replacement, false, 8192) != -1)
     {
         return 6;
     }

@@ -197,6 +197,21 @@ int XTL::EmuThis::Emuclosesocket(SOCKET handle)
     return result;
 }
 
+int XTL::EmuThis::Emusetsockopt(SOCKET handle, int level, int option, const char* value, int length)
+{
+    EmuSwapFS();
+    int result = -1;
+    if(level == 0xffff && (option == 0x1001 || option == 0x1002) &&
+       length == sizeof(int) && EmuIsReadableMemoryRange(value, sizeof(int)))
+    {
+        int bytes;
+        std::memcpy(&bytes, value, sizeof(bytes));
+        result = cxbx::net::SetBufferSize(handle, option == 0x1002, bytes);
+    }
+    EmuSwapFS();
+    return result;
+}
+
 int XTL::EmuThis::Emugetsockopt(SOCKET handle, int level, int option, char* value, int* length)
 {
     EmuSwapFS();
