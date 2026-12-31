@@ -75,6 +75,21 @@ trace with screenshots disabled. None of these tests confirmed gameplay.
 | Genma Onimusha | Corrected the DSOUND 3936 listener and buffer hooks, enabled shared RAM and used the early flip queue with D3D8 3948. | The game processed all 30 input changes and continued submitting GPU commands through the 65-second test. All ten captures were effectively black. |
 | Van Helsing | Added stream pause and pixel shader constant hooks for 5788. The profile keeps the texture surface alive until binding and preserves the original allocation for Xbox ADPCM locks. | The Paris cutscene was visible during development. The 70-second release run processed all 30 input changes and logged 172 buffer locks without another access violation. |
 
+### Gameplay checks after startup
+
+The [title runner](title-run.md) used the Vulkan release build, isolated
+save data and timed input on the first controller. Genma ran for 79 seconds,
+Burnout 2 for 131 and Van Helsing for 167. All three guests were still
+running at their respective time limits. The observations below
+come from native NV2A scanout dumps for Genma Onimusha and Burnout 2, and
+from Vulkan presentation captures for Van Helsing.
+
+| Game | What changed | What the captures showed |
+| --- | --- | --- |
+| Genma Onimusha | Image blits read pending color writes back into guest memory. The profile reports controller insertion. The DSOUND 3936 buffer mode hook acknowledges the call without applying the 3D mode. | Moving forward changed the camera view in the opening area. Start opened the pause menu and A resumed play. Large stray polygons obscured parts of the scene. |
+| Burnout 2 - Point of Impact | A final 26-line HUD clip no longer limits the display to a narrow strip. The profile allocates downward below 63 MiB and places the prelinked traffic and course headers at `0x02877000` and `0x0381C000`. | After **Don?t Save ? Yes ? Offensive Driving 101 ? Oncoming Traffic**, the speedometer rose from 0 to 71 mph and the transmission shifted into fourth gear. Pause and resume worked. Heavy striping obscured the car and road. |
+| Van Helsing | The DSOUND 5788 table redirects buffer position and minimum and maximum distance. Vulkan presents the second back buffer when the game binds it. Previously the display stayed on the first buffer while the game continued drawing. | The Paris scene showed the HUD and a power glyph pickup message. Start opened the pause screen and a second press returned to gameplay. The game later showed the tutorial for checking doors and objects. The scene was very dark, the ground was partly missing and the pause menu was washed out. |
+
 ## Disc checks on 2026-12-31
 
 Each of the 27 discs ran twice on the Vulkan release build at `cac65a53`
