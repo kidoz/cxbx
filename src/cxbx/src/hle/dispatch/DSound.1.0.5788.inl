@@ -4,6 +4,19 @@
 // runtime scanner matches what it can against this version's linked dsound.lib.
 OOVPATable DSound_1_0_5788[] =
 {
+    {
+        (OOVPA*)&CMcpxStream_Pause_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxStream_Pause (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_Pause_1_0_5849,
+        XTL::EmuCDirectSoundStream_Pause,
+        #ifdef _DEBUG_TRACE
+        "EmuCDirectSoundStream_Pause"
+        #endif
+    },
     // 5788 shares the frequency and headroom call chains. Both wrappers
     // have identical opcodes, so match their voice callees first.
     {

@@ -21,6 +21,13 @@ SOOVPA<8> Get2DSurfaceDesc_1_0_5788 =
 
 OOVPATable D3D8_1_0_5788[] =
 {
+    {
+        (OOVPA*)&IDirect3DDevice8_SetPixelShaderConstant_1_0_5849,
+        XTL::EmuIDirect3DDevice8_SetPixelShaderConstant,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetPixelShaderConstant"
+        #endif
+    },
     // D3DDevice::CreatePushBuffer2
     {
         (OOVPA*)&D3DDevice_CreatePushBuffer2_1_0_5849,
