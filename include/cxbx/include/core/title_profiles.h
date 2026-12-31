@@ -202,7 +202,9 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         // Burnout 2 streams disc data into physical memory. Genma writes
         // vertex data into the same view with x87 stores.
         .sharedRam = alias || shadow || dashboard || beyond || genmaOnimusha,
-        .contiguousAlias = alias,
+        // Genma's vertex buffers spill past the low RAM window. Keep
+        // their low 28 bits distinct from the existing GPU allocations.
+        .contiguousAlias = alias || genmaOnimusha,
         .sharedOverflow = blinx || id == 0x4D530065u,
         .batchArrayStrips = blinx,
         // The dashboard overlays and Beyond Good & Evil's scene matrices

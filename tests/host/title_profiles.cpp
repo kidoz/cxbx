@@ -222,6 +222,7 @@ int main()
     static_assert(Resolve(0x56550029u, false) == Profile{});
     static_assert(!burnout2.retainLevelUntilBind && !burnout2.guestAdpcmLocks);
     constexpr auto genma = Resolve(0x43430001u, true);
+    static_assert(genma.contiguousAlias && !genma.sharedOverflow);
     static_assert(genma.nativeD3D && genma.nativeGpu && !genma.nativeDsound);
     static_assert(genma.sharedRam && genma.deferGamepadEnumeration && genma.earlyFlipQueue && !genma.waitForDiscApc);
     static_assert(Resolve(0x43430001u, false) == Profile{});
