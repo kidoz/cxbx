@@ -91,6 +91,42 @@ class XboxRamWindow
         return page < limit ? static_cast<std::uint32_t>(page * PageSize) : 0;
     }
 
+    // A descending arena has no forward cursor. Search the ownership
+    // index on every request, including reuse of freed or aligned gaps.
+    template <typename Page, std::size_t N>
+    [[nodiscard]] constexpr std::uint32_t FindDescending(const Page (&pages)[N], std::uint32_t bytes,
+                                                         std::uint32_t alignment, std::uint32_t top,
+                                                         std::uint32_t preferred = 0) const
+    {
+        if(alignment < PageSize)
+            alignment = PageSize;
+        if(!base_ || !bytes || bytes % PageSize || alignment % PageSize || top % PageSize ||
+           top > limit_ || top / PageSize > N)
+            return 0;
+
+        if(Shared(preferred) && preferred % alignment == 0 && preferred < top && bytes <= top - preferred)
+        {
+            const auto first = preferred / PageSize;
+            const auto count = bytes / PageSize;
+            if(FindFreeXboxPages(pages, first, first + count, count, 1) == first)
+                return preferred;
+        }
+
+        while(top >= bytes)
+        {
+            const auto candidate = (top - bytes) / alignment * alignment;
+            if(candidate < base_)
+                break;
+            auto end = candidate + bytes;
+            while(end > candidate && !pages[end / PageSize - 1])
+                end -= PageSize;
+            if(end == candidate)
+                return candidate;
+            top = end - PageSize;
+        }
+        return 0;
+    }
+
     [[nodiscard]] constexpr bool Reused(std::uint32_t address) const { return address < next_; }
     constexpr void Commit(std::uint32_t address, std::uint32_t bytes)
     {

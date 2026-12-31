@@ -34,6 +34,28 @@ constexpr bool CheckXboxRamWindow()
 }
 static_assert(CheckXboxRamWindow());
 
+constexpr bool CheckDescendingWindow()
+{
+    using Window = cxbx::XboxRamWindow;
+    constexpr auto page = Window::PageSize;
+    constexpr auto begin = Window::Begin;
+    constexpr auto top = begin + 8 * page;
+    constexpr Window window(begin, 0x100000);
+    bool pages[top / page]{};
+    const auto header = top - 4 * page;
+    if(window.FindDescending(pages, page, 0, top, header) != header)
+        return false;
+    pages[header / page] = true;
+    return window.FindDescending(pages, 3 * page, 0, top) == header + page &&
+           window.FindDescending(pages, page, 0, top, header) == top - page &&
+           window.FindDescending(pages, 4 * page, 0, top) == begin &&
+           window.FindDescending(pages, page, 2 * page, top, top - page) == top - 2 * page &&
+           !window.FindDescending(pages, 5 * page, 0, top) &&
+           !window.FindDescending(pages, 0, 0, top) &&
+           !window.FindDescending(pages, page, 0, top + page);
+}
+static_assert(CheckDescendingWindow());
+
 int main()
 {
     static_assert(cxbx::d3d::PaletteEntries(0x00030001u) == 256);

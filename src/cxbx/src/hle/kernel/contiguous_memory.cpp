@@ -191,7 +191,11 @@ namespace hostPages = cxbx::kernel::host;
 static void* EmuAllocateContiguousLow(ULONG Size, ULONG Alignment)
 {
     auto& window = EmuXboxRamWindow();
-    const auto Base = window.Find(g_EmuLowContiguousPages, Size, Alignment);
+    const auto& profile = cxbx::runtime::Current().profile;
+    const auto Base = profile.contiguousTop
+                          ? window.FindDescending(g_EmuLowContiguousPages, Size, Alignment, profile.contiguousTop,
+                                                  profile.PreferredContiguousBase(Size))
+                          : window.Find(g_EmuLowContiguousPages, Size, Alignment);
     if(!Base)
     {
         return nullptr;
