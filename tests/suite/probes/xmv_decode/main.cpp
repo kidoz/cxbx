@@ -12,7 +12,7 @@
 //   3. verify the exact video/audio descriptors and audio stream ownership
 //   4. create a YUY2 texture of that size and pump GetNextFrame until a
 //      XMV_NEWFRAME comes back
-//   5. reset and decode the first frame again, then disable the audio stream.
+//   5. reset, run to EOF on the audio clock, rewind and disable the stream.
 // A target missing XMV decode fails or faults here, pinpointing the gap.
 
 #include "xdk_xtrace.h"
@@ -239,6 +239,47 @@ void __cdecl main()
     xt_emitf("EV   sync clock_start=%u clock_end=%u", clockStart, clockEnd);
     xt_chk("xmv.audio_clock_progress", 1, clockEnd > clockStart && clockEnd - clockStart < 1600);
 
+    // Continue on the audio clock until the end of the clip. Supplying
+    // a frame-time pointer switches to caller pacing, so keep it null.
+    int total = gotFrameAfterReset;
+    bool monotonic = true;
+    DWORD last = clockEnd;
+    DWORD begin = GetTickCount();
+    while(GetTickCount() - begin < 15000 && total < 2000)
+    {
+        DirectSoundDoWork();
+        hr = XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, NULL);
+        if(FAILED(hr) || xr == XMV_ENDOFFILE || xr == XMV_FAIL)
+            break;
+        if(xr == XMV_NEWFRAME)
+        {
+            DWORD now = XMVDecoder_GetTimeFromStart(pDecoder);
+            monotonic = monotonic && now >= last;
+            last = now;
+            ++total;
+        }
+        Sleep(2);
+    }
+    xt_emitf("EV   playback total=%d clock_ms=%u elapsed_ms=%u result=%d",
+             total, last, GetTickCount() - begin, xr);
+    const int drift = (int)(last - clockEnd) - (int)(GetTickCount() - begin);
+    xt_chk("xmv.clock_drift", 1, drift >= -500 && drift <= 500);
+    xt_chk("xmv.end", 1, SUCCEEDED(hr) && xr == XMV_ENDOFFILE);
+    xt_chk("xmv.progress", 1, monotonic && total > 30 && last > clockEnd);
+
+    // Rewind after EOF and request the first timestamp under caller pacing.
+    hr = XMVDecoder_Reset(pDecoder);
+    xt_chk("xmv.loop_reset", S_OK, hr);
+    DWORD restarted = 0xFFFFFFFF;
+    for(int k = 0; k < 800 && SUCCEEDED(hr); ++k)
+    {
+        DirectSoundDoWork();
+        hr = XMVDecoder_GetNextFrame(pDecoder, pSurface, &xr, &restarted);
+        if(xr != XMV_NOFRAME)
+            break;
+        Sleep(2);
+    }
+    xt_chk("xmv.loop_first", 1, SUCCEEDED(hr) && xr == XMV_NEWFRAME && restarted == times[0]);
     XMVDecoder_DisableAudioStream(pDecoder, 0);
     pQueriedStream = (IDirectSoundStream*)1;
     XMVDecoder_GetAudioStream(pDecoder, 0, &pQueriedStream);
