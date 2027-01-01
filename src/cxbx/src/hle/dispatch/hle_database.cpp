@@ -275,6 +275,13 @@ HLEData HLEDataBase[] = {
         1, 0, 5344,
         D3D8_1_0_5344,
         D3D8_1_0_5344_SIZE },
+    // D3D8 Version 1.0.5455: the 5558 table has no ambiguous matches in the
+    // verified title images. Missing entries stay native.
+    {
+        "D3D8",
+        1, 0, 5455,
+        D3D8_1_0_5558,
+        D3D8_1_0_5558_SIZE },
     // D3D8 Version 1.0.5558 (generated from XDK 5558 d3d8.lib -- the
     // other/xbox-sdks archive; unlocks FCEUltra's HLE route, which was
     // previously native-only and stalled on the PFIFO GET-writeback wait)
