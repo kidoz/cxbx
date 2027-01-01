@@ -5,7 +5,7 @@
 ## Windows release checks on 2027-01-01
 
 A fresh build passed 90 general host tests and 23 opt-in Vulkan GPU scenarios.
-All 133 guest probes passed 2,502 checks. Process audio capture passed another
+All 134 guest probes passed 2,532 checks. Process audio capture passed another
 80 checks, and all 279 Python tests passed. The `ds_distance` and `kernel_exit`
 probes passed their assertions without stored baselines. These results describe
 the tested paths on one Windows machine.
@@ -28,18 +28,27 @@ the tested paths on one Windows machine.
 
 ## HLE signature and title checks
 
-The HLE database has 85 library/version entries. D3D8 5455 reuses the 5558
-registration table after unambiguous scans in Otogi and SoulCalibur II.
-Runtime patches matched independent symbol addresses for `SetRenderTarget`
-and `DirectSoundCreate` in both images. The 5455 DSound table also has
-XRef-verified `SetMixBinHeadroom` and `DownloadEffectsImage` chains.
+The HLE database has 86 library/version entries. D3D8 5455 uses the shared
+5558 table plus three supplemental hooks for `SetFlickerFilter`,
+`SetSoftDisplayFilter` and `GetDisplayMode`. Runtime patch addresses matched
+independent symbols in Otogi and SoulCalibur II. The 77-entry 5455 DSound
+table includes XRef-verified voice, buffer, effects-image and listener chains.
 
-SoulCalibur II retains native DSound by default because its downloaded DSP
-image and guest APU voices require the guest library. Its default 12-second
-run stayed alive. Forced-HLE diagnostics expose the unimplemented DSP image
-descriptor path; Otogi's forced-HLE diagnostic also reaches an unhooked
-`SetFlickerFilter`. These runs establish signature identity and coverage
-limits, not full 5455 HLE compatibility.
+`DownloadEffectsImage` now decodes the XDK image and returns guest-readable
+code, state, Y and scratch maps in `DSEFFECTIMAGEDESC`; that structure has no
+callback field. `GetEffectData` and `SetEffectData` perform bounded accesses
+to effect state. The focused probe passed all 30 checks against HLE and its
+stored baseline. The host mixer does not execute the downloaded DSP code.
+
+SoulCalibur II retains native DSound by default because its guest APU voices
+require the guest library. `CXBX_HLE_DSOUND=1` selects the diagnostic HLE path
+without changing its native graphics profile. Forced-HLE input, save and
+reload checks passed with matching 16 KiB `sc2_0.dat` and `sc2_1.dat` files,
+and a separate 15-second run stayed alive. Otogi resolved all three display
+filters and stayed alive for 15 seconds with HLE D3D8 and native DSound; that
+diagnostic needs worker-fault survival and has no meaningful rendered frame.
+Its forced-DSound diagnostic also reaches native 3D calculator processing.
+These runs do not establish complete 5455 graphics or audio compatibility.
 
 XACT 5659 now covers 41 entries, including XRef-linked cue-name lookup and
 wave-bank unregister paths. The 5659 `xact_pitch` probe passed all eight guest
