@@ -74,6 +74,23 @@ void __cdecl main()
         D3DDevice_SetTextureState_TexCoordIndex(1, 1);
         D3DDevice_SetTextureState_TexCoordIndex(0, 0);
     }
+    const int gammaHook = xt_is_hle_patched((const void*)D3DDevice_SetGammaRamp) &&
+                          xt_is_hle_patched((const void*)D3DDevice_GetGammaRamp);
+    xt_chk("d3d.gamma_hook", 1, gammaHook);
+    if(gammaHook)
+    {
+        D3DGAMMARAMP ramp, readback;
+        for(int i = 0; i < 256; ++i)
+        {
+            ramp.red[i] = (BYTE)i;
+            ramp.green[i] = (BYTE)(255 - i);
+            ramp.blue[i] = (BYTE)(i / 2);
+        }
+        ZeroMemory(&readback, sizeof(readback));
+        D3DDevice_SetGammaRamp(0, &ramp);
+        D3DDevice_GetGammaRamp(&readback);
+        xt_chk("d3d.gamma_readback", 1, memcmp(&ramp, &readback, sizeof(ramp)) == 0);
+    }
     DWORD cullMode = ~0u;
     D3DDevice_SetRenderState_CullMode(D3DCULL_CCW);
     D3DDevice_GetRenderState(D3DRS_CULLMODE, &cullMode);

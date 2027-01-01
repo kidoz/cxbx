@@ -439,16 +439,27 @@ SOOVPA<6> IDirect3DDevice8_SetTransform_1_0_5849 =
     }
 };
 
-SOOVPA<6> IDirect3DDevice8_GetTransform_1_0_5849 =
+// GetGammaRamp + 5 also shifts an index and copies DWORDs. Match
+// GetTransform's state argument, matrix stride, copy size and stack cleanup.
+SOOVPA<12> IDirect3DDevice8_GetTransform_1_0_5849 =
 {
-    0, 6, -1, 0,
+    0, 12, -1, 0,
     {
-        { 0x00, 0x8B },
-        { 0x0A, 0xC1 },
-        { 0x10, 0x24 },
-        { 0x17, 0x00 },
-        { 0x1D, 0x00 },
-        { 0x24, 0x00 }
+        { 0x00, 0x8B }, { 0x01, 0x4C }, { 0x03, 0x04 }, { 0x04, 0xA1 },
+        { 0x0A, 0xC1 }, { 0x0C, 0x06 }, { 0x11, 0x10 }, { 0x19, 0xB9 },
+        { 0x1A, 0x10 }, { 0x1F, 0xA5 }, { 0x22, 0xC2 }, { 0x23, 0x08 }
+    }
+};
+
+// The device fields move between SDK builds. Match the ramp index
+// calculation and the 192-DWORD copy without the field displacements.
+SOOVPA<12> D3DDevice_GetGammaRamp_1_0_5849 =
+{
+    0, 12, -1, 0,
+    {
+        { 0x00, 0xA1 }, { 0x05, 0x8B }, { 0x06, 0x88 }, { 0x0C, 0x8D },
+        { 0x0E, 0x49 }, { 0x11, 0x08 }, { 0x16, 0x0C }, { 0x1E, 0xB9 },
+        { 0x1F, 0xC0 }, { 0x24, 0xA5 }, { 0x27, 0xC2 }, { 0x28, 0x04 }
     }
 };
 
@@ -1639,8 +1650,23 @@ SOOVPA<12> IDirect3DDevice8_LoadVertexShaderProgram_1_0_5849 =
     }
 };
 
+// The device offsets changed in 5849, outside the 5659 signature pairs.
+extern SOOVPA<12> D3DDevice_SetGammaRamp_1_0_5659;
+
 OOVPATable D3D8_1_0_5849[] =
 {
+    {
+        (OOVPA*)&D3DDevice_GetGammaRamp_1_0_5849, XTL::EmuIDirect3DDevice8_GetGammaRamp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetGammaRamp"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_SetGammaRamp_1_0_5659, XTL::EmuIDirect3DDevice8_SetGammaRamp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetGammaRamp"
+        #endif
+    },
     {
         (OOVPA*)&IDirect3DDevice8_BeginPush_1_0_5849, XTL::EmuIDirect3DDevice8_BeginPush,
         #ifdef _DEBUG_TRACE

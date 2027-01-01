@@ -238,8 +238,16 @@ SOOVPA<12> D3DDevice_SetGammaRamp_1_0_5659 =
 };
 
 
+extern SOOVPA<12> D3DDevice_GetGammaRamp_1_0_5849;
+
 OOVPATable D3D8_1_0_5659[] =
 {
+    {
+        (OOVPA*)&D3DDevice_GetGammaRamp_1_0_5849, XTL::EmuIDirect3DDevice8_GetGammaRamp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetGammaRamp"
+        #endif
+    },
     // D3DDevice::CreatePushBuffer2
     {
         (OOVPA*)&D3DDevice_CreatePushBuffer2_1_0_5849,

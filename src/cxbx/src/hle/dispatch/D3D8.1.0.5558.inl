@@ -1266,8 +1266,31 @@ SOOVPA<8> CMiniport_IsFlipPending_1_0_5558 =
     }
 };
 
+// Retail 5558 and 5659 have the same relocation-masked stdcall body.
+extern SOOVPA<10> IDirect3DDevice8_GetVertexShaderSize_1_0_5849;
+extern SOOVPA<12> D3DDevice_SetGammaRamp_1_0_5659;
+extern SOOVPA<12> D3DDevice_GetGammaRamp_1_0_5849;
+
 OOVPATable D3D8_1_0_5558[] =
 {
+    {
+        (OOVPA*)&IDirect3DDevice8_GetVertexShaderSize_1_0_5849, XTL::EmuIDirect3DDevice8_GetVertexShaderSize,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetVertexShaderSize"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_GetGammaRamp_1_0_5849, XTL::EmuIDirect3DDevice8_GetGammaRamp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_GetGammaRamp"
+        #endif
+    },
+    {
+        (OOVPA*)&D3DDevice_SetGammaRamp_1_0_5659, XTL::EmuIDirect3DDevice8_SetGammaRamp,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirect3DDevice8_SetGammaRamp"
+        #endif
+    },
     // D3D::SetTileNoWait (internal funnel; same stdcall (ULONG, D3DTILE*)
     // shape as the public 4627-era SetTileNoWait API)
     {
