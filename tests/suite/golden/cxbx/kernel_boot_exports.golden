@@ -1,0 +1,11 @@
+#suite xbox-conformance v1
+#probe kernel_boot_exports
+CHK disk.cache_partitions PASS
+CHK disk.model.layout PASS
+CHK disk.model.contents PASS
+CHK disk.serial.layout PASS
+CHK disk.serial.contents PASS
+CHK exports.public_key.rsa1 PASS
+CHK exports.image_name.layout PASS
+CHK exports.image_name.contents PASS
+#result kernel_boot_exports verdict=PASS checks=8 fail=0

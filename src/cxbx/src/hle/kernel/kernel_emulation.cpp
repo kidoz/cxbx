@@ -178,10 +178,10 @@ struct EmuIdexChannel
 {
     UCHAR ChannelState[0x20]{};
     ULONG CurrentIrp{};
-    SHORT QueueType{0x14};
-    UCHAR QueueSize{0x0C};
+    SHORT QueueType{ 0x14 };
+    UCHAR QueueSize{ 0x0C };
     BOOLEAN Busy{};
-    xboxkrnl::LIST_ENTRY DeviceListHead{&DeviceListHead, &DeviceListHead};
+    xboxkrnl::LIST_ENTRY DeviceListHead{ &DeviceListHead, &DeviceListHead };
     UCHAR DmaAndInterruptState[0xD4]{};
 };
 
@@ -191,9 +191,19 @@ static_assert(sizeof(EmuIdexChannel) == 0x104);
 extern "C"
 {
     ULONG g_EmuObpObjectHandleTable[4] = {};
-    ULONG g_EmuHalDiskCachePartitionCount = 2;
-    CHAR g_EmuHalDiskModelNumber[32] = "Cxbx Virtual Disk";
-    CHAR g_EmuHalDiskSerialNumber[32] = "CXBX000000000001";
+    ULONG g_EmuHalDiskCachePartitionCount = 3;
+    CHAR g_EmuHalDiskModelNumberBuffer[32] = "Cxbx Virtual Disk";
+    xboxkrnl::STRING g_EmuHalDiskModelNumber = {
+        sizeof(g_EmuHalDiskModelNumberBuffer) - 1,
+        sizeof(g_EmuHalDiskModelNumberBuffer),
+        g_EmuHalDiskModelNumberBuffer
+    };
+    CHAR g_EmuHalDiskSerialNumberBuffer[32] = "CXBX000000000001";
+    xboxkrnl::STRING g_EmuHalDiskSerialNumber = {
+        sizeof(g_EmuHalDiskSerialNumberBuffer) - 1,
+        sizeof(g_EmuHalDiskSerialNumberBuffer),
+        g_EmuHalDiskSerialNumberBuffer
+    };
     UCHAR g_EmuKdDebuggerEnabled = FALSE;
     UCHAR g_EmuKdDebuggerNotPresent = TRUE;
     UCHAR g_EmuXboxEEPROMKey[16] = {
@@ -214,7 +224,7 @@ extern "C"
         0x43, 0x78, 0x62, 0x78, 0x41, 0x6C, 0x74, 0x53,
         0x69, 0x67, 0x4B, 0x65, 0x79, 0x30, 0x30, 0x32
     };
-    UCHAR g_EmuXePublicKeyData[160] = {
+    UCHAR g_EmuXePublicKeyData[284] = {
         'R', 'S', 'A', '1',
         0x88, 0x00, 0x00, 0x00,
         0x00, 0x04, 0x00, 0x00,
@@ -224,6 +234,10 @@ extern "C"
     };
     constinit EmuIdexChannel g_EmuIdexChannelObject{};
 }
+
+static_assert(sizeof(g_EmuHalDiskModelNumber) == 8);
+static_assert(sizeof(g_EmuHalDiskSerialNumber) == 8);
+static_assert(sizeof(g_EmuXePublicKeyData) == 284);
 
 static constexpr ULONG g_EmuHalTrayState = cxbx::hw::ConsoleSmbus::TrayState;
 static ULONG g_EmuHalTrayStateChangeCount = 0;
@@ -2277,14 +2291,22 @@ extern "C" EmuObjectType g_EmuObDirectoryObjectType = { (PVOID)&EmuExAllocatePoo
 extern "C" EmuObjectType g_EmuObSymbolicLinkObjectType = { (PVOID)&EmuExAllocatePoolWithTag, (PVOID)&EmuExFreePool, NULL, (PVOID)&EmuObjectTypeProcedure, NULL, NULL, 0x626D7953 };
 extern "C" EmuObjectType g_EmuPsThreadObjectType = { (PVOID)&EmuExAllocatePoolWithTag, (PVOID)&EmuExFreePool, NULL, NULL, NULL, NULL, 0x65726854 };
 
-EXPORTNUM(16) PVOID xboxkrnl::ExEventObjectType = &g_EmuExEventObjectType;
-EXPORTNUM(22) PVOID xboxkrnl::ExMutantObjectType = &g_EmuExMutantObjectType;
-EXPORTNUM(30) PVOID xboxkrnl::ExSemaphoreObjectType = &g_EmuExSemaphoreObjectType;
-EXPORTNUM(31) PVOID xboxkrnl::ExTimerObjectType = &g_EmuExTimerObjectType;
-EXPORTNUM(64) PVOID xboxkrnl::IoCompletionObjectType = &g_EmuIoCompletionObjectType;
-EXPORTNUM(70) PVOID xboxkrnl::IoDeviceObjectType = &g_EmuIoDeviceObjectType;
-EXPORTNUM(71) PVOID xboxkrnl::IoFileObjectType = &g_EmuIoFileObjectType;
-EXPORTNUM(259) PVOID xboxkrnl::PsThreadObjectType = &g_EmuPsThreadObjectType;
+EXPORTNUM(16)
+PVOID xboxkrnl::ExEventObjectType = &g_EmuExEventObjectType;
+EXPORTNUM(22)
+PVOID xboxkrnl::ExMutantObjectType = &g_EmuExMutantObjectType;
+EXPORTNUM(30)
+PVOID xboxkrnl::ExSemaphoreObjectType = &g_EmuExSemaphoreObjectType;
+EXPORTNUM(31)
+PVOID xboxkrnl::ExTimerObjectType = &g_EmuExTimerObjectType;
+EXPORTNUM(64)
+PVOID xboxkrnl::IoCompletionObjectType = &g_EmuIoCompletionObjectType;
+EXPORTNUM(70)
+PVOID xboxkrnl::IoDeviceObjectType = &g_EmuIoDeviceObjectType;
+EXPORTNUM(71)
+PVOID xboxkrnl::IoFileObjectType = &g_EmuIoFileObjectType;
+EXPORTNUM(259)
+PVOID xboxkrnl::PsThreadObjectType = &g_EmuPsThreadObjectType;
 
 struct EmuDeviceObject
 {
@@ -2930,7 +2952,7 @@ XBSYSAPI EXPORTNUM(50) NTSTATUS NTAPI xboxkrnl::HalWriteSMBusValue(
 {
     EmuSwapFS(); // Win2k/XP FS
     const bool success = EmuConsoleSmbus().Write(Address, Command, WordFlag != FALSE,
-                                                static_cast<std::uint16_t>(Value));
+                                                 static_cast<std::uint16_t>(Value));
     EmuSwapFS(); // Xbox FS
 
     return success ? NTSTATUS{ 0 } : EmuStatusIoDeviceError;
@@ -4836,12 +4858,14 @@ extern "C" VOID NTAPI EmuKeStallExecutionProcessor(ULONG Microseconds)
 // ******************************************************************
 // * 0x009C - KeTickCount
 // ******************************************************************
-EXPORTNUM(156) volatile xboxkrnl::DWORD xboxkrnl::KeTickCount = 0;
+EXPORTNUM(156)
+volatile xboxkrnl::DWORD xboxkrnl::KeTickCount = 0;
 
 // ******************************************************************
 // * 0x00A4 - LaunchDataPage (actually a pointer)
 // ******************************************************************
-EXPORTNUM(164) xboxkrnl::DWORD xboxkrnl::LaunchDataPage = 0;
+EXPORTNUM(164)
+xboxkrnl::DWORD xboxkrnl::LaunchDataPage = 0;
 
 // ******************************************************************
 // * 0x00A5 - MmAllocateContiguousMemory
@@ -6042,8 +6066,8 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
     // Explicit system mounts may be an unpacked recovery set. Keep the
     // source files read-only, including opens via guest-created aliases.
     constexpr ACCESS_MASK writeMask = GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED |
-        DELETE | WRITE_DAC | WRITE_OWNER | FILE_WRITE_DATA | FILE_APPEND_DATA |
-        FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD;
+                                      DELETE | WRITE_DAC | WRITE_OWNER | FILE_WRITE_DATA | FILE_APPEND_DATA |
+                                      FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD;
     if(request.readOnly &&
        ((DesiredAccess & writeMask) || CreateDisposition != FILE_OPEN || (CreateOptions & FILE_DELETE_ON_CLOSE)))
     {
@@ -6179,7 +6203,6 @@ XBSYSAPI EXPORTNUM(190) NTSTATUS NTAPI xboxkrnl::NtCreateFile(
                (uint32)CreateDisposition, (uint32)CreateOptions, (uint32)ret,
                (FAILED(ret) || FileHandle == NULL) ? 0 : (uint32)*FileHandle);
     }
-
 
     // NOTE: We can map this to IoCreateFile once implemented (if ever necessary)
     //       xboxkrnl::IoCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, 0);
@@ -7802,7 +7825,8 @@ XBSYSAPI EXPORTNUM(308) xboxkrnl::NTSTATUS NTAPI xboxkrnl::RtlUnicodeStringToAns
 // ******************************************************************
 // Filled the way the retail kernel fills it at boot; hw/console_hardware_info.h
 // holds the rule and the evidence behind each flag.
-EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
+EXPORTNUM(322)
+XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
     cxbx::hw::DefaultHardwareInfo().Flags,
     cxbx::hw::DefaultHardwareInfo().GpuRevision,
     cxbx::hw::DefaultHardwareInfo().McpRevision, 0, 0
@@ -7811,7 +7835,8 @@ EXPORTNUM(322) XBOX_HARDWARE_INFO xboxkrnl::XboxHardwareInfo = {
 // ******************************************************************
 // * XboxSignatureKey
 // ******************************************************************
-EXPORTNUM(325) xboxkrnl::BYTE xboxkrnl::XboxSignatureKey[16] = {
+EXPORTNUM(325)
+xboxkrnl::BYTE xboxkrnl::XboxSignatureKey[16] = {
     // cxbx default saved game key
     0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
     0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF
@@ -7942,4 +7967,5 @@ XBSYSAPI EXPORTNUM(337) VOID NTAPI xboxkrnl::XcSHAFinal(UCHAR* pbSHAContext, UCH
 // 7 none). Keep it at 6 to match the encoder emulated above: 1 advertises an
 // HDTV pack and makes titles request progressive modes that the standard
 // encoder cannot supply.
-EXPORTNUM(356) xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = cxbx::hw::ConsoleSmbus::StandardAvPack;
+EXPORTNUM(356)
+xboxkrnl::DWORD xboxkrnl::HalBootSMCVideoMode = cxbx::hw::ConsoleSmbus::StandardAvPack;
