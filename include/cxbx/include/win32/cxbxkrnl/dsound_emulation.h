@@ -168,6 +168,7 @@ struct X_CDirectSoundBuffer
     // MCPX state retained even when the host mixer cannot apply these effects.
     DWORD EmuEnvelope[2][10] = {};
     DWORD EmuFilter[6] = {};
+    DWORD EmuLfo[2][6] = {};
     DWORD EmuPausedStatus = 0;
     bool EmuSynchPlayback = false;
     DWORD EmuBufferFlags;
@@ -286,6 +287,7 @@ class X_CDirectSoundStream
     X_DSMixBinState EmuMixBins;
     DWORD EmuEnvelope[2][10] = {};
     DWORD EmuFilter[6] = {};
+    DWORD EmuLfo[2][6] = {};
     X_DSRoutedVoice EmuRoute = {};
 };
 
@@ -449,6 +451,7 @@ HRESULT WINAPI EmuIDirectSound8_DownloadEffectsImage(
     PVOID* ppImageDesc
 );
 
+HRESULT WINAPI EmuIDirectSound8_EnableHeadphones(LPDIRECTSOUND8 device, BOOL enabled);
 HRESULT WINAPI EmuIDirectSound8_CommitEffectData(LPDIRECTSOUND8 device);
 HRESULT WINAPI EmuIDirectSound8_GetEffectData(
     LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPVOID data, DWORD size);
@@ -807,6 +810,8 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_Stop(
 extern "C" VOID WINAPI EmuMcpxBuffer_Play();
 extern "C" VOID WINAPI EmuMcpxBuffer_PlayStateGated();
 extern "C" VOID WINAPI EmuMcpxBuffer_Stop();
+extern "C" VOID WINAPI EmuMcpxApu_SetMixBinHeadroom();
+extern "C" VOID WINAPI EmuMcpxApu_SynchPlayback();
 
 // ******************************************************************
 // * func: EmuIDirectSoundBuffer8_StopEx
@@ -817,6 +822,7 @@ HRESULT WINAPI EmuIDirectSoundBuffer8_StopEx(
     DWORD dwFlags);
 
 HRESULT WINAPI EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor);
+HRESULT WINAPI EmuIDirectSoundBuffer8_SetLFO(X_CDirectSoundBuffer* buffer, const void* descriptor);
 HRESULT WINAPI EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor);
 HRESULT WINAPI EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, DWORD mode);
 

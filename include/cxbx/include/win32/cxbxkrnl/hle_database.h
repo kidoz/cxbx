@@ -306,6 +306,10 @@ enum XRefDataBaseOffset
     XREF_DS5455_DOWNLOADEFFECTSIMAGE,
     XREF_DS5455_GETEFFECTDATA,
     XREF_DS5455_SETEFFECTDATA,
+    XREF_DS5455_ENABLEHEADPHONES,
+    XREF_DS5455_MCPX_SETLFO,
+    XREF_DS5455_VOICE_SETLFO,
+    XREF_DS5455_BUF_SETLFO,
     // XDK 5558-5933 DSOUND voice methods. CDirectSoundVoice::SetMixBins is
     // byte-identical to CDirectSoundVoice::SetMixBinVolumes, so a chain can
     // only start at a byte-unique MCPX leaf: MCPX_ = CMcpxVoiceClient

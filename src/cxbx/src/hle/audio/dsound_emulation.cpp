@@ -607,8 +607,8 @@ HRESULT CreateHostStream(const XTL::X_DSSTREAMDESC* descriptor, XTL::X_CDirectSo
         return E_INVALIDARG;
     }
 
-    XTL::X_CDirectSoundStream* stream = new(std::nothrow) XTL::X_CDirectSoundStream();
-    XTL::X_DSoundStreamState* state = new(std::nothrow) XTL::X_DSoundStreamState();
+    XTL::X_CDirectSoundStream* stream = new(std::nothrow) XTL::X_CDirectSoundStream{};
+    XTL::X_DSoundStreamState* state = new(std::nothrow) XTL::X_DSoundStreamState{};
     XTL::StreamPacket* packets = new(std::nothrow) XTL::StreamPacket[packetCapacity];
     if(stream == NULL || state == NULL || packets == NULL)
     {
@@ -1731,6 +1731,12 @@ HRESULT WINAPI XTL::EmuIDirectSound8_DownloadEffectsImage(
     EmuSwapFS(); // XBox FS
 
     return result;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSound8_EnableHeadphones(LPDIRECTSOUND8 device, BOOL enabled)
+{
+    (void)enabled;
+    return device != nullptr ? DS_OK : DSERR_INVALIDPARAM;
 }
 
 HRESULT WINAPI XTL::EmuIDirectSound8_GetEffectData(
@@ -3682,11 +3688,30 @@ static HRESULT StoreFilter(Voice* voice, const void* descriptor)
     return DS_OK;
 }
 
+template <typename Voice>
+static HRESULT StoreLfo(Voice* voice, const void* descriptor)
+{
+    DWORD lfo[6]{};
+    if(!voice || !EmuReadMemory(descriptor, lfo, sizeof(lfo)) || lfo[0] > 1)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    memcpy(voice->EmuLfo[lfo[0]], lfo, sizeof(lfo));
+    return DS_OK;
+}
+
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor)
 {
     const HostAudioScope hostScope;
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     return StoreEnvelope(ResolveBuffer(buffer), descriptor);
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetLFO(X_CDirectSoundBuffer* buffer, const void* descriptor)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    return StoreLfo(ResolveBuffer(buffer), descriptor);
 }
 
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor)
@@ -3901,6 +3926,41 @@ extern "C" __declspec(naked) VOID WINAPI EmuMcpxBuffer_PlayStateGated()
 extern "C" HRESULT WINAPI EmuMcpxBuffer_StopTarget(XTL::X_CDirectSoundBuffer* pThis)
 {
     return XTL::EmuIDirectSoundBuffer8_Stop(pThis);
+}
+
+extern "C" HRESULT WINAPI EmuMcpxApu_SetMixBinHeadroomTarget(
+    XTL::LPDIRECTSOUND8 pThis, DWORD dwMixBinMask, DWORD dwHeadroom)
+{
+    return XTL::EmuIDirectSound8_SetMixBinHeadroom(pThis, dwMixBinMask, dwHeadroom);
+}
+
+// ?SetMixBinHeadroom@CMcpxAPU@DirectSound@@QAEJK@Z -- thiscall, one stack argument.
+extern "C" __declspec(naked) VOID WINAPI EmuMcpxApu_SetMixBinHeadroom()
+{
+    __asm
+    {
+        push dword ptr [esp + 4]
+        push 0
+        push ecx
+        call EmuMcpxApu_SetMixBinHeadroomTarget
+        ret 4
+    }
+}
+
+extern "C" HRESULT WINAPI EmuMcpxApu_SynchPlaybackTarget(XTL::LPDIRECTSOUND8 pThis)
+{
+    return XTL::EmuIDirectSound8_SynchPlayback(pThis);
+}
+
+// ?SynchPlayback@CMcpxAPU@DirectSound@@QAEJXZ -- thiscall, no arguments.
+extern "C" __declspec(naked) VOID WINAPI EmuMcpxApu_SynchPlayback()
+{
+    __asm
+    {
+        push ecx
+        call EmuMcpxApu_SynchPlaybackTarget
+        ret
+    }
 }
 
 // ?Stop@CMcpxBuffer@@QAEJK@Z -- thiscall, one stack argument (flags,
