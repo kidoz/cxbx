@@ -277,8 +277,27 @@ SOOVPA<13> IDirectSoundBuffer_SetFrequency_1_0_5558 =
     }
 };
 
+// SetHeadroom shares the complete buffer call chain with 5849.
 OOVPATable DSound_1_0_5558[] =
 {
+    {
+        (OOVPA*)&CDirectSoundVoice_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetHeadroom_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetHeadroom (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer8_SetHeadroom_1_0_5849, XTL::EmuIDirectSoundBuffer8_SetHeadroom,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetHeadroom"
+        #endif
+    },
     {
         (OOVPA*)&CMcpxVoiceClient_SetEG_1_0_5558, 0,
         #ifdef _DEBUG_TRACE
