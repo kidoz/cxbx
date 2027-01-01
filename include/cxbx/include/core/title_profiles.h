@@ -288,7 +288,10 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .guestAdpcmLocks = vanHelsing,
         .streamFlushIrql = native.streamFlush || eightIrqlReads || forza || burnout2,
         .inlineIrqlReads = native.reads ? native.reads : irqlReads,
-        .nativeDsound = nativeRetail,
+        // Soul Calibur II downloads a DSP image and drives guest APU voices.
+        // Keep its audio objects with the guest library until that DSP path is
+        // available through the HLE DirectSoundCreate implementation.
+        .nativeDsound = nativeRetail || soulCalibur,
         .nativeXact = forza || burnout2 || id == 0x534E0001u || id == 0x5A440004u,
         .apuVoices = soulCalibur || id == 0x5345000Au || nativeRetail,
         // Fatal Frame reserves 0x01000000..0x0253A000 for its own data.
