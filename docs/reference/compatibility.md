@@ -36,6 +36,81 @@ game is playable.
 | Turok - Evolution | All 15 chapter openings and a two-player match | Tested 2026-12-26 on Vulkan with `41430004`. The [opening replay](../../tools/turok_evolution.controller.toml) and a 430-second session covered movement, weapons, damage, death, pickups and pause/resume. A [fresh launch](../../tools/turok_evolution_save_reload.example.toml) read the 250-byte save. Level select reached gameplay in all 15 chapters, including flight. The [chapter replay](../../tools/turok_evolution_chapters.controller.toml) checks Chapters 13 and 6 with a copy of Game 1. A ten-minute split-screen match reached the scoreboard and returned to the title. Player two saw a flat blue-gray view when submerged. The starting view improved from 32.2 to 43.5 FPS over 512 frames on a Ryzen 9 9950X3D and RTX 5070 Ti. Continuous campaign progression and completion remain unverified. |
 | WhiteOut | Playable in Quick Race | On 2026-12-23 two 155-second Vulkan runs of `4B4E0001` reached Quick Race after the visibility report allocation fix. Both showed the snowmobile moving on lap one at 62 seconds. The timed input later left it against a barrier. In a separate 233-second session on 2026-12-22, a one-lap race at Trojan Park reached Race Results, the replay played, and Jackson Ridge loaded and accepted pause and resume. The race ended before the player crossed the line. With `CXBX_KEYBOARD_PAD=1`, Enter starts or pauses, Space selects or accelerates, and A and D steer. Some particles and textures render incorrectly. The audio trace recorded underruns. Career mode and saving remain unverified. |
 
+## Disc checks on 2027-01-01
+
+Each of the 15 discs ran at least twice on the Vulkan release build at
+`470b81b6`. The [title runner](title-run.md) used the raw profile, automatic
+title settings, isolated saves, timed controller input and process audio
+capture. The first pass allowed 60 seconds per game. Some games ran
+concurrently. Fault addresses are the last logged instruction pointers
+for access violations. The underlying causes remain unverified.
+
+| Game | Title ID | Observed progress and limitations |
+| --- | --- | --- |
+| Animaniacs: The Great Edgar Hunt (Europe) | `494F0003` | Both runs showed the Warner Bros. logo and stopped at 14 seconds on an unknown `TexCoordIndex` value of `0x00030001`. |
+| BloodRayne | `4D4A0001` | The intro showed a car on a dark street. The picture then went black. Controller polling continued through the 60- and 85-second runs. Neither recorded active audio. |
+| Enclave | `5655000E` | Returned to firmware within two seconds on both launches. |
+| Goblin Commander: Unleash the Horde | `4A410005` | Both launches stopped on an unknown transform state before the first capture. |
+| Kao the Kangaroo: Round 2 (Europe) | `4A570003` | Reached **New game**. The character and plants appeared against a mostly empty blue background. Input changed the exit confirmation selection. Movement in the level remains unverified. Of six runs, one reached the 60-second limit, two faulted at `00037423` and three stopped on `KeBugCheck(0x0000000A)` after 7, 37 and 73 seconds. |
+| KOF: Maximum Impact – Maniax | `534E0007` | Access violation at `002B0D84` on both launches. |
+| The Legend of Spyro: A New Beginning | `5655004A` | Both runs logged an access violation at `003172F7`. The first stayed open with black captures until the time limit. The second exited after six seconds. |
+| MotoGP | `54510008` | Access violation at `00024473` on both launches. |
+| MotoGP: Ultimate Racing Technology 3 | `54510088` | Access violation at `00211C96` on both launches. |
+| OutRun 2 | `53450036` | Access violation at `0019948B` on both launches. |
+| Red Ninja: End of Honor | `56550027` | Both launches stopped on an XRef-only function call. |
+| Second Sight | `434D0047` | The launcher returned to firmware twice. Starting the NTSC and PAL game executables directly produced access violations at `00270B38` and `00270FC8`, respectively. |
+| Star Wars: The Clone Wars | `4C410004` | Access violation at `002D6436` on both launches. |
+| Tim Burton's The Nightmare Before Christmas: Oogie's Revenge | `42560004` | All 40 captures across two 60-second runs were black. Neither run recorded controller polls or active audio. |
+| Tony Hawk's Pro Skater 2x | `41560001` | Access violation at `0020D49F` on both launches. |
+
+Separate runs with `CXBX_HLE_SKIP=D3D8` and `CXBX_NV2A_RASTER=1` did
+not reach gameplay. Animaniacs showed distorted graphics before faulting
+at `00166761`. Goblin Commander faulted at `00208A5A`. KOF and Red Ninja
+repeated their earlier failures. OutRun 2 and The Nightmare Before Christmas
+showed black frames throughout the 55-second checks.
+
+### Follow-up with graphics, memory and audio changes
+
+These are later results from a modified Vulkan release build based on
+`470b81b6`. The table above describes the earlier build. Runs used isolated
+saves, timed input and process audio. A black capture describes the game
+window. The time limit alone says nothing about whether the game responded.
+
+| Game | Observed progress and limitations |
+| --- | --- |
+| FIFA Street 2 (USA, `45410085`) | The [friendly match scenario](../../tools/fifa_street_2.example.toml) picked Home, started Brazil against England, paused and resumed play. The 194-second check recorded 150 seconds of active audio. Players, the ball and pitch were visible. Match completion, career progression and save recovery remain untested. |
+| Animaniacs: The Great Edgar Hunt | Passed the packed texture state and physical memory copy. Reached name entry, saving, loading and animated characters against a mostly black background. The 310-second run recorded 140 seconds of active audio. |
+| The Legend of Spyro: A New Beginning | Characters appeared against large color gradients. Input polling continued and audio was active for 151 of 165 seconds. The environment was missing. |
+| Burnout Revenge | World Tour reached Traffic Attack. Speed and score changed during acceleration, but the road and vehicle were missing. Audio was active for 168 of 172 seconds. |
+| Psychonauts | Passed the physical memory copy and sound filter calls. Audio was active for 88 of 100 seconds. All 33 window captures were black. |
+| Alien Hominid (Europe) | Passed the graphics helper previously misidentified as an XACT reference count function. Most frames were black or showed only lettering. Audio was active for 77 of 92 seconds. |
+| KOF: Maximum Impact – Maniax | Passed the original XACT fault. All 46 captures in 140 seconds were black with no active audio. |
+| MotoGP: Ultimate Racing Technology 3, Tony Hawk's Pro Skater 2x, Marvel vs. Capcom 2 and Need for Speed Carbon | Passed the earlier faults but showed black frames through the 95-second checks. |
+| Goblin Commander and OutRun 2 | Passed the earlier transform or gamma errors. Later access violations at `001EAF3A` and `000F3065`, respectively. |
+| Red Ninja: End of Honor | Passed the XRef trap and streamed wave bank registration. Faulted in XACT at `0026A389`. |
+| Grand Theft Auto III and Manhunt | Passed the physical memory faults. Later access violations at `001EC037` and `00291277`, respectively. |
+| The Lord of the Rings: The Return of the King | Passed the gamma, sound headroom and shader size calls. Both editions still faulted in game code at `000F2B72` (Europe) and `000F2A12` (USA). |
+
+### Library recheck on 2027-01-01
+
+The final Vulkan release DLL (`44348ad014eb`, SHA-256 prefix) ran all 133
+disc images, including regional variants and compilations. The checks used
+isolated saves and timed controller input. Four discs launched directly
+through `Doa1.xbe`, `DOA2.xbe`, `Forza.xbe` and `hsf.xbe`. The Forza game
+executable identifies itself as `4D53006E`, while its launcher uses `584C8014`.
+
+Of the 133 runs, 95 reached the time limit, 27 hit access violations,
+10 returned to firmware and one triggered a kernel bug check. SSX 3 and
+The House of the Dead III faulted during the pass but ran for 95 seconds
+on repeat. MotoGP 2 reached a race and also faulted on a separate attempt.
+Concurrent runs and different input schedules can change the outcome.
+
+Across the final build checks, 32 discs showed a pause or in-game menu
+and a return to play with timed input. These included FIFA Street 2, both
+Metal Slug 3 discs, Blinx, Darkwatch and Silent Hill 2. This checks short
+interactions only. For example, Silent Hill 2 moved from the sink into the
+hallway without measurable audio in the controller test.
+
 ## SDK title checks on 2026-12-31
 
 The short [SDK checks](sdk-compatibility.md) counted controller polls.
