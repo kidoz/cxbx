@@ -170,7 +170,7 @@ extern "C" ULONG g_EmuHostPeHeaderBase;
 // * static
 // ******************************************************************
 static void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper);
-static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader,
+static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
                                bool nativeHeap);
 static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader);
 static bool EmuIsNestopiaX13(Xbe::Header* pXbeHeader);
@@ -12459,7 +12459,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                     if(!needsHeapOperands || (XTL::EmuXapiProcessHeap && XTL::g_pRtlCreateHeap))
                     {
                         EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
-                                           Entry, pXbeHeader, profile.nativeHeap);
+                                           dwXbeHeaderSize, pXbeHeader, profile.nativeHeap);
                     }
                 }
 
@@ -14568,10 +14568,38 @@ static void EmuLocateGamepadType(uint32 open, uint32 lower, uint32 upper)
     }
 }
 
+// XGRPH has a byte-identical copy of the eleven-byte sound bank AddRef.
+// An XRef match installs a trap, so even a match with no public caller
+// would break graphics code. Only accept this helper in XACTENG.
+static bool FindXactCode(const Xbe::Header& header, uint32 headerSize, uint32& begin, uint32& end)
+{
+    constexpr char name[] = "XACTENG";
+    const uint32 offset = header.dwSectionHeadersAddr - header.dwBaseAddr;
+    if(offset > headerSize || header.dwSections > (headerSize - offset) / sizeof(Xbe::SectionHeader))
+        return false;
+    const auto* bytes = reinterpret_cast<const uint08*>(&header);
+    for(uint32 i = 0; i < header.dwSections; ++i)
+    {
+        Xbe::SectionHeader section{};
+        memcpy(&section, bytes + offset + i * sizeof(section), sizeof(section));
+        const uint32 label = section.dwSectionNameAddr - header.dwBaseAddr;
+        if(!section.dwFlags.bExecutable || label > headerSize || sizeof(name) > headerSize - label ||
+           memcmp(bytes + label, name, sizeof(name)) != 0)
+            continue;
+        const uint32 address = section.dwVirtualAddr;
+        if(address < begin || address >= end || section.dwVirtualSize > end - address || section.dwVirtualSize < 11)
+            return false;
+        begin = address;
+        end = begin + section.dwVirtualSize;
+        return true;
+    }
+    return false;
+}
+
 // ******************************************************************
 // * func: EmuInstallWrappers
 // ******************************************************************
-void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*Entry)(), Xbe::Header* pXbeHeader,
+void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
                         bool nativeHeap)
 {
     uint32 lower = pXbeHeader->dwBaseAddr;
@@ -14603,11 +14631,15 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, void (*En
         OOVPA* Oovpa = OovpaTable[a].Oovpa;
 
         uint32 scan = lower;
+        uint32 limit = upper;
+        if(Oovpa->XRefSaveIndex == XREF_XACT5849_SOUNDBANK_ADDREF &&
+           !FindXactCode(*pXbeHeader, headerSize, scan, limit))
+            continue;
         uint32 Matches = 0;
 
         do
         {
-            void* pFunc = EmuLocateFunction(Oovpa, scan, upper);
+            void* pFunc = EmuLocateFunction(Oovpa, scan, limit);
 
             if(pFunc == 0)
                 break;
