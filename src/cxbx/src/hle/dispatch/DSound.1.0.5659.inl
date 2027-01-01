@@ -575,6 +575,42 @@ SOOVPA<13> IDirectSoundBuffer_StopEx_1_0_5659 =
 
 OOVPATable DSound_1_0_5659[] =
 {
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMode_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetMode (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMode_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetMode (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMode_1_0_5233, XTL::EmuCDirectSoundBuffer_SetDeferred3dParam,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMode"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetI3DL2Source_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetI3DL2Source (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetI3DL2Source_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetI3DL2Source (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetI3DL2Source_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetI3DL2Source,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetI3DL2Source"
+        #endif
+    },
     // DirectSoundCreate
     {
         (OOVPA*)&DirectSoundCreate_1_0_5849,

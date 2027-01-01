@@ -2281,8 +2281,75 @@ extern SOOVPA<12> CMcpxBuffer_Pause_1_0_5558;
 extern SOOVPA<13> CDirectSoundBuffer_Pause_1_0_5558;
 extern SOOVPA<13> IDirectSoundBuffer_Pause_1_0_5558;
 
+// Retail 5659 and 5849 share the voice implementation. The outer
+// buffer calls still follow the 5233 chain, including the interface thunk.
+SOOVPA<12> CDirectSoundVoice_SetI3DL2Source_1_0_5849 =
+{
+    0, 12, XREF_DS5233_VOICE_SETI3DL2SOURCE, 0,
+    {
+        { 0x00, 0x8B }, { 0x12, 0x8B }, { 0x24, 0x00 }, { 0x36, 0x00 },
+        { 0x49, 0x00 }, { 0x5B, 0x00 }, { 0x6D, 0x00 }, { 0x7F, 0x00 },
+        { 0x92, 0x89 }, { 0xA4, 0x89 }, { 0xB6, 0x7F }, { 0xC9, 0x00 }
+    }
+};
+
+extern SOOVPA<11> CDirectSoundBuffer_SetI3DL2Source_1_0_5233;
+extern SOOVPA<11> IDirectSoundBuffer_SetI3DL2Source_1_0_5233;
+
+// Distinguish SetMode from other scalar setters by both the mode field
+// and the dirty bit it sets before committing deferred changes.
+SOOVPA<14> CDirectSoundVoice_SetMode_1_0_5849 =
+{
+    0, 14, XREF_DS5233_VOICE_SETMODE, 0,
+    {
+        { 0x00, 0x8B }, { 0x06, 0x10 }, { 0x09, 0xB4 }, { 0x10, 0x08 },
+        { 0x11, 0x89 }, { 0x12, 0x50 }, { 0x13, 0x40 }, { 0x1D, 0x80 },
+        { 0x1E, 0x48 }, { 0x1F, 0x02 }, { 0x20, 0x40 }, { 0x29, 0xE8 },
+        { 0x30, 0xC2 }, { 0x31, 0x0C }
+    }
+};
+
+extern SOOVPA<11> CDirectSoundBuffer_SetMode_1_0_5233;
+extern SOOVPA<11> IDirectSoundBuffer_SetMode_1_0_5233;
+
 OOVPATable DSound_1_0_5849[] =
 {
+    {
+        (OOVPA*)&CDirectSoundVoice_SetMode_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetMode (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetMode_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetMode (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetMode_1_0_5233, XTL::EmuCDirectSoundBuffer_SetDeferred3dParam,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetMode"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetI3DL2Source_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetI3DL2Source (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetI3DL2Source_1_0_5233, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetI3DL2Source (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetI3DL2Source_1_0_5233, XTL::EmuIDirectSoundBuffer8_SetI3DL2Source,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetI3DL2Source"
+        #endif
+    },
     {
         (OOVPA*)&CDirectSoundVoice_SetHeadroom_1_0_5849, 0,
         #ifdef _DEBUG_TRACE

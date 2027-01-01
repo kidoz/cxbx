@@ -54,6 +54,20 @@ void __cdecl main()
     if(FAILED(hr) || pBuf == NULL)
         xt_end_and_exit();
 
+    const int sourceHook = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetI3DL2Source);
+    xt_chk("ds.source_hook", 1, sourceHook);
+    if(sourceHook)
+    {
+        xt_chk("ds.source_deferred", DS_OK, IDirectSoundBuffer_SetI3DL2Source(
+            pBuf, &DirectSoundDefaultI3DL2Buffer, DS3D_DEFERRED));
+    }
+    const int modeHook = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMode);
+    xt_chk("ds.mode_hook", 1, modeHook);
+    if(modeHook)
+    {
+        xt_chk("ds.mode_deferred", DS_OK, IDirectSoundBuffer_SetMode(pBuf, DS3DMODE_NORMAL, DS3D_DEFERRED));
+    }
+
     const int spatialHooks = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetConeAngles) &&
                              xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMinDistance) &&
                              xt_is_hle_patched((const void*)IDirectSoundBuffer_SetMaxDistance) &&
