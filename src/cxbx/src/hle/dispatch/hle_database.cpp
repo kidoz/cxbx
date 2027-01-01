@@ -77,6 +77,7 @@ namespace XTL
 #include "D3D8.1.0.4361.inl"
 #include "D3D8.1.0.4627.inl"
 #include "D3D8.1.0.5558.inl"
+#include "D3D8.1.0.5455.inl"
 #include "D3D8.1.0.5849.inl"
 #include "D3D8.1.0.5344.inl"
 #include "D3D8.1.0.5659.inl"
@@ -282,6 +283,12 @@ HLEData HLEDataBase[] = {
         1, 0, 5455,
         D3D8_1_0_5558,
         D3D8_1_0_5558_SIZE },
+    // Additional image-derived 5455 display-filter hooks.
+    {
+        "D3D8",
+        1, 0, 5455,
+        D3D8_1_0_5455,
+        D3D8_1_0_5455_SIZE },
     // D3D8 Version 1.0.5558 (generated from XDK 5558 d3d8.lib -- the
     // other/xbox-sdks archive; unlocks FCEUltra's HLE route, which was
     // previously native-only and stalled on the PFIFO GET-writeback wait)
