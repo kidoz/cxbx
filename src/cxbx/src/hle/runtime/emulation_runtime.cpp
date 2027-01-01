@@ -81,6 +81,7 @@ namespace xboxkrnl
 #include "runtime_log.h"
 #include "thread_sampler.h"
 #include <cstdint>
+#include <map>
 #include "nv2a_presentation.h"
 #include "nv2a_sampler.h"
 #include "nv2a_gpu_trace.h"
@@ -14613,6 +14614,8 @@ static bool FindXactCode(const Xbe::Header& header, uint32 headerSize, uint32& b
 // ******************************************************************
 // * func: EmuInstallWrappers
 // ******************************************************************
+static std::map<uint32, uint08> g_EmuXRefSaveIndices;
+
 void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
                         bool nativeHeap, bool needsHeapOperands, const OOVPA* validatedStartup)
 {
@@ -14681,9 +14684,17 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 he
                Oovpa == reinterpret_cast<OOVPA*>(&IDirect3DDevice8_SetVertexShaderConstant4_1_0_5849))
                 EmuLocatePushCursor(reinterpret_cast<uint32>(pFunc), lower, upper);
             if(OovpaTable[a].lpRedirect.address == 0)
+            {
+                g_EmuXRefSaveIndices[reinterpret_cast<uint32>(pFunc)] = Oovpa->XRefSaveIndex;
+                if(HleTrace)
+                    printf("HLE| xref-stub addr=0x%.8lX index=%u\n",
+                           reinterpret_cast<uint32>(pFunc), Oovpa->XRefSaveIndex);
                 EmuInstallWrapper(pFunc, EmuXRefFailure);
+            }
             else
+            {
                 EmuInstallWrapper(pFunc, OovpaTable[a].lpRedirect.address);
+            }
 
             // A PATCH_ALL entry keeps scanning past the match; the E9 jmp
             // just written makes re-matching the same address impossible.
@@ -14707,8 +14718,31 @@ void EmuXRefFailure()
 {
     EmuSwapFS(); // Win2k/XP FS
 
+    const ULONG returnAddress = reinterpret_cast<ULONG>(__builtin_return_address(0));
     printf("Emu (0x%X): XRef-only function called from guest return address 0x%.08lX.\n",
-           cxbx::trace::HostThreadId(), (ULONG)__builtin_return_address(0));
+           cxbx::trace::HostThreadId(), returnAddress);
+    if(returnAddress >= 5 && EmuIsReadableRange(returnAddress - 5, 5))
+    {
+        uint08 opcode = 0;
+        LONG displacement = 0;
+        memcpy(&opcode, reinterpret_cast<const void*>(returnAddress - 5), sizeof(opcode));
+        memcpy(&displacement, reinterpret_cast<const void*>(returnAddress - 4), sizeof(displacement));
+        if(opcode == 0xE8)
+        {
+            const ULONG target = returnAddress + displacement;
+            const auto xref = g_EmuXRefSaveIndices.find(target);
+            if(xref != g_EmuXRefSaveIndices.end())
+            {
+                printf("Emu (0x%X): XRef-only target 0x%.08lX uses XRef save index %u.\n",
+                       cxbx::trace::HostThreadId(), target, xref->second);
+            }
+            else
+            {
+                printf("Emu (0x%X): XRef-only target 0x%.08lX has no registered save index.\n",
+                       cxbx::trace::HostThreadId(), target);
+            }
+        }
+    }
     fflush(stdout);
 
     EmuCleanup("XRef-only function body reached. Fatal Error.");

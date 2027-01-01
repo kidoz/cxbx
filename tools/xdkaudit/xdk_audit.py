@@ -30,6 +30,10 @@ LIBRARY_RE = re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+\.lib)\b")
 HLE_ALIASES = {"D3DX8": "D3D8"}
 NON_HLE_PREFIXES = ("LIBC", "LIBCP")
 NON_HLE_LIBRARIES = {"XBOXKRNL"}
+SKIP_RE = re.compile(
+    r"Locating HLE Information for (?P<library>[A-Z0-9]+) "
+    r"(?P<version>\d+\.\d+\.\d+)\.\.\.Skipped(?: \((?P<reason>[^)]+)\))?"
+)
 
 
 class AuditError(RuntimeError):
@@ -179,22 +183,104 @@ def audit_xdk(xdk_root: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     }
 
 
+def audit_corpus(corpus_root: Path, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    if not corpus_root.is_dir():
+        raise AuditError(f"corpus root is not a directory: {corpus_root}")
+    hle_entries = parse_hle_database(repo_root)
+    coverage = {(entry["library"], entry["version"]): entry["table"] for entry in hle_entries}
+    requirements: Counter[tuple[str, str, bool]] = Counter()
+    invalid_xbes = 0
+    xbes = sorted(corpus_root.rglob("*.xbe"))
+    for xbe in xbes:
+        try:
+            for entry in parse_xbe_libraries(xbe):
+                requirements[(entry["library"], entry["version"], entry["debug"])] += 1
+        except AuditError:
+            invalid_xbes += 1
+
+    rows: list[dict[str, Any]] = []
+    for (library, version, debug), images in sorted(requirements.items()):
+        classification, table = classify_requirement(library, version, coverage)
+        row: dict[str, Any] = {
+            "library": library,
+            "version": version,
+            "debug": debug,
+            "images": images,
+            "classification": classification,
+        }
+        if table is not None:
+            row["table"] = table
+        rows.append(row)
+    return {
+        "inventory": {
+            "images": len(xbes),
+            "invalid_xbes": invalid_xbes,
+            "hle_entries": len(hle_entries),
+        },
+        "xbe_requirements": rows,
+    }
+
+
+def audit_run_skips(run_root: Path) -> list[dict[str, Any]]:
+    if not run_root.is_dir():
+        raise AuditError(f"run root is not a directory: {run_root}")
+    skips: Counter[tuple[str, str, str]] = Counter()
+    for log in sorted(run_root.rglob("run.log")):
+        try:
+            with log.open(encoding="utf-8", errors="replace") as handle:
+                text = handle.read(262144)
+        except OSError as exc:
+            raise AuditError(f"cannot read run log: {log}: {exc}") from exc
+        for match in SKIP_RE.finditer(text):
+            skips[
+                (
+                    match.group("library"),
+                    match.group("version"),
+                    match.group("reason") or "unregistered",
+                )
+            ] += 1
+    return [
+        {"library": library, "version": version, "reason": reason, "count": count}
+        for (library, version, reason), count in sorted(skips.items())
+    ]
+
+
 def print_text(report: dict[str, Any]) -> None:
-    inventory = report["inventory"]
-    print(
-        "XDK audit: "
-        f"{inventory['libraries']} libraries, "
-        f"{inventory['sample_projects']} sample projects, "
-        f"{inventory['prebuilt_xbes']} prebuilt XBEs, "
-        f"{inventory['hle_entries']} HLE registrations"
-    )
-    print("\nXBE library requirements:")
-    for row in report["xbe_requirements"]:
-        suffix = f" -> {row['table']}" if "table" in row else ""
+    if "inventory" in report:
+        inventory = report["inventory"]
         print(
-            f"  {row['classification']:9} {row['library']:8} "
-            f"{row['version']:10} images={row['images']}{suffix}"
+            "XDK audit: "
+            f"{inventory['libraries']} libraries, "
+            f"{inventory['sample_projects']} sample projects, "
+            f"{inventory['prebuilt_xbes']} prebuilt XBEs, "
+            f"{inventory['hle_entries']} HLE registrations"
         )
+        print("\nXBE library requirements:")
+        for row in report["xbe_requirements"]:
+            suffix = f" -> {row['table']}" if "table" in row else ""
+            print(
+                f"  {row['classification']:9} {row['library']:8} "
+                f"{row['version']:10} images={row['images']}{suffix}"
+            )
+    if "corpus" in report:
+        corpus = report["corpus"]
+        print(
+            f"\nCorpus audit: {corpus['inventory']['images']} XBEs, "
+            f"{corpus['inventory']['invalid_xbes']} invalid, "
+            f"{corpus['inventory']['hle_entries']} HLE registrations"
+        )
+        for row in corpus["xbe_requirements"]:
+            suffix = f" -> {row['table']}" if "table" in row else ""
+            print(
+                f"  {row['classification']:9} {row['library']:8} "
+                f"{row['version']:10} images={row['images']}{suffix}"
+            )
+    if "run_skips" in report:
+        print("\nSaved-run skips:")
+        for row in report["run_skips"]:
+            print(
+                f"  {row['reason']:24} {row['library']:8} {row['version']:10} count={row['count']}"
+            )
 
 
 def resolve_xdk_root(argument: str | None) -> Path:
@@ -214,12 +300,28 @@ def main(argv: list[str] | None = None) -> int:
         description="Inventory an Xbox XDK and compare XBE requirements with CXBX HLE coverage"
     )
     parser.add_argument("--xdk-root", help="XDK root containing xbox/lib and Samples/Xbox")
+    parser.add_argument("--corpus-root", help="recursively audit XBE library requirements")
+    parser.add_argument("--run-root", help="classify Skipped lines in saved run.log files")
     parser.add_argument("--repo-root", default=str(REPO_ROOT), help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="emit stable JSON metadata")
     args = parser.parse_args(argv)
 
     try:
-        report = audit_xdk(resolve_xdk_root(args.xdk_root), Path(args.repo_root).resolve())
+        report: dict[str, Any] = {"schema_version": 1}
+        if not args.corpus_root and not args.run_root:
+            report.update(
+                audit_xdk(resolve_xdk_root(args.xdk_root), Path(args.repo_root).resolve())
+            )
+        elif args.xdk_root:
+            report.update(
+                audit_xdk(resolve_xdk_root(args.xdk_root), Path(args.repo_root).resolve())
+            )
+        if args.corpus_root:
+            report["corpus"] = audit_corpus(
+                Path(args.corpus_root).expanduser().resolve(), Path(args.repo_root).resolve()
+            )
+        if args.run_root:
+            report["run_skips"] = audit_run_skips(Path(args.run_root).expanduser().resolve())
     except AuditError as exc:
         print(f"xdkaudit: {exc}", file=sys.stderr)
         return 2

@@ -84,6 +84,49 @@ class XdkAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(xdk_audit.AuditError, "truncated"):
                 xdk_audit.parse_xbe_libraries(path)
 
+    def test_corpus_and_saved_skip_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            corpus = root / "corpus"
+            runs = root / "runs"
+            (repo / "src/cxbx/src/hle/dispatch").mkdir(parents=True)
+            (repo / "src/cxbx/src/hle/dispatch/hle_database.cpp").write_text(
+                '{ "D3D8", 1, 0, 5849, D3D8_1_0_5849, D3D8_1_0_5849_SIZE },',
+                encoding="utf-8",
+            )
+            write_xbe(corpus / "one/default.xbe", [("D3D8", 1, 0, 5849, 0)])
+            write_xbe(corpus / "two/default.xbe", [("XACTENG", 1, 0, 5659, 0)])
+            (corpus / "broken.xbe").write_bytes(b"not an xbe")
+            (runs / "title").mkdir(parents=True)
+            (runs / "title/run.log").write_text(
+                "Emu: Locating HLE Information for D3D8 1.0.5849..."
+                "Skipped (native D3D submission)\n"
+                "Emu: Locating HLE Information for XACTENG 1.0.5659...Skipped\n",
+                encoding="utf-8",
+            )
+
+            report = xdk_audit.audit_corpus(corpus, repo)
+            skips = xdk_audit.audit_run_skips(runs)
+
+        self.assertEqual(report["inventory"]["images"], 3)
+        self.assertEqual(report["inventory"]["invalid_xbes"], 1)
+        requirements = {row["library"]: row for row in report["xbe_requirements"]}
+        self.assertEqual(requirements["D3D8"]["classification"], "covered")
+        self.assertEqual(requirements["XACTENG"]["classification"], "candidate")
+        self.assertEqual(
+            skips,
+            [
+                {
+                    "library": "D3D8",
+                    "version": "1.0.5849",
+                    "reason": "native D3D submission",
+                    "count": 1,
+                },
+                {"library": "XACTENG", "version": "1.0.5659", "reason": "unregistered", "count": 1},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

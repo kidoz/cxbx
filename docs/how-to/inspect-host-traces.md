@@ -73,6 +73,19 @@ report identifies the trigger separately from the event counts. A scenario
 may use `trace_trigger = "audio_starved"` and `compact_mmio = true`.
 A requested trigger with no hit makes a passing scenario inconclusive.
 
+## Audit HLE resolution
+
+An XRef-only fatal reports the guest return address and, for a direct call,
+its target and registered XRef save index. `HLE| xref-stub` records the same
+address-to-index mapping during installation. Use `cxbxdbg xrefgaps` on the log
+and title image to find unhooked wrappers without rerunning the title.
+
+For a wider coverage review, run `tools/xdkaudit/xdk_audit.py` with
+`--corpus-root <directory-of-xbes>`. Add `--run-root <directory-of-run-logs>`
+to classify skipped registrations into unregistered libraries and intentional
+native D3D, DSound, XACT, network, or `CXBX_HLE_SKIP` paths. `--json` emits the
+same requirements and skip rows for offline planning.
+
 ## Diagnose polling and waits
 
 Use `--compact-mmio` (or `CXBX_COMPACT_MMIO=1`) to summarize the four
