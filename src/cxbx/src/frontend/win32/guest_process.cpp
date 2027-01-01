@@ -239,7 +239,7 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
     const ULONG minimum = (std::min)(profile.contiguousStart, 0x01000000u);
     ULONG reserveBase = 0;
     ULONG reserveSize = 0;
-    for(ULONG probe = minimum; probe < 0x04000000;)
+    for(ULONG probe = minimum; probe < profile.contiguousEnd;)
     {
         MEMORY_BASIC_INFORMATION mbi;
         memset(&mbi, 0, sizeof(mbi));
@@ -259,9 +259,9 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
         {
             ULONG start = base > minimum ? base : minimum;
             ULONG end = base + size;
-            if(end > 0x04000000)
+            if(end > profile.contiguousEnd)
             {
-                end = 0x04000000;
+                end = profile.contiguousEnd;
             }
             start = (start + 0xFFFF) & ~0xFFFFul; // 64 KiB granularity
             end &= ~0xFFFFul;
@@ -372,8 +372,19 @@ void guest_process::start(const char (&directory)[260], const char* disc, std::u
                ArenaBase, ArenaSize, arenaReserved ? "reserved" : "not reserved");
     }
 
+    // Reserve fixed guest heaps before the loader or CRT can place host
+    // allocations there. The kernel hands this reservation to the title.
+    bool heapReserved = false;
+    if(profile.fixedHeapBytes)
+    {
+        auto* base = reinterpret_cast<void*>(profile.contiguousEnd);
+        heapReserved = VirtualAllocEx(pi.hProcess, base, profile.fixedHeapBytes, MEM_RESERVE, PAGE_READWRITE) == base;
+        printf("cxbx: child title heap %p size 0x%X %s.\n",
+               base, profile.fixedHeapBytes, heapReserved ? "reserved" : "not reserved");
+    }
+
     if(!cxbx::platform::PublishLaunchMapping(mapping.get(), directory, state_->data_root.c_str(),
-                                             reserveBase, reserveSize, disc, arenaReserved) ||
+                                             reserveBase, reserveSize, disc, arenaReserved, heapReserved) ||
        ResumeThread(thread.get()) == static_cast<DWORD>(-1))
     {
         throw std::runtime_error("Could not initialize or resume guest process.");

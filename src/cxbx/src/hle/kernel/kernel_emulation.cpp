@@ -5594,6 +5594,18 @@ XBSYSAPI EXPORTNUM(184) NTSTATUS NTAPI xboxkrnl::NtAllocateVirtualMemory(
     // when rebuilding the menu heap. Keep explicit addresses intact.
     if(!RequestedBase && cxbx::runtime::Current().profile.lowVirtualHeap)
         AllocationType &= ~MEM_TOP_DOWN;
+    // Transfer only our own exact reservation. The guest commits and
+    // releases the reserved pages through the ordinary native calls.
+    static std::atomic<bool> titleHeapClaimed{};
+    const auto& profile = cxbx::runtime::Current().profile;
+    if(profile.fixedHeapBytes && RequestedBase == profile.contiguousEnd &&
+       RequestedSize == profile.fixedHeapBytes && AllocationType == MEM_RESERVE &&
+       Protect == PAGE_READWRITE && !ZeroBits && cxbx::platform::LauncherReservedTitleHeap() &&
+       !titleHeapClaimed.exchange(true))
+    {
+        EmuSwapFS();
+        return STATUS_SUCCESS;
+    }
     // Only the system allocator may commit or decommit its reservation.
     NTSTATUS ret = EmuSystemArena().Owns(RequestedBase) ? EmuStatusInvalidParameter : cxbx::platform::AllocateVirtual(BaseAddress, ZeroBits, AllocationSize, AllocationType, Protect);
 

@@ -20,12 +20,14 @@ void GetSharedXbePath(char (&path)[kSharedXbePathCapacity]);
 // closes the handle after publication. Only the child keeps a mapped view.
 [[nodiscard]] void* CreateLaunchMapping();
 [[nodiscard]] bool PublishLaunchMapping(void* mapping, const char (&path)[kSharedXbePathCapacity],
-                                        const char* dataRoot, std::uint32_t base, std::uint32_t size, const char* disc, bool arenaReserved);
+                                        const char* dataRoot, std::uint32_t base, std::uint32_t size, const char* disc,
+                                        bool arenaReserved, bool heapReserved);
 void GetSharedDiscPath(char (&path)[kSharedXbePathCapacity]);
 void GetSharedDataRoot(char (&path)[kSharedXbePathCapacity]);
 
 // Only a successful reservation in this child's launch snapshot transfers ownership.
 [[nodiscard]] bool LauncherReservedSystemMemory();
+[[nodiscard]] bool LauncherReservedTitleHeap();
 
 // Largest free span below the 64 MiB Xbox RAM line that the launcher reserved
 // in the guest process. Contiguous "physical" guest memory is committed from

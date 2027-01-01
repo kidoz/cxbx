@@ -107,7 +107,7 @@ class EmuShared : public Mutex
     // ******************************************************************
     // Called only by the launcher before the new child's first instruction.
     void PrepareLaunch(EmuShared& configuration, const char* path, const char* dataRoot,
-                       ULONG base, ULONG size, const char* disc, bool arenaReserved)
+                       ULONG base, ULONG size, const char* disc, bool arenaReserved, bool heapReserved)
     {
         configuration.Lock();
         m_XBController = configuration.m_XBController;
@@ -119,8 +119,10 @@ class EmuShared : public Mutex
         m_ContiguousWindowBase = base;
         m_ContiguousWindowSize = size;
         m_SystemMemoryReserved = arenaReserved;
+        m_TitleHeapReserved = heapReserved;
     }
     bool SystemMemoryReserved() const { return m_SystemMemoryReserved != 0; }
+    bool TitleHeapReserved() const { return m_TitleHeapReserved != 0; }
     void GetDiscPath(char (&path)[260]) const
     {
         memcpy(path, m_DiscPath, sizeof(path));
@@ -180,6 +182,7 @@ class EmuShared : public Mutex
     ULONG m_ContiguousWindowSize;
     char m_DiscPath[260]{};
     ULONG m_SystemMemoryReserved = 0;
+    ULONG m_TitleHeapReserved = 0;
 };
 
 // ******************************************************************

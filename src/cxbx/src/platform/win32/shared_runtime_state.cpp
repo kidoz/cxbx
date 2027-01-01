@@ -41,6 +41,11 @@ bool LauncherReservedSystemMemory()
     return g_EmuShared && g_EmuShared->SystemMemoryReserved();
 }
 
+bool LauncherReservedTitleHeap()
+{
+    return g_EmuShared && g_EmuShared->TitleHeapReserved();
+}
+
 void GetSharedContiguousWindow(std::uint32_t& base, std::uint32_t& size)
 {
     ULONG Base = 0;
