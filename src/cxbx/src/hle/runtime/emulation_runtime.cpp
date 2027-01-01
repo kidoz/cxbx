@@ -12378,8 +12378,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                                             strcmp(szLibraryName, "D3D8") == 0;
                 // Native XACT calls DSOUND through the engine's own device.
                 // Mixing a host engine with guest methods leaves it uninitialized.
-                const bool nativeSound = (profile.nativeDsound && strcmp(szLibraryName, "DSOUND") == 0) ||
-                                         (profile.nativeXact && strcmp(szLibraryName, "XACTENG") == 0);
+                const bool nativeSound =
+                    (profile.nativeDsound && !cxbx::platform::HasEnvironment("CXBX_HLE_DSOUND") &&
+                     strcmp(szLibraryName, "DSOUND") == 0) ||
+                    (profile.nativeXact && strcmp(szLibraryName, "XACTENG") == 0);
                 const bool skipped_by_env = strstr(skip, szLibraryName);
 
                 for(uint32 d = 0; d < dwHLEEntries && !skipped_by_env && !nativeNetwork && !nativeGraphics && !nativeSound; d++)
