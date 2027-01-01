@@ -110,7 +110,7 @@ int main()
     constexpr std::array<char, 4> packet{ 'p', 'a', 'd', 1 };
     if(getsockname(receiver, address, &addressSize) ||
        peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
-       sendto(sender, packet.data(), packet.size(), 0, address, addressSize) != 4)
+       SendTo(sender, packet.data(), packet.size(), 0, address, addressSize) != 4)
         return 11;
     fd_set ready;
     FD_ZERO(&ready);
@@ -119,7 +119,8 @@ int main()
     std::array<char, 4> message{};
     if(select(static_cast<int>(receiver + 1), &ready, nullptr, nullptr, &timeout) != 1 ||
        Control(datagram, Available, &bytes) || bytes != packet.size() ||
-       recv(receiver, message.data(), message.size(), 0) != 4 || message != packet ||
+       ReceiveFrom(receiver, message.data(), message.size(), 0, nullptr, nullptr) != 4 ||
+       message != packet ||
        Control(datagram, Available, &bytes) || bytes != 0)
         return 12;
     if(Close(replacement) != 0 || SetBufferSize(replacement, false, 8192) != -1)

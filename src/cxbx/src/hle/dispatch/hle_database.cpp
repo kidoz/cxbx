@@ -466,6 +466,17 @@ HLEData HLEDataBase[] = {
         1, 0, 3911,
         XNet_1_0_3911,
         XNet_1_0_3911_SIZE },
+    { "XNETS", 1, 0, 5849, XNetStartup5849_1_0_5849, XNetStartup5849_1_0_5849_SIZE },
+    // XNetStartup has the same body from 4361 onward. These startup-only
+    // tables retain the earlier parameter layout without reusing XOnline hooks.
+    { "XONLINES", 1, 0, 4627, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 4831, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 4928, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 5233, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 5344, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 5558, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 5659, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
+    { "XONLINES", 1, 0, 5788, XNetStartup4361_1_0_5849, XNetStartup4361_1_0_5849_SIZE },
     // XOnline Version 1.0.4361
     {
         "XONLINE",
@@ -739,6 +750,10 @@ uint32 XRefDataBase[] = {
     -1, // XREF_DS3936_I3DL2LISTENER_A
     -1, // XREF_DS3936_I3DL2LISTENER_B
     -1, // XREF_XACT5849_REGISTER_STREAMED_WAVEBANK
+    -1, // XREF_XONLINE5849_SENDTO
+    -1, // XREF_XONLINE5849_RECVFROM
+    -1, // XREF_XONLINE5849_BIND
+    -1, // XREF_XONLINE5849_IOCTLSOCKET
 };
 
 // ******************************************************************

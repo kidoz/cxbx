@@ -173,6 +173,53 @@ int Bind(Socket handle, const void* address, int size)
 #endif
 }
 
+int SendTo(Socket handle, const char* data, int length, int flags,
+           const void* address, int addressSize)
+{
+#ifdef _WIN32
+    return ::sendto(handle, data, length, flags,
+                    static_cast<const sockaddr*>(address), addressSize);
+#else
+    sockaddr_in native{};
+    if(!address || addressSize < static_cast<int>(sizeof(native)))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    std::memcpy(&native, address, sizeof(native));
+    if(native.sin_family != 2)
+    {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    native.sin_family = AF_INET;
+    return ::sendto(static_cast<int>(handle), data, length, flags,
+                    reinterpret_cast<const sockaddr*>(&native), sizeof(native));
+#endif
+}
+
+int ReceiveFrom(Socket handle, char* data, int length, int flags,
+                void* address, int* addressSize)
+{
+#ifdef _WIN32
+    return ::recvfrom(handle, data, length, flags,
+                      static_cast<sockaddr*>(address), addressSize);
+#else
+    sockaddr_in native{};
+    socklen_t nativeSize = sizeof(native);
+    const int result = ::recvfrom(static_cast<int>(handle), data, length, flags,
+                                  reinterpret_cast<sockaddr*>(&native), &nativeSize);
+    if(result >= 0 && address && addressSize)
+    {
+        native.sin_family = 2;
+        const auto bytes = std::min(static_cast<std::size_t>(*addressSize), sizeof(native));
+        std::memcpy(address, &native, bytes);
+        *addressSize = static_cast<int>(bytes);
+    }
+    return result;
+#endif
+}
+
 int Listen(Socket handle, int backlog)
 {
 #ifdef _WIN32

@@ -232,6 +232,24 @@ int XTL::EmuThis::Emugetsockopt(SOCKET handle, int level, int option, char* valu
     return result;
 }
 
+int XTL::EmuThis::Emusendto(SOCKET s, const char* data, int length, int flags,
+                            const struct sockaddr FAR* address, int addressSize)
+{
+    EmuSwapFS();
+    const int result = cxbx::net::SendTo(s, data, length, flags, address, addressSize);
+    EmuSwapFS();
+    return result;
+}
+
+int XTL::EmuThis::Emurecvfrom(SOCKET s, char* data, int length, int flags,
+                              struct sockaddr FAR* address, int FAR* addressSize)
+{
+    EmuSwapFS();
+    const int result = cxbx::net::ReceiveFrom(s, data, length, flags, address, addressSize);
+    EmuSwapFS();
+    return result;
+}
+
 // ******************************************************************
 // * func: EmuThis::Emubind
 // ******************************************************************

@@ -65,6 +65,10 @@ class EmuThis
     // * func: Emubind
     // ******************************************************************
     int Emubind(SOCKET s, const struct sockaddr FAR* name, int namelen);
+    int Emusendto(SOCKET s, const char* data, int length, int flags,
+                  const struct sockaddr FAR* address, int addressSize);
+    int Emurecvfrom(SOCKET s, char* data, int length, int flags,
+                    struct sockaddr FAR* address, int FAR* addressSize);
 
     // ******************************************************************
     // * func: Emulisten

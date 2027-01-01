@@ -65,6 +65,10 @@ int Startup(std::uint16_t requested, StartupData& data);
 void Cleanup();
 Socket Open(int family, int type, int protocol);
 int Bind(Socket handle, const void* address, int size);
+int SendTo(Socket handle, const char* data, int length, int flags,
+           const void* address, int addressSize);
+int ReceiveFrom(Socket handle, char* data, int length, int flags,
+                void* address, int* addressSize);
 int Listen(Socket handle, int backlog);
 int Control(Socket handle, std::uint32_t command, IoValue* value);
 int BufferSize(Socket handle, bool receive);
