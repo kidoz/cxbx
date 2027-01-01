@@ -53,6 +53,7 @@ namespace xboxkrnl
 #include <utility>
 
 #include "emulation_runtime.h"
+#include "win32/native_file.h"
 #include "../runtime/runtime_options.h"
 #include "fs_emulation.h"
 #include "stable_page_buffers.h"
@@ -68,6 +69,7 @@ namespace xboxkrnl
 // * prevent name collisions
 // ******************************************************************
 #include "dsound_voice.h"
+#include "dsp_effect_image.h"
 #include "dsound_buffer.h"
 #include "dsound_stream.h"
 #include "dsound_stream_registry.h"
@@ -1607,6 +1609,88 @@ HRESULT WINAPI XTL::EmuIDirectSound8_GetOutputLevels(
     return DS_OK;
 }
 
+static std::mutex g_DspEffectImageMutex;
+static std::shared_ptr<cxbx::audio::DspEffectImage> g_DspEffectImage;
+
+static HRESULT DownloadDspEffectImage(const void* data, DWORD size, PVOID* ppImageDesc)
+{
+    if(ppImageDesc != nullptr)
+    {
+        if(!EmuIsWritableMemoryRange(ppImageDesc, sizeof(*ppImageDesc)))
+        {
+            return DSERR_INVALIDPARAM;
+        }
+        *ppImageDesc = nullptr;
+    }
+    if(data == nullptr || size == 0 || !EmuIsReadableMemoryRange(data, size))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+
+    auto image = cxbx::audio::DspEffectImage::Parse(static_cast<const std::uint8_t*>(data), size);
+    if(image == nullptr)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+
+    const std::lock_guard lock(g_DspEffectImageMutex);
+    g_DspEffectImage = std::move(image);
+    if(ppImageDesc != nullptr)
+    {
+        *ppImageDesc = g_DspEffectImage->Descriptor();
+    }
+    return S_OK;
+}
+
+static bool OpenDspEffectImageFile(const char* path, cxbx::platform::ReadOnlyFileView& view)
+{
+    EmuSwapFS(); // Xbox FS for the guest file API
+    const auto length = static_cast<WORD>(strlen(path));
+    xboxkrnl::STRING name{};
+    name.Length = length;
+    name.MaximumLength = length;
+    name.Buffer = const_cast<char*>(path);
+    xboxkrnl::OBJECT_ATTRIBUTES attributes{};
+    attributes.ObjectName = &name;
+
+    HANDLE file = nullptr;
+    xboxkrnl::IO_STATUS_BLOCK status{};
+    const NTSTATUS createStatus = xboxkrnl::NtCreateFile(
+        &file, GENERIC_READ, &attributes, &status, nullptr, FILE_ATTRIBUTE_NORMAL,
+        FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    EmuSwapFS(); // Win2k/XP FS
+    if(FAILED(createStatus))
+    {
+        return false;
+    }
+
+    const bool opened = view.Open(file, 0);
+    EmuSwapFS(); // Xbox FS for the guest file API
+    xboxkrnl::NtClose(file);
+    EmuSwapFS(); // Win2k/XP FS
+    return opened;
+}
+
+static HRESULT DownloadDspEffectImageSection(const char* name, PVOID* ppImageDesc)
+{
+    if(g_pXbeHeader == nullptr || g_pXbeHeader->dwSectionHeadersAddr == 0)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const auto* sections = reinterpret_cast<const Xbe::SectionHeader*>(g_pXbeHeader->dwSectionHeadersAddr);
+    for(uint32 index = 0; index < g_pXbeHeader->dwSections; ++index)
+    {
+        const auto& section = sections[index];
+        const char* sectionName = reinterpret_cast<const char*>(section.dwSectionNameAddr);
+        if(sectionName != nullptr && _stricmp(sectionName, name) == 0)
+        {
+            return DownloadDspEffectImage(
+                reinterpret_cast<const void*>(section.dwVirtualAddr), section.dwVirtualSize, ppImageDesc);
+        }
+    }
+    return DSERR_INVALIDPARAM;
+}
+
 // ******************************************************************
 // * func: EmuIDirectSound8_DownloadEffectsImage
 // ******************************************************************
@@ -1614,8 +1698,8 @@ HRESULT WINAPI XTL::EmuIDirectSound8_DownloadEffectsImage(
     LPDIRECTSOUND8 pThis,
     LPCVOID pvImageBuffer,
     DWORD dwImageSize,
-    PVOID pImageLoc,   // TODO: Use this param
-    PVOID* ppImageDesc // TODO: Use this param
+    PVOID pImageLoc,   // Effect indices have meaning only to the guest DSP
+    PVOID* ppImageDesc
 )
 {
     EmuSwapFS(); // Win2k/XP FS
@@ -1637,25 +1721,51 @@ HRESULT WINAPI XTL::EmuIDirectSound8_DownloadEffectsImage(
     }
 #endif
 
-    // TODO: Actually implement this
+    if(pThis == nullptr)
+    {
+        EmuSwapFS(); // XBox FS
+        return DSERR_INVALIDPARAM;
+    }
+    const HRESULT result = DownloadDspEffectImage(pvImageBuffer, dwImageSize, ppImageDesc);
 
     EmuSwapFS(); // XBox FS
 
-    return S_OK;
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSound8_GetEffectData(
+    LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPVOID data, DWORD size)
+{
+    if(device == nullptr || (size != 0 && !EmuIsWritableMemoryRange(data, size)))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const std::lock_guard lock(g_DspEffectImageMutex);
+    if(g_DspEffectImage == nullptr ||
+       !g_DspEffectImage->ReadEffectData(effectIndex, offset, data, size))
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    return DS_OK;
 }
 
 HRESULT WINAPI XTL::EmuIDirectSound8_CommitEffectData(LPDIRECTSOUND8 device)
 {
-    // No deferred DSP writes until DownloadEffectsImage supports effects.
+    // Effect data already lives in guest-readable storage; there is no DSP write queue.
     return device != nullptr ? DS_OK : DSERR_INVALIDPARAM;
 }
 
 HRESULT WINAPI XTL::EmuIDirectSound8_SetEffectData(
-    LPDIRECTSOUND8 device, DWORD, DWORD offset, LPCVOID data, DWORD size, DWORD apply)
+    LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPCVOID data, DWORD size, DWORD apply)
 {
-    // DownloadEffectsImage does not instantiate a guest DSP. Accept parameter
-    // writes without running native DSP code on the host DirectSound object.
-    if(device == nullptr || (size != 0 && data == nullptr) || size > MAXDWORD - offset || apply > 1)
+    if(device == nullptr || (size != 0 && !EmuIsReadableMemoryRange(data, size)) ||
+       size > MAXDWORD - offset || apply > 1)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    const std::lock_guard lock(g_DspEffectImageMutex);
+    if(g_DspEffectImage != nullptr &&
+       !g_DspEffectImage->WriteEffectData(effectIndex, offset, data, size))
     {
         return DSERR_INVALIDPARAM;
     }
@@ -3954,19 +4064,29 @@ HRESULT WINAPI XTL::EmuXAudioDownloadEffectsImage(
     }
 #endif
 
-    // Loads a DSP effects image (dsstdfx.bin) into the Xbox GP DSP. The host
-    // has no DSP; MUST be hooked -- the guest implementation cold-boots the
-    // whole MCPX core (CMcpxCore::SetupEncodeProcessor NULL-derefs against
-    // the register-level APU model). Hand back a zeroed image description so
-    // callers that read effect indices get benign state.
-    static DWORD s_ZeroImageDesc[64] = { 0 };
+    if(pszImageName == nullptr || !EmuIsReadableMemoryRange(pszImageName, 1))
+    {
+        EmuSwapFS(); // XBox FS
+        return DSERR_INVALIDPARAM;
+    }
 
-    if(ppImageDesc != 0)
-        *ppImageDesc = s_ZeroImageDesc;
+    HRESULT result = DSERR_INVALIDPARAM;
+    if(dwFlags == 0)
+    {
+        cxbx::platform::ReadOnlyFileView view;
+        if(OpenDspEffectImageFile(pszImageName, view))
+        {
+            result = DownloadDspEffectImage(view.Data(), view.Size(), ppImageDesc);
+        }
+    }
+    else if(dwFlags == 1)
+    {
+        result = DownloadDspEffectImageSection(pszImageName, ppImageDesc);
+    }
 
     EmuSwapFS(); // XBox FS
 
-    return S_OK;
+    return result;
 }
 
 // ******************************************************************

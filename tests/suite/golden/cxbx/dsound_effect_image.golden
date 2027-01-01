@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe dsound_effect_image
+#result dsound_effect_image verdict=PASS checks=30 fail=0

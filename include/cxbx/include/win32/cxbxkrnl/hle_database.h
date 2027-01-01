@@ -304,6 +304,8 @@ enum XRefDataBaseOffset
     XREF_XACT5659_SOUNDBANK_GET_CUE_INDEX,
     XREF_XACT5659_UNREGISTER_WAVEBANK,
     XREF_DS5455_DOWNLOADEFFECTSIMAGE,
+    XREF_DS5455_GETEFFECTDATA,
+    XREF_DS5455_SETEFFECTDATA,
     // XDK 5558-5933 DSOUND voice methods. CDirectSoundVoice::SetMixBins is
     // byte-identical to CDirectSoundVoice::SetMixBinVolumes, so a chain can
     // only start at a byte-unique MCPX leaf: MCPX_ = CMcpxVoiceClient

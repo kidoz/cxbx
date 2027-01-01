@@ -576,6 +576,7 @@ cxbx_sdl_audio = static_library(
 cxbx_hle_audio = static_library(
   'cxbx_hle_audio',
   'src/hle/audio/dsound_emulation.cpp',
+  'src/hle/audio/dsp_effect_image.cpp',
   'src/hle/audio/dsound_stream.cpp',
   'src/hle/audio/dsound_buffer.cpp',
   'src/hle/audio/dsound_voice.cpp',

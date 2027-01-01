@@ -445,11 +445,13 @@ HRESULT WINAPI EmuIDirectSound8_DownloadEffectsImage(
     LPDIRECTSOUND8 pThis,
     LPCVOID pvImageBuffer,
     DWORD dwImageSize,
-    PVOID pImageLoc,   // TODO: Use this param
-    PVOID* ppImageDesc // TODO: Use this param
+    PVOID pImageLoc,
+    PVOID* ppImageDesc
 );
 
 HRESULT WINAPI EmuIDirectSound8_CommitEffectData(LPDIRECTSOUND8 device);
+HRESULT WINAPI EmuIDirectSound8_GetEffectData(
+    LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPVOID data, DWORD size);
 
 HRESULT WINAPI EmuIDirectSound8_SetEffectData(
     LPDIRECTSOUND8 device, DWORD effectIndex, DWORD offset, LPCVOID data, DWORD size, DWORD apply);
