@@ -100,6 +100,7 @@ namespace XTL
 #include "DSound.1.0.5659.inl"
 #include "DSound.1.0.5788.inl"
 #include "DSound.1.0.3911.inl"
+#include "Xact.1.0.5659.inl"
 #include "Xact.1.0.5849.inl"
 #include "XG.1.0.4361.inl"
 #include "XG.1.0.4627.inl"
@@ -402,6 +403,12 @@ HLEData HLEDataBase[] = {
         1, 0, 5933,
         DSound_1_0_5933,
         DSound_1_0_5933_SIZE },
+    // XACT engine Version 1.0.5659: XRef chains plus independently unique entries.
+    {
+        "XACTENG",
+        1, 0, 5659,
+        XACTENG_1_0_5659,
+        XACTENG_1_0_5659_SIZE },
     // XACT engine Version 1.0.5849
     {
         "XACTENG",
@@ -693,6 +700,8 @@ uint32 XRefDataBase[] = {
     -1, // XREF_XACT5849_REGISTER_NOTIFICATION
     -1, // XREF_XACT5849_UNREGISTER_NOTIFICATION
     -1, // XREF_XACT5849_FLUSH_NOTIFICATION
+    -1, // XREF_XACT5659_SOUNDBANK_GET_CUE_INDEX
+    -1, // XREF_XACT5659_UNREGISTER_WAVEBANK
     -1, // XREF_DS5455_DOWNLOADEFFECTSIMAGE
     -1, // XREF_DS5849_MCPX_SETMIXBINS
     -1, // XREF_DS5849_MCPX_SETVOLUME

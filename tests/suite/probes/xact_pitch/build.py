@@ -12,6 +12,7 @@ SPEC = BuildSpec(
     sound_banks=True,
     sound_tone_hz=1000,
     sound_tone_frames=22050,
+    library_version="5659",
 )
 
 if __name__ == "__main__":
