@@ -4,6 +4,7 @@
 #include "fs_emulation.h"
 #include "dsound_voice.h"
 #include "guest_memory_range.h"
+#include "win32/native_file.h"
 
 #include <cstring>
 #include <limits>
@@ -52,6 +53,7 @@ struct XTL::X_XACTWaveBank
     const BYTE* Data;
     DWORD Size;
     X_XACTWaveBank* Next;
+    cxbx::platform::ReadOnlyFileView File;
 };
 
 struct XTL::X_XACTSoundBank
@@ -223,7 +225,7 @@ bool IsWaveBankEntryValid(
     return loopOffset <= playLength && loopLength <= playLength - loopOffset;
 }
 
-bool IsInMemoryWaveBankValid(const BYTE* data, DWORD size)
+bool IsWaveBankValid(const BYTE* data, DWORD size, bool streamed)
 {
     if(data == nullptr || size < XactWaveBankHeaderSize)
     {
@@ -277,7 +279,7 @@ bool IsInMemoryWaveBankValid(const BYTE* data, DWORD size)
     {
         return false;
     }
-    if((flags & XactWaveBankTypeMask) != 0 ||
+    if(((flags & XactWaveBankTypeMask) != 0) != streamed ||
        alignment < XactWaveBankMinimumAlignment ||
        (alignment & (alignment - 1)) != 0)
     {
@@ -1482,56 +1484,60 @@ HRESULT WINAPI XTL::EmuIXACTSoundSource_StopSoundCues(X_XACTSoundSource* source)
     return result;
 }
 
-HRESULT WINAPI XTL::EmuIXACTEngine_RegisterWaveBank(
-    X_XACTEngine* pEngine,
-    PVOID pvData,
-    DWORD dwSize,
-    X_XACTWaveBank** ppWaveBank)
+static HRESULT RegisterWaveBank(XTL::X_XACTEngine* owner, const BYTE* data, DWORD size,
+                                const XTL::X_XACTStreamingParameters* stream, XTL::X_XACTWaveBank** output)
 {
-    EmuSwapFS(); // Win2k/XP FS
-
-    if(ppWaveBank == nullptr)
-    {
-        EmuSwapFS(); // Xbox FS
+    if(!output)
         return E_POINTER;
-    }
-    *ppWaveBank = nullptr;
+    *output = nullptr;
 
-    const BYTE* data = static_cast<const BYTE*>(pvData);
-    if(!IsInMemoryWaveBankValid(data, dwSize))
-    {
-        EmuSwapFS(); // Xbox FS
-        return E_INVALIDARG;
-    }
-
-    X_XACTWaveBank* waveBank = new(std::nothrow) X_XACTWaveBank{};
-    if(waveBank == nullptr)
-    {
-        EmuSwapFS(); // Xbox FS
+    std::unique_ptr<XTL::X_XACTWaveBank> bank(new(std::nothrow) XTL::X_XACTWaveBank{});
+    if(!bank)
         return E_OUTOFMEMORY;
-    }
 
-    HRESULT result = E_INVALIDARG;
+    // File-backed banks use the same cue decoder. Only the pages touched
+    // by the metadata and the selected wave need to be resident.
+    if(stream)
     {
-        const std::lock_guard<std::mutex> lock(g_XactEngineMutex);
-        X_XACTEngine* engine = FindXactEngine(pEngine);
-        if(engine != nullptr && AddXactEngineReferenceLocked(engine))
-        {
-            waveBank->Engine = engine;
-            waveBank->Data = data;
-            waveBank->Size = dwSize;
-            waveBank->Next = engine->WaveBanks;
-            engine->WaveBanks = waveBank;
-            *ppWaveBank = waveBank;
-            result = S_OK;
-        }
+        if(!EmuIsReadableMemoryRange(stream, sizeof(*stream)) || !bank->File.Open(stream->file, stream->offset))
+            return E_INVALIDARG;
+        data = bank->File.Data();
+        size = bank->File.Size();
     }
+    else if(!EmuIsReadableMemoryRange(data, size))
+        return E_INVALIDARG;
 
-    if(FAILED(result))
-    {
-        delete waveBank;
-    }
-    EmuSwapFS(); // Xbox FS
+    if(!IsWaveBankValid(data, size, stream != nullptr))
+        return E_INVALIDARG;
+
+    const std::lock_guard lock(g_XactEngineMutex);
+    auto* engine = FindXactEngine(owner);
+    if(!engine || !AddXactEngineReferenceLocked(engine))
+        return E_INVALIDARG;
+    bank->Engine = engine;
+    bank->Data = data;
+    bank->Size = size;
+    bank->Next = engine->WaveBanks;
+    engine->WaveBanks = bank.release();
+    *output = engine->WaveBanks;
+    return S_OK;
+}
+
+HRESULT WINAPI XTL::EmuIXACTEngine_RegisterWaveBank(
+    X_XACTEngine* engine, PVOID data, DWORD size, X_XACTWaveBank** output)
+{
+    EmuSwapFS();
+    const HRESULT result = RegisterWaveBank(engine, static_cast<const BYTE*>(data), size, nullptr, output);
+    EmuSwapFS();
+    return result;
+}
+
+HRESULT WINAPI XTL::EmuIXACTEngine_RegisterStreamedWaveBank(
+    X_XACTEngine* engine, const X_XACTStreamingParameters* parameters, X_XACTWaveBank** output)
+{
+    EmuSwapFS();
+    const HRESULT result = RegisterWaveBank(engine, nullptr, 0, parameters, output);
+    EmuSwapFS();
     return result;
 }
 

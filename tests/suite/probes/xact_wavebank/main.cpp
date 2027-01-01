@@ -1,4 +1,4 @@
-// XACT 5849 in-memory wave-bank registration and teardown.
+// XACT 5849 in-memory and file-backed wave-bank registration and teardown.
 
 #include "xdk_xtrace.h"
 #include <stddef.h>
@@ -52,6 +52,51 @@ static void InitializeProbeWaveBank(ProbeWaveBank* bank)
     bank->Samples[3] = 0xF0;
 }
 
+static void CheckStreamedBank(IXACTEngine* engine)
+{
+    const int patched = xt_is_hle_patched((const void*)IXACTEngine_RegisterStreamedWaveBank);
+    xt_chk("xact.stream_hook", 1, patched);
+    if(!patched)
+        return;
+
+    IXACTWaveBank* wave = NULL;
+    XACT_WAVEBANK_STREAMING_PARAMETERS params = { 0 };
+    params.hFile = INVALID_HANDLE_VALUE;
+    xt_chk("xact.stream_invalid_file", 1,
+           FAILED(engine->RegisterStreamedWaveBank(&params, &wave)) && wave == NULL);
+
+    ProbeWaveBank bank;
+    InitializeProbeWaveBank(&bank);
+    bank.Data.dwFlags = WAVEBANK_TYPE_STREAMING;
+    xt_chk("xact.stream_reject_memory", 1,
+           FAILED(engine->RegisterWaveBank(&bank, sizeof(bank), &wave)) && wave == NULL);
+
+    // A nonzero offset exercises a bank embedded in a larger file.
+    xt_chk("xact.stream_mount", 1, XMountUtilityDrive(FALSE));
+    const char* path = "Z:\\xt_wave.tmp";
+    params.hFile = CreateFile(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    xt_chk("xact.stream_create", 1, params.hFile != INVALID_HANDLE_VALUE);
+    if(params.hFile == INVALID_HANDLE_VALUE)
+        return;
+    DWORD written = 0;
+    DWORD prefix = 0;
+    xt_chk("xact.stream_write", 1,
+           WriteFile(params.hFile, &prefix, sizeof(prefix), &written, NULL) && written == sizeof(prefix) &&
+           WriteFile(params.hFile, &bank, sizeof(bank), &written, NULL) && written == sizeof(bank));
+    xt_chk("xact.stream_bad_offset", 1,
+           FAILED(engine->RegisterStreamedWaveBank(&params, &wave)) && wave == NULL);
+    params.dwOffset = sizeof(prefix);
+    params.dwPacketSizeInMilliSecs = 100;
+    params.dwPrimePacketSizeInMilliSecs = 100;
+    HRESULT result = engine->RegisterStreamedWaveBank(&params, &wave);
+    xt_chk("xact.stream_register", 1, SUCCEEDED(result) && wave != NULL);
+    CloseHandle(params.hFile);
+    if(SUCCEEDED(result) && wave != NULL)
+        xt_chk("xact.stream_unregister", 1, SUCCEEDED(engine->UnRegisterWaveBank(wave)));
+    xt_chk("xact.stream_cleanup", 1, DeleteFile(path) != 0);
+}
+
 void __cdecl main()
 {
     xt_begin("xact_wavebank");
@@ -83,6 +128,7 @@ void __cdecl main()
         xt_end_and_exit();
     }
 
+    CheckStreamedBank(engine);
     ProbeWaveBank bank;
     InitializeProbeWaveBank(&bank);
 

@@ -99,6 +99,15 @@ HRESULT WINAPI EmuIXACTEngine_RegisterWaveBank(
     PVOID pvData,
     DWORD dwSize,
     X_XACTWaveBank** ppWaveBank);
+struct X_XACTStreamingParameters
+{
+    HANDLE file;
+    DWORD offset;
+    DWORD packetMilliseconds;
+    DWORD primeMilliseconds;
+};
+HRESULT WINAPI EmuIXACTEngine_RegisterStreamedWaveBank(
+    X_XACTEngine* engine, const X_XACTStreamingParameters* parameters, X_XACTWaveBank** output);
 HRESULT WINAPI EmuIXACTEngine_UnRegisterWaveBank(
     X_XACTEngine* pEngine,
     X_XACTWaveBank* pWaveBank);

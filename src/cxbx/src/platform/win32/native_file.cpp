@@ -15,6 +15,35 @@ namespace NtDll
 
 namespace cxbx::platform
 {
+ReadOnlyFileView::~ReadOnlyFileView()
+{
+    if(view)
+        UnmapViewOfFile(view);
+}
+
+bool ReadOnlyFileView::Open(void* file, unsigned long offset)
+{
+    LARGE_INTEGER length{};
+    if(view || !file || file == INVALID_HANDLE_VALUE || !GetFileSizeEx(file, &length) ||
+       length.QuadPart <= offset || length.QuadPart > MAXDWORD)
+        return false;
+
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const DWORD delta = offset % info.dwAllocationGranularity;
+    const DWORD start = offset - delta;
+    HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if(!mapping)
+        return false;
+    view = MapViewOfFile(mapping, FILE_MAP_READ, 0, start, length.LowPart - start);
+    CloseHandle(mapping);
+    if(!view)
+        return false;
+    data = static_cast<const unsigned char*>(view) + delta;
+    size = length.LowPart - offset;
+    return true;
+}
+
 namespace
 {
 struct FileAttributes

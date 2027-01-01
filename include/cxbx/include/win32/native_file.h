@@ -17,6 +17,26 @@ struct NativeFilePath
     bool RemoveEmptyDirectory() const;
 };
 
+// A read-only mapping keeps the backing file alive after the caller
+// closes its handle and never moves the caller's file pointer.
+class ReadOnlyFileView
+{
+public:
+    ReadOnlyFileView() = default;
+    ~ReadOnlyFileView();
+    ReadOnlyFileView(const ReadOnlyFileView&) = delete;
+    ReadOnlyFileView& operator=(const ReadOnlyFileView&) = delete;
+
+    bool Open(void* file, unsigned long offset);
+    const unsigned char* Data() const { return data; }
+    unsigned long Size() const { return size; }
+
+private:
+    void* view = nullptr;
+    const unsigned char* data = nullptr;
+    unsigned long size = 0;
+};
+
 struct NativeFile
 {
     void* handle;

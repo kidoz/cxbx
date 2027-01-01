@@ -601,6 +601,30 @@ SOOVPA<8> IXACTEngine_SetParameterControl_1_0_5849 =
     }
 };
 
+// The public wrapper has the same shape as other two-argument methods.
+// Anchor it to the streaming bank constructor and list insertion.
+SOOVPA<13> XACTEngine_RegisterStreamedWaveBankInternal_1_0_5849 =
+{
+    0, 13, XREF_XACT5849_REGISTER_STREAMED_WAVEBANK, 0,
+    {
+        { 0x00, 0x53 }, { 0x04, 0x10 }, { 0x0F, 0x80 }, { 0x15, 0xE8 },
+        { 0x20, 0xE8 }, { 0x32, 0x7F }, { 0x3F, 0x8B }, { 0x41, 0xE8 },
+        { 0x52, 0x58 }, { 0x55, 0x44 }, { 0x66, 0x33 }, { 0x78, 0xC2 },
+        { 0x79, 0x0C }
+    }
+};
+
+SOOVPA<13> IXACTEngine_RegisterStreamedWaveBank_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x23, XREF_XACT5849_REGISTER_STREAMED_WAVEBANK },
+        { 0x00, 0x56 }, { 0x02, 0xE8 }, { 0x07, 0xFF }, { 0x0A, 0x14 },
+        { 0x0E, 0x8B }, { 0x12, 0xFF }, { 0x1A, 0xF8 }, { 0x22, 0xE8 },
+        { 0x27, 0x85 }, { 0x32, 0xFF }, { 0x3C, 0xC2 }, { 0x3D, 0x0C }
+    }
+};
+
 OOVPATable XACTENG_1_0_5849[] =
 {
     {
@@ -649,6 +673,18 @@ OOVPATable XACTENG_1_0_5849[] =
         XTL::EmuIXACTEngine_Release,
         #ifdef _DEBUG_TRACE
         "EmuIXACTEngine_Release"
+        #endif
+    },
+    {
+        (OOVPA*)&XACTEngine_RegisterStreamedWaveBankInternal_1_0_5849, 0,
+        #ifdef _DEBUG_TRACE
+        "XACTEngine::RegisterStreamedWaveBank (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IXACTEngine_RegisterStreamedWaveBank_1_0_5849, XTL::EmuIXACTEngine_RegisterStreamedWaveBank,
+        #ifdef _DEBUG_TRACE
+        "EmuIXACTEngine_RegisterStreamedWaveBank"
         #endif
     },
     {

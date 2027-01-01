@@ -717,6 +717,7 @@ uint32 XRefDataBase[] = {
     -1, // XREF_DS3936_BUFFER_POSITION
     -1, // XREF_DS3936_I3DL2LISTENER_A
     -1, // XREF_DS3936_I3DL2LISTENER_B
+    -1, // XREF_XACT5849_REGISTER_STREAMED_WAVEBANK
 };
 
 // ******************************************************************
