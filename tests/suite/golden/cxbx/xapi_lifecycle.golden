@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe xapi_lifecycle
+#result xapi_lifecycle verdict=PASS checks=21 fail=0
