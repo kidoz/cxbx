@@ -1,9 +1,9 @@
 # XDK-toolchain probe (see xdk_smoke): XAPI input HLE with headless injection.
-# Advance only on a fresh controller sample.
+# Advance only on a fresh controller sample. A>B applies both transitions atomically.
 tags = ["xdk"]
 
 [env]
 CXBX_KERNEL_SKIP_INIT = "1"
 CXBX_FS_SWAP = "1"
 CXBX_INPUT_POLL_SEQUENCE = "0@0x0004,255,0,0,0,0,0,0,0;4@0x0008,0,0,0,0,0,0,0,0;5@0x0002,0,0,0,0,0,0,0,0"
-CXBX_INPUT_MASK_SEQUENCE = "1,1,0,1"
+CXBX_INPUT_MASK_SEQUENCE = "1,1,1,0,1,0>1"

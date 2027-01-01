@@ -16,12 +16,18 @@ void __cdecl main()
 {
     xt_begin("xinput_state");
 
+    DWORD ins = 0xFFFFFFFF, rem = 0xFFFFFFFF;
+    BOOL changed = XGetDeviceChanges(XDEVICE_TYPE_GAMEPAD, &ins, &rem);
+    xt_chk("xi.first_changes", 1,
+           changed && (ins & 1) != 0 && rem == 0);
+
     // Device enumeration: the HLE reports one gamepad on port 0.
     DWORD devices = XGetDevices(XDEVICE_TYPE_GAMEPAD);
     xt_chk("xi.getdevices_port0", 1, (devices & 1) != 0);
 
-    DWORD ins = 0xFFFFFFFF, rem = 0xFFFFFFFF;
-    BOOL changed = XGetDeviceChanges(XDEVICE_TYPE_GAMEPAD, &ins, &rem);
+    ins = 0xFFFFFFFF;
+    rem = 0xFFFFFFFF;
+    changed = XGetDeviceChanges(XDEVICE_TYPE_GAMEPAD, &ins, &rem);
     xt_chk("xi.changes_after_snapshot", 1,
            !changed && ins == 0 && rem == 0);
 
@@ -133,15 +139,30 @@ void __cdecl main()
     xt_chk("xi.manual_poll", ERROR_SUCCESS, XInputPoll(pad));
     xt_chk("xi.manual_read", 1, XInputGetState(pad, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == 8);
     const DWORD packet = state.dwPacketNumber;
-    xt_chk("xi.manual_cached", 1, XInputGetState(pad, &state) == ERROR_SUCCESS &&
-           state.dwPacketNumber == packet && state.Gamepad.wButtons == 8);
-    xt_chk("xi.manual_next", 1, XInputPoll(pad) == ERROR_SUCCESS &&
-           XInputGetState(pad, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == 2);
+    xt_chk("xi.manual_cached", 1, XInputGetState(pad, &state) == ERROR_SUCCESS && state.dwPacketNumber == packet && state.Gamepad.wButtons == 8);
+    xt_chk("xi.manual_next", 1, XInputPoll(pad) == ERROR_SUCCESS && XInputGetState(pad, &state) == ERROR_SUCCESS && state.Gamepad.wButtons == 2);
     xt_chk("xi.independent_handles", 1, pad != hReconnectedPad);
     XInputClose(hReconnectedPad);
     xt_chk("xi.closed_invalid", ERROR_INVALID_HANDLE, XInputGetState(hReconnectedPad, &state));
     xt_chk("xi.manual_still_open", ERROR_SUCCESS, XInputGetState(pad, &state));
     XInputClose(pad);
+
+    HANDLE hCombinedStale = XInputOpen(XDEVICE_TYPE_GAMEPAD, XDEVICE_PORT0,
+                                       XDEVICE_NO_SLOT, NULL);
+    ins = 0;
+    rem = 0;
+    changed = XGetDeviceChanges(XDEVICE_TYPE_GAMEPAD, &ins, &rem);
+    xt_chk("xi.changes_remove_reinsert", 1,
+           changed && (ins & 1) != 0 && (rem & 1) != 0);
+    xt_chk("xi.combined_handle_disconnected", 1,
+           XInputGetState(hCombinedStale, &state) == ERROR_DEVICE_NOT_CONNECTED);
+    HANDLE hCombinedPad = XInputOpen(XDEVICE_TYPE_GAMEPAD, XDEVICE_PORT0,
+                                     XDEVICE_NO_SLOT, NULL);
+    xt_chk("xi.combined_reopen", 1,
+           hCombinedPad != NULL && hCombinedPad != hCombinedStale &&
+               XInputGetState(hCombinedPad, &state) == ERROR_SUCCESS);
+    XInputClose(hCombinedStale);
+    XInputClose(hCombinedPad);
 
     xt_end_and_exit();
 }

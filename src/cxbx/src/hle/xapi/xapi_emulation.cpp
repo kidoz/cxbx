@@ -108,6 +108,8 @@ struct EmuInjectedConnectionState
     bool initialized;
     bool firstRefreshPending;
     DWORD masks[32];
+    DWORD intermediateMasks[32];
+    bool pairedMasks[32];
     DWORD maskCount;
     DWORD nextMask;
     EmuInputConnectionSnapshot snapshot;
@@ -156,8 +158,23 @@ static void EmuXInputInitializeInjectedConnections()
                 break;
             }
 
-            g_EmuInjectedConnections.masks[g_EmuInjectedConnections.maskCount++] =
-                mask & 0x0Fu;
+            DWORD finalMask = mask;
+            bool paired = false;
+            if(*end == '>')
+            {
+                char* second = end + 1;
+                finalMask = static_cast<DWORD>(strtoul(second, &end, 0));
+                if(end == second)
+                {
+                    break;
+                }
+                paired = true;
+            }
+
+            const DWORD index = g_EmuInjectedConnections.maskCount++;
+            g_EmuInjectedConnections.masks[index] = finalMask & 0x0Fu;
+            g_EmuInjectedConnections.intermediateMasks[index] = mask & 0x0Fu;
+            g_EmuInjectedConnections.pairedMasks[index] = paired;
             if(*end != ',')
             {
                 break;
@@ -193,8 +210,13 @@ static EmuInputConnectionSnapshot EmuXInputInjectedConnectionSnapshot(
         else if(g_EmuInjectedConnections.nextMask <
                 g_EmuInjectedConnections.maskCount)
         {
-            EmuXInputObserveInjectedMask(
-                g_EmuInjectedConnections.masks[g_EmuInjectedConnections.nextMask++]);
+            const DWORD index = g_EmuInjectedConnections.nextMask++;
+            if(g_EmuInjectedConnections.pairedMasks[index])
+            {
+                EmuXInputObserveInjectedMask(
+                    g_EmuInjectedConnections.intermediateMasks[index]);
+            }
+            EmuXInputObserveInjectedMask(g_EmuInjectedConnections.masks[index]);
         }
     }
 
@@ -1516,7 +1538,6 @@ VOID WINAPI XTL::EmuXapiInitProcess()
 
         uint32 dwPeHeapReserve = g_pXbeHeader->dwPeHeapReserve;
         uint32 dwPeHeapCommit = g_pXbeHeader->dwPeHeapCommit;
-
 
 #define HEAP_GROWABLE 0x00000002
 
