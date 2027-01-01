@@ -66,7 +66,14 @@ void __cdecl main()
 
     // The hooked SetRenderState_* family: every call must return (warn-level
     // gaps are fine; a hard abort or fault fails the probe by dying here).
-    D3DDevice_SetTextureState_TexCoordIndex(0, 0);
+    const int texgenHook = xt_is_hle_patched((const void*)D3DDevice_SetTextureState_TexCoordIndex);
+    xt_chk("d3d.texgen_hook", 1, texgenHook);
+    if(texgenHook)
+    {
+        D3DDevice_SetTextureState_TexCoordIndex(1, D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR | 1);
+        D3DDevice_SetTextureState_TexCoordIndex(1, 1);
+        D3DDevice_SetTextureState_TexCoordIndex(0, 0);
+    }
     DWORD cullMode = ~0u;
     D3DDevice_SetRenderState_CullMode(D3DCULL_CCW);
     D3DDevice_GetRenderState(D3DRS_CULLMODE, &cullMode);

@@ -58,6 +58,11 @@ static_assert(CheckDescendingWindow());
 
 int main()
 {
+    static_assert(cxbx::d3d::ValidTextureCoordinateIndex(0x00000007u));
+    static_assert(cxbx::d3d::ValidTextureCoordinateIndex(0x00030001u));
+    static_assert(cxbx::d3d::ValidTextureCoordinateIndex(0x00040007u));
+    static_assert(!cxbx::d3d::ValidTextureCoordinateIndex(0x00010008u));
+    static_assert(!cxbx::d3d::ValidTextureCoordinateIndex(0x00050000u));
     static_assert(cxbx::d3d::PaletteEntries(0x00030001u) == 256);
     static_assert(cxbx::d3d::PaletteEntries(0xC0030001u) == 32);
     cxbx::d3d::TexturePalette colors{};

@@ -12,6 +12,15 @@ namespace cxbx::d3d
 
 using TexturePalette = std::array<std::uint32_t, 256>;
 
+constexpr bool ValidTextureCoordinateIndex(std::uint32_t value) noexcept
+{
+    // Texgen modes run from passthrough to object space. Generated coordinates
+    // still select a wrap state with the independent low-word index.
+    const auto generationMode = value >> 16;
+    const auto wrapIndex = value & 0xFFFFu;
+    return generationMode <= 4 && wrapIndex < 8;
+}
+
 constexpr std::size_t PaletteEntries(std::uint32_t common) noexcept
 {
     return 256u >> (common >> 30);

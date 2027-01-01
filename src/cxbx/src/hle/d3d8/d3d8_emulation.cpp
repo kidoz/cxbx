@@ -13540,11 +13540,14 @@ VOID WINAPI XTL::EmuIDirect3DDevice8_SetTextureState_TexCoordIndex(
     }
 #endif
 
-    if(Value > 0x00030000)
-        EmuCleanup("EmuIDirect3DDevice8_SetTextureState_TexCoordIndex: Unknown TexCoordIndex Value (0x%.08X)", Value);
-
-    cxbx::d3d8::HostBackendRecordTextureStageState(
-        Stage, D3DTSS_TEXCOORDINDEX, Value);
+    if(cxbx::d3d::ValidTextureCoordinateIndex(Value))
+    {
+        cxbx::d3d8::HostBackendRecordTextureStageState(Stage, D3DTSS_TEXCOORDINDEX, Value);
+    }
+    else
+    {
+        EmuWarning("Ignoring invalid TexCoordIndex value (0x%.08X)", Value);
+    }
 
     EmuSwapFS(); // XBox FS
 
