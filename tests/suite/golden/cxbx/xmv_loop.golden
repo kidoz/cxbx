@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe xmv_loop
+#result xmv_loop verdict=PASS checks=7 fail=0
