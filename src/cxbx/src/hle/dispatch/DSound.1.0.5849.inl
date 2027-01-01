@@ -2066,6 +2066,47 @@ extern SOOVPA<12> CDirectSoundVoice_SetFrequency_1_0_5558;
 extern SOOVPA<13> CDirectSoundBuffer_SetFrequency_1_0_5558;
 extern SOOVPA<13> IDirectSoundBuffer_SetFrequency_1_0_5558;
 
+// The stream wrappers share a body. Resolve the individual voice callees.
+SOOVPA<13> CDirectSoundStream_SetEG_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5558_VOICE_SETEG },
+        { 0x00, 0x56 },
+        { 0x01, 0xE8 },
+        { 0x0F, 0xF0 },
+        { 0x10, 0x74 },
+        { 0x12, 0x85 },
+        { 0x16, 0x68 },
+        { 0x29, 0x44 },
+        { 0x2E, 0x74 },
+        { 0x33, 0x04 },
+        { 0x35, 0xE8 },
+        { 0x4F, 0xC2 },
+        { 0x50, 0x08 }
+    }
+};
+
+SOOVPA<13> CDirectSoundStream_SetFilter_1_0_5849 =
+{
+    0, 13, -1, 1,
+    {
+        { 0x36, XREF_DS5558_VOICE_SETFILTER },
+        { 0x00, 0x56 },
+        { 0x01, 0xE8 },
+        { 0x0F, 0xF0 },
+        { 0x10, 0x74 },
+        { 0x12, 0x85 },
+        { 0x16, 0x68 },
+        { 0x29, 0x44 },
+        { 0x2E, 0x74 },
+        { 0x33, 0x04 },
+        { 0x35, 0xE8 },
+        { 0x4F, 0xC2 },
+        { 0x50, 0x08 }
+    }
+};
+
 // CDirectSoundStream::SetHeadroom shares SetPitch's wrapper shape. The
 // voice callee distinguishes it from the other two-argument setters.
 SOOVPA<13> CDirectSoundStream_SetHeadroom_1_0_5849 =
@@ -2312,8 +2353,78 @@ SOOVPA<14> CDirectSoundVoice_SetMode_1_0_5849 =
 extern SOOVPA<11> CDirectSoundBuffer_SetMode_1_0_5233;
 extern SOOVPA<11> IDirectSoundBuffer_SetMode_1_0_5233;
 
+// The 5558 envelope and filter call chains are unchanged in 5849.
+extern SOOVPA<12> CMcpxVoiceClient_SetEG_1_0_5558;
+extern SOOVPA<13> CDirectSoundVoice_SetEG_1_0_5558;
+extern SOOVPA<13> CDirectSoundBuffer_SetEG_1_0_5558;
+extern SOOVPA<13> IDirectSoundBuffer_SetEG_1_0_5558;
+extern SOOVPA<12> CMcpxVoiceClient_SetFilter_1_0_5558;
+extern SOOVPA<13> CDirectSoundVoice_SetFilter_1_0_5558;
+extern SOOVPA<13> CDirectSoundBuffer_SetFilter_1_0_5558;
+extern SOOVPA<13> IDirectSoundBuffer_SetFilter_1_0_5558;
+
 OOVPATable DSound_1_0_5849[] =
 {
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetEG_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetEG (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetEG_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetEG,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetEG"
+        #endif
+    },
+    {
+        (OOVPA*)&CMcpxVoiceClient_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CMcpxVoiceClient::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundVoice_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundVoice::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundBuffer_SetFilter_1_0_5558, 0,
+        #ifdef _DEBUG_TRACE
+        "CDirectSoundBuffer::SetFilter (XREF)"
+        #endif
+    },
+    {
+        (OOVPA*)&IDirectSoundBuffer_SetFilter_1_0_5558, XTL::EmuIDirectSoundBuffer8_SetFilter,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundBuffer8_SetFilter"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetEG_1_0_5849, XTL::EmuIDirectSoundStream_SetEG,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetEG"
+        #endif
+    },
+    {
+        (OOVPA*)&CDirectSoundStream_SetFilter_1_0_5849, XTL::EmuIDirectSoundStream_SetFilter,
+        #ifdef _DEBUG_TRACE
+        "EmuIDirectSoundStream_SetFilter"
+        #endif
+    },
     {
         (OOVPA*)&CDirectSoundVoice_SetMode_1_0_5849, 0,
         #ifdef _DEBUG_TRACE

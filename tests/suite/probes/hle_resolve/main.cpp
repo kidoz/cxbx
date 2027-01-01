@@ -240,17 +240,13 @@ static const XFUNC k_dsound[] = {
     XF(IDirectSoundBuffer_SetMixBins, 1),
     XF(IDirectSoundBuffer_GetStatus, 1),
     // Per-frame pump + the stream wrappers NestopiaX's music path drives.
-    // SetEG stays 0: it is not registered. Its CDirectSoundVoice thunk is one
-    // of three byte-identical 19-byte thunks (with SetFilter and SetLFO), so
-    // hooking it takes a callee-anchored chain like the mix-bin setters --
-    // documented debt; the un-HLE'd wrapper runs guest code against the fake
-    // X_CDirectSoundStream object.
     XF(DirectSoundDoWork, 1),
     XF(XAudioDownloadEffectsImage, 1),
     XF(DirectSoundUseFullHRTF, 1),
     XF(IDirectSoundStream_Pause, 1),
     XF(IDirectSoundStream_FlushEx, 1),
-    XF(IDirectSoundStream_SetEG, 0),
+    XF(IDirectSoundStream_SetEG, 1),
+    XF(IDirectSoundStream_SetFilter, 1),
     XF(IDirectSoundStream_SetMixBins, 1),
     XF(IDirectSoundStream_SetMixBinVolumes, 1),
     XF(IDirectSoundStream_GetVoiceProperties, 1),

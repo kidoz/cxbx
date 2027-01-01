@@ -3542,34 +3542,62 @@ HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_GetCurrentPosition(
     return hRet;
 }
 
-HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor)
+// Preserve the guest voice descriptors. The host mixer does not yet
+// apply the MCPX envelope or filter to the samples.
+template <typename Voice>
+static HRESULT StoreEnvelope(Voice* voice, const void* descriptor)
 {
-    const HostAudioScope hostScope;
-    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
     DWORD envelope[10]{};
-    if(!ResolveBuffer(buffer) ||
+    if(!voice ||
        !EmuReadMemory(descriptor, envelope, sizeof(envelope)) ||
        envelope[0] > 1 || envelope[1] > 3)
     {
         return DSERR_INVALIDPARAM;
     }
-    memcpy(buffer->EmuEnvelope[envelope[0]], envelope, sizeof(envelope));
+    memcpy(voice->EmuEnvelope[envelope[0]], envelope, sizeof(envelope));
     return DS_OK;
+}
+
+template <typename Voice>
+static HRESULT StoreFilter(Voice* voice, const void* descriptor)
+{
+    DWORD filter[6]{};
+    if(!voice ||
+       !EmuReadMemory(descriptor, filter, sizeof(filter)) ||
+       filter[0] > 3)
+    {
+        return DSERR_INVALIDPARAM;
+    }
+    memcpy(voice->EmuFilter, filter, sizeof(filter));
+    return DS_OK;
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetEG(X_CDirectSoundBuffer* buffer, const void* descriptor)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    return StoreEnvelope(ResolveBuffer(buffer), descriptor);
 }
 
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_SetFilter(X_CDirectSoundBuffer* buffer, const void* descriptor)
 {
     const HostAudioScope hostScope;
     const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
-    DWORD filter[6]{};
-    if(!ResolveBuffer(buffer) ||
-       !EmuReadMemory(descriptor, filter, sizeof(filter)) ||
-       filter[0] > 3)
-    {
-        return DSERR_INVALIDPARAM;
-    }
-    memcpy(buffer->EmuFilter, filter, sizeof(filter));
-    return DS_OK;
+    return StoreFilter(ResolveBuffer(buffer), descriptor);
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundStream_SetEG(X_CDirectSoundStream* stream, LPVOID descriptor)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    return StoreEnvelope(ResolveStream(stream), descriptor);
+}
+
+HRESULT WINAPI XTL::EmuIDirectSoundStream_SetFilter(X_CDirectSoundStream* stream, const void* descriptor)
+{
+    const HostAudioScope hostScope;
+    const std::lock_guard routingLock(g_DSoundVoiceRoutingLock);
+    return StoreFilter(ResolveStream(stream), descriptor);
 }
 
 HRESULT WINAPI XTL::EmuIDirectSoundBuffer8_Pause(X_CDirectSoundBuffer* buffer, DWORD mode)
@@ -4021,26 +4049,6 @@ HRESULT WINAPI XTL::EmuIDirectSoundStream_FlushEx(
     g_DSoundStreams.AddRef(stream);
     cxbx::dsound::FlushStream(stream->EmuState, true);
     ReleaseStreamReference(stream);
-
-    EmuSwapFS(); // XBox FS
-
-    return DS_OK;
-}
-
-// ******************************************************************
-// * func: EmuIDirectSoundStream_SetEG
-// ******************************************************************
-HRESULT WINAPI XTL::EmuIDirectSoundStream_SetEG(
-    X_CDirectSoundStream* pThis,
-    LPVOID pEnvelopeDesc)
-{
-    EmuSwapFS(); // Win2k/XP FS
-
-#ifdef _DEBUG_TRACE
-    printf("EmuDSound (0x%X): EmuIDirectSoundStream_SetEG(0x%p, 0x%p);\n", cxbx::trace::HostThreadId(), pThis, pEnvelopeDesc);
-#endif
-
-    // Xbox-only DSP envelope generator; accept and ignore.
 
     EmuSwapFS(); // XBox FS
 

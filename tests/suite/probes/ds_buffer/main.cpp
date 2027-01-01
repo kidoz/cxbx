@@ -54,6 +54,17 @@ void __cdecl main()
     if(FAILED(hr) || pBuf == NULL)
         xt_end_and_exit();
 
+    const int effectHooks = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetEG) &&
+                            xt_is_hle_patched((const void*)IDirectSoundBuffer_SetFilter);
+    xt_chk("ds.effect_hooks", 1, effectHooks);
+    if(effectHooks)
+    {
+        DSENVELOPEDESC envelope = { 0 };
+        DSFILTERDESC filter = { 0 };
+        xt_chk("ds.envelope", DS_OK, IDirectSoundBuffer_SetEG(pBuf, &envelope));
+        xt_chk("ds.filter", DS_OK, IDirectSoundBuffer_SetFilter(pBuf, &filter));
+    }
+
     const int sourceHook = xt_is_hle_patched((const void*)IDirectSoundBuffer_SetI3DL2Source);
     xt_chk("ds.source_hook", 1, sourceHook);
     if(sourceHook)

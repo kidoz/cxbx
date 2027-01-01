@@ -284,6 +284,8 @@ class X_CDirectSoundStream
     // Host-only, behind the guard area: what GetVoiceProperties reports, and
     // the stream's link on the list of the mix-in buffer it plays into.
     X_DSMixBinState EmuMixBins;
+    DWORD EmuEnvelope[2][10] = {};
+    DWORD EmuFilter[6] = {};
     X_DSRoutedVoice EmuRoute = {};
 };
 
@@ -922,6 +924,7 @@ HRESULT WINAPI EmuIDirectSoundStream_FlushEx(
 HRESULT WINAPI EmuIDirectSoundStream_SetEG(
     X_CDirectSoundStream* pThis,
     LPVOID pEnvelopeDesc);
+HRESULT WINAPI EmuIDirectSoundStream_SetFilter(X_CDirectSoundStream* stream, const void* descriptor);
 
 // ******************************************************************
 // * func: EmuIDirectSoundStream_SetMixBins / EmuIDirectSoundStream_SetMixBinVolumes

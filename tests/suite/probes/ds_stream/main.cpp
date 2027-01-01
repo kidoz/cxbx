@@ -56,6 +56,21 @@ void __cdecl main()
         xt_end_and_exit();
     }
 
+    const int effects = xt_is_hle_patched((const void*)IDirectSoundStream_SetEG) &&
+                        xt_is_hle_patched((const void*)IDirectSoundStream_SetFilter);
+    xt_chk("stream.effect_hooks", 1, effects);
+    if(effects)
+    {
+        DSENVELOPEDESC envelope = { 0 };
+        DSFILTERDESC filter = { 0 };
+        xt_chk("stream.envelope", DS_OK, stream->SetEG(&envelope));
+        xt_chk("stream.filter", DS_OK, stream->SetFilter(&filter));
+        envelope.dwEG = 2;
+        xt_chk("stream.invalid_envelope", E_INVALIDARG, stream->SetEG(&envelope));
+        filter.dwMode = 4;
+        xt_chk("stream.invalid_filter", E_INVALIDARG, stream->SetFilter(&filter));
+    }
+
     DWORD stream_status = 0;
     result = stream->GetStatus(&stream_status);
     xt_chk("stream.status_ready", 1,
