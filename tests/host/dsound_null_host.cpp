@@ -208,6 +208,18 @@ int main()
                     buffer != nullptr,
                 "create sound buffer");
 
+        WAVEFORMATEX averageMismatch = format;
+        averageMismatch.nChannels = 2;
+        averageMismatch.nSamplesPerSec = 44100;
+        averageMismatch.nBlockAlign = 4;
+        averageMismatch.nAvgBytesPerSec = 44100;
+        XTL::DSBUFFERDESC mismatchDescriptor = MakeDescriptor(&averageMismatch, 88200);
+        XTL::IDirectSoundBuffer* mismatchBuffer = nullptr;
+        require(SUCCEEDED(device->CreateSoundBuffer(&mismatchDescriptor, &mismatchBuffer, nullptr)) &&
+                    mismatchBuffer != nullptr,
+                "average-rate mismatch uses valid PCM timing fields");
+        mismatchBuffer->Release();
+
         XTL::DSBCAPS caps = {};
         caps.dwSize = sizeof(caps);
         require(SUCCEEDED(buffer->GetCaps(&caps)), "GetCaps");

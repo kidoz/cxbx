@@ -129,8 +129,7 @@ class SoftwareBuffer final : public ReferenceCounted,
             const bool extended = soundFormat.wFormatTag == 0xFFFE && soundFormat.cbSize >= 22 &&
                                   std::memcmp(formatStorage.get() + 24, &pcm, sizeof(pcm)) == 0;
             if((soundFormat.wFormatTag != WAVE_FORMAT_PCM && !extended) ||
-               !voice.Valid() || soundFormat.nBlockAlign != voice.channels * (voice.bits / 8) ||
-               soundFormat.nAvgBytesPerSec != static_cast<std::uint64_t>(voice.frequency) * soundFormat.nBlockAlign)
+               !voice.Valid() || soundFormat.nBlockAlign != voice.channels * (voice.bits / 8))
             {
                 return DSERR_BADFORMAT;
             }
