@@ -1,0 +1,3 @@
+#suite xbox-conformance v1
+#probe xact_pitch
+#result xact_pitch verdict=PASS checks=8 fail=0

@@ -1,0 +1,22 @@
+tags = ["xdk", "audio"]
+
+[env]
+CXBX_KERNEL_SKIP_INIT = "1"
+CXBX_FS_SWAP = "1"
+
+[[audio_tone]]
+name = "reference"
+hz = 2176.870748
+db = [-20.0, -8.0]
+
+[[audio_tone]]
+name = "up"
+hz = 4353.741497
+rel_to = "reference"
+rel_db = 0.0
+
+[[audio_tone]]
+name = "down"
+hz = 1088.435374
+rel_to = "reference"
+rel_db = 0.0

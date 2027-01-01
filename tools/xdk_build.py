@@ -1,8 +1,10 @@
 """Shared XDK compiler, linker, asset and XBE pipeline for suite build.py scripts."""
 
 import argparse
+import math
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import wave
@@ -22,6 +24,8 @@ class BuildSpec:
     incremental: bool = False
     shader: bool = False
     sound_banks: bool = False
+    sound_tone_hz: int = 0
+    sound_tone_frames: int = 256
     video: bool = False
     makespace: bool = False
     state_shader: bool = False
@@ -83,9 +87,24 @@ def build(
                 source,
             )
     if spec.sound_banks:
+        if not 0 <= spec.sound_tone_hz < 11025:
+            raise ValueError("sound_tone_hz must be zero or below the Nyquist rate")
+        if spec.sound_tone_frames <= 0:
+            raise ValueError("sound_tone_frames must be positive")
+        samples = (
+            bytes(spec.sound_tone_frames * 2)
+            if spec.sound_tone_hz == 0
+            else b"".join(
+                struct.pack(
+                    "<h",
+                    round(12000 * math.sin(2 * math.pi * spec.sound_tone_hz * index / 22050)),
+                )
+                for index in range(spec.sound_tone_frames)
+            )
+        )
         with wave.open(str(output / "probe.wav"), "wb") as wav:
-            wav.setparams((1, 2, 22050, 256, "NONE", "not compressed"))
-            wav.writeframes(bytes(512))
+            wav.setparams((1, 2, 22050, spec.sound_tone_frames, "NONE", "not compressed"))
+            wav.writeframes(samples)
         project = output / "probe.xap"
         project.write_text(
             (source / "probe.xap")

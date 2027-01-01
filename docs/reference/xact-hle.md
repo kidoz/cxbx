@@ -24,7 +24,10 @@ cues. A cue and its source must belong to the same engine.
 
 `SetPitch` accepts values from −8192 through 8191. It applies the absolute
 pitch to new and active cues. Until the first call, playback uses the wave's
-original sample rate. The host frequency is limited to 100 kHz.
+original sample rate. The host frequency is limited to 100 kHz. `xact_pitch`
+verifies the absolute 48 kHz reference acoustically: a 22.05 kHz, 1000 Hz PCM
+cue measures 2176.9 Hz at neutral pitch, 4353.7 Hz at +4096 and 1088.4 Hz at
+−4096.
 
 `StopSoundCues` stops the cues attached to that source. The last source
 release also stops its remaining cues. `SetMasterVolume` applies to the
