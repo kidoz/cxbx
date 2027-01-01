@@ -141,6 +141,16 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
     // Shadow the Hedgehog reads disc data directly into the physical RAM
     // view. Host file I/O needs mapped pages even when D3D runs through HLE.
     const bool shadow = id == 0x53450086u;
+    // Burnout Revenge submits native D3D8LTCG commands and reads back
+    // physical memory through the CPU's identity mapping.
+    const bool revenge = id == 0x45410076u;
+    // Animaniacs, GTA III and Psychonauts copy from the physical view.
+    // Tony Hawk's Pro Skater 2x uses aligned loads from the AGP view.
+    // Marvel vs. Capcom 2 and Manhunt write through the physical view
+    // with x87 and non-temporal MMX stores respectively.
+    const bool directRamAccess = id == 0x494F0003u || revenge || id == 0x5454000Eu ||
+                                 id == 0x4D4A0012u || id == 0x41560001u ||
+                                 id == 0x43430007u || id == 0x54540019u;
     // Beyond Good & Evil fills native D3D vertex buffers through the
     // physical RAM view, including direct x87 stores.
     const bool beyond = id == 0x55530018u;
@@ -201,7 +211,7 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         // view of low RAM using MMX stores. It also needs the extra arena.
         // Burnout 2 streams disc data into physical memory. Genma writes
         // vertex data into the same view with x87 stores.
-        .sharedRam = alias || shadow || dashboard || beyond || genmaOnimusha,
+        .sharedRam = alias || shadow || directRamAccess || dashboard || beyond || genmaOnimusha,
         // Genma's vertex buffers spill past the low RAM window. Keep
         // their low 28 bits distinct from the existing GPU allocations.
         .contiguousAlias = alias || genmaOnimusha,
@@ -213,7 +223,7 @@ constexpr NativeTitle NativeLibraries(std::uint32_t id) noexcept
         .bakedViewport = alias || dashboard || beyond,
         .nativeVblank = burnout3 || dashboard || nativeRetail,
         .nativeGpu = gpu,
-        .nativeD3D = gpu || id == 0x534E0006u,
+        .nativeD3D = gpu || revenge || id == 0x534E0006u,
         .postProcessScanout = beyond || forza,
         .transientShadows = darkAlliance,
         .depthClamp = forza,

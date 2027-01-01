@@ -182,6 +182,14 @@ int main()
     constexpr auto snk = Resolve(0x534E0004u, true);
     constexpr auto snkD3D = Resolve(0x534E0006u, true);
     constexpr auto dashboard = Resolve(0xFFFE0000u, true);
+    static_assert(Resolve(0x494F0003u, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x45410076u, true) == Profile{ .sharedRam = true, .nativeD3D = true });
+    static_assert(Resolve(0x5454000Eu, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x41560001u, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x4D4A0012u, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x43430007u, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x54540019u, true) == Profile{ .sharedRam = true });
+    static_assert(Resolve(0x494F0003u, false) == Profile{});
     static_assert(Resolve(0x55530018u, true) == Profile{ .sharedRam = true, .bakedViewport = true, .nativeGpu = true, .nativeD3D = true, .postProcessScanout = true });
     static_assert(Resolve(0x55530018u, false) == Profile{});
     static_assert(dashboard.sharedRam && dashboard.nativeD3D && dashboard.nativeGpu && dashboard.bakedViewport && dashboard.nativeVblank);
