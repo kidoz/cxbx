@@ -337,8 +337,13 @@ after locking the backbuffer.
 | `ds_tone`    | DSOUND HLE (audio output) | what reaches the speakers: `SetPitch` (octave up/down), mix-bin volume, left/right `SetMixBins`, `SetVolume`, silence with no mix bin, and the same on a stream -- checked from a loopback recording (`[[audio_tone]]`); a 2D voice's 6 dB of headroom in the level |
 | `ds_routing` | DSOUND HLE (output-buffer routing) | a voice routed into a `DSBCAPS_MIXIN` buffer with `SetOutputBuffer` is heard through it: its mix bins, `SetVolume` and `SetPitch` apply to the source, `SetMixBins` after routing adds to the input mix bin, `SetOutputBuffer(NULL)` keeps those, a buffer and a stream -- `GetVoiceProperties` and a loopback recording (`[[audio_tone]]`) |
 | `xact_cue`   | XACT HLE (host audio) | XDK 5849 generated PCM banks; cue lookup, prepare/play/stop, natural autorelease, stop-notification polling, invalid-index rejection, and ownership teardown |
+| `xact_pitch` | XACT HLE (audio output) | Measures the absolute 48 kHz pitch contract through process loopback: 2176.9 Hz neutral, 4353.7 Hz up one octave and 1088.4 Hz down one octave from a 22.05 kHz PCM cue |
 | `xmv_decode` | XMV pass-through (media) | XDK 5849 file decode; exact video/audio descriptors, stream synchronization/ownership, timestamped YUY2 frame, reset, and decode-after-reset |
-| `xinput_state` | XAPI input HLE      | device enumeration + XInputGetState returns the CXBX_INPUT_STATE-injected pad state (headless input) |
+| `xmv_loop`   | XMV full-loop playback | Repeats the first decoded frame at frame 310 and continues with the next frame without EOF |
+| `xinput_state` | XAPI input HLE      | First-query insertion, removal/reinsertion, atomic combined transitions, manual/automatic polling, feedback and handle lifetime |
+| `xapi_lifecycle` | XAPI launch, sections and memory | Launch-data preservation, section reference counts and extended physical allocation alignment, rounding and writes |
+| `kernel_boot_exports` | kernel HLE (boot data) | Cache partition count, disk model/serial `STRING` layouts and contents, image-name structure, and public-key control |
+| `d3d_backbuffer` | D3D8 HLE (flip chain) | Distinct stable back buffers with the latest and previous colors preserved after three presents |
 | `ds_nestopia`| DSOUND HLE (title pattern) | NestopiaX's soundNES.cpp lifecycle API-for-API: dual buffers, SetMixBins, Lock/Unlock ring updates, GetStatus |
 
 The `nv2a_*` probes reach the GPU through the `0xFD000000` MMIO aperture (and, for

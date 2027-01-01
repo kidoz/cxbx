@@ -2,23 +2,30 @@
 
 [Reference](README.md) / [Game compatibility](compatibility.md)
 
-## Windows release checks on 2026-12-31
+## Windows release checks on 2027-01-01
 
-The release build passed 113 host tests with GPU testing enabled. The guest
-run passed 1,168 checks in 40 probes. Process audio capture passed another
-73 checks. The `ds_distance` probe passed its assertions without a stored
-baseline. These results describe the tested paths on one Windows machine.
+The release build passed 113 host tests with GPU testing enabled. Across 133
+guest probes, 131 passed 2,501 checks and two failed one check each:
+`fileio_vfs.move_fails` and `memory.stack.guard`, which also fail on the
+separate release build. Process audio capture passed another 80 checks.
+The `ds_distance` probe passed its assertions without a stored baseline.
+These results describe the tested paths on one Windows machine.
 
 | Area | Observed behavior | Coverage limit |
 | --- | --- | --- |
 | D3D8 push buffers | A fixup changed white to green without modifying the original. Replay also handled split `DRAW_ARRAYS` packets, blend enable, color and depth masks and a texture stage change. | Texture offsets must identify a live texture bound when replay starts. CPU shader recordings still require the original command structure. |
-| Back buffers | With two requested buffers, indices 0 and 1 returned stable, distinct surfaces. Primary readback still worked. | Rotation of image contents across presents remains unverified. |
+| Back buffers | With two requested buffers, indices 0 and 1 returned stable, distinct surfaces. Flip mode advanced the implicit target without releasing the old wrapper and preserved the latest and previous colors after three presents. | Other swap effects and offscreen target transitions retain their separate paths. |
+| Boot data exports | `kernel_boot_exports` checks three cache partitions, disk model/serial `STRING` layouts and contents, the image-name structure, and the RSA1 public-key control. The public-key export has a compile-time size of 284 bytes. | Values describe the virtual console; runtime use of `MmGlobalData` remains unimplemented. |
+| XAPI lifecycle | `xapi_lifecycle` checks unchanged launch-data outputs, section lookup/reference counts and balanced loads/frees, plus page-aligned, rounded `XPhysicalAllocEx` storage. | Launch-data title-ID variants and constrained physical ranges need separate cases. |
+| XInput enumeration | `xinput_state` checks first-query insertion, separate removal/reinsertion and an atomic remove/reinsert transition with stale-handle rejection and reopening. | Physical device transitions remain unverified. |
+| XMV looping | `xmv_loop` repeated the first decoded frame at frame 310 and continued with the next frame without EOF. | Timestamp progression, audio/video sync and repeated long-run loops remain separate checks. |
+| XACT pitch | `xact_pitch` measured 2176.9 Hz at neutral pitch, 4353.7 Hz one octave up and 1088.4 Hz one octave down through a 22.05 kHz PCM source, matching the absolute 48 kHz reference contract. | Other source rates, 3D sources and long-running pitch ramps remain unverified. |
 | Vulkan fences | Readback after a fence wait returned the expected pixel. The host test alternated targets across 128 submissions and sampled draw and clear colors. | One batch can be in flight. Readback can also synchronize. The test allows immediate completion. |
 | Controller output | USB control and interrupt output share a six-byte XID decoder. Host tests exercised per-port motor values, stop, reconnect and malformed reports. | No physical controller was connected. |
 | Utility drives | The 5788 and 5849 guests swapped N: and Z: both ways. Host tests checked repeated launches, formatting and isolation between two titles. | A failed format can leave partial cleanup. |
-| XMV | After eight ordered frames and reset, playback reached EOF after 324 frames with audio selected. Reset after EOF returned to the first timestamp. | The clock check allows 500 ms of drift against elapsed time over one clip. Continuous looping remains untested. |
-| XACT | The [5849 control tests](xact-hle.md) covered an authored volume curve, immediate and deferred steps, source pitch limits and cue ownership. | Model tests check intermediate gain. The guest probe does not measure source pitch acoustically. |
-| XNet | Both 5849 startup variants enforced a two-socket limit and 8/12 KiB receive/send sizes. Resizing one receive buffer left the other unchanged. Reset restored 16 KiB sends. | Two host UDP sockets exchanged a datagram over loopback. Guest multiplayer remains unverified. |
+| XMV | After eight ordered frames and reset, playback reached EOF after 324 frames with audio selected. Reset after EOF returned to the first timestamp. Full-loop playback repeated the first frame at frame 310 and continued without EOF. | The clock check allows 500 ms of drift against elapsed time over one clip. Long-run audio/video sync needs separate coverage. |
+| XACT | The [5849 control tests](xact-hle.md) covered an authored volume curve, immediate and deferred steps, source pitch limits and cue ownership. Process audio measured the absolute 48 kHz pitch contract at neutral, +4096 and −4096. | Other source rates, 3D sources and long-running pitch ramps remain unverified. |
+| XNet | Both 5849 startup variants enforced a two-socket limit and 8/12 KiB receive/send sizes. Resizing one receive buffer left the other unchanged. Reset restored 16 KiB sends. A guest UDP socket bound to loopback and returned the same four-byte payload through `sendto` and `recvfrom`. | TCP, external peers, DNS and multiplayer sessions remain unverified. |
 
 ## SDK versions
 

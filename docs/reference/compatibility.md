@@ -111,6 +111,29 @@ Metal Slug 3 discs, Blinx, Darkwatch and Silent Hill 2. This checks short
 interactions only. For example, Silent Hill 2 moved from the sink into the
 hallway without measurable audio in the controller test.
 
+### Startup and controller recheck on 2027-01-01
+
+Release DLL `2fd50df78633` (SHA-256 prefix) ran the same 133 disc images
+with isolated saves and scripted controller input. The pass used the same
+four direct game executables described above. Of the 133 launches, 112
+reached the time limit, 18 recorded access violations, two returned to
+firmware and one triggered a kernel bug check. A process could reach the
+time limit while displaying only a black frame or a loading screen.
+
+Timed input opened an in-game menu and returned to play on 46 discs in the
+full pass. Targeted retries on the same build confirmed another 15, for
+61 discs covering 58 title IDs. These included Enclave, BloodRayne,
+Alien Hominid, Marvel vs. Capcom 2 and Tony Hawk's Underground 2.
+Forza Motorsport rejected the default profile name on one attempt
+and reached a race on another. Concurrent launches and menu timing
+affected reproducibility.
+
+The short checks did not cover full campaigns or sustained performance.
+Silent Hill 2 and SSX 3 had no measurable audio during the controller
+checks. Burnout Revenge drew the race HUD over a black scene. Fatal
+Frame II reached the title menu but triggered a guest bug check when
+starting a game.
+
 ## SDK title checks on 2026-12-31
 
 The short [SDK checks](sdk-compatibility.md) counted controller polls.
