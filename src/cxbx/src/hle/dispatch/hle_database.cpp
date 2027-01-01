@@ -401,12 +401,20 @@ HLEData HLEDataBase[] = {
         1, 0, 5849,
         XACTENG_1_0_5849,
         XACTENG_1_0_5849_SIZE },
+    // XGSwizzleRect is byte-identical across the archived XDK builds. Reuse
+    // the 5849 table only where the shipped image has one matching body.
+    { "XGRAPHC", 1, 0, 3911, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 4039, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 4134, XG_1_0_5849, XG_1_0_5849_SIZE },
     // XG Version 1.0.4361
     {
         "XGRAPHC",
         1, 0, 4361,
         XG_1_0_4361,
         XG_1_0_4361_SIZE },
+    { "XGRAPHC", 1, 0, 4432, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 4721, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 4831, XG_1_0_5849, XG_1_0_5849_SIZE },
     // XG Version 1.0.4627
     {
         "XGRAPHC",
@@ -420,6 +428,11 @@ HLEData HLEDataBase[] = {
         1, 0, 4928,
         XG_1_0_5659,
         XG_1_0_5659_SIZE },
+    { "XGRAPHC", 1, 0, 5233, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 5344, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 5455, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 5558, XG_1_0_5849, XG_1_0_5849_SIZE },
+    { "XGRAPHC", 1, 0, 5788, XG_1_0_5849, XG_1_0_5849_SIZE },
     // XG Version 1.0.5659
     {
         "XGRAPHC",
