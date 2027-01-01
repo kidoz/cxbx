@@ -4,7 +4,8 @@ CHK vfs.getfilesize_ok PASS
 CHK vfs.mkdir PASS
 CHK vfs.rmdir PASS
 CHK vfs.file_attributes PASS
-CHK vfs.move_fails PASS
+CHK vfs.move PASS
+CHK vfs.move_target_exists PASS
 CHK vfs.cleanup_absent PASS
 CHK mount.volume PASS
 CHK mount.directory PASS
@@ -13,4 +14,4 @@ CHK mount.shared PASS
 CHK mount.delete PASS
 CHK mount.detached PASS
 CHK mount.unmount PASS
-#result fileio_vfs verdict=PASS checks=13 fail=0
+#result fileio_vfs verdict=PASS checks=14 fail=0

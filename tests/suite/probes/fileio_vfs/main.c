@@ -3,7 +3,6 @@
 // fileio_vfs - virtual file-system directory/metadata semantics on D:.
 //
 // Check metadata through the same guest drive mapping as file operations.
-// MoveFile is still a gap observation until rename translation is implemented.
 
 #include "xtrace.h"
 #include <windows.h>
@@ -80,10 +79,12 @@ int main(void)
     xt_check_bool("vfs.file_attributes", 1, attr != INVALID_FILE_ATTRIBUTES &&
                                               (attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
 
-    // --- MoveFile: currently fails ------------------------------------------
+    // --- MoveFile: rename within the same guest drive -----------------------
     BOOL mv = MoveFile("D:\\xtest_vfs.tmp", "D:\\xtest_vfs.mv");
     xt_ev("MoveFile rc=%d", (int)mv);
-    xt_check_bool("vfs.move_fails", 0, mv);
+    xt_check_bool("vfs.move", 1, mv);
+    xt_check_bool("vfs.move_target_exists",
+                  1, GetFileAttributes("D:\\xtest_vfs.mv") != INVALID_FILE_ATTRIBUTES);
 
     // --- Cleanup: delete the probe's scratch file so re-runs are stable -----
     DeleteFile("D:\\xtest_vfs.tmp");
