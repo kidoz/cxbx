@@ -171,7 +171,7 @@ extern "C" ULONG g_EmuHostPeHeaderBase;
 // ******************************************************************
 static void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper);
 static void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
-                               bool nativeHeap);
+                               bool nativeHeap, bool needsHeapOperands, const OOVPA* validatedStartup);
 static void EmuInstallNestopiaX13Bootstrap(Xbe::Header* pXbeHeader);
 static bool EmuIsNestopiaX13(Xbe::Header* pXbeHeader);
 static void EmuInstallFceultraBootstrap(Xbe::Header* pXbeHeader);
@@ -788,8 +788,8 @@ void EmuApuWriteRegister32(ULONG Address, ULONG Value)
             {
                 const auto* words = reinterpret_cast<const ULONG*>(State);
                 cxbx::audio::PlayBuffer(Voice, { words[1], words[8] & 0xFFFFFFu,
-                    words[9] & 0xFFFFFFu, words[23] & 0xFFFFFFu, words[0], words[24],
-                    static_cast<short>(words[31] >> 16u) });
+                                                 words[9] & 0xFFFFFFu, words[23] & 0xFFFFFFu, words[0], words[24],
+                                                 static_cast<short>(words[31] >> 16u) });
             }
         }
     }
@@ -1464,14 +1464,14 @@ static void EmuNv2aFlushArrayStrips(cxbx::nv2a::ArrayStrips& strips)
     const auto face = g_EmuNv2aRenderState.cullFace;
     g_EmuNv2aRenderState.cullFace = strips.Face();
     EmuNv2aRasterizeDrawArrays(cxbx::nv2a::BuildPgraphVertexFetchPlan(g_EmuNv2aVertexState),
-                              g_EmuNv2aTransformState, 6, 0, static_cast<ULONG>(indices.size()), indices.data());
+                               g_EmuNv2aTransformState, 6, 0, static_cast<ULONG>(indices.size()), indices.data());
     g_EmuNv2aRenderState.cullFace = face;
     strips.Clear();
 }
 
 static void EmuNv2aHandlePgraphMethod(ULONG Subchannel, ULONG Method, ULONG Data,
-                                       cxbx::nv2a::InlineStrips* Strips = nullptr,
-                                       cxbx::nv2a::ArrayStrips* arrays = nullptr)
+                                      cxbx::nv2a::InlineStrips* Strips = nullptr,
+                                      cxbx::nv2a::ArrayStrips* arrays = nullptr)
 {
     if(arrays && !arrays->Indices().empty() && !arrays->Continues(Subchannel, Method, Data))
     {
@@ -2999,9 +2999,9 @@ static bool EmuNv2aSetupSampler(
         auto& Pixels = g_EmuNv2aSamplers[Stage].linearPixels;
         Pixels.resize(S->Width * S->Height);
         const bool converted = !(S->Width & 1u) &&
-            CxbxVideo::ConvertYuy2ToBgra(Source, S->SourcePitch,
-                                         reinterpret_cast<BYTE*>(Pixels.data()), S->Width * 4u,
-                                         S->Width, S->Height);
+                               CxbxVideo::ConvertYuy2ToBgra(Source, S->SourcePitch,
+                                                            reinterpret_cast<BYTE*>(Pixels.data()), S->Width * 4u,
+                                                            S->Width, S->Height);
         if(OwnsSource)
             delete[] Source;
         if(!converted)
@@ -4933,8 +4933,7 @@ static void EmuNv2aClearChannels(cxbx::nv2a::trace::Target target, const int (&r
         return v;
     };
     const Vertex vertices[] = { vertex(0, 1), vertex(2, 1), vertex(0, 3), vertex(2, 3) };
-    trace::Draw draw{ .type = 5, .count = 4, .depth = { 0, 0, 8 },
-                      .raster = { 0, 0, 8, 0, 2, 1, 1, 0, channels, 1 } };
+    trace::Draw draw{ .type = 5, .count = 4, .depth = { 0, 0, 8 }, .raster = { 0, 0, 8, 0, 2, 1, 1, 0, channels, 1 } };
     std::copy_n(rect, 4, draw.clip);
     for(unsigned i = 0; i < std::size(draw.depth); ++i)
         HostBackendSetDepthState(i, draw.depth[i]);
@@ -9103,7 +9102,8 @@ static void EmuNv2aRunPusher()
                               !cxbx::trace::IsEnabled(cxbx::trace::EventChannel(
                                   cxbx::trace::Event::Nv2aMethod));
     // Keep individual draw boundaries visible to debugging and replay.
-    static const bool InspectDraws = [] {
+    static const bool InspectDraws = []
+    {
         for(const auto* name : { "CXBX_NV2A_SKIP_DRAWS", "CXBX_NV2A_DUMP_DRAWS", "CXBX_NV2A_DRAW_TRACE",
                                  "CXBX_NV2A_PIXEL_STATS", "CXBX_NV2A_VERTEX_TRACE", "CXBX_NV2A_IMMEDIATE_TRACE",
                                  "CXBX_NV2A_GPU_TRACE", "CXBX_VK_DRAW_TRACE", "CXBX_NV2A_NO_STRIP_BATCH" })
@@ -11306,7 +11306,6 @@ static ReportResult EmuReportVectoredException(cxbx::X86Fault& fault)
     return ReportResult::Suppressed;
 }
 
-
 extern "C" UCHAR NTAPI EmuKeGetCurrentIrql();
 
 // Preserve the registers and flags that the original MOVZX leaves alone.
@@ -11991,7 +11990,7 @@ static void EmuLocateDeferredStates(const Xbe::Header* header, unsigned int buil
         state[0] = state[1] = state[2] = XTL::D3DTADDRESS_WRAP;
         state[3] = state[4] = XTL::D3DTEXF_POINT;
         state[5] = state[6] = state[7] = 0; // mip filter, LOD bias and maximum mip level
-        state[8] = 1; // max anisotropy
+        state[8] = 1;                       // max anisotropy
         if(XTL::EmuD3DSamplersOnly)
             continue;
         state[12] = stage == 0 ? XTL::D3DTOP_MODULATE : XTL::D3DTOP_DISABLE;
@@ -12367,8 +12366,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                 if(secureOnline && bXRefFirstPass && !nativeOnlineStartup)
                 {
                     nativeOnlineStartup = EmuLocateFunction(
-                        reinterpret_cast<OOVPA*>(&XOnlineStartup_1_0_5849),
-                        pXbeHeader->dwBaseAddr, pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage) != nullptr;
+                                              reinterpret_cast<OOVPA*>(&XOnlineStartup_1_0_5849),
+                                              pXbeHeader->dwBaseAddr, pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage) != nullptr;
                 }
                 const bool nativeNetwork = secureOnline && nativeOnlineStartup;
                 // D3DX8 also installs D3D8 wrappers. For KOF 2002 the
@@ -12402,7 +12401,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                     // prologue. The call and store moved across SDK builds.
                     const bool needsHeapOperands =
                         strcmp("XAPILIB", szLibraryName) == 0 && MajorVersion == 1 && MinorVersion == 0 &&
-                        (BuildVersion == 3729 || BuildVersion == 3823 || BuildVersion == 5455);
+                        (BuildVersion == 3729 || BuildVersion == 3823 || BuildVersion == 4039 ||
+                         BuildVersion == 4134 || BuildVersion == 4432 || BuildVersion == 4531 ||
+                         BuildVersion == 4721 || BuildVersion == 5455);
+                    const OOVPA* validatedStartup = nullptr;
                     if(bXRefFirstPass && needsHeapOperands)
                     {
                         const uint32 lower = pXbeHeader->dwBaseAddr;
@@ -12416,12 +12418,23 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             signature = (OOVPA*)&XapiInitProcess_1_0_3729;
                             call = 0x3C;
                         }
-                        else if(BuildVersion == 3823)
+                        else if(BuildVersion == 3823 || BuildVersion == 4039 || BuildVersion == 4134)
                         {
                             signature = (OOVPA*)&XapiInitProcess_1_0_3911;
                             call = 0x36;
                         }
+                        else if(BuildVersion == 4432 || BuildVersion == 4531 || BuildVersion == 4721)
+                        {
+                            signature = (OOVPA*)&XapiInitProcess_1_0_4361;
+                            call = 0x36;
+                        }
                         auto* pFunc = static_cast<uint08*>(EmuLocateFunction(signature, lower, upper));
+                        if(!pFunc && BuildVersion == 4134)
+                        {
+                            signature = (OOVPA*)&XapiInitProcess_1_0_4134;
+                            pFunc = static_cast<uint08*>(EmuLocateFunction(signature, lower, upper));
+                            call = 0x37;
+                        }
                         if(pFunc && upper - reinterpret_cast<uint32>(pFunc) >= call + 12 &&
                            pFunc[call] == 0xE8 && pFunc[call + 7] == 0xA3)
                         {
@@ -12437,6 +12450,10 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             {
                                 XTL::EmuXapiProcessHeap = nullptr;
                                 XTL::g_pRtlCreateHeap = nullptr;
+                            }
+                            else
+                            {
+                                validatedStartup = signature;
                             }
                             printf(
                                 "Emu (0x%X): 0x%.08X -> "
@@ -12455,12 +12472,8 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
                             EmuWarning("XDK %u XapiInitProcess operands were not found!", BuildVersion);
                         }
                     }
-
-                    if(!needsHeapOperands || (XTL::EmuXapiProcessHeap && XTL::g_pRtlCreateHeap))
-                    {
-                        EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
-                                           dwXbeHeaderSize, pXbeHeader, profile.nativeHeap);
-                    }
+                    EmuInstallWrappers(HLEDataBase[d].OovpaTable, HLEDataBase[d].OovpaTableSize,
+                                       dwXbeHeaderSize, pXbeHeader, profile.nativeHeap, needsHeapOperands, validatedStartup);
                 }
 
                 if(skipped_by_env)
@@ -12486,7 +12499,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                 if(bXRefFirstPass)
                 {
-                    if(strcmp("XAPILIB", szLibraryName) == 0 && MajorVersion == 1 && MinorVersion == 0 && (BuildVersion == 3911 || BuildVersion == 4034 || BuildVersion == 4134 || BuildVersion == 4361 || BuildVersion == 4627))
+                    if(strcmp("XAPILIB", szLibraryName) == 0 && MajorVersion == 1 && MinorVersion == 0 && (BuildVersion == 3911 || BuildVersion == 4034 || BuildVersion == 4361 || BuildVersion == 4627))
                     {
                         uint32 lower = pXbeHeader->dwBaseAddr;
                         uint32 upper = pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage;
@@ -12499,7 +12512,7 @@ extern "C" CXBXKRNL_API void NTAPI EmuInit(
 
                             if(BuildVersion >= 4361)
                                 pFunc = EmuLocateFunction((OOVPA*)&XapiInitProcess_1_0_4361, lower, upper);
-                            else // 3911, 4034, 4134
+                            else // 3911, 4034
                                 pFunc = EmuLocateFunction((OOVPA*)&XapiInitProcess_1_0_3911, lower, upper);
 
                             if(pFunc != 0)
@@ -12919,7 +12932,7 @@ inline void EmuInstallWrapper(void* FunctionAddr, Target* WrapperAddr)
 static void EmuInstallNativeSwapCallback(Xbe::Header* header)
 {
     constexpr uint08 setter[] = { 0x8B, 0x44, 0x24, 0x04, 0x8B, 0x0D, 0x08, 0x1E, 0x18, 0x00,
-                                 0x89, 0x81, 0xA8, 0x1D, 0x00, 0x00, 0xC2, 0x04, 0x00 };
+                                  0x89, 0x81, 0xA8, 0x1D, 0x00, 0x00, 0xC2, 0x04, 0x00 };
     if(const auto address = EmuFindUniquePattern(header, setter, sizeof(setter)))
     {
         EmuInstallWrapper(reinterpret_cast<void*>(address), XTL::EmuIDirect3DDevice8_SetVerticalBlankCallback);
@@ -12999,7 +13012,7 @@ static void EmuInstallAutoBootLaunchData(Xbe::Header* pXbeHeader)
     *(uint32*)(Page + 0x004) = pCertificate->dwTitleId; // Header.dwTitleId
 
     unsigned char* LaunchData = Page + 0x400;
-    *(uint32*)(LaunchData + 0x000) = 0xEE456777;    // CUSTOM_LAUNCH_DATA.magic
+    *(uint32*)(LaunchData + 0x000) = 0xEE456777;         // CUSTOM_LAUNCH_DATA.magic
     std::memcpy(LaunchData + 0x004, rom, romLength + 1); // CUSTOM_LAUNCH_DATA.szFilename[300]
 
     xboxkrnl::LaunchDataPage = (xboxkrnl::DWORD)(uintptr_t)Page;
@@ -14503,7 +14516,8 @@ static void EmuLocatePushCursor(uint32 address, uint32 lower, uint32 upper)
 // redirect so a connected controller never appears as a voice unit or MU.
 static void EmuLocateGamepadType(uint32 open, uint32 lower, uint32 upper)
 {
-    const auto inImage = [=](uint32 address, uint32 size) {
+    const auto inImage = [=](uint32 address, uint32 size)
+    {
         return address >= lower && address < upper && size <= upper - address &&
                EmuIsReadableRange(address, size);
     };
@@ -14600,7 +14614,7 @@ static bool FindXactCode(const Xbe::Header& header, uint32 headerSize, uint32& b
 // * func: EmuInstallWrappers
 // ******************************************************************
 void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
-                        bool nativeHeap)
+                        bool nativeHeap, bool needsHeapOperands, const OOVPA* validatedStartup)
 {
     uint32 lower = pXbeHeader->dwBaseAddr;
     uint32 upper = pXbeHeader->dwBaseAddr + pXbeHeader->dwSizeofImage;
@@ -14620,6 +14634,11 @@ void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 he
         // WhiteOut uses aligned SSE stores into heap blocks. Keep the whole
         // guest heap API together to preserve the XDK's 16-byte alignment.
         const auto redirect = OovpaTable[a].lpRedirect.address;
+        // A missing startup signature must not disable unrelated input hooks.
+        // SDK 4134 has two layouts. Only patch the one whose heap we captured.
+        if(needsHeapOperands && redirect == reinterpret_cast<void*>(XTL::EmuXapiInitProcess) &&
+           OovpaTable[a].Oovpa != validatedStartup)
+            continue;
         if(nativeHeap && (redirect == reinterpret_cast<void*>(XTL::EmuRtlCreateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlAllocateHeap) ||
                           redirect == reinterpret_cast<void*>(XTL::EmuRtlReAllocateHeap) ||

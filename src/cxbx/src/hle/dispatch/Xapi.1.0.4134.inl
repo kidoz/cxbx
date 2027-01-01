@@ -301,6 +301,21 @@ SOOVPA<10> XID_fCloseDevice_1_0_4134 =
 };
 
 
+// The second retail layout saves EBX and uses it for the null heap
+// arguments. Both the RtlCreateHeap call and the process heap store move
+// one byte. Observed in Blood Omen 2, J-Phoenix + and Pirates.
+SOOVPA<18> XapiInitProcess_1_0_4134 =
+{
+    0, 18, -1, 0,
+    {
+        { 0x00, 0x55 }, { 0x05, 0x30 }, { 0x06, 0x53 }, { 0x0B, 0xE8 },
+        { 0x10, 0x6A }, { 0x11, 0x0C }, { 0x18, 0xF3 }, { 0x19, 0xAB },
+        { 0x26, 0xFF }, { 0x27, 0x35 }, { 0x2C, 0xFF }, { 0x2D, 0x35 },
+        { 0x37, 0xE8 }, { 0x3C, 0x3B }, { 0x3D, 0xC3 }, { 0x3E, 0xA3 },
+        { 0x43, 0x75 }, { 0x44, 0x0A }
+    }
+};
+
 // ******************************************************************
 // * XAPI_1_0_4134
 // ******************************************************************
@@ -316,8 +331,14 @@ OOVPATable XAPI_1_0_4134[] =
         "EmuXInitDevices"
         #endif
     },
-    //* Too High Level
-    // XapiInitProcess (* unchanged since 3911 *)
+    {
+        (OOVPA*)&XapiInitProcess_1_0_4134,
+        XTL::EmuXapiInitProcess,
+        #ifdef _DEBUG_TRACE
+        "EmuXapiInitProcess"
+        #endif
+    },
+    // The original layout is also present in 4134 titles.
     {
         (OOVPA*)&XapiInitProcess_1_0_3911,
 
@@ -327,7 +348,6 @@ OOVPATable XAPI_1_0_4134[] =
         "EmuXapiInitProcess" 
         #endif
     },
-    //*/
     // SetThreadPriority (* unchanged since 3911 *)
     {
         (OOVPA*)&SetThreadPriority_1_0_3911,

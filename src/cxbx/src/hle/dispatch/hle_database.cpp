@@ -61,6 +61,7 @@ namespace XTL
 #include "Xapi.1.0.4034.inl"
 #include "Xapi.1.0.4134.inl"
 #include "Xapi.1.0.4361.inl"
+#include "Xapi.1.0.4432.inl"
 #include "Xapi.1.0.4627.inl"
 #include "Xapi.1.0.5233.inl"
 // The verified 4831 and 4928 input entries reuse definitions from the 5233 table.
@@ -131,6 +132,7 @@ HLEData HLEDataBase[] = {
         1, 0, 4034,
         XAPI_1_0_4034,
         XAPI_1_0_4034_SIZE },
+    { "XAPILIB", 1, 0, 4039, XapiInput4039, sizeof(XapiInput4039) },
     // Xapilib Version 1.0.4134
     {
         "XAPILIB",
@@ -143,12 +145,15 @@ HLEData HLEDataBase[] = {
         1, 0, 4361,
         XAPI_1_0_4361,
         XAPI_1_0_4361_SIZE },
+    { "XAPILIB", 1, 0, 4432, XapiInput4432, sizeof(XapiInput4432) },
+    { "XAPILIB", 1, 0, 4531, XapiInput4432, sizeof(XapiInput4432) },
     // Xapilib Version 1.0.4627
     {
         "XAPILIB",
         1, 0, 4627,
         XAPI_1_0_4627,
         XAPI_1_0_4627_SIZE },
+    { "XAPILIB", 1, 0, 4721, XapiInput4432, sizeof(XapiInput4432) },
     // Xapilib Version 1.0.4831: controller entry points.
     {
         "XAPILIB",
@@ -161,6 +166,9 @@ HLEData HLEDataBase[] = {
         1, 0, 4928,
         XAPI_1_0_4928,
         XAPI_1_0_4928_SIZE },
+    // Retail 5028 controller entries match the 4831 table, including
+    // the close wrapper's call to XInputCloseInternal.
+    { "XAPILIB", 1, 0, 5028, XAPI_1_0_4831, XAPI_1_0_4831_SIZE },
     // Xapilib Version 1.0.5233
     {
         "XAPILIB",
