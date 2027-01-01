@@ -63,9 +63,10 @@ struct OOVPA
     uint16 Large : 1;
     uint16 Count : 15;
 
-    uint08 XRefSaveIndex;
+    uint16 XRefSaveIndex;
     uint08 XRefCount;
 };
+static_assert(sizeof(OOVPA) == 5, "Packed OOVPA header layout changed");
 
 // ******************************************************************
 // * Large Optimized (Offset,Value)-Pair Array
@@ -76,7 +77,7 @@ struct LOOVPA
     uint16 Large : 1;
     uint16 Count : 15;
 
-    uint08 XRefSaveIndex;
+    uint16 XRefSaveIndex;
     uint08 XRefCount;
 
     // Large (Offset,Value)-Pair(s)
@@ -96,7 +97,7 @@ struct SOOVPA
     uint16 Large : 1;
     uint16 Count : 15;
 
-    uint08 XRefSaveIndex;
+    uint16 XRefSaveIndex;
     uint08 XRefCount;
 
     // Small (Offset,Value)-Pair(s)

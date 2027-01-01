@@ -14311,7 +14311,7 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
     uint32 count = Oovpa->Count;
 
     // Skip out if this is an unnecessary search
-    if(!bXRefFirstPass && Oovpa->XRefCount == 0 && Oovpa->XRefSaveIndex == (uint08)-1)
+    if(!bXRefFirstPass && Oovpa->XRefCount == 0 && Oovpa->XRefSaveIndex == (uint16)-1)
         return 0;
 
     // ******************************************************************
@@ -14366,7 +14366,7 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
             // ******************************************************************
             if(v == count)
             {
-                if(Loovpa->XRefSaveIndex != (uint08)-1)
+                if(Loovpa->XRefSaveIndex != (uint16)-1)
                 {
                     if(XRefDataBase[Loovpa->XRefSaveIndex] == -1)
                     {
@@ -14443,7 +14443,7 @@ void* EmuLocateFunction(OOVPA* Oovpa, uint32 lower, uint32 upper)
             // ******************************************************************
             if(v == count)
             {
-                if(Soovpa->XRefSaveIndex != (uint08)-1)
+                if(Soovpa->XRefSaveIndex != (uint16)-1)
                 {
                     if(XRefDataBase[Soovpa->XRefSaveIndex] == -1)
                     {
@@ -14616,7 +14616,7 @@ static bool FindXactCode(const Xbe::Header& header, uint32 headerSize, uint32& b
 // ******************************************************************
 // * func: EmuInstallWrappers
 // ******************************************************************
-static std::map<uint32, uint08> g_EmuXRefSaveIndices;
+static std::map<uint32, uint16> g_EmuXRefSaveIndices;
 
 void EmuInstallWrappers(OOVPATable* OovpaTable, uint32 OovpaTableSize, uint32 headerSize, const Xbe::Header* pXbeHeader,
                         bool nativeHeap, bool needsHeapOperands, const OOVPA* validatedStartup)
