@@ -93,6 +93,7 @@ namespace XTL
 #include "DSound.1.0.4928.inl"
 #include "DSound.1.0.5849.inl"
 #include "DSound.1.0.5933.inl"
+#include "DSound.1.0.5455.inl"
 #include "DSound.1.0.5558.inl"
 #include "DSound.1.0.5233.inl"
 #include "DSound.1.0.5344.inl"
@@ -362,6 +363,12 @@ HLEData HLEDataBase[] = {
         1, 0, 5344,
         DSound_1_0_5344,
         DSound_1_0_5344_SIZE },
+    // DSound Version 1.0.5455
+    {
+        "DSOUND",
+        1, 0, 5455,
+        DSound_1_0_5455,
+        DSound_1_0_5455_SIZE },
     // DSound Version 1.0.5558 (generated from XDK 5558 dsound.lib)
     {
         "DSOUND",
@@ -686,6 +693,7 @@ uint32 XRefDataBase[] = {
     -1, // XREF_XACT5849_REGISTER_NOTIFICATION
     -1, // XREF_XACT5849_UNREGISTER_NOTIFICATION
     -1, // XREF_XACT5849_FLUSH_NOTIFICATION
+    -1, // XREF_DS5455_DOWNLOADEFFECTSIMAGE
     -1, // XREF_DS5849_MCPX_SETMIXBINS
     -1, // XREF_DS5849_MCPX_SETVOLUME
     -1, // XREF_DS5849_VOICE_SETMIXBINVOLUMES
