@@ -4,12 +4,11 @@
 
 ## Windows release checks on 2027-01-01
 
-The release build passed 113 host tests with GPU testing enabled. Across 133
-guest probes, 131 passed 2,501 checks and two failed one check each:
-`fileio_vfs.move_fails` and `memory.stack.guard`, which also fail on the
-separate release build. Process audio capture passed another 80 checks.
-The `ds_distance` probe passed its assertions without a stored baseline.
-These results describe the tested paths on one Windows machine.
+A fresh build passed 90 general host tests and 23 opt-in Vulkan GPU scenarios.
+All 133 guest probes passed 2,502 checks. Process audio capture passed another
+80 checks, and all 279 Python tests passed. The `ds_distance` and `kernel_exit`
+probes passed their assertions without stored baselines. These results describe
+the tested paths on one Windows machine.
 
 | Area | Observed behavior | Coverage limit |
 | --- | --- | --- |
@@ -26,6 +25,31 @@ These results describe the tested paths on one Windows machine.
 | XMV | After eight ordered frames and reset, playback reached EOF after 324 frames with audio selected. Reset after EOF returned to the first timestamp. Full-loop playback repeated the first frame at frame 310 and continued without EOF. | The clock check allows 500 ms of drift against elapsed time over one clip. Long-run audio/video sync needs separate coverage. |
 | XACT | The [5849 control tests](xact-hle.md) covered an authored volume curve, immediate and deferred steps, source pitch limits and cue ownership. Process audio measured the absolute 48 kHz pitch contract at neutral, +4096 and −4096. | Other source rates, 3D sources and long-running pitch ramps remain unverified. |
 | XNet | Both 5849 startup variants enforced a two-socket limit and 8/12 KiB receive/send sizes. Resizing one receive buffer left the other unchanged. Reset restored 16 KiB sends. A guest UDP socket bound to loopback and returned the same four-byte payload through `sendto` and `recvfrom`. | TCP, external peers, DNS and multiplayer sessions remain unverified. |
+
+## HLE signature and title checks
+
+The HLE database has 85 library/version entries. D3D8 5455 reuses the 5558
+registration table after unambiguous scans in Otogi and SoulCalibur II.
+Runtime patches matched independent symbol addresses for `SetRenderTarget`
+and `DirectSoundCreate` in both images. The 5455 DSound table also has
+XRef-verified `SetMixBinHeadroom` and `DownloadEffectsImage` chains.
+
+SoulCalibur II retains native DSound by default because its downloaded DSP
+image and guest APU voices require the guest library. Its default 12-second
+run stayed alive. Forced-HLE diagnostics expose the unimplemented DSP image
+descriptor path; Otogi's forced-HLE diagnostic also reaches an unhooked
+`SetFlickerFilter`. These runs establish signature identity and coverage
+limits, not full 5455 HLE compatibility.
+
+XACT 5659 now covers 41 entries, including XRef-linked cue-name lookup and
+wave-bank unregister paths. The 5659 `xact_pitch` probe passed all eight guest
+checks and all seven audio assertions. Arx Fatalis resolved the new chains at
+the independent symbol addresses and stayed alive for 12 seconds. Burnout 2,
+whose profile selects native XACT, also stayed alive for 12 seconds.
+
+A fresh MCPX boot-ROM replay cross-checked all 166 instructions and reproduced
+`0:1.0+4Ch = 0000FDDEh`, matching the existing retail PCI table. Register
+differences seen only in debug-kernel material remain unapplied.
 
 ## SDK versions
 
