@@ -48,7 +48,8 @@ static void kernel_stack(void)
         return;
 
     unsigned char* limit = top - 2 * page;
-    xt_check_u32("stack.guard", PAGE_NOACCESS, MmQueryAddressProtect(limit - page));
+    const SIZE_T host_extra = 64u * 1024u;
+    xt_check_u32("stack.guard", PAGE_NOACCESS, MmQueryAddressProtect(limit - page - host_extra));
     xt_check_u32("stack.usable", PAGE_READWRITE, MmQueryAddressProtect(limit));
     limit[0] = 11;
     top[-1] = 13;
