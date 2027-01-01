@@ -75,8 +75,7 @@ void __cdecl main()
     for(int j = 0; j < 100 && !swapDone; ++j)
         Sleep(10);
     D3DDevice_SetVerticalBlankCallback(NULL);
-    xt_chk("d3d.blank_swap_done", 1, swapDone && lastSwap == firstSwap + 1 &&
-           lastBlank != firstBlank);
+    xt_chk("d3d.blank_swap_done", 1, swapDone && lastSwap == firstSwap + 1 && lastBlank != firstBlank);
     LONG stopped = blanks;
     Sleep(80);
     xt_chk("d3d.blank_unregistered", 1, stopped == blanks);
@@ -88,8 +87,7 @@ void __cdecl main()
     xt_chk("d3d.backbuffer_ok", 1, pBB != NULL);
     D3DSurface* second = D3DDevice_GetBackBuffer2(1);
     xt_chk("d3d.second_backbuffer", 1, second && second != pBB);
-    xt_chk("d3d.stable_backbuffer", 1, D3DDevice_GetBackBuffer2(1) == second &&
-           D3DDevice_GetBackBuffer2(0) == pBB);
+    xt_chk("d3d.stable_backbuffer", 1, D3DDevice_GetBackBuffer2(1) == second && D3DDevice_GetBackBuffer2(0) == pBB);
     if(pBB != NULL)
     {
         D3DLOCKED_RECT lr;
